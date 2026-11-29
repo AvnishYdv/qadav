@@ -21,6 +21,7 @@ declare i64 @GetStdHandle(i64)
 declare i64 @ReadFile(i64, i64, i64, i64, i64)
 declare i64 @WriteFile(i64, i64, i64, i64, i64)
 declare i64 @CloseHandle(i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
 
 // ============================================================================
 // 1. PE32+ Serializer Engine
@@ -146,6 +147,130 @@ process qyn_emit_opt_header_16k⦅int64 buf ⸴ int64 off ⸴ int64 entry_rva �
     int64 o208 ↦ off ⊕ 208 ·
     pe_set_u32⦅buf ⸴ o208 ⸴ 20552⦆ ·
     yield res_o ·
+⟧
+
+// 128KB .text + 4KB .rdata variant for self-compilation (Import Table at RVA 0x21000=135168, IAT at 0x21070=135280)
+process qyn_emit_opt_header_128k⦅int64 buf ⸴ int64 off ⸴ int64 entry_rva ⸴ int64 image_size⦆ → int64 ⟦
+    int64 res_o ↦ qyn_emit_opt_header⦅buf ⸴ off ⸴ entry_rva ⸴ image_size⦆ ·
+    int64 o120 ↦ off ⊕ 120 ·
+    int64 o124 ↦ off ⊕ 124 ·
+    int64 o208 ↦ off ⊕ 208 ·
+    int64 o212 ↦ off ⊕ 212 ·
+    pe_set_u32⦅buf ⸴ o120 ⸴ 135168⦆ ·
+    pe_set_u32⦅buf ⸴ o124 ⸴ 40⦆ ·
+    pe_set_u32⦅buf ⸴ o208 ⸴ 135280⦆ ·
+    pe_set_u32⦅buf ⸴ o212 ⸴ 64⦆ ·
+    yield res_o ·
+⟧
+
+process qyn_emit_u32_val⦅int64 buf ⸴ int64 off ⸴ int64 val⦆ → int64 ⟦
+    pe_set_u32⦅buf ⸴ off ⸴ val⦆ ·
+    yield off ⊕ 4 ·
+⟧
+
+process qyn_emit_idata_7⦅int64 buf ⸴ int64 file_off ⸴ int64 idata_rva⦆ → int64 ⟦
+    // Descriptor 0: ILT at +48, Name at +176, IAT at +112
+    int64 d0 ↦ idata_rva ⊕ 48 ·
+    int64 d12 ↦ idata_rva ⊕ 176 ·
+    int64 d16 ↦ idata_rva ⊕ 112 ·
+    pe_set_u32⦅buf ⸴ file_off ⸴ d0⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 12 ⸴ d12⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 16 ⸴ d16⦆ ·
+
+    // "KERNEL32.dll\0" at +176
+    int64 p ↦ file_off ⊕ 176 ·
+    int64 w_kern ↦ 1314014539 · // "KERN"
+    int64 w_el32 ↦ 842222661 ·  // "EL32"
+    int64 w_dll ↦ 1819042862 ·  // ".dll"
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_kern⦆ ·
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_el32⦆ ·
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_dll⦆ ·
+
+    // Slot 0: ExitProcess at +192
+    int64 h0 ↦ idata_rva ⊕ 192 ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 48 ⸴ h0⦆ ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 112 ⸴ h0⦆ ·
+    p ← file_off ⊕ 194 ·
+    int64 w_exit ↦ 1953069125 · // "Exit"
+    int64 w_proc ↦ 1668248144 · // "Proc"
+    int64 w_ess0 ↦ 7566181 ·    // "ess\0"
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_exit⦆ ·
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_proc⦆ ·
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_ess0⦆ ·
+
+    // Slot 1: GetCommandLineA at +208
+    int64 h1 ↦ idata_rva ⊕ 208 ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 56 ⸴ h1⦆ ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 120 ⸴ h1⦆ ·
+    p ← file_off ⊕ 210 ·
+    int64 w_getc ↦ 1131693383 · // "GetC"
+    int64 w_omma ↦ 1634561391 · // "omma"
+    int64 w_ndli ↦ 1766614126 · // "ndLi"
+    int64 w_nea0 ↦ 4285806 ·    // "neA\0"
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_getc⦆ ·
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_omma⦆ ·
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_ndli⦆ ·
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_nea0⦆ ·
+
+    // Slot 2: GetStdHandle at +228
+    int64 h2 ↦ idata_rva ⊕ 228 ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 64 ⸴ h2⦆ ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 128 ⸴ h2⦆ ·
+    p ← file_off ⊕ 230 ·
+    int64 w_gets ↦ 1398031687 · // "GetS"
+    int64 w_tdha ↦ 1632134260 · // "tdHa"
+    int64 w_ndle ↦ 1701602414 · // "ndle"
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_gets⦆ ·
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_tdha⦆ ·
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_ndle⦆ ·
+
+    // Slot 3: ReadFile at +244
+    int64 h3 ↦ idata_rva ⊕ 244 ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 72 ⸴ h3⦆ ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 136 ⸴ h3⦆ ·
+    p ← file_off ⊕ 246 ·
+    int64 w_read ↦ 1684104530 · // "Read"
+    int64 w_file ↦ 1701603654 · // "File"
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_read⦆ ·
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_file⦆ ·
+
+    // Slot 4: WriteFile at +256
+    int64 h4 ↦ idata_rva ⊕ 256 ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 80 ⸴ h4⦆ ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 144 ⸴ h4⦆ ·
+    p ← file_off ⊕ 258 ·
+    int64 w_writ ↦ 1953067607 · // "Writ"
+    int64 w_efil ↦ 1818846821 · // "eFil"
+    int64 w_e0 ↦ 101 ·          // "e\0\0\0"
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_writ⦆ ·
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_efil⦆ ·
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_e0⦆ ·
+
+    // Slot 5: CloseHandle at +270
+    int64 h5 ↦ idata_rva ⊕ 270 ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 88 ⸴ h5⦆ ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 152 ⸴ h5⦆ ·
+    p ← file_off ⊕ 272 ·
+    int64 w_clos ↦ 1936682051 · // "Clos"
+    int64 w_ehan ↦ 1851877477 · // "eHan"
+    int64 w_dle0 ↦ 6646884 ·    // "dle\0"
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_clos⦆ ·
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_ehan⦆ ·
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_dle0⦆ ·
+
+    // Slot 6: VirtualAlloc at +286
+    int64 h6 ↦ idata_rva ⊕ 286 ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 96 ⸴ h6⦆ ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 160 ⸴ h6⦆ ·
+    p ← file_off ⊕ 288 ·
+    int64 w_virt ↦ 1953655126 · // "Virt"
+    int64 w_ualA ↦ 1097621877 · // "ualA"
+    int64 w_lloc ↦ 1668246636 · // "lloc"
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_virt⦆ ·
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_ualA⦆ ·
+    p ← qyn_emit_u32_val⦅buf ⸴ p ⸴ w_lloc⦆ ·
+
+    yield file_off ⊕ 512 ·
 ⟧
 
 process qyn_emit_sec_name_virt⦅int64 buf ⸴ int64 off ⸴ int64 name_pack ⸴ int64 virt_size ⸴ int64 rva⦆ → int64 ⟦

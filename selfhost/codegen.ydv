@@ -44,7 +44,7 @@ variant CoreAst ⟦
     | Call4Decl(name ↦ text ⸴ a1 ↦ CoreAst ⸴ a2 ↦ CoreAst ⸴ a3 ↦ CoreAst ⸴ a4 ↦ CoreAst) ·
     | Call5Decl(name ↦ text ⸴ a1 ↦ CoreAst ⸴ a2 ↦ CoreAst ⸴ a3 ↦ CoreAst ⸴ a4 ↦ CoreAst ⸴ a5 ↦ CoreAst) ·
     | CallArgNode(arg ↦ CoreAst ⸴ next ↦ CoreAst) ·
-    | CallNDecl(name ↦ text ⸴ argc ↦ int64 ⸴ args_list ↦ CoreAst) ·
+    | CallNDecl(name ↦ text ⸴ elem_count ↦ int64 ⸴ args_list ↦ CoreAst) ·
     | CustomStmtDecl(start_idx ↦ int64) ·
 ⟧
 
@@ -154,8 +154,8 @@ process ast_call_arg⦅CoreAst arg ⸴ CoreAst next⦆ → CoreAst ⟦
     yield n ·
 ⟧
 
-process ast_calln⦅text name ⸴ int64 argc ⸴ CoreAst args_list⦆ → CoreAst ⟦
-    CoreAst n ↦ variant_init CoreAst ⦅CallNDecl ↦ name ⸴ argc ⸴ args_list⦆ ·
+process ast_calln⦅text name ⸴ int64 elem_count ⸴ CoreAst args_list⦆ → CoreAst ⟦
+    CoreAst n ↦ variant_init CoreAst ⦅CallNDecl ↦ name ⸴ elem_count ⸴ args_list⦆ ·
     yield n ·
 ⟧
 
@@ -1855,14 +1855,14 @@ process walk_core_ast⦅CoreAst target_node ⸴ int64 temp_counter⦆ → int64 
             int64 t_ca ↦ walk_core_ast⦅arg ⸴ temp_counter⦆ ·
             int64 t_next ↦ walk_core_ast⦅next ⸴ t_ca⦆ ·
             yield t_next ·
-        | CallNDecl(name ⸴ argc ⸴ args_list) ⟹
-            when argc ≺ 0 ⟦
+        | CallNDecl(name ⸴ elem_count ⸴ args_list) ⟹
+            when elem_count ≺ 0 ⟦
                 emit "qyn: type error: negative CallNDecl argument count" ·
                 qadav_exit⦅1⦆ ·
             ⟧
             int64 cn_last_t ↦ walk_core_ast⦅args_list ⸴ temp_counter⦆ ·
             int64 cn_res ↦ cn_last_t ·
-            when argc ≡ 0 ⟦
+            when elem_count ≡ 0 ⟦
                 text cn_line0 ↦ format_call_0args⦅name ⸴ cn_last_t⦆ ·
                 emit cn_line0 ·
                 set_last_temp⦅cn_last_t⦆ ·
