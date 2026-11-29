@@ -22,6 +22,7 @@ declare i64 @ReadFile(i64, i64, i64, i64, i64)
 declare i64 @WriteFile(i64, i64, i64, i64, i64)
 declare i64 @CloseHandle(i64)
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
 
 // ============================================================================
 // 1. PE32+ Serializer Engine
@@ -139,17 +140,17 @@ process qyn_emit_opt_header⦅int64 buf ⸴ int64 off ⸴ int64 entry_rva ⸴ in
     yield off ⊕ 240 ·
 ⟧
 
-// 128KB .text + 4KB .rdata variant for self-compilation (Import Table at RVA 0x21000=135168, IAT at 0x21070=135280)
+// 128KB .text + 4KB .rdata variant for self-compilation (Import Table at RVA 0x21000=266240, IAT at 0x21070=135280)
 process qyn_emit_opt_header_128k⦅int64 buf ⸴ int64 off ⸴ int64 entry_rva ⸴ int64 image_size⦆ → int64 ⟦
     int64 res_o ↦ qyn_emit_opt_header⦅buf ⸴ off ⸴ entry_rva ⸴ image_size⦆ ·
     int64 o120 ↦ off ⊕ 120 ·
     int64 o124 ↦ off ⊕ 124 ·
     int64 o208 ↦ off ⊕ 208 ·
     int64 o212 ↦ off ⊕ 212 ·
-    pe_set_u32⦅buf ⸴ o120 ⸴ 135168⦆ ·
+    pe_set_u32⦅buf ⸴ o120 ⸴ 266240⦆ ·
     pe_set_u32⦅buf ⸴ o124 ⸴ 40⦆ ·
-    pe_set_u32⦅buf ⸴ o208 ⸴ 135280⦆ ·
-    pe_set_u32⦅buf ⸴ o212 ⸴ 64⦆ ·
+    pe_set_u32⦅buf ⸴ o208 ⸴ 266368⦆ ·
+    pe_set_u32⦅buf ⸴ o212 ⸴ 72⦆ ·
     yield res_o ·
 ⟧
 
@@ -159,74 +160,82 @@ process qyn_emit_u32_val⦅int64 buf ⸴ int64 off ⸴ int64 val⦆ → int64 �
 ⟧
 
 process qyn_emit_idata_7⦅int64 buf ⸴ int64 file_off ⸴ int64 idata_rva⦆ → int64 ⟦
-    // Descriptor 0: ILT at +48, Name at +176, IAT at +112
+    // Descriptor 0: ILT at +48, Name at +208, IAT at +128 (8 KERNEL32 imports)
     int64 d0 ↦ idata_rva ⊕ 48 ·
-    int64 d12 ↦ idata_rva ⊕ 176 ·
-    int64 d16 ↦ idata_rva ⊕ 112 ·
+    int64 d12 ↦ idata_rva ⊕ 208 ·
+    int64 d16 ↦ idata_rva ⊕ 128 ·
     pe_set_u32⦅buf ⸴ file_off ⸴ d0⦆ ·
     pe_set_u32⦅buf ⸴ file_off ⊕ 12 ⸴ d12⦆ ·
     pe_set_u32⦅buf ⸴ file_off ⊕ 16 ⸴ d16⦆ ·
 
-    // "KERNEL32.dll\0" at +176
-    pe_set_u32⦅buf ⸴ file_off ⊕ 176 ⸴ 1314014539⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 180 ⸴ 842222661⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 184 ⸴ 1819042862⦆ ·
+    // "KERNEL32.dll\0" at +208
+    pe_set_u32⦅buf ⸴ file_off ⊕ 208 ⸴ 1314014539⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 212 ⸴ 842222661⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 216 ⸴ 1819042862⦆ ·
 
-    // Slot 0: ExitProcess at +192
-    int64 h0 ↦ idata_rva ⊕ 192 ·
+    // Slot 0: ExitProcess at +224
+    int64 h0 ↦ idata_rva ⊕ 224 ·
     pe_set_u64⦅buf ⸴ file_off ⊕ 48 ⸴ h0⦆ ·
-    pe_set_u64⦅buf ⸴ file_off ⊕ 112 ⸴ h0⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 194 ⸴ 1953069125⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 198 ⸴ 1668248144⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 202 ⸴ 7566181⦆ ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 128 ⸴ h0⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 226 ⸴ 1953069125⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 230 ⸴ 1668248144⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 234 ⸴ 7566181⦆ ·
 
-    // Slot 1: GetCommandLineA at +208
-    int64 h1 ↦ idata_rva ⊕ 208 ·
+    // Slot 1: GetCommandLineA at +240
+    int64 h1 ↦ idata_rva ⊕ 240 ·
     pe_set_u64⦅buf ⸴ file_off ⊕ 56 ⸴ h1⦆ ·
-    pe_set_u64⦅buf ⸴ file_off ⊕ 120 ⸴ h1⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 210 ⸴ 1131701575⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 214 ⸴ 1634561391⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 218 ⸴ 1766614126⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 222 ⸴ 4285806⦆ ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 136 ⸴ h1⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 242 ⸴ 1131701575⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 246 ⸴ 1634561391⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 250 ⸴ 1766614126⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 254 ⸴ 4285806⦆ ·
 
-    // Slot 2: GetStdHandle at +228
-    int64 h2 ↦ idata_rva ⊕ 228 ·
+    // Slot 2: GetStdHandle at +260
+    int64 h2 ↦ idata_rva ⊕ 260 ·
     pe_set_u64⦅buf ⸴ file_off ⊕ 64 ⸴ h2⦆ ·
-    pe_set_u64⦅buf ⸴ file_off ⊕ 128 ⸴ h2⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 230 ⸴ 1400137031⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 234 ⸴ 1632134260⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 238 ⸴ 1701602414⦆ ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 144 ⸴ h2⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 262 ⸴ 1400137031⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 266 ⸴ 1632134260⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 270 ⸴ 1701602414⦆ ·
 
-    // Slot 3: ReadFile at +244
-    int64 h3 ↦ idata_rva ⊕ 244 ·
+    // Slot 3: ReadFile at +276
+    int64 h3 ↦ idata_rva ⊕ 276 ·
     pe_set_u64⦅buf ⸴ file_off ⊕ 72 ⸴ h3⦆ ·
-    pe_set_u64⦅buf ⸴ file_off ⊕ 136 ⸴ h3⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 246 ⸴ 1684104530⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 250 ⸴ 1701603654⦆ ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 152 ⸴ h3⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 278 ⸴ 1684104530⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 282 ⸴ 1701603654⦆ ·
 
-    // Slot 4: WriteFile at +256
-    int64 h4 ↦ idata_rva ⊕ 256 ·
+    // Slot 4: WriteFile at +288
+    int64 h4 ↦ idata_rva ⊕ 288 ·
     pe_set_u64⦅buf ⸴ file_off ⊕ 80 ⸴ h4⦆ ·
-    pe_set_u64⦅buf ⸴ file_off ⊕ 144 ⸴ h4⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 258 ⸴ 1953067607⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 262 ⸴ 1818838629⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 266 ⸴ 101⦆ ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 160 ⸴ h4⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 290 ⸴ 1953067607⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 294 ⸴ 1818838629⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 298 ⸴ 101⦆ ·
 
-    // Slot 5: CloseHandle at +270
-    int64 h5 ↦ idata_rva ⊕ 270 ·
+    // Slot 5: CloseHandle at +302
+    int64 h5 ↦ idata_rva ⊕ 302 ·
     pe_set_u64⦅buf ⸴ file_off ⊕ 88 ⸴ h5⦆ ·
-    pe_set_u64⦅buf ⸴ file_off ⊕ 152 ⸴ h5⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 272 ⸴ 1936682051⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 276 ⸴ 1851869285⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 280 ⸴ 6646884⦆ ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 168 ⸴ h5⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 304 ⸴ 1936682051⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 308 ⸴ 1851869285⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 312 ⸴ 6646884⦆ ·
 
-    // Slot 6: VirtualAlloc at +286
-    int64 h6 ↦ idata_rva ⊕ 286 ·
+    // Slot 6: VirtualAlloc at +318
+    int64 h6 ↦ idata_rva ⊕ 318 ·
     pe_set_u64⦅buf ⸴ file_off ⊕ 96 ⸴ h6⦆ ·
-    pe_set_u64⦅buf ⸴ file_off ⊕ 160 ⸴ h6⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 288 ⸴ 1953655126⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 292 ⸴ 1097621877⦆ ·
-    pe_set_u32⦅buf ⸴ file_off ⊕ 296 ⸴ 1668246636⦆ ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 176 ⸴ h6⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 320 ⸴ 1953655126⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 324 ⸴ 1097621877⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 328 ⸴ 1668246636⦆ ·
+
+    // Slot 7: CreateFileA at +334
+    int64 h7 ↦ idata_rva ⊕ 334 ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 104 ⸴ h7⦆ ·
+    pe_set_u64⦅buf ⸴ file_off ⊕ 184 ⸴ h7⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 336 ⸴ 1634038339⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 340 ⸴ 1766221172⦆ ·
+    pe_set_u32⦅buf ⸴ file_off ⊕ 344 ⸴ 4285804⦆ ·
 
     yield file_off ⊕ 512 ·
 ⟧
@@ -593,7 +602,7 @@ process main⦅⦆ → int64 ⟦
         int64 h_in ↦ GetStdHandle⦅neg10⦆ ·
         int64 h_out ↦ GetStdHandle⦅neg11⦆ ·
         int64 va_z ↦ 0 ·
-        int64 va_256k ↦ 262144 ·
+        int64 va_256k ↦ 524288 ·
         int64 va_mem ↦ 12288 ·
         int64 va_rw ↦ 4 ·
         int64 f_src ↦ VirtualAlloc⦅va_z ⸴ va_256k ⸴ va_mem ⸴ va_rw⦆ ·
@@ -619,7 +628,7 @@ process main⦅⦆ → int64 ⟦
         int64 f_rc ↦ qyn_compile_source_to_pe_buf⦅f_src ⸴ tot_read ⸴ out_pe_f⦆ ·
         when f_rc ≡ 0 ⟦
             int64 wr_ptr ↦ qadav_alloc⦅16⦆ ·
-            int64 pe_sz ↦ 136192 ·
+            int64 pe_sz ↦ 267264 ·
             int64 wr_r ↦ WriteFile⦅h_out ⸴ out_pe_f ⸴ pe_sz ⸴ wr_ptr ⸴ zero_ov⦆ ·
         ⟧
         yield f_rc ·
@@ -630,7 +639,7 @@ process main⦅⦆ → int64 ⟦
     when test_src ≡ 0 ⟦ yield 1 · ⟧
     int64 slen ↦ qyn_write_selftest_src⦅test_src⦆ ·
     int64 m2_z ↦ 0 ·
-    int64 m2_sz ↦ 262144 ·
+    int64 m2_sz ↦ 524288 ·
     int64 m2_mem ↦ 12288 ·
     int64 m2_rw ↦ 4 ·
     int64 out_pe ↦ VirtualAlloc⦅m2_z ⸴ m2_sz ⸴ m2_mem ⸴ m2_rw⦆ ·
@@ -768,7 +777,7 @@ process ctx_tok_off⦅int64 idx⦆ → int64 ⟦
 
 process ctx_emit_tok⦅int64 ctx ⸴ int64 kind ⸴ int64 soff ⸴ int64 slen ⸴ int64 line_col⦆ → int64 ⟦
     int64 cnt ↦ ctx_get_u64⦅ctx ⸴ 16⦆ ·
-    when cnt ≽ 16383 ⟦ yield 0 ⊖ 1 · ⟧
+    when cnt ≽ 32767 ⟦ yield 0 ⊖ 1 · ⟧
     int64 line ↦ line_col ⊘ 65536 ·
     int64 l65536 ↦ line ⊗ 65536 ·
     int64 col ↦ line_col ⊖ l65536 ·
@@ -837,6 +846,13 @@ process ctx_classify_kw⦅int64 src ⸴ int64 off ⸴ int64 len⦆ → int64 ⟦
         c3 ← pe_get_byte⦅src ⸴ off ⊕ 3⦆ ·
         when c1 ≡ 109 ∧ c2 ≡ 105 ∧ c3 ≡ 116 ⟦ yield 16 · ⟧
     ⟧
+    // "text" (4: 116,101,120,116) -> 17
+    when len ≡ 4 ∧ c0 ≡ 116 ⟦
+        c1 ← pe_get_byte⦅src ⸴ off ⊕ 1⦆ ·
+        c2 ← pe_get_byte⦅src ⸴ off ⊕ 2⦆ ·
+        c3 ← pe_get_byte⦅src ⸴ off ⊕ 3⦆ ·
+        when c1 ≡ 101 ∧ c2 ≡ 120 ∧ c3 ≡ 116 ⟦ yield 17 · ⟧
+    ⟧
     // "int64" (5: 105,110,116,54,52) -> 11
     when len ≡ 5 ∧ c0 ≡ 105 ⟦
         c1 ← pe_get_byte⦅src ⸴ off ⊕ 1⦆ ·
@@ -860,6 +876,29 @@ process ctx_classify_kw⦅int64 src ⸴ int64 off ⸴ int64 len⦆ → int64 ⟦
         c3 ← pe_get_byte⦅src ⸴ off ⊕ 3⦆ ·
         c4 ← pe_get_byte⦅src ⸴ off ⊕ 4⦆ ·
         when c1 ≡ 105 ∧ c2 ≡ 101 ∧ c3 ≡ 108 ∧ c4 ≡ 100 ⟦ yield 15 · ⟧
+    ⟧
+    // "record" (6: 114,101,99,111,114,100) -> 18
+    when len ≡ 6 ∧ c0 ≡ 114 ⟦
+        c1 ← pe_get_byte⦅src ⸴ off ⊕ 1⦆ ·
+        c2 ← pe_get_byte⦅src ⸴ off ⊕ 2⦆ ·
+        c3 ← pe_get_byte⦅src ⸴ off ⊕ 3⦆ ·
+        c4 ← pe_get_byte⦅src ⸴ off ⊕ 4⦆ ·
+        c5 ← pe_get_byte⦅src ⸴ off ⊕ 5⦆ ·
+        when c1 ≡ 101 ∧ c2 ≡ 99 ∧ c3 ≡ 111 ∧ c4 ≡ 114 ∧ c5 ≡ 100 ⟦ yield 18 · ⟧
+    ⟧
+    // "record_init" (11: 114,101,99,111,114,100,95,105,110,105,116) -> 19
+    when len ≡ 11 ∧ c0 ≡ 114 ⟦
+        c1 ← pe_get_byte⦅src ⸴ off ⊕ 1⦆ ·
+        c2 ← pe_get_byte⦅src ⸴ off ⊕ 2⦆ ·
+        c3 ← pe_get_byte⦅src ⸴ off ⊕ 3⦆ ·
+        c4 ← pe_get_byte⦅src ⸴ off ⊕ 4⦆ ·
+        c5 ← pe_get_byte⦅src ⸴ off ⊕ 5⦆ ·
+        c6 ← pe_get_byte⦅src ⸴ off ⊕ 6⦆ ·
+        c7 ← pe_get_byte⦅src ⸴ off ⊕ 7⦆ ·
+        c8 ← pe_get_byte⦅src ⸴ off ⊕ 8⦆ ·
+        int64 c9 ↦ pe_get_byte⦅src ⸴ off ⊕ 9⦆ ·
+        int64 c10 ↦ pe_get_byte⦅src ⸴ off ⊕ 10⦆ ·
+        when c1 ≡ 101 ∧ c2 ≡ 99 ∧ c3 ≡ 111 ∧ c4 ≡ 114 ∧ c5 ≡ 100 ∧ c6 ≡ 95 ∧ c7 ≡ 105 ∧ c8 ≡ 110 ∧ c9 ≡ 105 ∧ c10 ≡ 116 ⟦ yield 19 · ⟧
     ⟧
     // "process" (7: 112,114,111,99,101,115,115) -> 10
     when len ≡ 7 ∧ c0 ≡ 112 ⟦
@@ -995,11 +1034,16 @@ process qyn_lex⦅int64 ctx⦆ → int64 ⟦
             int64 s_stop ↦ 0 ·
             cycle i ≺ slen ∧ s_stop ≡ 0 ⟦
                 int64 sch ↦ pe_get_byte⦅src ⸴ i⦆ ·
-                when sch ≡ 34 ⟦
-                    s_stop ← 1 ·
+                when sch ≡ 92 ∧ (i ⊕ 1) ≺ slen ⟦
+                    i ← i ⊕ 2 ·
+                    col ← col ⊕ 2 ·
                 ⟧ otherwise ⟦
-                    i ← i ⊕ 1 ·
-                    col ← col ⊕ 1 ·
+                    when sch ≡ 34 ⟦
+                        s_stop ← 1 ·
+                    ⟧ otherwise ⟦
+                        i ← i ⊕ 1 ·
+                        col ← col ⊕ 1 ·
+                    ⟧
                 ⟧
             ⟧
             int64 slen_s ↦ i ⊖ sstart ·
@@ -1097,6 +1141,9 @@ process qyn_lex⦅int64 ctx⦆ → int64 ⟦
                         a_len ← 2 ·
                     ⟧
                 ⟧
+                when b ≡ 45 ∧ i_plus_1 ≺ slen ⟦
+                    when pe_get_byte⦅src ⸴ i ⊕ 1⦆ ≡ 62 ⟦ akind ← 28 · a_len ← 2 · ⟧ // '->'
+                ⟧
                 when b ≡ 60 ∧ i_plus_1 ≺ slen ⟦
                     int64 nb60 ↦ pe_get_byte⦅src ⸴ i ⊕ 1⦆ ·
                     when nb60 ≡ 61 ⟦ akind ← 38 · a_len ← 2 · ⟧ // '<='
@@ -1156,7 +1203,7 @@ process qyn_sym_pop_scope⦅int64 ctx⦆ → int64 ⟦
     int64 cnt ↦ ctx_get_u64⦅ctx ⸴ 32⦆ ·
     int64 i ↦ 0 ·
     cycle i ≺ cnt ⟦
-        int64 soff ↦ (i ⊗ 32) ⊕ 263168 ·
+        int64 soff ↦ (i ⊗ 32) ⊕ 525312 ·
         int64 s_sc ↦ ctx_get_u32⦅ctx ⸴ soff ⊕ 12⦆ ·
         when s_sc ≡ sc ⟦
             pe_set_u32⦅ctx ⸴ soff ⊕ 24 ⸴ 0⦆ ·
@@ -1179,7 +1226,7 @@ process qyn_sym_declare⦅int64 ctx ⸴ int64 tok_idx⦆ → int64 ⟦
 
     int64 i ↦ 0 ·
     cycle i ≺ cnt ⟦
-        int64 soff ↦ (i ⊗ 32) ⊕ 263168 ·
+        int64 soff ↦ (i ⊗ 32) ⊕ 525312 ·
         int64 active ↦ ctx_get_u32⦅ctx ⸴ soff ⊕ 24⦆ ·
         int64 s_sc ↦ ctx_get_u32⦅ctx ⸴ soff ⊕ 12⦆ ·
         when active ≡ 1 ∧ s_sc ≡ sc ⟦
@@ -1194,7 +1241,7 @@ process qyn_sym_declare⦅int64 ctx ⸴ int64 tok_idx⦆ → int64 ⟦
     ⟧
 
     int64 slot ↦ ctx_get_u64⦅ctx ⸴ 88⦆ ·
-    int64 new_off ↦ (cnt ⊗ 32) ⊕ 263168 ·
+    int64 new_off ↦ (cnt ⊗ 32) ⊕ 525312 ·
     int64 _no_r ↦ ctx_set_u32_z⦅ctx ⸴ new_off ⸴ noff⦆ ·
     pe_set_u32⦅ctx ⸴ new_off ⊕ 8 ⸴ nlen⦆ ·
     pe_set_u32⦅ctx ⸴ new_off ⊕ 12 ⸴ sc⦆ ·
@@ -1218,12 +1265,13 @@ process qyn_sym_lookup⦅int64 ctx ⸴ int64 tok_idx⦆ → int64 ⟦
     int64 cnt ↦ ctx_get_u64⦅ctx ⸴ 32⦆ ·
     int64 i ↦ cnt ⊖ 1 ·
     cycle i ≽ 0 ⟦
-        int64 soff ↦ (i ⊗ 32) ⊕ 263168 ·
+        int64 soff ↦ (i ⊗ 32) ⊕ 525312 ·
         int64 active ↦ ctx_get_u32⦅ctx ⸴ soff ⊕ 24⦆ ·
         when active ≡ 1 ⟦
             int64 e_off ↦ ctx_get_u64⦅ctx ⸴ soff⦆ ·
             int64 e_len ↦ ctx_get_u32⦅ctx ⸴ soff ⊕ 8⦆ ·
             when ctx_bytes_eq⦅src ⊕ noff ⸴ nlen ⸴ src ⊕ e_off ⸴ e_len⦆ ≡ 1 ⟦
+                int64 _sty ↦ ctx_set_u64⦅ctx ⸴ 136 ⸴ ctx_get_u32⦅ctx ⸴ soff ⊕ 20⦆⦆ ·
                 yield ctx_get_u32⦅ctx ⸴ soff ⊕ 16⦆ ·
             ⟧
         ⟧
@@ -1233,9 +1281,27 @@ process qyn_sym_lookup⦅int64 ctx ⸴ int64 tok_idx⦆ → int64 ⟦
     yield 0 ⊖ 1 ·
 ⟧
 
+process qyn_sym_exists⦅int64 ctx ⸴ int64 tok_idx⦆ → int64 ⟦
+    int64 src ↦ ctx_get_u64⦅ctx ⸴ 0⦆ ·
+    int64 noff ↦ ctx_tok_soff⦅ctx ⸴ tok_idx⦆ ·
+    int64 nlen ↦ ctx_tok_slen⦅ctx ⸴ tok_idx⦆ ·
+    int64 cnt ↦ ctx_get_u64⦅ctx ⸴ 32⦆ ·
+    int64 i ↦ cnt ⊖ 1 ·
+    cycle i ≽ 0 ⟦
+        int64 soff ↦ (i ⊗ 32) ⊕ 525312 ·
+        when ctx_get_u32⦅ctx ⸴ soff ⊕ 24⦆ ≡ 1 ⟦
+            when ctx_bytes_eq⦅src ⊕ noff ⸴ nlen ⸴ src ⊕ ctx_get_u64⦅ctx ⸴ soff⦆ ⸴ ctx_get_u32⦅ctx ⸴ soff ⊕ 8⦆⦆ ≡ 1 ⟦
+                yield 1 ·
+            ⟧
+        ⟧
+        i ← i ⊖ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
 process qyn_fn_register⦅int64 ctx ⸴ int64 tok_idx ⸴ int64 param_cnt ⸴ int64 code_off⦆ → int64 ⟦
     int64 cnt ↦ ctx_get_u64⦅ctx ⸴ 48⦆ ·
-    int64 foff ↦ (cnt ⊗ 32) ⊕ 279552 ·
+    int64 foff ↦ (cnt ⊗ 32) ⊕ 541696 ·
     int64 fn_soff ↦ ctx_tok_soff⦅ctx ⸴ tok_idx⦆ ·
     int64 _fn_r ↦ ctx_set_u32_z⦅ctx ⸴ foff ⸴ fn_soff⦆ ·
     pe_set_u32⦅ctx ⸴ foff ⊕ 8 ⸴ ctx_tok_slen⦅ctx ⸴ tok_idx⦆⦆ ·
@@ -1255,7 +1321,7 @@ process qyn_fn_lookup⦅int64 ctx ⸴ int64 tok_idx⦆ → int64 ⟦
     int64 cnt ↦ ctx_get_u64⦅ctx ⸴ 48⦆ ·
     int64 i ↦ 0 ·
     cycle i ≺ cnt ⟦
-        int64 foff ↦ (i ⊗ 32) ⊕ 279552 ·
+        int64 foff ↦ (i ⊗ 32) ⊕ 541696 ·
         int64 e_off ↦ ctx_get_u64⦅ctx ⸴ foff⦆ ·
         int64 e_len ↦ ctx_get_u32⦅ctx ⸴ foff ⊕ 8⦆ ·
         when ctx_bytes_eq⦅src ⊕ noff ⸴ nlen ⸴ src ⊕ e_off ⸴ e_len⦆ ≡ 1 ⟦
@@ -1268,7 +1334,7 @@ process qyn_fn_lookup⦅int64 ctx ⸴ int64 tok_idx⦆ → int64 ⟦
 
 process qyn_add_call_patch⦅int64 ctx ⸴ int64 tok_idx ⸴ int64 patch_off ⸴ int64 argc⦆ → int64 ⟦
     int64 cnt ↦ ctx_get_u64⦅ctx ⸴ 104⦆ ·
-    int64 poff ↦ (cnt ⊗ 32) ⊕ 295936 ·
+    int64 poff ↦ (cnt ⊗ 32) ⊕ 558080 ·
     int64 cp_soff ↦ ctx_tok_soff⦅ctx ⸴ tok_idx⦆ ·
     int64 _cp_r ↦ ctx_set_u32_z⦅ctx ⸴ poff ⸴ cp_soff⦆ ·
     pe_set_u32⦅ctx ⸴ poff ⊕ 8 ⸴ ctx_tok_slen⦅ctx ⸴ tok_idx⦆⦆ ·
@@ -1339,7 +1405,7 @@ process qyn_emit_extern_stub⦅int64 ctx ⸴ int64 name_ptr ⸴ int64 name_len�
         pe_set_u32⦅pe_buf ⸴ p ⊕ 12 ⸴ 1209⦆ ·
         pe_set_byte⦅pe_buf ⸴ p ⊕ 16 ⸴ 0⦆ ·
         pe_set_u32⦅pe_buf ⸴ p ⊕ 17 ⸴ 686588744⦆ ·
-        int64 va_rva ↦ 135328 ·
+        int64 va_rva ↦ 266416 ·
         int64 p27 ↦ p ⊕ 27 ·
         int64 nrva ↦ (p27 ⊖ 512) ⊕ 4096 ·
         int64 vd32 ↦ va_rva ⊖ nrva ·
@@ -1351,12 +1417,13 @@ process qyn_emit_extern_stub⦅int64 ctx ⸴ int64 name_ptr ⸴ int64 name_len�
         p ← p ⊕ 32 ·
     ⟧
     // Win32 IAT thunks
-    when name_len ≡ 15 ∧ b0 ≡ 71 ∧ b3 ≡ 67 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 135288⦆ · ⟧ // GetCommandLineA
-    when name_len ≡ 12 ∧ b0 ≡ 71 ∧ b3 ≡ 83 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 135296⦆ · ⟧ // GetStdHandle
-    when name_len ≡ 8 ∧ b0 ≡ 82 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 135304⦆ · ⟧             // ReadFile
-    when name_len ≡ 9 ∧ b0 ≡ 87 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 135312⦆ · ⟧             // WriteFile
-    when name_len ≡ 11 ∧ b0 ≡ 67 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 135320⦆ · ⟧            // CloseHandle
-    when name_len ≡ 12 ∧ b0 ≡ 86 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 135328⦆ · ⟧            // VirtualAlloc
+    when name_len ≡ 15 ∧ b0 ≡ 71 ∧ b3 ≡ 67 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 266376⦆ · ⟧ // GetCommandLineA
+    when name_len ≡ 12 ∧ b0 ≡ 71 ∧ b3 ≡ 83 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 266384⦆ · ⟧ // GetStdHandle
+    when name_len ≡ 8 ∧ b0 ≡ 82 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 266392⦆ · ⟧             // ReadFile
+    when name_len ≡ 9 ∧ b0 ≡ 87 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 266400⦆ · ⟧             // WriteFile
+    when name_len ≡ 11 ∧ b0 ≡ 67 ∧ b3 ≡ 115 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 266408⦆ · ⟧ // CloseHandle
+    when name_len ≡ 12 ∧ b0 ≡ 86 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 266416⦆ · ⟧            // VirtualAlloc
+    when name_len ≡ 11 ∧ b0 ≡ 67 ∧ b3 ≡ 97 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 266424⦆ · ⟧  // CreateFileA
 
     int64 _cr_st ↦ ctx_set_pc⦅ctx ⸴ p⦆ ·
     yield stub_off ·
@@ -1369,7 +1436,7 @@ process qyn_resolve_call_patches⦅int64 ctx⦆ → int64 ⟦
     int64 fcnt ↦ ctx_get_u64⦅ctx ⸴ 48⦆ ·
     int64 i ↦ 0 ·
     cycle i ≺ pcnt ⟦
-        int64 poff ↦ (i ⊗ 32) ⊕ 295936 ·
+        int64 poff ↦ (i ⊗ 32) ⊕ 558080 ·
         int64 c_noff ↦ ctx_get_u64⦅ctx ⸴ poff⦆ ·
         int64 c_nlen ↦ ctx_get_u32⦅ctx ⸴ poff ⊕ 8⦆ ·
         int64 patch_off ↦ ctx_get_u32⦅ctx ⸴ poff ⊕ 12⦆ ·
@@ -1378,7 +1445,7 @@ process qyn_resolve_call_patches⦅int64 ctx⦆ → int64 ⟦
         int64 found ↦ 0 ⊖ 1 ·
         int64 j ↦ 0 ·
         cycle j ≺ fcnt ∧ found ≺ 0 ⟦
-            int64 foff ↦ (j ⊗ 32) ⊕ 279552 ·
+            int64 foff ↦ (j ⊗ 32) ⊕ 541696 ·
             int64 f_noff ↦ ctx_get_u64⦅ctx ⸴ foff⦆ ·
             int64 f_nlen ↦ ctx_get_u32⦅ctx ⸴ foff ⊕ 8⦆ ·
             when ctx_bytes_eq⦅src ⊕ c_noff ⸴ c_nlen ⸴ src ⊕ f_noff ⸴ f_nlen⦆ ≡ 1 ⟦
@@ -1390,7 +1457,7 @@ process qyn_resolve_call_patches⦅int64 ctx⦆ → int64 ⟦
             int64 err_nf ↦ ctx_set_err⦅ctx ⸴ 6 ⸴ 0 ⸴ 0⦆ ·
             yield 6 ·
         ⟧
-        int64 foff_ok ↦ (found ⊗ 32) ⊕ 279552 ·
+        int64 foff_ok ↦ (found ⊗ 32) ⊕ 541696 ·
         int64 decl_argc ↦ ctx_get_u32⦅ctx ⸴ foff_ok ⊕ 12⦆ ·
         when decl_argc ≠ c_argc ⟦
             int64 err_ar ↦ ctx_set_err⦅ctx ⸴ 5 ⸴ 0 ⸴ 0⦆ ·
@@ -1623,6 +1690,123 @@ process qyn_parse_expr⦅int64 ctx⦆ → int64 ⟦
     yield qyn_parse_or⦅ctx⦆ ·
 ⟧
 
+process qyn_rec_lookup⦅int64 ctx ⸴ int64 tok_idx⦆ → int64 ⟦
+    int64 src ↦ ctx_get_u64⦅ctx ⸴ 0⦆ ·
+    int64 noff ↦ ctx_tok_soff⦅ctx ⸴ tok_idx⦆ ·
+    int64 nlen ↦ ctx_tok_slen⦅ctx ⸴ tok_idx⦆ ·
+    int64 rcnt ↦ ctx_get_u64⦅ctx ⸴ 152⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ rcnt ⟦
+        int64 roff ↦ (i ⊗ 32) ⊕ 786432 ·
+        int64 e_off ↦ ctx_get_u64⦅ctx ⸴ roff⦆ ·
+        int64 e_len ↦ ctx_get_u32⦅ctx ⸴ roff ⊕ 8⦆ ·
+        when ctx_bytes_eq⦅src ⊕ noff ⸴ nlen ⸴ src ⊕ e_off ⸴ e_len⦆ ≡ 1 ⟦
+            yield i ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process qyn_rec_field_lookup⦅int64 ctx ⸴ int64 rec_id ⸴ int64 tok_idx⦆ → int64 ⟦
+    int64 src ↦ ctx_get_u64⦅ctx ⸴ 0⦆ ·
+    int64 noff ↦ ctx_tok_soff⦅ctx ⸴ tok_idx⦆ ·
+    int64 nlen ↦ ctx_tok_slen⦅ctx ⸴ tok_idx⦆ ·
+    int64 roff ↦ (rec_id ⊗ 32) ⊕ 786432 ·
+    int64 fstart ↦ ctx_get_u32⦅ctx ⸴ roff ⊕ 12⦆ ·
+    int64 fcnt ↦ ctx_get_u32⦅ctx ⸴ roff ⊕ 16⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ fcnt ⟦
+        int64 foff ↦ ((fstart ⊕ i) ⊗ 32) ⊕ 802816 ·
+        int64 e_off ↦ ctx_get_u64⦅ctx ⸴ foff⦆ ·
+        int64 e_len ↦ ctx_get_u32⦅ctx ⸴ foff ⊕ 8⦆ ·
+        when ctx_bytes_eq⦅src ⊕ noff ⸴ nlen ⸴ src ⊕ e_off ⸴ e_len⦆ ≡ 1 ⟦
+            yield fstart ⊕ i ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process qyn_parse_type_id⦅int64 ctx⦆ → int64 ⟦
+    int64 k ↦ qyn_cur_kind⦅ctx⦆ ·
+    when k ≡ 11 ⟦ int64 t1 ↦ qyn_advance⦅ctx⦆ · yield 1 · ⟧
+    when k ≡ 17 ⟦ int64 t2 ↦ qyn_advance⦅ctx⦆ · yield 2 · ⟧
+    when k ≡ 1 ⟦
+        int64 pos ↦ ctx_get_u64⦅ctx ⸴ 24⦆ ·
+        int64 rid ↦ qyn_rec_lookup⦅ctx ⸴ pos⦆ ·
+        when rid ≽ 0 ⟦
+            int64 tr ↦ qyn_advance⦅ctx⦆ ·
+            yield 100 ⊕ rid ·
+        ⟧
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+// Emit inline VirtualAlloc(0, size_imm32, 0x3000, 4) -> rax = ptr
+process qyn_emit_alloc_imm32⦅int64 buf ⸴ int64 p ⸴ int64 sz⦆ → int64 ⟦
+    // xor ecx,ecx (31 C9); mov edx,sz (BA imm32); mov r8d,12288 (41 B8 00 30 00 00); mov r9d,4 (41 B9 04 00 00 00)
+    pe_set_u16⦅buf ⸴ p ⸴ 51505⦆ ·
+    pe_set_byte⦅buf ⸴ p ⊕ 2 ⸴ 186⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 3 ⸴ sz⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 7 ⸴ 805353537⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 11 ⸴ 3108044800⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 15 ⸴ 4⦆ ·
+    // sub rsp,32 (48 83 EC 20); call [VirtualAlloc 266400]; add rsp,32 (48 83 C4 20)
+    pe_set_u32⦅buf ⸴ p ⊕ 19 ⸴ 552371016⦆ ·
+    int64 nrva ↦ ((p ⊕ 29) ⊖ 512) ⊕ 4096 ·
+    pe_set_byte⦅buf ⸴ p ⊕ 23 ⸴ 255⦆ ·
+    pe_set_byte⦅buf ⸴ p ⊕ 24 ⸴ 21⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 25 ⸴ 266416 ⊖ nrva⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 29 ⸴ 549749576⦆ ·
+    yield p ⊕ 33 ·
+⟧
+
+process qyn_parse_record⦅int64 ctx⦆ → int64 ⟦
+    int64 t_rec ↦ qyn_advance⦅ctx⦆ ·
+    when qyn_cur_kind⦅ctx⦆ ≠ 1 ⟦ yield ctx_set_err⦅ctx ⸴ 2 ⸴ 0 ⸴ 0⦆ · ⟧
+    int64 rtok ↦ qyn_advance⦅ctx⦆ ·
+    when qyn_rec_lookup⦅ctx ⸴ rtok⦆ ≽ 0 ⟦ yield ctx_set_err⦅ctx ⸴ 3 ⸴ 0 ⸴ 0⦆ · ⟧
+    when qyn_cur_kind⦅ctx⦆ ≠ 22 ⟦ yield ctx_set_err⦅ctx ⸴ 2 ⸴ 0 ⸴ 0⦆ · ⟧
+    int64 t_ob ↦ qyn_advance⦅ctx⦆ ·
+    int64 rcnt ↦ ctx_get_u64⦅ctx ⸴ 152⦆ ·
+    int64 fstart ↦ ctx_get_u64⦅ctx ⸴ 160⦆ ·
+    int64 roff ↦ (rcnt ⊗ 32) ⊕ 786432 ·
+    pe_set_u64⦅ctx ⸴ roff ⸴ ctx_tok_soff⦅ctx ⸴ rtok⦆⦆ ·
+    pe_set_u32⦅ctx ⸴ roff ⊕ 8 ⸴ ctx_tok_slen⦅ctx ⸴ rtok⦆⦆ ·
+    pe_set_u32⦅ctx ⸴ roff ⊕ 12 ⸴ fstart⦆ ·
+    pe_set_u32⦅ctx ⸴ roff ⊕ 16 ⸴ 0⦆ ·
+    pe_set_u64⦅ctx ⸴ 152 ⸴ rcnt ⊕ 1⦆ ·
+    int64 fcnt ↦ 0 ·
+    cycle qyn_cur_kind⦅ctx⦆ ≠ 23 ∧ qyn_cur_kind⦅ctx⦆ ≠ 99 ⟦
+        when qyn_cur_kind⦅ctx⦆ ≠ 1 ⟦ yield ctx_set_err⦅ctx ⸴ 2 ⸴ 0 ⸴ 0⦆ · ⟧
+        int64 ftok ↦ qyn_advance⦅ctx⦆ ·
+        when qyn_rec_field_lookup⦅ctx ⸴ rcnt ⸴ ftok⦆ ≽ 0 ⟦ yield ctx_set_err⦅ctx ⸴ 3 ⸴ 0 ⸴ 0⦆ · ⟧
+        int64 eqk ↦ qyn_cur_kind⦅ctx⦆ ·
+        when eqk ≠ 26 ∧ eqk ≠ 27 ⟦ yield ctx_set_err⦅ctx ⸴ 2 ⸴ 0 ⸴ 0⦆ · ⟧
+        int64 t_feq ↦ qyn_advance⦅ctx⦆ ·
+        int64 fty ↦ qyn_parse_type_id⦅ctx⦆ ·
+        when fty ≺ 0 ⟦ yield ctx_set_err⦅ctx ⸴ 7 ⸴ 0 ⸴ 0⦆ · ⟧
+        int64 fidx ↦ fstart ⊕ fcnt ·
+        int64 foff ↦ (fidx ⊗ 32) ⊕ 802816 ·
+        pe_set_u64⦅ctx ⸴ foff ⸴ ctx_tok_soff⦅ctx ⸴ ftok⦆⦆ ·
+        pe_set_u32⦅ctx ⸴ foff ⊕ 8 ⸴ ctx_tok_slen⦅ctx ⸴ ftok⦆⦆ ·
+        pe_set_u32⦅ctx ⸴ foff ⊕ 12 ⸴ fty⦆ ·
+        pe_set_u32⦅ctx ⸴ foff ⊕ 16 ⸴ fcnt ⊗ 8⦆ ·
+        pe_set_u32⦅ctx ⸴ foff ⊕ 20 ⸴ 8⦆ ·
+        fcnt ← fcnt ⊕ 1 ·
+        pe_set_u32⦅ctx ⸴ roff ⊕ 16 ⸴ fcnt⦆ ·
+        pe_set_u64⦅ctx ⸴ 160 ⸴ fstart ⊕ fcnt⦆ ·
+        when qyn_cur_kind⦅ctx⦆ ≡ 24 ∨ qyn_cur_kind⦅ctx⦆ ≡ 25 ⟦ int64 t_fsep ↦ qyn_advance⦅ctx⦆ · ⟧
+    ⟧
+    when qyn_cur_kind⦅ctx⦆ ≠ 23 ⟦ yield ctx_set_err⦅ctx ⸴ 2 ⸴ 0 ⸴ 0⦆ · ⟧
+    int64 t_cb ↦ qyn_advance⦅ctx⦆ ·
+    int64 tot_sz ↦ fcnt ⊗ 8 ·
+    when tot_sz ≡ 0 ⟦ tot_sz ← 8 · ⟧
+    pe_set_u32⦅ctx ⸴ roff ⊕ 20 ⸴ tot_sz⦆ ·
+    yield 0 ·
+⟧
+
 process qyn_parse_primary⦅int64 ctx⦆ → int64 ⟦
     int64 pe_buf ↦ ctx_get_u64⦅ctx ⸴ 112⦆ ·
     int64 p ↦ ctx_get_u64⦅ctx ⸴ 56⦆ ·
@@ -1634,6 +1818,50 @@ process qyn_parse_primary⦅int64 ctx⦆ → int64 ⟦
         int64 iv ↦ qyn_parse_int_val⦅ctx ⸴ t_i⦆ ·
         p ← qyn_emit_mov_rax_imm64⦅pe_buf ⸴ p ⸴ iv⦆ ·
         int64 _cr_13 ↦ ctx_set_pc⦅ctx ⸴ p⦆ ·
+        int64 _ty_i ↦ ctx_set_u64⦅ctx ⸴ 136 ⸴ 1⦆ ·
+        yield 0 ·
+    ⟧
+
+    // String/text literal -> .rdata (file_off 263168, VA 5368848384)
+    when k ≡ 3 ⟦
+        int64 t_s ↦ qyn_advance⦅ctx⦆ ·
+        int64 src ↦ ctx_get_u64⦅ctx ⸴ 0⦆ ·
+        int64 soff_s ↦ ctx_tok_soff⦅ctx ⸴ t_s⦆ ·
+        int64 slen_s ↦ ctx_tok_slen⦅ctx ⸴ t_s⦆ ·
+        int64 rd_off ↦ ctx_get_u64⦅ctx ⸴ 128⦆ ·
+        int64 rd_start ↦ rd_off ·
+        int64 si ↦ 0 ·
+        cycle si ≺ slen_s ∧ rd_off ≺ 4090 ⟦
+            int64 ch ↦ pe_get_byte⦅src ⸴ soff_s ⊕ si⦆ ·
+            when ch ≡ 92 ∧ (si ⊕ 1) ≺ slen_s ⟦
+                int64 nx ↦ pe_get_byte⦅src ⸴ soff_s ⊕ si ⊕ 1⦆ ·
+                int64 out_b ↦ nx ·
+                when nx ≡ 110 ⟦ out_b ← 10 · ⟧
+                when nx ≡ 114 ⟦ out_b ← 13 · ⟧
+                when nx ≡ 116 ⟦ out_b ← 9 · ⟧
+                when nx ≡ 48 ⟦ out_b ← 0 · ⟧
+                pe_set_byte⦅pe_buf ⸴ 263168 ⊕ rd_off ⸴ out_b⦆ ·
+                rd_off ← rd_off ⊕ 1 ·
+                si ← si ⊕ 2 ·
+            ⟧ otherwise ⟦
+                pe_set_byte⦅pe_buf ⸴ 263168 ⊕ rd_off ⸴ ch⦆ ·
+                rd_off ← rd_off ⊕ 1 ·
+                si ← si ⊕ 1 ·
+            ⟧
+        ⟧
+        pe_set_byte⦅pe_buf ⸴ 263168 ⊕ rd_off ⸴ 0⦆ ·
+        rd_off ← rd_off ⊕ 1 ·
+        int64 _rd_u ↦ ctx_set_u64⦅ctx ⸴ 128 ⸴ rd_off⦆ ·
+        int64 target_rva_s ↦ 270336 ⊕ rd_start ·
+        int64 next_rva_s ↦ ((p ⊕ 7) ⊖ 512) ⊕ 4096 ·
+        int64 disp_s ↦ target_rva_s ⊖ next_rva_s ·
+        pe_set_byte⦅pe_buf ⸴ p ⸴ 72⦆ ·
+        pe_set_byte⦅pe_buf ⸴ p ⊕ 1 ⸴ 141⦆ ·
+        pe_set_byte⦅pe_buf ⸴ p ⊕ 2 ⸴ 5⦆ ·
+        pe_set_u32⦅pe_buf ⸴ p ⊕ 3 ⸴ disp_s⦆ ·
+        p ← p ⊕ 7 ·
+        int64 _cr_str ↦ ctx_set_pc⦅ctx ⸴ p⦆ ·
+        int64 _ty_s ↦ ctx_set_u64⦅ctx ⸴ 136 ⸴ 2⦆ ·
         yield 0 ·
     ⟧
 
@@ -1650,9 +1878,63 @@ process qyn_parse_primary⦅int64 ctx⦆ → int64 ⟦
         yield er ·
     ⟧
 
-    // Identifier or CallN
+    // record_init TypeName ⟦ f1 ↦ v1 ⸴ f2 ↦ v2 ... ⟧
+    when k ≡ 19 ⟦
+        int64 t_ri ↦ qyn_advance⦅ctx⦆ ·
+        when qyn_cur_kind⦅ctx⦆ ≠ 1 ⟦ yield ctx_set_err⦅ctx ⸴ 2 ⸴ 0 ⸴ 0⦆ · ⟧
+        int64 rtok ↦ qyn_advance⦅ctx⦆ ·
+        int64 rid ↦ qyn_rec_lookup⦅ctx ⸴ rtok⦆ ·
+        when rid ≺ 0 ⟦ yield ctx_set_err⦅ctx ⸴ 7 ⸴ 0 ⸴ 0⦆ · ⟧
+        when qyn_cur_kind⦅ctx⦆ ≠ 22 ⟦ yield ctx_set_err⦅ctx ⸴ 2 ⸴ 0 ⸴ 0⦆ · ⟧
+        int64 t_ob ↦ qyn_advance⦅ctx⦆ ·
+        int64 roff ↦ (rid ⊗ 32) ⊕ 786432 ·
+        int64 rec_sz ↦ ctx_get_u32⦅ctx ⸴ roff ⊕ 20⦆ ·
+        p ← qyn_emit_alloc_imm32⦅pe_buf ⸴ p ⸴ rec_sz⦆ ·
+        p ← qyn_emit_push_rax⦅pe_buf ⸴ p⦆ ·
+        int64 _cr_ri1 ↦ ctx_set_pc⦅ctx ⸴ p⦆ ·
+        cycle qyn_cur_kind⦅ctx⦆ ≠ 23 ∧ qyn_cur_kind⦅ctx⦆ ≠ 99 ⟦
+            when qyn_cur_kind⦅ctx⦆ ≠ 1 ⟦ yield ctx_set_err⦅ctx ⸴ 2 ⸴ 0 ⸴ 0⦆ · ⟧
+            int64 ftok ↦ qyn_advance⦅ctx⦆ ·
+            int64 fidx ↦ qyn_rec_field_lookup⦅ctx ⸴ rid ⸴ ftok⦆ ·
+            when fidx ≺ 0 ⟦ yield ctx_set_err⦅ctx ⸴ 8 ⸴ 0 ⸴ 0⦆ · ⟧
+            int64 eqk ↦ qyn_cur_kind⦅ctx⦆ ·
+            when eqk ≠ 26 ∧ eqk ≠ 27 ⟦ yield ctx_set_err⦅ctx ⸴ 2 ⸴ 0 ⸴ 0⦆ · ⟧
+            int64 t_feq ↦ qyn_advance⦅ctx⦆ ·
+            int64 _z_ft ↦ ctx_set_u64⦅ctx ⸴ 136 ⸴ 0⦆ ·
+            int64 fer ↦ qyn_parse_expr⦅ctx⦆ ·
+            when fer ≠ 0 ⟦ yield fer · ⟧
+            int64 foff_t ↦ (fidx ⊗ 32) ⊕ 802816 ·
+            int64 fty ↦ ctx_get_u32⦅ctx ⸴ foff_t ⊕ 12⦆ ·
+            int64 ety ↦ ctx_get_u64⦅ctx ⸴ 136⦆ ·
+            when (fty ≡ 2 ∧ ety ≠ 2) ∨ (fty ≠ 2 ∧ ety ≡ 2) ⟦ yield ctx_set_err⦅ctx ⸴ 10 ⸴ 0 ⸴ 0⦆ · ⟧
+            int64 fld_disp ↦ ctx_get_u32⦅ctx ⸴ foff_t ⊕ 16⦆ ·
+            p ← ctx_get_u64⦅ctx ⸴ 56⦆ ·
+            // mov rcx, [rsp] (48 8B 0C 24); mov [rcx + fld_disp], rax (48 89 81 <disp32>)
+            pe_set_u32⦅pe_buf ⸴ p ⸴ 604801864⦆ ·
+            pe_set_u32⦅pe_buf ⸴ p ⊕ 4 ⸴ 8489288⦆ ·
+            pe_set_u32⦅pe_buf ⸴ p ⊕ 7 ⸴ fld_disp⦆ ·
+            p ← p ⊕ 11 ·
+            int64 _cr_ri2 ↦ ctx_set_pc⦅ctx ⸴ p⦆ ·
+            when qyn_cur_kind⦅ctx⦆ ≡ 24 ∨ qyn_cur_kind⦅ctx⦆ ≡ 25 ⟦ int64 t_sep ↦ qyn_advance⦅ctx⦆ · ⟧
+        ⟧
+        when qyn_cur_kind⦅ctx⦆ ≠ 23 ⟦ yield ctx_set_err⦅ctx ⸴ 2 ⸴ 0 ⸴ 0⦆ · ⟧
+        int64 t_cb ↦ qyn_advance⦅ctx⦆ ·
+        p ← ctx_get_u64⦅ctx ⸴ 56⦆ ·
+        p ← qyn_emit_pop_rax⦅pe_buf ⸴ p⦆ ·
+        int64 _cr_ri3 ↦ ctx_set_pc⦅ctx ⸴ p⦆ ·
+        int64 _ty_ri ↦ ctx_set_u64⦅ctx ⸴ 136 ⸴ 100 ⊕ rid⦆ ·
+        yield 0 ·
+    ⟧
+
+    // Identifier or CallN (supports qualified Mod.func(...))
     when k ≡ 1 ⟦
         int64 id_tok ↦ qyn_advance⦅ctx⦆ ·
+        when qyn_cur_kind⦅ctx⦆ ≡ 24 ∧ qyn_peek_kind⦅ctx ⸴ 1⦆ ≡ 1 ∧ qyn_peek_kind⦅ctx ⸴ 2⦆ ≡ 20 ⟦
+            when qyn_sym_exists⦅ctx ⸴ id_tok⦆ ≡ 0 ⟦
+                int64 t_qdot ↦ qyn_advance⦅ctx⦆ ·
+                id_tok ← qyn_advance⦅ctx⦆ ·
+            ⟧
+        ⟧
         // Call: ident ( arg0, arg1, ..., argN )
         when qyn_cur_kind⦅ctx⦆ ≡ 20 ⟦
             int64 t_lp ↦ qyn_advance⦅ctx⦆ ·
@@ -1729,11 +2011,31 @@ process qyn_parse_primary⦅int64 ctx⦆ → int64 ⟦
             yield 0 ·
         ⟧
 
-        // Variable lookup
+        // Variable lookup + optional .field access
         int64 slot ↦ qyn_sym_lookup⦅ctx ⸴ id_tok⦆ ·
         when slot ≺ 0 ⟦ yield 4 · ⟧
         p ← qyn_emit_load_local_d32⦅pe_buf ⸴ p ⸴ slot⦆ ·
         int64 _cr_16 ↦ ctx_set_pc⦅ctx ⸴ p⦆ ·
+        cycle qyn_cur_kind⦅ctx⦆ ≡ 24 ∧ qyn_peek_kind⦅ctx ⸴ 1⦆ ≡ 1 ∧ qyn_peek_kind⦅ctx ⸴ 2⦆ ≠ 26 ∧ qyn_peek_kind⦅ctx ⸴ 2⦆ ≠ 27 ∧ qyn_peek_kind⦅ctx ⸴ 2⦆ ≠ 20 ⟦
+            int64 cur_ty ↦ ctx_get_u64⦅ctx ⸴ 136⦆ ·
+            when cur_ty ≺ 100 ⟦ yield ctx_set_err⦅ctx ⸴ 9 ⸴ 0 ⸴ 0⦆ · ⟧
+            int64 t_dotf ↦ qyn_advance⦅ctx⦆ ·
+            int64 fld_tok ↦ qyn_advance⦅ctx⦆ ·
+            int64 rid_f ↦ cur_ty ⊖ 100 ·
+            int64 fidx_f ↦ qyn_rec_field_lookup⦅ctx ⸴ rid_f ⸴ fld_tok⦆ ·
+            when fidx_f ≺ 0 ⟦ yield ctx_set_err⦅ctx ⸴ 8 ⸴ 0 ⸴ 0⦆ · ⟧
+            int64 foff_f ↦ (fidx_f ⊗ 32) ⊕ 802816 ·
+            int64 fdisp_f ↦ ctx_get_u32⦅ctx ⸴ foff_f ⊕ 16⦆ ·
+            int64 fty_f ↦ ctx_get_u32⦅ctx ⸴ foff_f ⊕ 12⦆ ·
+            // mov rax, [rax + fdisp_f] (48 8B 80 <disp32>)
+            pe_set_byte⦅pe_buf ⸴ p ⸴ 72⦆ ·
+            pe_set_byte⦅pe_buf ⸴ p ⊕ 1 ⸴ 139⦆ ·
+            pe_set_byte⦅pe_buf ⸴ p ⊕ 2 ⸴ 128⦆ ·
+            pe_set_u32⦅pe_buf ⸴ p ⊕ 3 ⸴ fdisp_f⦆ ·
+            p ← p ⊕ 7 ·
+            int64 _cr_fl ↦ ctx_set_pc⦅ctx ⸴ p⦆ ·
+            int64 _ty_fl ↦ ctx_set_u64⦅ctx ⸴ 136 ⸴ fty_f⦆ ·
+        ⟧
         yield 0 ·
     ⟧
 
@@ -1965,8 +2267,10 @@ process qyn_parse_stmt⦅int64 ctx⦆ → int64 ⟦
     int64 er ↦ 0 ·
     int64 p ↦ 0 ·
 
-    // Local declaration: int64 name (↦|=) expr ·
-    when k ≡ 11 ⟦
+    // Local declaration: (int64|text) name (↦|=) expr ·
+    when k ≡ 11 ∨ k ≡ 17 ⟦
+        int64 decl_ty ↦ 1 ·
+        when k ≡ 17 ⟦ decl_ty ← 2 · ⟧
         int64 t_kw ↦ qyn_advance⦅ctx⦆ ·
         when qyn_cur_kind⦅ctx⦆ ≠ 1 ⟦ yield ctx_set_err⦅ctx ⸴ 2 ⸴ 0 ⸴ 0⦆ · ⟧
         name_tok ← qyn_advance⦅ctx⦆ ·
@@ -1977,10 +2281,65 @@ process qyn_parse_stmt⦅int64 ctx⦆ → int64 ⟦
         when er ≠ 0 ⟦ yield er · ⟧
         slot ← qyn_sym_declare⦅ctx ⸴ name_tok⦆ ·
         when slot ≺ 0 ⟦ yield 3 · ⟧
+        int64 scnt_d ↦ ctx_get_u64⦅ctx ⸴ 32⦆ ·
+        int64 last_soff ↦ ((scnt_d ⊖ 1) ⊗ 32) ⊕ 525312 ·
+        pe_set_u32⦅ctx ⸴ last_soff ⊕ 20 ⸴ decl_ty⦆ ·
         p ← ctx_get_u64⦅ctx ⸴ 56⦆ ·
         p ← qyn_emit_store_local_d32⦅pe_buf ⸴ p ⸴ slot⦆ ·
         int64 _cr_23 ↦ ctx_set_pc⦅ctx ⸴ p⦆ ·
         when qyn_cur_kind⦅ctx⦆ ≡ 24 ⟦ int64 t_dot ↦ qyn_advance⦅ctx⦆ · ⟧
+        yield 0 ·
+    ⟧
+
+    // Record-typed local declaration: TypeName var (↦|=) expr ·
+    when k ≡ 1 ∧ qyn_rec_lookup⦅ctx ⸴ ctx_get_u64⦅ctx ⸴ 24⦆⦆ ≽ 0 ⟦
+        int64 r_ty ↦ qyn_parse_type_id⦅ctx⦆ ·
+        when qyn_cur_kind⦅ctx⦆ ≠ 1 ⟦ yield ctx_set_err⦅ctx ⸴ 2 ⸴ 0 ⸴ 0⦆ · ⟧
+        name_tok ← qyn_advance⦅ctx⦆ ·
+        int64 eq_kr ↦ qyn_cur_kind⦅ctx⦆ ·
+        when eq_kr ≠ 26 ∧ eq_kr ≠ 27 ⟦ yield ctx_set_err⦅ctx ⸴ 2 ⸴ 0 ⸴ 0⦆ · ⟧
+        int64 t_eqr ↦ qyn_advance⦅ctx⦆ ·
+        er ← qyn_parse_expr⦅ctx⦆ ·
+        when er ≠ 0 ⟦ yield er · ⟧
+        slot ← qyn_sym_declare⦅ctx ⸴ name_tok⦆ ·
+        when slot ≺ 0 ⟦ yield 3 · ⟧
+        int64 rscnt ↦ ctx_get_u64⦅ctx ⸴ 32⦆ ·
+        pe_set_u32⦅ctx ⸴ (((rscnt ⊖ 1) ⊗ 32) ⊕ 525312) ⊕ 20 ⸴ r_ty⦆ ·
+        p ← ctx_get_u64⦅ctx ⸴ 56⦆ ·
+        p ← qyn_emit_store_local_d32⦅pe_buf ⸴ p ⸴ slot⦆ ·
+        int64 _cr_rd ↦ ctx_set_pc⦅ctx ⸴ p⦆ ·
+        when qyn_cur_kind⦅ctx⦆ ≡ 24 ⟦ int64 t_dotr ↦ qyn_advance⦅ctx⦆ · ⟧
+        yield 0 ·
+    ⟧
+
+    // Field assignment: name.field (←|=) expr ·
+    when k ≡ 1 ∧ qyn_peek_kind⦅ctx ⸴ 1⦆ ≡ 24 ∧ qyn_peek_kind⦅ctx ⸴ 2⦆ ≡ 1 ∧ (qyn_peek_kind⦅ctx ⸴ 3⦆ ≡ 26 ∨ qyn_peek_kind⦅ctx ⸴ 3⦆ ≡ 27) ⟦
+        name_tok ← qyn_advance⦅ctx⦆ ·
+        slot ← qyn_sym_lookup⦅ctx ⸴ name_tok⦆ ·
+        when slot ≺ 0 ⟦ yield 4 · ⟧
+        int64 b_ty ↦ ctx_get_u64⦅ctx ⸴ 136⦆ ·
+        when b_ty ≺ 100 ⟦ yield ctx_set_err⦅ctx ⸴ 9 ⸴ 0 ⸴ 0⦆ · ⟧
+        int64 t_df ↦ qyn_advance⦅ctx⦆ ·
+        int64 f_tok ↦ qyn_advance⦅ctx⦆ ·
+        int64 t_as_f ↦ qyn_advance⦅ctx⦆ ·
+        int64 fidx_s ↦ qyn_rec_field_lookup⦅ctx ⸴ b_ty ⊖ 100 ⸴ f_tok⦆ ·
+        when fidx_s ≺ 0 ⟦ yield ctx_set_err⦅ctx ⸴ 8 ⸴ 0 ⸴ 0⦆ · ⟧
+        int64 foff_s ↦ (fidx_s ⊗ 32) ⊕ 802816 ·
+        int64 fdisp_s ↦ ctx_get_u32⦅ctx ⸴ foff_s ⊕ 16⦆ ·
+        er ← qyn_parse_expr⦅ctx⦆ ·
+        when er ≠ 0 ⟦ yield er · ⟧
+        p ← ctx_get_u64⦅ctx ⸴ 56⦆ ·
+        p ← qyn_emit_push_rax⦅pe_buf ⸴ p⦆ ·
+        p ← qyn_emit_load_local_d32⦅pe_buf ⸴ p ⸴ slot⦆ ·
+        p ← qyn_emit_pop_rcx⦅pe_buf ⸴ p⦆ ·
+        // mov [rax + fdisp_s], rcx (48 89 88 <disp32>)
+        pe_set_byte⦅pe_buf ⸴ p ⸴ 72⦆ ·
+        pe_set_byte⦅pe_buf ⸴ p ⊕ 1 ⸴ 137⦆ ·
+        pe_set_byte⦅pe_buf ⸴ p ⊕ 2 ⸴ 136⦆ ·
+        pe_set_u32⦅pe_buf ⸴ p ⊕ 3 ⸴ fdisp_s⦆ ·
+        p ← p ⊕ 7 ·
+        int64 _cr_fs ↦ ctx_set_pc⦅ctx ⸴ p⦆ ·
+        when qyn_cur_kind⦅ctx⦆ ≡ 24 ⟦ int64 t_dotfs ↦ qyn_advance⦅ctx⦆ · ⟧
         yield 0 ·
     ⟧
 
@@ -2010,7 +2369,7 @@ process qyn_parse_stmt⦅int64 ctx⦆ → int64 ⟦
         p ← ctx_get_u64⦅ctx ⸴ 56⦆ ·
         when ctx_get_u64⦅ctx ⸴ 56⦆ ≽ 0 ⟦
             when ctx_get_u64⦅ctx ⸴ 96⦆ ≡ 1 ⟦
-                p ← qyn_emit_exit_rax_at⦅pe_buf ⸴ p ⸴ 135280⦆ ·
+                p ← qyn_emit_exit_rax_at⦅pe_buf ⸴ p ⸴ 266368⦆ ·
             ⟧ otherwise ⟦
                 p ← qyn_emit_epilogue_ret⦅pe_buf ⸴ p⦆ ·
             ⟧
@@ -2072,8 +2431,25 @@ process qyn_parse_stmt⦅int64 ctx⦆ → int64 ⟦
     // emit expr ·
     when k ≡ 16 ⟦
         int64 t_em ↦ qyn_advance⦅ctx⦆ ·
+        int64 _z_ty ↦ ctx_set_u64⦅ctx ⸴ 136 ⸴ 0⦆ ·
         er ← qyn_parse_expr⦅ctx⦆ ·
         when er ≠ 0 ⟦ yield er · ⟧
+        p ← ctx_get_u64⦅ctx ⸴ 56⦆ ·
+        int64 ety ↦ ctx_get_u64⦅ctx ⸴ 136⦆ ·
+        int64 stub_off ↦ ctx_get_u64⦅ctx ⸴ 120⦆ ·
+        when ety ≡ 2 ⟦ stub_off ← ctx_get_u64⦅ctx ⸴ 144⦆ · ⟧
+        // mov rcx, rax (48 89 C1); sub rsp, 32 (48 83 EC 20)
+        pe_set_u32⦅pe_buf ⸴ p ⸴ 1220643144⦆ ·
+        pe_set_u16⦅pe_buf ⸴ p ⊕ 4 ⸴ 60547⦆ ·
+        pe_set_byte⦅pe_buf ⸴ p ⊕ 6 ⸴ 32⦆ ·
+        // call rel32 (E8 <rel32>)
+        int64 rel_em ↦ stub_off ⊖ (p ⊕ 12) ·
+        pe_set_byte⦅pe_buf ⸴ p ⊕ 7 ⸴ 232⦆ ·
+        pe_set_u32⦅pe_buf ⸴ p ⊕ 8 ⸴ rel_em⦆ ·
+        // add rsp, 32 (48 83 C4 20)
+        pe_set_u32⦅pe_buf ⸴ p ⊕ 12 ⸴ 549749576⦆ ·
+        p ← p ⊕ 16 ·
+        int64 _cr_em ↦ ctx_set_pc⦅ctx ⸴ p⦆ ·
         when qyn_cur_kind⦅ctx⦆ ≡ 24 ⟦ int64 t_dot_em ↦ qyn_advance⦅ctx⦆ · ⟧
         yield 0 ·
     ⟧
@@ -2140,6 +2516,9 @@ process qyn_parse_declare⦅int64 ctx⦆ → int64 ⟦
 ⟧
 
 process qyn_parse_process⦅int64 ctx⦆ → int64 ⟦
+    when qyn_cur_kind⦅ctx⦆ ≡ 18 ⟦
+        yield qyn_parse_record⦅ctx⦆ ·
+    ⟧
     when qyn_cur_kind⦅ctx⦆ ≡ 1 ⟦
         int64 cur_pos ↦ ctx_get_u64⦅ctx ⸴ 24⦆ ·
         when qyn_is_declare_tok⦅ctx ⸴ cur_pos⦆ ≡ 1 ⟦
@@ -2182,11 +2561,14 @@ process qyn_parse_process⦅int64 ctx⦆ → int64 ⟦
     when qyn_cur_kind⦅ctx⦆ ≠ 21 ⟦
         int64 pdone ↦ 0 ·
         cycle pdone ≡ 0 ⟦
-            when qyn_cur_kind⦅ctx⦆ ≡ 11 ⟦ int64 t_pt ↦ qyn_advance⦅ctx⦆ · ⟧
+            int64 p_ty ↦ qyn_parse_type_id⦅ctx⦆ ·
+            when p_ty ≺ 0 ⟦ p_ty ← 1 · ⟧
             when qyn_cur_kind⦅ctx⦆ ≠ 1 ⟦ yield ctx_set_err⦅ctx ⸴ 2 ⸴ 0 ⸴ 0⦆ · ⟧
             int64 p_tok ↦ qyn_advance⦅ctx⦆ ·
             int64 p_slot ↦ qyn_sym_declare⦅ctx ⸴ p_tok⦆ ·
             when p_slot ≺ 0 ⟦ yield 3 · ⟧
+            int64 pscnt ↦ ctx_get_u64⦅ctx ⸴ 32⦆ ·
+            pe_set_u32⦅ctx ⸴ (((pscnt ⊖ 1) ⊗ 32) ⊕ 525312) ⊕ 20 ⸴ p_ty⦆ ·
             p ← qyn_emit_store_param⦅pe_buf ⸴ p ⸴ param_cnt⦆ ·
             param_cnt ← param_cnt ⊕ 1 ·
             when qyn_cur_kind⦅ctx⦆ ≡ 25 ⟦
@@ -2205,6 +2587,7 @@ process qyn_parse_process⦅int64 ctx⦆ → int64 ⟦
         int64 t_rt ↦ qyn_advance⦅ctx⦆ ·
     ⟧
 
+    when qyn_fn_lookup⦅ctx ⸴ fn_tok⦆ ≽ 0 ⟦ yield ctx_set_err⦅ctx ⸴ 3 ⸴ 0 ⸴ 0⦆ · ⟧
     int64 reg_r ↦ qyn_fn_register⦅ctx ⸴ fn_tok ⸴ param_cnt ⸴ fn_start⦆ ·
     int64 _cr_34 ↦ ctx_set_pc⦅ctx ⸴ p⦆ ·
 
@@ -2214,7 +2597,7 @@ process qyn_parse_process⦅int64 ctx⦆ → int64 ⟦
     // Safety epilogue if block falls through
     p ← ctx_get_u64⦅ctx ⸴ 56⦆ ·
     when is_m ≡ 1 ⟦
-        p ← qyn_emit_exit_rax_at⦅pe_buf ⸴ p ⸴ 135280⦆ ·
+        p ← qyn_emit_exit_rax_at⦅pe_buf ⸴ p ⸴ 266368⦆ ·
     ⟧ otherwise ⟦
         p ← qyn_emit_epilogue_ret⦅pe_buf ⸴ p⦆ ·
     ⟧
@@ -2222,61 +2605,324 @@ process qyn_parse_process⦅int64 ctx⦆ → int64 ⟦
     yield 0 ·
 ⟧
 
-// Helper: Emit PE32+ 128KB-layout headers + 3 sections + 7-import .idata
+// Gate 4: Native Win64 signed int64 stdout formatting stub (GetStdHandle(-11) + WriteFile)
+process qyn_emit_i64_stub⦅int64 buf ⸴ int64 p⦆ → int64 ⟦
+    pe_set_u32⦅buf ⸴ p ⸴ 1491895112⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 4 ⸴ 1288210761⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 8 ⸴ 1059343501⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 12 ⸴ 167888449⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 16 ⸴ 1305620805⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 20 ⸴ 158974085⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 24 ⸴ 1104738121⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 28 ⸴ 442⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 32 ⸴ 3230223360⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 36 ⸴ 703297⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 40 ⸴ 3526426624⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 44 ⸴ 2163472201⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 48 ⸴ 4282986690⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 52 ⸴ 294142409⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 56 ⸴ 1975551304⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 60 ⸴ 3531949549⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 64 ⸴ 4282976116⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 68 ⸴ 29770185⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 72 ⸴ 1150110765⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 76 ⸴ 692928548⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 80 ⸴ 1284066504⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 84 ⸴ 2303477796⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 88 ⸴ 3109037124⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 92 ⸴ 4294967285⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 96 ⸴ 5631⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 100 ⸴ 2303197184⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 104 ⸴ 1418414273⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 108 ⸴ 2337032228⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 112 ⸴ 1280320580⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 116 ⸴ 1076120717⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 120 ⸴ 608487240⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 124 ⸴ 32⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 128 ⸴ 1441536⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 132 ⸴ 1207959552⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 136 ⸴ 3277374595⦆ ·
+    int64 nrva1 ↦ ((p ⊕ 102) ⊖ 512) ⊕ 4096 ·
+    pe_set_u32⦅buf ⸴ p ⊕ 98 ⸴ 266384 ⊖ nrva1⦆ ·
+    int64 nrva2 ↦ ((p ⊕ 135) ⊖ 512) ⊕ 4096 ·
+    pe_set_u32⦅buf ⸴ p ⊕ 131 ⸴ 266400 ⊖ nrva2⦆ ·
+    yield p ⊕ 140 ·
+⟧
+
+// Gate 2+4: Native Win64 UTF-8 NUL-terminated text stdout stub (GetStdHandle(-11) + WriteFile)
+process qyn_emit_cstr_stub⦅int64 buf ⸴ int64 p⦆ → int64 ⟦
+    pe_set_u32⦅buf ⸴ p ⸴ 955024200⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 4 ⸴ 608995656⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 8 ⸴ 3224454440⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 12 ⸴ 20742210⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 16 ⸴ 1225094144⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 20 ⸴ 4109091071⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 24 ⸴ 608471372⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 28 ⸴ 4294293808⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 32 ⸴ 369098751⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 36 ⸴ 0⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 40 ⸴ 1220643144⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 44 ⸴ 673469579⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 48 ⸴ 608471884⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 52 ⸴ 1284328496⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 56 ⸴ 3343393828⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 60 ⸴ 2106436⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 64 ⸴ 4278190080⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 68 ⸴ 21⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 72 ⸴ 3296937984⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 76 ⸴ 2425406264⦆ ·
+    int64 nrva1 ↦ ((p ⊕ 40) ⊖ 512) ⊕ 4096 ·
+    pe_set_u32⦅buf ⸴ p ⊕ 36 ⸴ 266384 ⊖ nrva1⦆ ·
+    int64 nrva2 ↦ ((p ⊕ 73) ⊖ 512) ⊕ 4096 ·
+    pe_set_u32⦅buf ⸴ p ⊕ 69 ⸴ 266400 ⊖ nrva2⦆ ·
+    yield p ⊕ 80 ·
+⟧
 process qyn_emit_pe_128k_headers⦅int64 pe_buf⦆ → int64 ⟦
     int64 d_res ↦ qyn_emit_dos_header⦅pe_buf⦆ ·
     int64 pe_sig_off ↦ qyn_emit_pe_signature⦅pe_buf ⸴ 64⦆ ·
     int64 n_secs ↦ 3 ·
     int64 coff_off ↦ qyn_emit_coff_header⦅pe_buf ⸴ pe_sig_off ⸴ n_secs⦆ ·
     int64 ep_rva_v ↦ 4096 ·
-    int64 img_sz_v ↦ 143360 ·
+    int64 img_sz_v ↦ 274432 ·
     int64 opt_off ↦ qyn_emit_opt_header_128k⦅pe_buf ⸴ coff_off ⸴ ep_rva_v ⸴ img_sz_v⦆ ·
     int64 v4096 ↦ 4096 ·
-    int64 v131072 ↦ 131072 ·
-    int64 v135168 ↦ 135168 ·
+    int64 v262144 ↦ 262144 ·
+    int64 v266240 ↦ 266240 ·
     int64 v512 ↦ 512 ·
-    int64 v131584 ↦ 131584 ·
-    int64 v139264 ↦ 139264 ·
-    int64 v132096 ↦ 132096 ·
+    int64 v262656 ↦ 262656 ·
+    int64 v270336 ↦ 270336 ·
+    int64 v263168 ↦ 263168 ·
     int64 n_text ↦ 11892 ·
     int64 n_idata ↦ 11881 ·
     int64 n_rdata ↦ 11890 ·
     int64 c_text ↦ 1610612768 ·
     int64 c_idata ↦ 3221225536 ·
     int64 c_rdata ↦ 1073741888 ·
-    int64 sec1_a ↦ qyn_emit_sec_name_virt⦅pe_buf ⸴ opt_off ⸴ n_text ⸴ v131072 ⸴ v4096⦆ ·
-    int64 sec1_off ↦ qyn_emit_sec_raw_char⦅pe_buf ⸴ opt_off ⸴ v131072 ⸴ v512 ⸴ c_text⦆ ·
-    int64 sec2_a ↦ qyn_emit_sec_name_virt⦅pe_buf ⸴ sec1_off ⸴ n_idata ⸴ v512 ⸴ v135168⦆ ·
-    int64 sec2_off ↦ qyn_emit_sec_raw_char⦅pe_buf ⸴ sec1_off ⸴ v512 ⸴ v131584 ⸴ c_idata⦆ ·
-    int64 sec3_a ↦ qyn_emit_sec_name_virt⦅pe_buf ⸴ sec2_off ⸴ n_rdata ⸴ v4096 ⸴ v139264⦆ ·
-    int64 sec3_off ↦ qyn_emit_sec_raw_char⦅pe_buf ⸴ sec2_off ⸴ v4096 ⸴ v132096 ⸴ c_rdata⦆ ·
-    int64 idata_res ↦ qyn_emit_idata_7⦅pe_buf ⸴ v131584 ⸴ v135168⦆ ·
+    int64 sec1_a ↦ qyn_emit_sec_name_virt⦅pe_buf ⸴ opt_off ⸴ n_text ⸴ v262144 ⸴ v4096⦆ ·
+    int64 sec1_off ↦ qyn_emit_sec_raw_char⦅pe_buf ⸴ opt_off ⸴ v262144 ⸴ v512 ⸴ c_text⦆ ·
+    int64 sec2_a ↦ qyn_emit_sec_name_virt⦅pe_buf ⸴ sec1_off ⸴ n_idata ⸴ v512 ⸴ v266240⦆ ·
+    int64 sec2_off ↦ qyn_emit_sec_raw_char⦅pe_buf ⸴ sec1_off ⸴ v512 ⸴ v262656 ⸴ c_idata⦆ ·
+    int64 sec3_a ↦ qyn_emit_sec_name_virt⦅pe_buf ⸴ sec2_off ⸴ n_rdata ⸴ v4096 ⸴ v270336⦆ ·
+    int64 sec3_off ↦ qyn_emit_sec_raw_char⦅pe_buf ⸴ sec2_off ⸴ v4096 ⸴ v263168 ⸴ c_rdata⦆ ·
+    int64 idata_res ↦ qyn_emit_idata_7⦅pe_buf ⸴ v262656 ⸴ v266240⦆ ·
     yield idata_res ·
 ⟧
 
-// Connected Source-to-PE32+ Compiler Entry Point (in-memory PE buffer, 136192 bytes: 512 hdr + 128KB .text + 512B .idata + 4KB .rdata)
+// Gate 3: Native Multi-Module Import Resolver & Topological Bundler (uses CreateFileA + ReadFile + CloseHandle)
+// mctx layout: +0=mod_cnt, +8=out_buf, +16=out_len, +24=tmp_path, +32=tmp_read, +64..=modules (32 * 32B: +0=name_ptr, +8=name_len, +16=state, +24=pad)
+process qyn_mod_find⦅int64 mctx ⸴ int64 nptr ⸴ int64 nlen⦆ → int64 ⟦
+    int64 cnt ↦ ctx_get_u64⦅mctx ⸴ 0⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ cnt ⟦
+        int64 off ↦ 64 ⊕ (i ⊗ 32) ·
+        int64 eptr ↦ ctx_get_u64⦅mctx ⸴ off⦆ ·
+        int64 elen ↦ ctx_get_u64⦅mctx ⸴ off ⊕ 8⦆ ·
+        when ctx_bytes_eq⦅nptr ⸴ nlen ⸴ eptr ⸴ elen⦆ ≡ 1 ⟦ yield i · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process qyn_mod_try_open⦅int64 path_buf ⸴ int64 pfx_kind ⸴ int64 nptr ⸴ int64 nlen⦆ → int64 ⟦
+    int64 p ↦ 0 ·
+    // 1: stdlib\, 2: internal\qadav_native\, 3: selfhost\, 4: examples\
+    when pfx_kind ≡ 1 ⟦
+        pe_set_u32⦅path_buf ⸴ 0 ⸴ 1818522739⦆ · // "stdl"
+        pe_set_u16⦅path_buf ⸴ 4 ⸴ 25193⦆ ·      // "ib"
+        pe_set_byte⦅path_buf ⸴ 6 ⸴ 92⦆ ·        // "\"
+        p ← 7 ·
+    ⟧
+    when pfx_kind ≡ 2 ⟦
+        pe_set_u32⦅path_buf ⸴ 0 ⸴ 1702129257⦆ · // "inte"
+        pe_set_u32⦅path_buf ⸴ 4 ⸴ 1818324594⦆ · // "rnal"
+        pe_set_u32⦅path_buf ⸴ 8 ⸴ 1684107612⦆ · // "\qad"
+        pe_set_u32⦅path_buf ⸴ 12 ⸴ 1601599073⦆ · // "av_n"
+        pe_set_u32⦅path_buf ⸴ 16 ⸴ 1986622561⦆ · // "ativ"
+        pe_set_u16⦅path_buf ⸴ 20 ⸴ 23653⦆ ·      // "e\"
+        p ← 22 ·
+    ⟧
+    when pfx_kind ≡ 3 ⟦
+        pe_set_u32⦅path_buf ⸴ 0 ⸴ 1718379891⦆ · // "self"
+        pe_set_u32⦅path_buf ⸴ 4 ⸴ 1953722216⦆ · // "host"
+        pe_set_byte⦅path_buf ⸴ 8 ⸴ 92⦆ ·        // "\"
+        p ← 9 ·
+    ⟧
+    when pfx_kind ≡ 4 ⟦
+        pe_set_u32⦅path_buf ⸴ 0 ⸴ 1835104357⦆ · // "exam"
+        pe_set_u32⦅path_buf ⸴ 4 ⸴ 1936026736⦆ · // "ples"
+        pe_set_byte⦅path_buf ⸴ 8 ⸴ 92⦆ ·        // "\"
+        p ← 9 ·
+    ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ nlen ⟦
+        pe_set_byte⦅path_buf ⸴ p ⸴ pe_get_byte⦅nptr ⸴ i⦆⦆ ·
+        p ← p ⊕ 1 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    pe_set_u32⦅path_buf ⸴ p ⸴ 1986296110⦆ · // ".ydv"
+    pe_set_byte⦅path_buf ⸴ p ⊕ 4 ⸴ 0⦆ ·
+    // CreateFileA(path_buf, GENERIC_READ=2147483648, FILE_SHARE_READ=1, 0, OPEN_EXISTING=3, 128, 0)
+    int64 h ↦ CreateFileA⦅path_buf ⸴ 2147483648 ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    yield h ·
+⟧
+
+process qyn_match_kw_at⦅int64 src ⸴ int64 pos ⸴ int64 slen ⸴ int64 kw_kind⦆ → int64 ⟦
+    // 1: "module " (7), 2: "import " (7), 3: "export " (7)
+    when pos ⊕ 7 ≻ slen ⟦ yield 0 · ⟧
+    int64 b0 ↦ pe_get_byte⦅src ⸴ pos⦆ ·
+    int64 b1 ↦ pe_get_byte⦅src ⸴ pos ⊕ 1⦆ ·
+    int64 b5 ↦ pe_get_byte⦅src ⸴ pos ⊕ 5⦆ ·
+    int64 b6 ↦ pe_get_byte⦅src ⸴ pos ⊕ 6⦆ ·
+    when b6 ≠ 32 ∧ b6 ≠ 9 ⟦ yield 0 · ⟧
+    when kw_kind ≡ 1 ∧ b0 ≡ 109 ∧ b1 ≡ 111 ∧ b5 ≡ 101 ⟦ yield 1 · ⟧
+    when kw_kind ≡ 2 ∧ b0 ≡ 105 ∧ b1 ≡ 109 ∧ b5 ≡ 116 ⟦ yield 1 · ⟧
+    when kw_kind ≡ 3 ∧ b0 ≡ 101 ∧ b1 ≡ 120 ∧ b5 ≡ 116 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process qyn_append_norm_src⦅int64 mctx ⸴ int64 src ⸴ int64 slen⦆ → int64 ⟦
+    int64 obuf ↦ ctx_get_u64⦅mctx ⸴ 8⦆ ·
+    int64 olen ↦ ctx_get_u64⦅mctx ⸴ 16⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ slen ⟦
+        // At start of line (skip leading spaces/tabs)
+        int64 ls ↦ i ·
+        cycle i ≺ slen ∧ (pe_get_byte⦅src ⸴ i⦆ ≡ 32 ∨ pe_get_byte⦅src ⸴ i⦆ ≡ 9) ⟦
+            pe_set_byte⦅obuf ⸴ olen ⸴ pe_get_byte⦅src ⸴ i⦆⦆ ·
+            olen ← olen ⊕ 1 ·
+            i ← i ⊕ 1 ·
+        ⟧
+        int64 is_mod ↦ qyn_match_kw_at⦅src ⸴ i ⸴ slen ⸴ 1⦆ ·
+        int64 is_imp ↦ qyn_match_kw_at⦅src ⸴ i ⸴ slen ⸴ 2⦆ ·
+        when is_mod ≡ 1 ∨ is_imp ≡ 1 ⟦
+            cycle i ≺ slen ∧ pe_get_byte⦅src ⸴ i⦆ ≠ 10 ⟦ i ← i ⊕ 1 · ⟧
+        ⟧ otherwise ⟦
+            when qyn_match_kw_at⦅src ⸴ i ⸴ slen ⸴ 3⦆ ≡ 1 ⟦
+                i ← i ⊕ 7 ·
+            ⟧
+            cycle i ≺ slen ∧ pe_get_byte⦅src ⸴ i⦆ ≠ 10 ⟦
+                pe_set_byte⦅obuf ⸴ olen ⸴ pe_get_byte⦅src ⸴ i⦆⦆ ·
+                olen ← olen ⊕ 1 ·
+                i ← i ⊕ 1 ·
+            ⟧
+        ⟧
+        when i ≺ slen ∧ pe_get_byte⦅src ⸴ i⦆ ≡ 10 ⟦
+            pe_set_byte⦅obuf ⸴ olen ⸴ 10⦆ ·
+            olen ← olen ⊕ 1 ·
+            i ← i ⊕ 1 ·
+        ⟧
+    ⟧
+    pe_set_byte⦅obuf ⸴ olen ⸴ 10⦆ ·
+    olen ← olen ⊕ 1 ·
+    pe_set_u64⦅mctx ⸴ 16 ⸴ olen⦆ ·
+    yield 0 ·
+⟧
+
+process qyn_load_mod_dfs⦅int64 mctx ⸴ int64 src ⸴ int64 slen ⸴ int64 is_entry⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ slen ⟦
+        cycle i ≺ slen ∧ (pe_get_byte⦅src ⸴ i⦆ ≡ 32 ∨ pe_get_byte⦅src ⸴ i⦆ ≡ 9) ⟦ i ← i ⊕ 1 · ⟧
+        when qyn_match_kw_at⦅src ⸴ i ⸴ slen ⸴ 2⦆ ≡ 1 ⟦
+            i ← i ⊕ 7 ·
+            cycle i ≺ slen ∧ (pe_get_byte⦅src ⸴ i⦆ ≡ 32 ∨ pe_get_byte⦅src ⸴ i⦆ ≡ 9) ⟦ i ← i ⊕ 1 · ⟧
+            int64 nstart ↦ i ·
+            cycle i ≺ slen ∧ (ctx_is_alpha⦅pe_get_byte⦅src ⸴ i⦆⦆ ≡ 1 ∨ ctx_is_digit⦅pe_get_byte⦅src ⸴ i⦆⦆ ≡ 1) ⟦ i ← i ⊕ 1 · ⟧
+            int64 nlen ↦ i ⊖ nstart ·
+            when nlen ≻ 0 ⟦
+                int64 existing ↦ qyn_mod_find⦅mctx ⸴ src ⊕ nstart ⸴ nlen⦆ ·
+                when existing ≽ 0 ⟦
+                    int64 st ↦ ctx_get_u64⦅mctx ⸴ 64 ⊕ (existing ⊗ 32) ⊕ 16⦆ ·
+                    when st ≡ 1 ⟦ yield 11 · ⟧ // Circular dependency
+                ⟧ otherwise ⟦
+                    // Register module as visiting (state=1)
+                    int64 mid ↦ ctx_get_u64⦅mctx ⸴ 0⦆ ·
+                    int64 moff ↦ 64 ⊕ (mid ⊗ 32) ·
+                    pe_set_u64⦅mctx ⸴ moff ⸴ src ⊕ nstart⦆ ·
+                    pe_set_u64⦅mctx ⸴ moff ⊕ 8 ⸴ nlen⦆ ·
+                    pe_set_u64⦅mctx ⸴ moff ⊕ 16 ⸴ 1⦆ ·
+                    pe_set_u64⦅mctx ⸴ 0 ⸴ mid ⊕ 1⦆ ·
+                    // Try search paths 0..4
+                    int64 pbuf ↦ ctx_get_u64⦅mctx ⸴ 24⦆ ·
+                    int64 h ↦ 0 ⊖ 1 ·
+                    int64 pk ↦ 0 ·
+                    cycle pk ≺ 5 ∧ h ≺ 0 ⟦
+                        h ← qyn_mod_try_open⦅pbuf ⸴ pk ⸴ src ⊕ nstart ⸴ nlen⦆ ·
+                        pk ← pk ⊕ 1 ·
+                    ⟧
+                    when h ≺ 0 ⟦ yield 12 · ⟧ // Missing module
+                    int64 msrc ↦ VirtualAlloc⦅0 ⸴ 262144 ⸴ 12288 ⸴ 4⦆ ·
+                    int64 nrp ↦ ctx_get_u64⦅mctx ⸴ 32⦆ ·
+                    pe_set_u32⦅nrp ⸴ 0 ⸴ 0⦆ ·
+                    int64 rok ↦ ReadFile⦅h ⸴ msrc ⸴ 131000 ⸴ nrp ⸴ 0⦆ ·
+                    int64 mlen ↦ ctx_get_u32⦅nrp ⸴ 0⦆ ·
+                    int64 cl_r ↦ CloseHandle⦅h⦆ ·
+                    int64 sub_rc ↦ qyn_load_mod_dfs⦅mctx ⸴ msrc ⸴ mlen ⸴ 0⦆ ·
+                    when sub_rc ≠ 0 ⟦ yield sub_rc · ⟧
+                    pe_set_u64⦅mctx ⸴ moff ⊕ 16 ⸴ 2⦆ ·
+                ⟧
+            ⟧
+        ⟧
+        cycle i ≺ slen ∧ pe_get_byte⦅src ⸴ i⦆ ≠ 10 ⟦ i ← i ⊕ 1 · ⟧
+        when i ≺ slen ⟦ i ← i ⊕ 1 · ⟧
+    ⟧
+    int64 ap_rc ↦ qyn_append_norm_src⦅mctx ⸴ src ⸴ slen⦆ ·
+    yield 0 ·
+⟧
+
+process qyn_has_mod_directives⦅int64 src ⸴ int64 slen⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ slen ⟦
+        cycle i ≺ slen ∧ (pe_get_byte⦅src ⸴ i⦆ ≡ 32 ∨ pe_get_byte⦅src ⸴ i⦆ ≡ 9) ⟦ i ← i ⊕ 1 · ⟧
+        when qyn_match_kw_at⦅src ⸴ i ⸴ slen ⸴ 1⦆ ≡ 1 ∨ qyn_match_kw_at⦅src ⸴ i ⸴ slen ⸴ 2⦆ ≡ 1 ∨ qyn_match_kw_at⦅src ⸴ i ⸴ slen ⸴ 3⦆ ≡ 1 ⟦
+            yield 1 ·
+        ⟧
+        cycle i ≺ slen ∧ pe_get_byte⦅src ⸴ i⦆ ≠ 10 ⟦ i ← i ⊕ 1 · ⟧
+        when i ≺ slen ⟦ i ← i ⊕ 1 · ⟧
+    ⟧
+    yield 0 ·
+⟧
+
+// Connected Source-to-PE32+ Compiler Entry Point (in-memory PE buffer, 267264 bytes: 512 hdr + 128KB .text + 512B .idata + 4KB .rdata)
 process qyn_compile_source_to_pe_buf⦅int64 src_ptr ⸴ int64 src_len ⸴ int64 pe_buf⦆ → int64 ⟦
     int64 cz ↦ 0 ·
-    int64 c512k ↦ 524288 ·
+    int64 c512k ↦ 1048576 ·
     int64 cmem ↦ 12288 ·
     int64 crw ↦ 4 ·
     int64 ctx ↦ VirtualAlloc⦅cz ⸴ c512k ⸴ cmem ⸴ crw⦆ ·
     when ctx ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
 
-    // Zero-initialize PE32+ output buffer (136192 bytes) and ctx header (160 bytes)
+    // Zero-initialize PE32+ output buffer (267264 bytes) and ctx header (160 bytes)
     int64 zi ↦ 0 ·
-    cycle zi ≺ 136192 ⟦
+    cycle zi ≺ 267264 ⟦
         pe_set_u64⦅pe_buf ⸴ zi ⸴ 0⦆ ·
         zi ← zi ⊕ 8 ·
     ⟧
     int64 ci ↦ 0 ·
-    cycle ci ≺ 160 ⟦
+    cycle ci ≺ 256 ⟦
         int64 _cz ↦ ctx_set_u64⦅ctx ⸴ ci ⸴ 0⦆ ·
         ci ← ci ⊕ 8 ·
     ⟧
 
-    int64 _r ↦ ctx_set_u64⦅ctx ⸴ 0 ⸴ src_ptr⦆ ·
-    _r ← ctx_set_u32_z⦅ctx ⸴ 8 ⸴ src_len⦆ ·
+    int64 eff_src ↦ src_ptr ·
+    int64 eff_len ↦ src_len ·
+    when qyn_has_mod_directives⦅src_ptr ⸴ src_len⦆ ≡ 1 ⟦
+        int64 mctx ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
+        int64 mbuf ↦ VirtualAlloc⦅0 ⸴ 524288 ⸴ 12288 ⸴ 4⦆ ·
+        int64 pbuf ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
+        int64 nrb ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+        pe_set_u64⦅mctx ⸴ 0 ⸴ 0⦆ ·
+        pe_set_u64⦅mctx ⸴ 8 ⸴ mbuf⦆ ·
+        pe_set_u64⦅mctx ⸴ 16 ⸴ 0⦆ ·
+        pe_set_u64⦅mctx ⸴ 24 ⸴ pbuf⦆ ·
+        pe_set_u64⦅mctx ⸴ 32 ⸴ nrb⦆ ·
+        int64 mod_rc ↦ qyn_load_mod_dfs⦅mctx ⸴ src_ptr ⸴ src_len ⸴ 1⦆ ·
+        when mod_rc ≠ 0 ⟦ yield mod_rc · ⟧
+        eff_src ← mbuf ·
+        eff_len ← ctx_get_u64⦅mctx ⸴ 16⦆ ·
+    ⟧
+
+    int64 _r ↦ ctx_set_u64⦅ctx ⸴ 0 ⸴ eff_src⦆ ·
+    _r ← ctx_set_u32_z⦅ctx ⸴ 8 ⸴ eff_len⦆ ·
     _r ← ctx_set_pc⦅ctx ⸴ 517⦆ ·
     _r ← ctx_set_u64⦅ctx ⸴ 112 ⸴ pe_buf⦆ ·
 
@@ -2284,6 +2930,11 @@ process qyn_compile_source_to_pe_buf⦅int64 src_ptr ⸴ int64 src_len ⸴ int64
 
     // Entry jmp placeholder at file offset 512 (jumps to main)
     int64 jmp_ent ↦ qyn_emit_jmp_ph⦅pe_buf ⸴ 512⦆ ·
+    int64 _em_s ↦ ctx_set_u64⦅ctx ⸴ 120 ⸴ 517⦆ ·
+    int64 after_i64 ↦ qyn_emit_i64_stub⦅pe_buf ⸴ 517⦆ ·
+    int64 _em_c ↦ ctx_set_u64⦅ctx ⸴ 144 ⸴ after_i64⦆ ·
+    int64 after_stub ↦ qyn_emit_cstr_stub⦅pe_buf ⸴ after_i64⦆ ·
+    int64 _pc_s ↦ ctx_set_pc⦅ctx ⸴ after_stub⦆ ·
 
     int64 lex_rc ↦ qyn_lex⦅ctx⦆ ·
     when lex_rc ≠ 0 ⟦

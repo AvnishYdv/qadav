@@ -21,9 +21,11 @@ try {
     $stage1Exe = Join-Path $tmpDir "qyn_native_stage1.exe"
     $stage2Exe = Join-Path $tmpDir "qyn_native_stage2.exe"
     $stage3Exe = Join-Path $tmpDir "qyn_native_stage3.exe"
+    $stage4Exe = Join-Path $tmpDir "qyn_native_stage4.exe"
+    $bootPath = Join-Path $rootDir "compiler\qyn_stage1_boot.ydv"
     $srcPath = Join-Path $rootDir "compiler\qyn_native.ydv"
 
-    & (Join-Path $rootDir "bin\qyn.exe") emit-llvm $srcPath | Out-File -FilePath $llPath -Encoding ascii
+    & (Join-Path $rootDir "bin\qyn.exe") emit-llvm $bootPath | Out-File -FilePath $llPath -Encoding ascii
     $lines = Get-Content $llPath
     $seen = @{}
     $filtered = @()
@@ -83,12 +85,19 @@ try {
     }
     Write-Host "[PASS] Stage 2 -> Stage 3 compiled ($((Get-Item $stage3Exe).Length) bytes)" -ForegroundColor Green
 
-    $h2 = (Get-FileHash $stage2Exe -Algorithm SHA256).Hash
+    # Stage 3 -> Stage 4 (Fixed-point verification: Stage 3 == Stage 4)
+    cmd.exe /c "`"$stage3Exe`" --stdin < `"$srcPath`" > `"$stage4Exe`""
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $stage4Exe)) {
+        throw "Stage 3 -> Stage 4 self-compilation failed rc=$LASTEXITCODE"
+    }
+    Write-Host "[PASS] Stage 3 -> Stage 4 compiled ($((Get-Item $stage4Exe).Length) bytes)" -ForegroundColor Green
+
     $h3 = (Get-FileHash $stage3Exe -Algorithm SHA256).Hash
-    Write-Host "  Stage 2 SHA256: $h2"
+    $h4 = (Get-FileHash $stage4Exe -Algorithm SHA256).Hash
     Write-Host "  Stage 3 SHA256: $h3"
-    if ($h2 -ne $h3) { throw "Stage 2 and Stage 3 hashes do NOT match!" }
-    Write-Host "[PASS] Deterministic Bootstrap: Stage 2 == Stage 3 (SHA256 match)" -ForegroundColor Green
+    Write-Host "  Stage 4 SHA256: $h4"
+    if ($h3 -ne $h4) { throw "Stage 3 and Stage 4 hashes do NOT match!" }
+    Write-Host "[PASS] Deterministic Fixed-Point Bootstrap: Stage 3 == Stage 4 (SHA256 match)" -ForegroundColor Green
 
     # Verify Stage 3 Mode 2 Built-in Self-Test
     & $stage3Exe

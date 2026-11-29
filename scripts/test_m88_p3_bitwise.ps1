@@ -16,9 +16,10 @@ try {
 
     $llPath = Join-Path $tmpDir "qn.ll"
     $objPath = Join-Path $tmpDir "qn.o"
+    $s1Exe = Join-Path $tmpDir "qyn_stage1.exe"
     $compilerExe = Join-Path $tmpDir "qyn_native_e2e.exe"
 
-    & (Join-Path $rootDir "bin\qyn.exe") emit-llvm (Join-Path $rootDir "compiler\qyn_native.ydv") | Out-File -FilePath $llPath -Encoding ascii
+    & (Join-Path $rootDir "bin\qyn.exe") emit-llvm (Join-Path $rootDir "compiler\qyn_stage1_boot.ydv") | Out-File -FilePath $llPath -Encoding ascii
     $lines = Get-Content $llPath
     $seen = @{}
     $filtered = @()
@@ -60,8 +61,10 @@ try {
         (Join-Path $rootDir "TMP\runtime_objs\alloc.o")
     ) -join " "
     $kernelLib = Join-Path $rootDir "TMP\runtime_objs\kernel32.lib"
-    cmd.exe /c "clang -O2 `"$objPath`" $rtObjs -nostdlib -fuse-ld=lld -Wl,-entry:main -Wl,-subsystem:console `"$kernelLib`" -o `"$compilerExe`""
-    if (-not (Test-Path $compilerExe)) { throw "Failed to link" }
+    cmd.exe /c "clang -O2 `"$objPath`" $rtObjs -nostdlib -fuse-ld=lld -Wl,-entry:main -Wl,-subsystem:console `"$kernelLib`" -o `"$s1Exe`""
+    if (-not (Test-Path $s1Exe)) { throw "Failed to link Stage 1" }
+    cmd.exe /c "`"$s1Exe`" --stdin < `"$(Join-Path $rootDir 'compiler\qyn_native.ydv')`" > `"$compilerExe`""
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $compilerExe)) { throw "Failed to compile qyn_native.ydv" }
 
     Set-Location $tmpDir
     $passed = 0
