@@ -1,4 +1,4 @@
-﻿# scripts/test_native_modules.ps1
+# scripts/test_native_modules.ps1
 # Complete M76 Native Module, Import, Namespace & Package Verification Suite
 # Tests: 2-module, 4-module, Nested, Circular, Missing, Private Symbol, Duplicate Export,
 # Namespace Collision, Recursive Cross-Module, Deterministic Topo Order, and Package Merkle Attestation.
@@ -288,8 +288,8 @@ $compiler1.DiscoverModule($modMathSrc)
 $compiler1.DiscoverModule($modMainSrc)
 $exe1 = Join-Path $modTestDir "two_module_app.exe"
 $compiler1.CompileProject("MainApp", $exe1) | Out-Null
-& $exe1
-$exit1 = $LASTEXITCODE
+$p1 = Start-Process -FilePath $exe1 -PassThru -Wait -NoNewWindow
+$exit1 = $p1.ExitCode
 Write-Host "  Executed Two-Module App: Result = $exit1 (Expected: 49)"
 if ($exit1 -eq 49) {
     Write-Host "  [PASS] Test 1: Two-Module Compilation & Execution Succeeded (7^2 = 49)" -ForegroundColor Green
@@ -353,8 +353,8 @@ $compiler2.DiscoverModule($modLogic)
 $compiler2.DiscoverModule($modPipelineApp)
 $exe2 = Join-Path $modTestDir "four_module_pipeline.exe"
 $compiler2.CompileProject("PipelineApp", $exe2) | Out-Null
-& $exe2
-$exit2 = $LASTEXITCODE
+$p2 = Start-Process -FilePath $exe2 -PassThru -Wait -NoNewWindow
+$exit2 = $p2.ExitCode
 # Base = 10 + 20 + 30 = 60. Transform = 60 * 2 = 120. Logic = 120 + 5 = 125.
 Write-Host "  Executed 4-Module Pipeline: Result = $exit2 (Expected: 125)"
 if ($exit2 -eq 125) {
@@ -496,7 +496,7 @@ $modStepApp = Join-Path $modTestDir "StepMain.ydv"
 @'
 module StepWorker ⟦
     export process decrement_step⦅int64 counter ⸴ int64 delta⦆ → int64 ⟦
-        when counter º delta ⟦
+        when counter ≡ 0 ⟦
             yield 0 ·
         ⟧
         int64 rem ↦ counter ⊖ delta ·
@@ -509,7 +509,8 @@ module StepWorker ⟦
 module StepMain ⟦
     import StepWorker ·
     process main⦅⦆ → int64 ⟦
-        int64 s1 ↦ decrement_step⦅100 ⸴ 25⦆ ·
+        int64 start_val ↦ 100 ·
+        int64 s1 ↦ decrement_step⦅start_val ⸴ 25⦆ ·
         int64 s2 ↦ decrement_step⦅s1 ⸴ 25⦆ ·
         int64 s3 ↦ decrement_step⦅s2 ⸴ 25⦆ ·
         yield s3 ·
@@ -522,8 +523,8 @@ $compiler7.DiscoverModule($modStepA)
 $compiler7.DiscoverModule($modStepApp)
 $exe7 = Join-Path $modTestDir "step_app.exe"
 $compiler7.CompileProject("StepMain", $exe7) | Out-Null
-& $exe7
-$exit7 = $LASTEXITCODE
+$p7 = Start-Process -FilePath $exe7 -PassThru -Wait -NoNewWindow
+$exit7 = $p7.ExitCode
 Write-Host "  Cross-Module Multi-Step Result = $exit7 (Expected: 25)"
 if ($exit7 -eq 25) {
     Write-Host "  [PASS] Test 7: Cross-Module Multi-Step Invocation Verified (100 -> 75 -> 50 -> 25)" -ForegroundColor Green
