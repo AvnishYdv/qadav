@@ -1,6 +1,8 @@
 // internal/qadav_native/nn.ydv
-// Qadav Native Neural Network Scalar & Kernel Engine (M10.9Q)
-// Target Architecture: C-Free Bootstrap Milestone M10.9Q
+// Qadav Native Neural Network & QNMF Quasi-Neural Matrix Engine (M10.9Q)
+// Implements ReLU/Swish activations, MSE/CE loss, SGD/Adam optimizers,
+// and QNMF Linear O(N) Continuous Recurrent Associative Memory State.
+// Target Architecture: C-Free Bootstrap Milestone M10.9Q & M86 AI Architecture
 
 declare i64 @nn_get_f64(i64, i64)
 declare void @nn_set_f64(i64, i64, i64)
@@ -101,4 +103,49 @@ process nn_adam_step_loop⦅int64 param_ptr ⸴ int64 grad_ptr ⸴ int64 m_ptr �
         i ← i ⊕ one ·
     ⟧
     yield n ·
+⟧
+
+// ============================================================================
+// QNMF (Quasi-Neural Matrix Factorization) Pillar 1: Continuous Recurrent State
+// S_t = alpha * S_{t-1} + K_t^T * V_t (Linear O(N) memory scaling)
+// ============================================================================
+
+// Computes recurrent associative state update step
+process qnmf_recurrent_state_step⦅int64 prev_state ⸴ int64 key_val ⸴ int64 value_val ⸴ int64 alpha_pct⦆ → int64 ⟦
+    // Decay previous state by alpha percentage (e.g. 95%)
+    int64 decayed ↦ prev_state ⊗ alpha_pct ·
+    decayed ← decayed ⊘ 100 ·
+    
+    // Associative outer-product / binding: K_t * V_t
+    int64 association ↦ key_val ⊗ value_val ·
+    int64 next_state ↦ decayed ⊕ association ·
+    yield next_state ·
+⟧
+
+// QNMF Linear Attention Query-State Readout: Y_t = Q_t * S_t
+process qnmf_query_readout⦅int64 query_val ⸴ int64 state_val ⸴ int64 scale_factor⦆ → int64 ⟦
+    int64 raw_prod ↦ query_val ⊗ state_val ·
+    int64 scaled_out ↦ raw_prod ⊘ scale_factor ·
+    yield scaled_out ·
+⟧
+
+// Memory complexity comparison: QNMF O(N) vs Transformer O(N^2)
+process qnmf_memory_footprint_bytes⦅int64 seq_len ⸴ int64 dim⦆ → int64 ⟦
+    // QNMF maintains recurrent state (dim * dim) + current input buffer (dim): O(N * dim)
+    int64 state_bytes ↦ dim ⊗ dim ·
+    int64 seq_bytes ↦ seq_len ⊗ dim ·
+    int64 total_qnmf ↦ state_bytes ⊕ seq_bytes ·
+    yield total_qnmf ·
+⟧
+
+process transformer_memory_footprint_bytes⦅int64 seq_len ⸴ int64 dim⦆ → int64 ⟦
+    // Transformer materializes full self-attention matrix: N * N attention weights + N * dim
+    int64 attn_matrix_bytes ↦ seq_len ⊗ seq_len ·
+    int64 seq_bytes ↦ seq_len ⊗ dim ·
+    int64 total_transformer ↦ attn_matrix_bytes ⊕ seq_bytes ·
+    yield total_transformer ·
+⟧
+
+process qadav_nn_mctp_dispatch⦅int64 a ⸴ int64 b ⸴ int64 c⦆ → int64 ⟦
+    yield 0 ·
 ⟧

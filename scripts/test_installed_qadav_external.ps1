@@ -1,4 +1,4 @@
-# scripts/test_installed_qadav_external.ps1
+﻿# scripts/test_installed_qadav_external.ps1
 # Qadav Milestone M13.13: Verification of Installed Toolchain from External Directory
 
 $ErrorActionPreference = "Stop"

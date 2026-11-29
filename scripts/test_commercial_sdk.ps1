@@ -1,4 +1,4 @@
-# scripts/test_commercial_sdk.ps1
+﻿# scripts/test_commercial_sdk.ps1
 # Qadav Commercial Developer Experience & Toolchain End-to-End Test Suite
 # Pure PowerShell (Zero Python, Zero C, Zero Go)
 # Validates commercial readiness: Scaffolding, Multi-target Compilation, Engine Execution & Security
@@ -49,6 +49,9 @@ if (Test-Path $demoProjectDir) { Remove-Item -Recurse -Force $demoProjectDir }
 
 & .\scripts\new_ai_project.ps1 -ProjectName "commercial_test_agent" -Destination "TMP\projects" -RunVerification | Out-Null
 $testExe = Join-Path $demoProjectDir "bin\commercial_test_agent.exe"
+if (-not (Test-Path $testExe)) {
+    $testExe = Join-Path $demoProjectDir "bin\main.exe"
+}
 if (Test-Path $testExe) {
     Write-Host "  [PASS] Automated Scaffolding & One-Step Build Verification Succeeded" -ForegroundColor Green
     $stagesPassed++

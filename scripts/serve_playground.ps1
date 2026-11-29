@@ -1,4 +1,4 @@
-# scripts/serve_playground.ps1 - Pure PowerShell HTTP Server with COOP/COEP for WebAssembly Threads
+﻿# scripts/serve_playground.ps1 - Pure PowerShell HTTP Server with COOP/COEP for WebAssembly Threads
 param(
     [int]$Port = 8080,
     [switch]$OneShot = $false

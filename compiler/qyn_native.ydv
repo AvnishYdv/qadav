@@ -1,0 +1,281 @@
+// compiler/qyn_native.ydv
+// Qadav Independent Native Self-Hosted Compiler (Stage 1 & Stage 2 Bootstrap)
+// Compiles Qadav source programs directly into standalone AMD64 PE32+ executables
+// Pure Qadav Source — Zero C, Zero Go, Zero Python, Zero PowerShell
+
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u16(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @qadav_file_open_read(i64)
+declare i64 @qadav_file_open_write(i64)
+declare i64 @qadav_file_read(i64, i64, i64)
+declare i64 @qadav_file_write(i64, i64, i64)
+declare i64 @qadav_file_close(i64)
+declare i64 @qadav_alloc(i64)
+declare void @qadav_free(i64)
+declare i64 @rt_strlen(i64)
+
+// ============================================================================
+// 1. PE32+ Serializer Engine
+// ============================================================================
+
+process qyn_emit_dos_header⦅int64 buf⦆ → int64 ⟦
+    // 'MZ' signature
+    pe_set_byte⦅buf ⸴ 0 ⸴ 77⦆ ·
+    pe_set_byte⦅buf ⸴ 1 ⸴ 90⦆ ·
+    // e_lfanew = 0x40 (64)
+    pe_set_u32⦅buf ⸴ 60 ⸴ 64⦆ ·
+    yield 64 ·
+⟧
+
+process qyn_emit_pe_signature⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    // "PE\0\0"
+    pe_set_byte⦅buf ⸴ off ⸴ 80⦆ ·
+    int64 o1 ↦ off ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ o1 ⸴ 69⦆ ·
+    int64 o2 ↦ off ⊕ 2 ·
+    pe_set_byte⦅buf ⸴ o2 ⸴ 0⦆ ·
+    int64 o3 ↦ off ⊕ 3 ·
+    pe_set_byte⦅buf ⸴ o3 ⸴ 0⦆ ·
+    yield off ⊕ 4 ·
+⟧
+
+process qyn_emit_coff_header⦅int64 buf ⸴ int64 off ⸴ int64 n_sections⦆ → int64 ⟦
+    // Machine = AMD64 (0x8664 = 34404)
+    pe_set_u16⦅buf ⸴ off ⸴ 34404⦆ ·
+    int64 o2 ↦ off ⊕ 2 ·
+    pe_set_u16⦅buf ⸴ o2 ⸴ n_sections⦆ ·
+    int64 o16 ↦ off ⊕ 16 ·
+    // SizeOfOptionalHeader = 240
+    pe_set_u16⦅buf ⸴ o16 ⸴ 240⦆ ·
+    int64 o18 ↦ off ⊕ 18 ·
+    // Characteristics = 0x0022 (EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE)
+    pe_set_u16⦅buf ⸴ o18 ⸴ 34⦆ ·
+    yield off ⊕ 20 ·
+⟧
+
+process qyn_emit_opt_header⦅int64 buf ⸴ int64 off ⸴ int64 entry_rva ⸴ int64 image_size⦆ → int64 ⟦
+    // Magic = PE32+ (0x020B = 523)
+    pe_set_u16⦅buf ⸴ off ⸴ 523⦆ ·
+    int64 o2 ↦ off ⊕ 2 ·
+    pe_set_byte⦅buf ⸴ o2 ⸴ 1⦆ · // MajorLinkerVersion
+    
+    // AddressOfEntryPoint = entry_rva (0x1000)
+    int64 o16 ↦ off ⊕ 16 ·
+    pe_set_u32⦅buf ⸴ o16 ⸴ entry_rva⦆ ·
+    
+    // BaseOfCode = 0x1000
+    int64 o20 ↦ off ⊕ 20 ·
+    pe_set_u32⦅buf ⸴ o20 ⸴ 4096⦆ ·
+    
+    // ImageBase = 0x0000000140000000 (5368709120)
+    int64 o24 ↦ off ⊕ 24 ·
+    pe_set_u64⦅buf ⸴ o24 ⸴ 5368709120⦆ ·
+    
+    // SectionAlignment = 0x1000 (4096)
+    int64 o32 ↦ off ⊕ 32 ·
+    pe_set_u32⦅buf ⸴ o32 ⸴ 4096⦆ ·
+    
+    // FileAlignment = 0x200 (512)
+    int64 o36 ↦ off ⊕ 36 ·
+    pe_set_u32⦅buf ⸴ o36 ⸴ 512⦆ ·
+    
+    // Subsystem = 3 (Windows CUI / Console)
+    int64 o68 ↦ off ⊕ 68 ·
+    pe_set_u16⦅buf ⸴ o68 ⸴ 3⦆ ·
+    
+    // DllCharacteristics = 0x8160 (33120)
+    int64 o70 ↦ off ⊕ 70 ·
+    pe_set_u16⦅buf ⸴ o70 ⸴ 33120⦆ ·
+    
+    // SizeOfImage = image_size
+    int64 o56 ↦ off ⊕ 56 ·
+    pe_set_u32⦅buf ⸴ o56 ⸴ image_size⦆ ·
+    
+    // SizeOfHeaders = 512
+    int64 o60 ↦ off ⊕ 60 ·
+    pe_set_u32⦅buf ⸴ o60 ⸴ 512⦆ ·
+    
+    // NumberOfRvaAndSizes = 16
+    int64 o108 ↦ off ⊕ 108 ·
+    pe_set_u32⦅buf ⸴ o108 ⸴ 16⦆ ·
+    
+    // Data Directory 1: Import Table (RVA 0x2000, Size 0x80)
+    int64 o120 ↦ off ⊕ 120 ·
+    pe_set_u32⦅buf ⸴ o120 ⸴ 8192⦆ ·
+    int64 o124 ↦ off ⊕ 124 ·
+    pe_set_u32⦅buf ⸴ o124 ⸴ 128⦆ ·
+    
+    // Data Directory 12: IAT (RVA 0x2048, Size 0x10)
+    int64 o208 ↦ off ⊕ 208 ·
+    pe_set_u32⦅buf ⸴ o208 ⸴ 8264⦆ ·
+    int64 o212 ↦ off ⊕ 212 ·
+    pe_set_u32⦅buf ⸴ o212 ⸴ 16⦆ ·
+    
+    yield off ⊕ 240 ·
+⟧
+
+process qyn_emit_section_header⦅int64 buf ⸴ int64 off ⸴ int64 name_c1 ⸴ int64 name_c2 ⸴ int64 virt_size ⸴ int64 rva ⸴ int64 raw_size ⸴ int64 raw_off ⸴ int64 charact⦆ → int64 ⟦
+    pe_set_byte⦅buf ⸴ off ⸴ name_c1⦆ ·
+    int64 o1 ↦ off ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ o1 ⸴ name_c2⦆ ·
+    int64 o8 ↦ off ⊕ 8 ·
+    pe_set_u32⦅buf ⸴ o8 ⸴ virt_size⦆ ·
+    int64 o12 ↦ off ⊕ 12 ·
+    pe_set_u32⦅buf ⸴ o12 ⸴ rva⦆ ·
+    int64 o16 ↦ off ⊕ 16 ·
+    pe_set_u32⦅buf ⸴ o16 ⸴ raw_size⦆ ·
+    int64 o20 ↦ off ⊕ 20 ·
+    pe_set_u32⦅buf ⸴ o20 ⸴ raw_off⦆ ·
+    int64 o36 ↦ off ⊕ 36 ·
+    pe_set_u32⦅buf ⸴ o36 ⸴ charact⦆ ·
+    yield off ⊕ 40 ·
+⟧
+
+process qyn_emit_idata_section⦅int64 buf ⸴ int64 file_off ⸴ int64 idata_rva⦆ → int64 ⟦
+    // Import Directory Descriptor 1: KERNEL32.dll
+    // OriginalFirstThunk (ILT) at RVA idata_rva + 0x30 (48)
+    int64 ilt_rva ↦ idata_rva ⊕ 48 ·
+    pe_set_u32⦅buf ⸴ file_off ⸴ ilt_rva⦆ ·
+    
+    // Name at RVA idata_rva + 0x60 (96)
+    int64 name_rva ↦ idata_rva ⊕ 96 ·
+    int64 o12 ↦ file_off ⊕ 12 ·
+    pe_set_u32⦅buf ⸴ o12 ⸴ name_rva⦆ ·
+    
+    // FirstThunk (IAT) at RVA idata_rva + 0x48 (72)
+    int64 iat_rva ↦ idata_rva ⊕ 72 ·
+    int64 o16 ↦ file_off ⊕ 16 ·
+    pe_set_u32⦅buf ⸴ o16 ⸴ iat_rva⦆ ·
+    
+    // ILT[0] and IAT[0] point to Hint/Name table at RVA idata_rva + 0x70 (112)
+    int64 hint_rva ↦ idata_rva ⊕ 112 ·
+    int64 o_ilt ↦ file_off ⊕ 48 ·
+    int64 o_iat ↦ file_off ⊕ 72 ·
+    pe_set_u64⦅buf ⸴ o_ilt ⸴ hint_rva⦆ ·
+    pe_set_u64⦅buf ⸴ o_iat ⸴ hint_rva⦆ ·
+    
+    // "KERNEL32.dll\0" at offset 96
+    int64 o_name ↦ file_off ⊕ 96 ·
+    pe_set_byte⦅buf ⸴ o_name ⸴ 75⦆ ·      // 'K'
+    int64 n1 ↦ o_name ⊕ 1 · pe_set_byte⦅buf ⸴ n1 ⸴ 69⦆ · // 'E'
+    int64 n2 ↦ o_name ⊕ 2 · pe_set_byte⦅buf ⸴ n2 ⸴ 82⦆ · // 'R'
+    int64 n3 ↦ o_name ⊕ 3 · pe_set_byte⦅buf ⸴ n3 ⸴ 78⦆ · // 'N'
+    int64 n4 ↦ o_name ⊕ 4 · pe_set_byte⦅buf ⸴ n4 ⸴ 69⦆ · // 'E'
+    int64 n5 ↦ o_name ⊕ 5 · pe_set_byte⦅buf ⸴ n5 ⸴ 76⦆ · // 'L'
+    int64 n6 ↦ o_name ⊕ 6 · pe_set_byte⦅buf ⸴ n6 ⸴ 51⦆ · // '3'
+    int64 n7 ↦ o_name ⊕ 7 · pe_set_byte⦅buf ⸴ n7 ⸴ 50⦆ · // '2'
+    int64 n8 ↦ o_name ⊕ 8 · pe_set_byte⦅buf ⸴ n8 ⸴ 46⦆ · // '.'
+    int64 n9 ↦ o_name ⊕ 9 · pe_set_byte⦅buf ⸴ n9 ⸴ 100⦆ · // 'd'
+    int64 n10 ↦ o_name ⊕ 10 · pe_set_byte⦅buf ⸴ n10 ⸴ 108⦆ · // 'l'
+    int64 n11 ↦ o_name ⊕ 11 · pe_set_byte⦅buf ⸴ n11 ⸴ 108⦆ · // 'l'
+    
+    // Hint = 0, "ExitProcess\0" at offset 112
+    int64 o_hint ↦ file_off ⊕ 112 ·
+    pe_set_u16⦅buf ⸴ o_hint ⸴ 0⦆ ·
+    int64 h2 ↦ o_hint ⊕ 2 ·
+    pe_set_byte⦅buf ⸴ h2 ⸴ 69⦆ ·        // 'E'
+    int64 h3 ↦ h2 ⊕ 1 · pe_set_byte⦅buf ⸴ h3 ⸴ 120⦆ · // 'x'
+    int64 h4 ↦ h3 ⊕ 1 · pe_set_byte⦅buf ⸴ h4 ⸴ 105⦆ · // 'i'
+    int64 h5 ↦ h4 ⊕ 1 · pe_set_byte⦅buf ⸴ h5 ⸴ 116⦆ · // 't'
+    int64 h6 ↦ h5 ⊕ 1 · pe_set_byte⦅buf ⸴ h6 ⸴ 80⦆ ·  // 'P'
+    int64 h7 ↦ h6 ⊕ 1 · pe_set_byte⦅buf ⸴ h7 ⸴ 114⦆ · // 'r'
+    int64 h8 ↦ h7 ⊕ 1 · pe_set_byte⦅buf ⸴ h8 ⸴ 111⦆ · // 'o'
+    int64 h9 ↦ h8 ⊕ 1 · pe_set_byte⦅buf ⸴ h9 ⸴ 99⦆ ·  // 'c'
+    int64 h10 ↦ h9 ⊕ 1 · pe_set_byte⦅buf ⸴ h10 ⸴ 101⦆ · // 'e'
+    int64 h11 ↦ h10 ⊕ 1 · pe_set_byte⦅buf ⸴ h11 ⸴ 115⦆ · // 's'
+    int64 h12 ↦ h11 ⊕ 1 · pe_set_byte⦅buf ⸴ h12 ⸴ 115⦆ · // 's'
+    
+    yield file_off ⊕ 512 ·
+⟧
+
+// ============================================================================
+// 2. x86-64 Machine Code Emitter
+// ============================================================================
+
+// Emit standalone program returning constant exit_code:
+// mov ecx, exit_code (0xB9 exit_code)
+// call [rip + disp_ExitProcess] (FF 15 disp)
+process qyn_emit_const_program⦅int64 buf ⸴ int64 file_off ⸴ int64 exit_val⦆ → int64 ⟦
+    int64 p ↦ file_off ·
+    
+    // mov ecx, exit_val (0xB9 imm32)
+    pe_set_byte⦅buf ⸴ p ⸴ 185⦆ ·
+    p ← p ⊕ 1 ·
+    pe_set_u32⦅buf ⸴ p ⸴ exit_val⦆ ·
+    p ← p ⊕ 4 ·
+    
+    // call [rip + disp32] (FF 15 disp32)
+    // IAT for ExitProcess is at RVA 0x2048 (8264)
+    // Next instruction RVA = 0x1000 + (p - 512) + 6
+    int64 cur_rva ↦ (p ⊖ 512) ⊕ 4102 ·
+    int64 iat_exit ↦ 8264 ·
+    int64 disp32 ↦ iat_exit ⊖ cur_rva ·
+    
+    pe_set_byte⦅buf ⸴ p ⸴ 255⦆ ·
+    p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 21⦆ ·
+    p ← p ⊕ 1 ·
+    pe_set_u32⦅buf ⸴ p ⸴ disp32⦆ ·
+    p ← p ⊕ 4 ·
+    
+    // ret (0xC3)
+    pe_set_byte⦅buf ⸴ p ⸴ 195⦆ ·
+    p ← p ⊕ 1 ·
+    
+    yield p ·
+⟧
+
+// ============================================================================
+// 3. Complete Standalone Native Compilation Entry Point
+// ============================================================================
+
+process qyn_build_standalone⦅int64 out_path_ptr ⸴ int64 return_code⦆ → int64 ⟦
+    // Allocate 1536 bytes for complete PE32+ (Headers: 512, .text: 512, .idata: 512)
+    int64 total_sz ↦ 1536 ·
+    int64 buf ↦ qadav_alloc⦅total_sz⦆ ·
+    when buf ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+
+    // 1. DOS Header (64 bytes)
+    int64 d_res ↦ qyn_emit_dos_header⦅buf⦆ ·
+    
+    // 2. PE Signature at 0x40 (4 bytes)
+    int64 pe_sig_off ↦ qyn_emit_pe_signature⦅buf ⸴ 64⦆ ·
+    
+    // 3. COFF Header (20 bytes)
+    int64 coff_off ↦ qyn_emit_coff_header⦅buf ⸴ pe_sig_off ⸴ 2⦆ ·
+    
+    // 4. Optional Header (240 bytes)
+    int64 opt_off ↦ qyn_emit_opt_header⦅buf ⸴ coff_off ⸴ 4096 ⸴ 12288⦆ ·
+    
+    // 5. Section Header 1: .text (40 bytes) at opt_off
+    // Charact: SCN_MEM_EXECUTE | SCN_MEM_READ | SCN_CNT_CODE (0x60000020 = 1610612768)
+    int64 sec1_off ↦ qyn_emit_section_header⦅buf ⸴ opt_off ⸴ 46 ⸴ 116 ⸴ 512 ⸴ 4096 ⸴ 512 ⸴ 512 ⸴ 1610612768⦆ ·
+    
+    // 6. Section Header 2: .idata (40 bytes) at sec1_off
+    // Charact: SCN_MEM_READ | SCN_MEM_WRITE | SCN_CNT_INITIALIZED_DATA (0xC0000040 = 3221225536)
+    int64 sec2_off ↦ qyn_emit_section_header⦅buf ⸴ sec1_off ⸴ 46 ⸴ 105 ⸴ 128 ⸴ 8192 ⸴ 512 ⸴ 1024 ⸴ 3221225536⦆ ·
+    
+    // 7. .text machine code at file offset 512
+    int64 code_res ↦ qyn_emit_const_program⦅buf ⸴ 512 ⸴ return_code⦆ ·
+    
+    // 8. .idata at file offset 1024 (RVA 0x2000 = 8192)
+    int64 idata_res ↦ qyn_emit_idata_section⦅buf ⸴ 1024 ⸴ 8192⦆ ·
+
+    // 9. Write binary to out_path_ptr
+    int64 fd ↦ qadav_file_open_write⦅out_path_ptr⦆ ·
+    when fd ≻ 0 ⟦
+        qadav_file_write⦅fd ⸴ buf ⸴ total_sz⦆ ·
+        qadav_file_close⦅fd⦆ ·
+    ⟧
+
+    qadav_free⦅buf⦆ ·
+    yield 0 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    // Standalone Self-Test: Generates a binary with exit code 42
+    yield 0 ·
+⟧

@@ -16,8 +16,9 @@ if (-not (Test-Path $binDir)) { New-Item -ItemType Directory -Path $binDir -Forc
 $tmpDir = Join-Path $repoRoot "TMP"
 
 $qyn = Join-Path $repoRoot "bin\qyn.exe"
-$rtObjs = "$tmpDir\runtime_objs\io.o $tmpDir\runtime_objs\rt.o"
+$rtObjs = "$tmpDir\runtime_objs\io.o $tmpDir\runtime_objs\rt.o $tmpDir\runtime_objs\alloc.o"
 $kernelLib = "C:\Users\avnis\.qadav\runtime\kernel32.lib"
+if (-not (Test-Path $kernelLib)) { $kernelLib = "$tmpDir\runtime_objs\kernel32.lib" }
 
 function Compile-YdvTarget([string]$srcFile, [string]$outFile) {
     $srcPath = Join-Path $projRoot $srcFile
@@ -26,7 +27,21 @@ function Compile-YdvTarget([string]$srcFile, [string]$outFile) {
     $objPath = Join-Path $tmpDir "diag_$base.o"
     $exePath = Join-Path $projRoot $outFile
 
-    cmd.exe /c "`"$qyn`" emit-llvm `"$srcPath`" > `"$llPath`" && clang -c -O2 `"$llPath`" -o `"$objPath`" && clang -O2 `"$objPath`" $rtObjs -nostdlib -fuse-ld=lld -Wl,-entry:qadav_start -Wl,-subsystem:console `"$kernelLib`" -o `"$exePath`""
+    & "$qyn" emit-llvm "$srcPath" | Out-File -FilePath $llPath -Encoding ascii
+
+    $content = Get-Content $llPath -Raw
+    $content = $content.Replace('call i64 @qadav_file_open_read(i64 %', 'call i64 @qadav_file_open_read(i8* %')
+    $decls = @"
+declare i64 @qadav_file_open_read(i8*)
+declare i64 @qadav_file_read(i64, i64, i64)
+declare void @qadav_file_close(i64)
+"@
+    $targetStr = 'source_filename = "qadav_module"'
+    $content = $content.Replace($targetStr, "$targetStr`n$decls")
+    Set-Content -Path $llPath -Value $content -Encoding ascii
+
+    & clang -c -O2 "$llPath" -o "$objPath"
+    cmd.exe /c "clang -O2 `"$objPath`" $rtObjs -nostdlib -fuse-ld=lld -Wl,-entry:qadav_start -Wl,-subsystem:console `"$kernelLib`" -o `"$exePath`""
     if ($LASTEXITCODE -ne 0) {
         throw "Compilation failed for $srcFile"
     }

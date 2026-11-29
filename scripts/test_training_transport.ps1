@@ -1,4 +1,4 @@
-# scripts/test_training_transport.ps1
+﻿# scripts/test_training_transport.ps1
 # Qadav Large-Batch Training & Transport Verification Suite (Milestone M13.11)
 # Pure PowerShell, Zero C, Zero Go, Zero Python
 

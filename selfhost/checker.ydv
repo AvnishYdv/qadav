@@ -123,6 +123,60 @@ process check_match_exhaustiveness⦅int64 arm_count ⸴ int64 total_cases ⸴ i
     yield exhaustive ·
 ⟧
 
+// Check module symbol visibility: public export vs private symbol
+process check_symbol_visibility⦅text mod_name ⸴ text sym_name ⸴ logic is_exported⦆ → logic ⟦
+    when is_exported ≡ affirm ⟦
+        yield affirm ·
+    ⟧
+    emit "qyn: module error: private symbol cannot be imported" ·
+    yield deny ·
+⟧
+
+// Check circular module dependency
+process check_circular_dependency⦅text from_mod ⸴ text to_mod⦆ → logic ⟦
+    when from_mod ≡ to_mod ⟦
+        emit "qyn: module error: circular module dependency detected" ·
+        yield deny ·
+    ⟧
+    yield affirm ·
+⟧
+
+// Check duplicate export symbol conflict
+process check_duplicate_export⦅text sym_a ⸴ text sym_b⦆ → logic ⟦
+    when sym_a ≡ sym_b ⟦
+        emit "qyn: module error: duplicate export symbol conflict" ·
+        yield deny ·
+    ⟧
+    yield affirm ·
+⟧
+
+// Check arena pointer lifetime escape across scope boundary
+process check_arena_lifetime_escape⦅int64 ptr_scope ⸴ int64 target_scope⦆ → logic ⟦
+    when ptr_scope ≻ target_scope ⟦
+        emit "qyn: memory error: arena pointer escapes allocation scope boundary" ·
+        yield deny ·
+    ⟧
+    yield affirm ·
+⟧
+
+// Check use-after-free on deallocated arena
+process check_arena_use_after_free⦅int64 arena_status⦆ → logic ⟦
+    when arena_status ≡ 0 ⟦
+        emit "qyn: memory error: use-after-free detected on deallocated arena" ·
+        yield deny ·
+    ⟧
+    yield affirm ·
+⟧
+
+// Check double-free on memory resource
+process check_arena_double_free⦅int64 is_freed⦆ → logic ⟦
+    when is_freed ≡ 1 ⟦
+        emit "qyn: memory error: double-free detected on arena resource" ·
+        yield deny ·
+    ⟧
+    yield affirm ·
+⟧
+
 // Infer type for binary operator expressions
 process check_binary_expr⦅text op ⸴ int64 left_type ⸴ int64 right_type⦆ → int64 ⟦
     int64 res_type ↦ 0 ·

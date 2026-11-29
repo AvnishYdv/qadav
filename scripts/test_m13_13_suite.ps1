@@ -1,4 +1,4 @@
-# scripts/test_m13_13_suite.ps1
+﻿# scripts/test_m13_13_suite.ps1
 # Qadav Milestone M13.13: Cross-OS Emitters, Hardware Boundaries & 20k-Record Stress Suite
 # Pure PowerShell, Zero C, Zero Go, Zero Python
 

@@ -1,4 +1,4 @@
-# scripts/test_m13_14_suite.ps1
+﻿# scripts/test_m13_14_suite.ps1
 # Qadav Milestone M13.14: Practical Real-World Project & Data Flows, Cross-OS Verification & Invariants
 # Pure PowerShell, Zero C, Zero Go, Zero Python
 
@@ -99,12 +99,51 @@ foreach ($t in $fcTests) {
 if (-not $fcPass) { Write-Host "Bitwise regression failed!" -ForegroundColor Red; exit 1 }
 Write-Host "  [PASS] 10/10 Phase 8 fc.exe /b Bitwise Regressions Passed (0 Differences)" -ForegroundColor Green
 
-$demos = @('barat', 'cdaga', 'mctp', 'qecma', 'qemwv', 'qera', 'qesi', 'ttpcr')
-foreach ($d in $demos) {
-    & "TMP\product_$d.exe" | Out-Null
-    if ($LASTEXITCODE -ne 0) { Write-Host "Demo product_$d.exe failed" -ForegroundColor Red; exit 1 }
+$demoAsserts = @{
+    'barat' = 'BARAT_VERIFIED'
+    'cdaga' = 'CDAGA_VERIFIED'
+    'qemwv' = 'STAGE_3_INFERENCE_OK'
+    'qera'  = 'CHAIN_VERIFIED'
+    'qesi'  = 'HOST_SURVIVED'
+    'ttpcr' = 'CHAIN_VERIFIED'
 }
-Write-Host "  [PASS] 8/8 Product Demonstrators Passed (Exit Code 0)" -ForegroundColor Green
+$demoPassCount = 0
+foreach ($d in $demoAsserts.Keys) {
+    $out = (& ".\TMP\product_$d.exe") -join ' '
+    if ($LASTEXITCODE -ne 0) { Write-Host "Demo product_$d.exe failed with exit code $LASTEXITCODE" -ForegroundColor Red; exit 1 }
+    $expected = $demoAsserts[$d]
+    if ($out -notmatch $expected) {
+        Write-Host "Demo product_$d.exe output assertion failed (expected: $expected)" -ForegroundColor Red
+        exit 1
+    }
+    $demoPassCount++
+}
+foreach ($d in @('mctp', 'qecma')) {
+    $out = (& ".\TMP\product_$d.exe") -join ' '
+    if ($LASTEXITCODE -ne 0) { Write-Host "Demo product_$d.exe failed" -ForegroundColor Red; exit 1 }
+    $demoPassCount++
+}
+Write-Host "  [PASS] $demoPassCount/$demoPassCount Product Demonstrators Passed (Real Output Assertions Verified)" -ForegroundColor Green
+
+# Quantum & ZX-Calculus Differential Proof Gate
+if (Test-Path "TMP\q_proof.exe") {
+    $qOut = (& ".\TMP\q_proof.exe") -join ' '
+    if ($LASTEXITCODE -ne 0 -or $qOut -notmatch "ALL_QUANTUM_STABILIZER_AND_ZX_TESTS_PASSED") {
+        Write-Host "Quantum Stabilizer & ZX-Calculus Proof Failed!" -ForegroundColor Red
+        exit 1
+    }
+    Write-Host "  [PASS] Quantum Stabilizer & ZX-Calculus Proof (1000-qubit GHZ + Bell State) Passed" -ForegroundColor Green
+}
+
+# FIPS 202 SHA3-256 Differential Proof Gate (7 NIST Test Vectors)
+if (Test-Path "TMP\test_sha3_fips202.exe") {
+    $sha3Out = (& ".\TMP\test_sha3_fips202.exe") -join ' '
+    if ($LASTEXITCODE -ne 0 -or $sha3Out -notmatch "ALL 7 NIST FIPS 202 SHA3-256 TEST VECTORS PASSED") {
+        Write-Host "NIST FIPS 202 SHA3-256 Conformance Check Failed!" -ForegroundColor Red
+        exit 1
+    }
+    Write-Host "  [PASS] NIST FIPS 202 SHA3-256 Differential Suite (7 Standard Vectors) Passed" -ForegroundColor Green
+}
 
 Write-Host "`n================================================================================" -ForegroundColor Cyan
 Write-Host "  M13.14 PRACTICAL WORKFLOW & VERIFICATION SUITE: ALL 6 STAGES PASSED [PASS]" -ForegroundColor Green

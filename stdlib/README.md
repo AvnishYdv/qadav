@@ -11,6 +11,10 @@ Foundational mathematical constants and functions:
 - `sqrt2⦅⦆ → float64`: Square root of 2 $\approx 1.414213562373095$
 - `abs_f64⦅float64 x⦆ → float64`: Absolute value of a floating-point number
 - `sign_f64⦅float64 x⦆ → float64`: Signum function ($\pm 1.0$ or $0.0$)
+- `min_f64⦅float64 a ⸴ float64 b⦆ → float64`: Minimum of two numbers
+- `max_f64⦅float64 a ⸴ float64 b⦆ → float64`: Maximum of two numbers
+- `clamp_f64⦅float64 x ⸴ float64 low ⸴ float64 high⦆ → float64`: Value clamped to [low, high]
+- `lerp_f64⦅float64 a ⸴ float64 b ⸴ float64 t⦆ → float64`: Linear interpolation between a and b
 
 ### 2. `io` (`stdlib/io.ydv`)
 Diagnostic and stream output primitives:
@@ -33,10 +37,15 @@ String utilities:
 - `text_concat⦅text a⸴ text b⦆ → text`: Text concatenation
 - `text_equals⦅text a⸴ text b⦆ → logic`: Text equivalence comparison
 - `is_empty_text⦅text s⦆ → logic`: Text empty check
+- `text_not_equals⦅text a ⸴ text b⦆ → logic`: Text non-equivalence comparison
+- `is_not_empty_text⦅text s⦆ → logic`: Text non-empty check
 
-## Tooling Integration
-The `qyn` compiler CLI provides dedicated stdlib commands:
+## Verification and Compilation
+Standard library modules are verified using `qyn check`:
 ```bash
-qyn stdlib list
-qyn stdlib build
+qyn check stdlib/math.ydv
+qyn check stdlib/io.ydv
+qyn check stdlib/linear_algebra.ydv
+qyn check stdlib/statistics.ydv
+qyn check stdlib/string.ydv
 ```

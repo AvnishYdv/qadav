@@ -1,4 +1,4 @@
-# scripts/live_proof_showcase.ps1
+﻿# scripts/live_proof_showcase.ps1
 # Qadav Live Proof Showcase: Investor & Technical Reviewer Verification Script
 # Pure PowerShell (Zero Python, Zero C, Zero Go)
 # Demonstrates 4 core live capabilities of Qadav (.ydv) in one command

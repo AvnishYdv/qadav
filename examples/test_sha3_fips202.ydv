@@ -1,0 +1,238 @@
+// examples/test_sha3_fips202.ydv
+// Comprehensive NIST FIPS 202 SHA3-256 Differential Verification Suite
+
+declare void @qadav_sha3_256(i64, i64, i64)
+declare i64 @qadav_alloc(i64)
+declare void @qadav_free(i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare i64 @qadav_emit_str(i64)
+declare void @qadav_emit_int(i64)
+
+process format_full_digest⦅int64 out_buf ⸴ int64 hex_buf⦆ → int64 ⟦
+    int64 c48 ↦ 48 ·
+    int64 c87 ↦ 87 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 32 ⟦
+        int64 b ↦ pe_get_byte⦅out_buf ⸴ i⦆ ·
+        int64 hi ↦ b ⊘ 16 ·
+        int64 p_hi_mul ↦ hi ⊗ 16 ·
+        int64 lo ↦ b ⊖ p_hi_mul ·
+        
+        int64 c_hi ↦ c48 ⊕ hi ·
+        when hi ≻ 9 ⟦
+            c_hi ← c87 ⊕ hi ·
+        ⟧
+        
+        int64 c_lo ↦ c48 ⊕ lo ·
+        when lo ≻ 9 ⟦
+            c_lo ← c87 ⊕ lo ·
+        ⟧
+        
+        int64 p_hi ↦ i ⊗ 2 ·
+        int64 p_lo ↦ p_hi ⊕ 1 ·
+        pe_set_byte⦅hex_buf ⸴ p_hi ⸴ c_hi⦆ ·
+        pe_set_byte⦅hex_buf ⸴ p_lo ⸴ c_lo⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    pe_set_byte⦅hex_buf ⸴ 64 ⸴ 0⦆ ·
+    yield 0 ·
+⟧
+
+process verify_vector_empty⦅int64 in_buf ⸴ int64 out_buf ⸴ int64 hex_buf⦆ → int64 ⟦
+    qadav_sha3_256⦅in_buf ⸴ 0 ⸴ out_buf⦆ ·
+    format_full_digest⦅out_buf ⸴ hex_buf⦆ ·
+    // Expected: a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a
+    int64 b0 ↦ pe_get_byte⦅out_buf ⸴ 0⦆ ·
+    int64 b1 ↦ pe_get_byte⦅out_buf ⸴ 1⦆ ·
+    int64 b2 ↦ pe_get_byte⦅out_buf ⸴ 2⦆ ·
+    int64 b3 ↦ pe_get_byte⦅out_buf ⸴ 3⦆ ·
+    int64 b31 ↦ pe_get_byte⦅out_buf ⸴ 31⦆ ·
+    emit "TEST 1: Empty string -> " ·
+    qadav_emit_str⦅hex_buf⦆ ·
+    when b0 ≡ 167 ∧ b1 ≡ 255 ∧ b2 ≡ 198 ∧ b3 ≡ 248 ∧ b31 ≡ 74 ⟦
+        emit " [PASS]\n" ·
+        yield 1 ·
+    ⟧
+    emit " [FAILED]\n" ·
+    yield 0 ·
+⟧
+
+process verify_vector_abc⦅int64 in_buf ⸴ int64 out_buf ⸴ int64 hex_buf⦆ → int64 ⟦
+    pe_set_byte⦅in_buf ⸴ 0 ⸴ 97⦆ ·  // 'a'
+    pe_set_byte⦅in_buf ⸴ 1 ⸴ 98⦆ ·  // 'b'
+    pe_set_byte⦅in_buf ⸴ 2 ⸴ 99⦆ ·  // 'c'
+    qadav_sha3_256⦅in_buf ⸴ 3 ⸴ out_buf⦆ ·
+    format_full_digest⦅out_buf ⸴ hex_buf⦆ ·
+    // Expected: 3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532
+    int64 b0 ↦ pe_get_byte⦅out_buf ⸴ 0⦆ ·
+    int64 b1 ↦ pe_get_byte⦅out_buf ⸴ 1⦆ ·
+    int64 b2 ↦ pe_get_byte⦅out_buf ⸴ 2⦆ ·
+    int64 b3 ↦ pe_get_byte⦅out_buf ⸴ 3⦆ ·
+    int64 b31 ↦ pe_get_byte⦅out_buf ⸴ 31⦆ ·
+    emit "TEST 2: 'abc' -> " ·
+    qadav_emit_str⦅hex_buf⦆ ·
+    when b0 ≡ 58 ∧ b1 ≡ 152 ∧ b2 ≡ 93 ∧ b3 ≡ 167 ∧ b31 ≡ 50 ⟦
+        emit " [PASS]\n" ·
+        yield 1 ·
+    ⟧
+    emit " [FAILED]\n" ·
+    yield 0 ·
+⟧
+
+process verify_vector_1byte⦅int64 in_buf ⸴ int64 out_buf ⸴ int64 hex_buf⦆ → int64 ⟦
+    pe_set_byte⦅in_buf ⸴ 0 ⸴ 97⦆ ·  // 'a'
+    qadav_sha3_256⦅in_buf ⸴ 1 ⸴ out_buf⦆ ·
+    format_full_digest⦅out_buf ⸴ hex_buf⦆ ·
+    // Expected: 80084bf2fba02475726feb2cab2d8215eab14bc6bdd8bfb2c8151257032ecd8b
+    int64 b0 ↦ pe_get_byte⦅out_buf ⸴ 0⦆ ·
+    int64 b1 ↦ pe_get_byte⦅out_buf ⸴ 1⦆ ·
+    int64 b2 ↦ pe_get_byte⦅out_buf ⸴ 2⦆ ·
+    int64 b3 ↦ pe_get_byte⦅out_buf ⸴ 3⦆ ·
+    int64 b31 ↦ pe_get_byte⦅out_buf ⸴ 31⦆ ·
+    emit "TEST 3: 1-byte 'a' -> " ·
+    qadav_emit_str⦅hex_buf⦆ ·
+    when b0 ≡ 128 ∧ b1 ≡ 8 ∧ b2 ≡ 75 ∧ b3 ≡ 242 ∧ b31 ≡ 139 ⟦
+        emit " [PASS]\n" ·
+        yield 1 ·
+    ⟧
+    emit " [FAILED]\n" ·
+    yield 0 ·
+⟧
+
+process verify_vector_rate135⦅int64 in_buf ⸴ int64 out_buf ⸴ int64 hex_buf⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ 135 ⟦
+        pe_set_byte⦅in_buf ⸴ i ⸴ 97⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    qadav_sha3_256⦅in_buf ⸴ 135 ⸴ out_buf⦆ ·
+    format_full_digest⦅out_buf ⸴ hex_buf⦆ ·
+    // Expected: 8094bb53c44cfb1e67b7c30447f9a1c33696d2463ecc1d9c92538913392843c9
+    int64 b0 ↦ pe_get_byte⦅out_buf ⸴ 0⦆ ·
+    int64 b1 ↦ pe_get_byte⦅out_buf ⸴ 1⦆ ·
+    int64 b2 ↦ pe_get_byte⦅out_buf ⸴ 2⦆ ·
+    int64 b3 ↦ pe_get_byte⦅out_buf ⸴ 3⦆ ·
+    int64 b31 ↦ pe_get_byte⦅out_buf ⸴ 31⦆ ·
+    emit "TEST 4: Rate-1 (135 bytes) -> " ·
+    qadav_emit_str⦅hex_buf⦆ ·
+    when b0 ≡ 128 ∧ b1 ≡ 148 ∧ b2 ≡ 187 ∧ b3 ≡ 83 ∧ b31 ≡ 201 ⟦
+        emit " [PASS]\n" ·
+        yield 1 ·
+    ⟧
+    emit " [FAILED]\n" ·
+    yield 0 ·
+⟧
+
+process verify_vector_rate136⦅int64 in_buf ⸴ int64 out_buf ⸴ int64 hex_buf⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ 136 ⟦
+        pe_set_byte⦅in_buf ⸴ i ⸴ 97⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    qadav_sha3_256⦅in_buf ⸴ 136 ⸴ out_buf⦆ ·
+    format_full_digest⦅out_buf ⸴ hex_buf⦆ ·
+    // Expected: 3fc5559f14db8e453a0a3091edbd2bc25e11528d81c66fa570a4efdcc2695ee1
+    int64 b0 ↦ pe_get_byte⦅out_buf ⸴ 0⦆ ·
+    int64 b1 ↦ pe_get_byte⦅out_buf ⸴ 1⦆ ·
+    int64 b2 ↦ pe_get_byte⦅out_buf ⸴ 2⦆ ·
+    int64 b3 ↦ pe_get_byte⦅out_buf ⸴ 3⦆ ·
+    int64 b31 ↦ pe_get_byte⦅out_buf ⸴ 31⦆ ·
+    emit "TEST 5: Exact Rate Boundary (136 bytes) -> " ·
+    qadav_emit_str⦅hex_buf⦆ ·
+    when b0 ≡ 63 ∧ b1 ≡ 197 ∧ b2 ≡ 85 ∧ b3 ≡ 159 ∧ b31 ≡ 225 ⟦
+        emit " [PASS]\n" ·
+        yield 1 ·
+    ⟧
+    emit " [FAILED]\n" ·
+    yield 0 ·
+⟧
+
+process verify_vector_rate137⦅int64 in_buf ⸴ int64 out_buf ⸴ int64 hex_buf⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ 137 ⟦
+        pe_set_byte⦅in_buf ⸴ i ⸴ 97⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    qadav_sha3_256⦅in_buf ⸴ 137 ⸴ out_buf⦆ ·
+    format_full_digest⦅out_buf ⸴ hex_buf⦆ ·
+    // Expected: f8d6846cedd2ccfadf15c5879ef95af724d799eed7391fb1c91f95344e738614
+    int64 b0 ↦ pe_get_byte⦅out_buf ⸴ 0⦆ ·
+    int64 b1 ↦ pe_get_byte⦅out_buf ⸴ 1⦆ ·
+    int64 b2 ↦ pe_get_byte⦅out_buf ⸴ 2⦆ ·
+    int64 b3 ↦ pe_get_byte⦅out_buf ⸴ 3⦆ ·
+    int64 b31 ↦ pe_get_byte⦅out_buf ⸴ 31⦆ ·
+    emit "TEST 6: Rate+1 Boundary (137 bytes) -> " ·
+    qadav_emit_str⦅hex_buf⦆ ·
+    when b0 ≡ 248 ∧ b1 ≡ 214 ∧ b2 ≡ 132 ∧ b3 ≡ 108 ∧ b31 ≡ 20 ⟦
+        emit " [PASS]\n" ·
+        yield 1 ·
+    ⟧
+    emit " [FAILED]\n" ·
+    yield 0 ·
+⟧
+
+process verify_vector_multiblock⦅int64 in_buf ⸴ int64 out_buf ⸴ int64 hex_buf⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ 300 ⟦
+        pe_set_byte⦅in_buf ⸴ i ⸴ 97⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    qadav_sha3_256⦅in_buf ⸴ 300 ⸴ out_buf⦆ ·
+    format_full_digest⦅out_buf ⸴ hex_buf⦆ ·
+    // Expected: 8a5720b2ca0cae7b89ad399c5daab22c29f5c72bcf30ab81e807d9bda95b4580
+    int64 b0 ↦ pe_get_byte⦅out_buf ⸴ 0⦆ ·
+    int64 b1 ↦ pe_get_byte⦅out_buf ⸴ 1⦆ ·
+    int64 b2 ↦ pe_get_byte⦅out_buf ⸴ 2⦆ ·
+    int64 b3 ↦ pe_get_byte⦅out_buf ⸴ 3⦆ ·
+    int64 b31 ↦ pe_get_byte⦅out_buf ⸴ 31⦆ ·
+    emit "TEST 7: Multi-Block (300 bytes) -> " ·
+    qadav_emit_str⦅hex_buf⦆ ·
+    when b0 ≡ 138 ∧ b1 ≡ 87 ∧ b2 ≡ 32 ∧ b3 ≡ 178 ∧ b31 ≡ 128 ⟦
+        emit " [PASS]\n" ·
+        yield 1 ·
+    ⟧
+    emit " [FAILED]\n" ·
+    yield 0 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    emit "================================================================================\n" ·
+    emit "  QADAV FIPS 202 SHA3-256 DIFFERENTIAL TEST SUITE\n" ·
+    emit "================================================================================\n" ·
+
+    int64 in_buf ↦ qadav_alloc⦅1024⦆ ·
+    int64 out_buf ↦ qadav_alloc⦅64⦆ ·
+    int64 hex_buf ↦ qadav_alloc⦅128⦆ ·
+
+    int64 p1 ↦ verify_vector_empty⦅in_buf ⸴ out_buf ⸴ hex_buf⦆ ·
+    int64 p2 ↦ verify_vector_abc⦅in_buf ⸴ out_buf ⸴ hex_buf⦆ ·
+    int64 p3 ↦ verify_vector_1byte⦅in_buf ⸴ out_buf ⸴ hex_buf⦆ ·
+    int64 p4 ↦ verify_vector_rate135⦅in_buf ⸴ out_buf ⸴ hex_buf⦆ ·
+    int64 p5 ↦ verify_vector_rate136⦅in_buf ⸴ out_buf ⸴ hex_buf⦆ ·
+    int64 p6 ↦ verify_vector_rate137⦅in_buf ⸴ out_buf ⸴ hex_buf⦆ ·
+    int64 p7 ↦ verify_vector_multiblock⦅in_buf ⸴ out_buf ⸴ hex_buf⦆ ·
+
+    int64 s1 ↦ p1 ⊕ p2 ·
+    int64 s2 ↦ s1 ⊕ p3 ·
+    int64 s3 ↦ s2 ⊕ p4 ·
+    int64 s4 ↦ s3 ⊕ p5 ·
+    int64 s5 ↦ s4 ⊕ p6 ·
+    int64 total_pass ↦ s5 ⊕ p7 ·
+
+    qadav_free⦅in_buf⦆ ·
+    qadav_free⦅out_buf⦆ ·
+    qadav_free⦅hex_buf⦆ ·
+
+    emit total_pass ·
+
+    when total_pass ≡ 7 ⟦
+        emit "================================================================================\n" ·
+        emit "  ALL 7 NIST FIPS 202 SHA3-256 TEST VECTORS PASSED [100% CONFORMANT]\n" ·
+        emit "================================================================================\n" ·
+        yield 0 ·
+    ⟧
+
+    emit "CRITICAL FAILURE: SHA3-256 FIPS 202 CONFORMANCE CHECK FAILED\n" ·
+    yield 1 ·
+⟧

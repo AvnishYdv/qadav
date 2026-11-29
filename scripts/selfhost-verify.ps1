@@ -1,4 +1,4 @@
-# scripts/selfhost-verify.ps1
+﻿# scripts/selfhost-verify.ps1
 # RSCA 3-Stage Bootstrap Verification Script
 
 $ErrorActionPreference = "Stop"

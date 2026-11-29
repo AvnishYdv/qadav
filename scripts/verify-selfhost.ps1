@@ -1,4 +1,4 @@
-# scripts/verify-selfhost.ps1
+﻿# scripts/verify-selfhost.ps1
 # Qadav Milestone M8.3a: Self-Hosted Lexer & Parser Byte-Identical Verification Script
 
 $ErrorActionPreference = "Stop"

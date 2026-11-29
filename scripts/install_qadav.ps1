@@ -1,4 +1,4 @@
-# scripts/install_qadav.ps1
+﻿# scripts/install_qadav.ps1
 # Qadav One-Click Windows System Installer
 # Installs Qadav compiler, tooling, stdlib, examples, VS Code extension, and registers PATH + file types
 # Works from both the full Git repository and the standalone extracted SDK bundle

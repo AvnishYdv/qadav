@@ -1,4 +1,4 @@
-# scripts/test_master_engine.ps1
+﻿# scripts/test_master_engine.ps1
 # Qadav Master Integrated System Verification Suite (Milestone M13.12)
 # Pure PowerShell, Zero C, Zero Go, Zero Python
 

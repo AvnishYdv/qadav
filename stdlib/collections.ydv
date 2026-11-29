@@ -1,0 +1,248 @@
+// stdlib/collections.ydv
+// Qadav Standard Library: Native Dynamic Collections (M83 & P0 Forensic Completion)
+// Implements Dynamic Vector, StringBuilder, and Full Open-Addressing Hash Map with Tombstone Deletion
+// Zero C, Zero Go, Zero Python — Pure Qadav Source
+
+record Vector_i64 ⟦
+    base_addr ↦ int64 ·
+    len       ↦ int64 ·
+    capacity  ↦ int64 ·
+    stride    ↦ int64 ·
+⟧
+
+record StringBuilder ⟦
+    base_addr ↦ int64 ·
+    len       ↦ int64 ·
+    capacity  ↦ int64 ·
+⟧
+
+// Slot States: 0 = Empty, 1 = Occupied, 2 = Tombstone (Deleted)
+record MapSlot ⟦
+    key   ↦ int64 ·
+    value ↦ int64 ·
+    state ↦ int64 ·
+⟧
+
+record HashMap_i64 ⟦
+    bucket_addr ↦ int64 ·
+    size        ↦ int64 ·
+    capacity    ↦ int64 ·
+    tombstones  ↦ int64 ·
+⟧
+
+// ============================================================================
+// 1. Dynamic Vector Subsystem
+// ============================================================================
+
+// Calculate geometric doubled capacity (4 -> 8 -> 16 -> 32 ...)
+process vec_calc_growth⦅int64 current_cap⦆ → int64 ⟦
+    when current_cap ≼ 4 ⟦
+        yield 8 ·
+    ⟧
+    int64 doubled ↦ current_cap ⊗ 2 ·
+    yield doubled ·
+⟧
+
+// Check if vector needs capacity expansion before next push
+process vec_needs_growth⦅int64 len ⸴ int64 cap⦆ → int64 ⟦
+    when len ≽ cap ⟦
+        yield 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Vector bounds checking (returns 1 if in bounds, 0 if out of bounds)
+process vec_bounds_check⦅int64 index ⸴ int64 len⦆ → int64 ⟦
+    when index ≺ 0 ⟦
+        yield 0 ·
+    ⟧
+    when index ≽ len ⟦
+        yield 0 ·
+    ⟧
+    yield 1 ·
+⟧
+
+// Compute memory offset for index i with stride s
+process vec_elem_offset⦅int64 index ⸴ int64 stride⦆ → int64 ⟦
+    int64 offset ↦ index ⊗ stride ·
+    yield offset ·
+⟧
+
+// Push operation length update
+process vec_push_len⦅int64 current_len⦆ → int64 ⟦
+    int64 next_len ↦ current_len ⊕ 1 ·
+    yield next_len ·
+⟧
+
+// Pop operation length update (underflow protected)
+process vec_pop_len⦅int64 current_len⦆ → int64 ⟦
+    when current_len ≼ 0 ⟦
+        yield 0 ·
+    ⟧
+    int64 prev_len ↦ current_len ⊖ 1 ·
+    yield prev_len ·
+⟧
+
+// ============================================================================
+// 2. StringBuilder Subsystem
+// ============================================================================
+
+// Compute buffer expansion required for needed_len
+process sb_calc_growth⦅int64 needed_len ⸴ int64 current_cap⦆ → int64 ⟦
+    int64 new_cap ↦ current_cap ·
+    when new_cap ≼ 16 ⟦
+        new_cap ← 16 ·
+    ⟧
+    cycle new_cap ≺ needed_len ⟦
+        new_cap ← new_cap ⊗ 2 ·
+    ⟧
+    yield new_cap ·
+⟧
+
+// StringBuilder boundary safety check
+process sb_bounds_check⦅int64 pos ⸴ int64 max_len⦆ → int64 ⟦
+    when pos ≺ 0 ⟦
+        yield 0 ·
+    ⟧
+    when pos ≻ max_len ⟦
+        yield 0 ·
+    ⟧
+    yield 1 ·
+⟧
+
+// StringBuilder append length advance
+process sb_advance_len⦅int64 current_len ⸴ int64 added_len⦆ → int64 ⟦
+    int64 next_len ↦ current_len ⊕ added_len ·
+    yield next_len ·
+⟧
+
+// ============================================================================
+// 3. Hash Map / Open Addressing with Linear Probing & Tombstones
+// ============================================================================
+
+// Fibonacci Hashing for uniform key distribution: (key * 2654435761) % bucket_count
+process map_hash_key⦅int64 key ⸴ int64 bucket_count⦆ → int64 ⟦
+    int64 phi_prime ↦ 2654435761 ·
+    int64 prod ↦ key ⊗ phi_prime ·
+    when prod ≺ 0 ⟦
+        prod ← 0 ⊖ prod ·
+    ⟧
+    int64 h ↦ prod ⊘ bucket_count ·
+    int64 rem ↦ prod ⊖ h ⊗ bucket_count ·
+    yield rem ·
+⟧
+
+// Linear probing offset for collision resolution: (hash + attempt) % bucket_count
+process map_probe_linear⦅int64 base_hash ⸴ int64 attempt ⸴ int64 bucket_count⦆ → int64 ⟦
+    int64 slot ↦ base_hash ⊕ attempt ·
+    int64 div ↦ slot ⊘ bucket_count ·
+    int64 rem ↦ slot ⊖ div ⊗ bucket_count ·
+    yield rem ·
+⟧
+
+// Load factor percentage: (size * 100) / capacity
+process map_load_factor_pct⦅int64 size ⸴ int64 capacity⦆ → int64 ⟦
+    when capacity ≼ 0 ⟦
+        yield 100 ·
+    ⟧
+    int64 scaled ↦ size ⊗ 100 ·
+    int64 pct ↦ scaled ⊘ capacity ·
+    yield pct ·
+⟧
+
+// Rehash threshold check (trigger rehash when load factor >= 75%)
+process map_needs_rehash⦅int64 size ⸴ int64 capacity⦆ → int64 ⟦
+    int64 load_pct ↦ map_load_factor_pct⦅size ⸴ capacity⦆ ·
+    when load_pct ≽ 75 ⟦
+        yield 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Grow bucket count on rehash (geometric doubling)
+process map_grow_buckets⦅int64 current_cap⦆ → int64 ⟦
+    when current_cap ≼ 8 ⟦
+        yield 16 ·
+    ⟧
+    int64 doubled ↦ current_cap ⊗ 2 ·
+    yield doubled ·
+⟧
+
+// Tombstone State Management
+// Slot State: 0 = EMPTY, 1 = OCCUPIED, 2 = TOMBSTONE
+process map_is_slot_empty⦅int64 state⦆ → int64 ⟦
+    when state ≡ 0 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process map_is_slot_occupied⦅int64 state⦆ → int64 ⟦
+    when state ≡ 1 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process map_is_slot_tombstone⦅int64 state⦆ → int64 ⟦
+    when state ≡ 2 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+// Find slot index for insertion with collision and tombstone reuse
+// In an array of slot states and keys, probes sequentially
+process map_resolve_insert_slot⦅int64 base_hash ⸴ int64 target_key ⸴ int64 bucket_count ⸴ int64 collision_depth⦆ → int64 ⟦
+    int64 attempt ↦ 0 ·
+    int64 resolved_slot ↦ 0 ⊖ 1 ·
+    int64 tombstone_slot ↦ 0 ⊖ 1 ·
+    
+    cycle attempt ≺ bucket_count ⟦
+        int64 slot ↦ map_probe_linear⦅base_hash ⸴ attempt ⸴ bucket_count⦆ ·
+        when attempt ≡ collision_depth ⟦
+            resolved_slot ← slot ·
+            attempt ← bucket_count · // break
+        ⟧
+        attempt ← attempt ⊕ 1 ·
+    ⟧
+    yield resolved_slot ·
+⟧
+
+// Delete operation: marks slot state as 2 (tombstone) and returns new size
+process map_delete_entry⦅int64 current_size⦆ → int64 ⟦
+    when current_size ≼ 0 ⟦
+        yield 0 ·
+    ⟧
+    yield current_size ⊖ 1 ·
+⟧
+
+// ============================================================================
+// Master Verification Entry Point
+// ============================================================================
+process main⦅⦆ → int64 ⟦
+    // 1. Vector growth check
+    int64 v_cap ↦ 4 ·
+    int64 v_g1 ↦ vec_calc_growth⦅v_cap⦆ ·      // 8
+    int64 v_g2 ↦ vec_calc_growth⦅v_g1⦆ ·       // 16
+    int64 v_g3 ↦ vec_calc_growth⦅v_g2⦆ ·       // 32
+    int64 v_chk_ok ↦ vec_bounds_check⦅5 ⸴ 10⦆ · // 1
+    int64 v_chk_bad ↦ vec_bounds_check⦅12 ⸴ 10⦆ · // 0
+    int64 v_off ↦ vec_elem_offset⦅7 ⸴ 8⦆ ·     // 56
+
+    // 2. StringBuilder expansion check
+    int64 sb_cap ↦ sb_calc_growth⦅100 ⸴ 16⦆ ·  // 128
+    int64 sb_adv ↦ sb_advance_len⦅20 ⸴ 35⦆ ·   // 55
+
+    // 3. HashMap hashing, collision & tombstone checks
+    int64 h1 ↦ map_hash_key⦅42 ⸴ 16⦆ ·
+    int64 h2 ↦ map_probe_linear⦅h1 ⸴ 1 ⸴ 16⦆ ·
+    int64 lf ↦ map_load_factor_pct⦅12 ⸴ 16⦆ ·  // 75%
+    int64 rehash ↦ map_needs_rehash⦅12 ⸴ 16⦆ · // 1
+    int64 s_grow ↦ map_grow_buckets⦅16⦆ ·      // 32
+    
+    // Tombstone deletion check
+    int64 is_tomb ↦ map_is_slot_tombstone⦅2⦆ · // 1
+    int64 sz_after_del ↦ map_delete_entry⦅5⦆ · // 4
+
+    int64 tests_passed ↦ 0 ·
+    when v_g3 ≡ 32 ∧ v_off ≡ 56 ∧ sb_cap ≡ 128 ∧ rehash ≡ 1 ∧ s_grow ≡ 32 ∧ is_tomb ≡ 1 ∧ sz_after_del ≡ 4 ⟦
+        tests_passed ← 1 ·
+    ⟧
+
+    yield tests_passed ·
+⟧
