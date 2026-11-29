@@ -193,6 +193,25 @@ process check_binary_expr⦅text op ⸴ int64 left_type ⸴ int64 right_type⦆ 
     yield res_type ·
 ⟧
 
+// M88-B: Check call-site argument count against declared parameter count
+// Returns 1 if counts match, 0 and emits a type error if they differ.
+// declared = -1 means vararg / unknown — always accepted.
+process check_call_arity⦅text name ⸴ int64 declared ⸴ int64 actual⦆ → int64 ⟦
+    when declared ≡ 0 ⊖ 1 ⟦
+        yield 1 ·
+    ⟧
+    when declared ≡ actual ⟦
+        yield 1 ·
+    ⟧
+    emit "qyn: type error: wrong argument count for '" ·
+    emit name ·
+    emit "': expected" ·
+    emit declared ·
+    emit "got" ·
+    emit actual ·
+    yield 0 ·
+⟧
+
 // Check overall program validity
 process check_program⦅text src_path ⸴ int64 decl_count⦆ → int64 ⟦
     int64 errors ↦ 0 ·
@@ -210,6 +229,11 @@ process main⦅⦆ → int64 ⟦
     int64 var_ok ↦ check_variant_case⦅"LexItem" ⸴ "Tok" ⸴ 4⦆ ·
     int64 match_ok ↦ check_match_exhaustiveness⦅2 ⸴ 2 ⸴ 0⦆ ·
     int64 bin_ok ↦ check_binary_expr⦅"⊕" ⸴ 1 ⸴ 1⦆ ·
+
+    // M88-B: arity checker tests
+    int64 arity_ok ↦ check_call_arity⦅"foo" ⸴ 2 ⸴ 2⦆ ·
+    int64 arity_bad ↦ check_call_arity⦅"bar" ⸴ 3 ⸴ 2⦆ ·
+    int64 arity_var ↦ check_call_arity⦅"vararg" ⸴ 0 ⊖ 1 ⸴ 7⦆ ·
 
     CheckerResult chk_res ↦ variant_init CheckerResult ⦅Ok ↦ bin_ok⦆ ·
     int64 exit_code ↦ 0 ·

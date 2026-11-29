@@ -229,6 +229,189 @@ process qyn_emit_const_program⦅int64 buf ⸴ int64 file_off ⸴ int64 exit_val
 ⟧
 
 // ============================================================================
+// 2B. M88-C: Qadav-Native x86-64 Instruction Encoders & Expression Lowering
+// ============================================================================
+
+// Emit function prologue: push rbp (55); mov rbp, rsp (48 89 E5); sub rsp, 64 (48 83 EC 40)
+process qyn_emit_prologue⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    int64 p ↦ off ·
+    pe_set_byte⦅buf ⸴ p ⸴ 85⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 72⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 137⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 229⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 72⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 131⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 236⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 64⦆ · p ← p ⊕ 1 ·
+    yield p ·
+⟧
+
+// Emit: mov rax, imm64 (48 B8 <u64>)
+process qyn_emit_mov_rax_imm64⦅int64 buf ⸴ int64 off ⸴ int64 imm⦆ → int64 ⟦
+    int64 p ↦ off ·
+    pe_set_byte⦅buf ⸴ p ⸴ 72⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 184⦆ · p ← p ⊕ 1 ·
+    pe_set_u64⦅buf ⸴ p ⸴ imm⦆ · p ← p ⊕ 8 ·
+    yield p ·
+⟧
+
+// Emit: push rax (50)
+process qyn_emit_push_rax⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    pe_set_byte⦅buf ⸴ off ⸴ 80⦆ ·
+    yield off ⊕ 1 ·
+⟧
+
+// Emit: pop rcx (59)
+process qyn_emit_pop_rcx⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    pe_set_byte⦅buf ⸴ off ⸴ 89⦆ ·
+    yield off ⊕ 1 ·
+⟧
+
+// Emit: pop rax (58)
+process qyn_emit_pop_rax⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    pe_set_byte⦅buf ⸴ off ⸴ 88⦆ ·
+    yield off ⊕ 1 ·
+⟧
+
+// Emit: add rax, rcx (48 01 C8)
+process qyn_emit_add_rax_rcx⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    int64 p ↦ off ·
+    pe_set_byte⦅buf ⸴ p ⸴ 72⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 1⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 200⦆ · p ← p ⊕ 1 ·
+    yield p ·
+⟧
+
+// Emit: sub rax, rcx (48 29 C8)
+process qyn_emit_sub_rax_rcx⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    int64 p ↦ off ·
+    pe_set_byte⦅buf ⸴ p ⸴ 72⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 41⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 200⦆ · p ← p ⊕ 1 ·
+    yield p ·
+⟧
+
+// Emit: imul rax, rcx (48 0F AF C1)
+process qyn_emit_imul_rax_rcx⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    int64 p ↦ off ·
+    pe_set_byte⦅buf ⸴ p ⸴ 72⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 15⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 175⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 193⦆ · p ← p ⊕ 1 ·
+    yield p ·
+⟧
+
+// Emit: cqo (48 99); idiv rcx (48 F7 F9)
+process qyn_emit_idiv_rcx⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    int64 p ↦ off ·
+    pe_set_byte⦅buf ⸴ p ⸴ 72⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 153⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 72⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 247⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 249⦆ · p ← p ⊕ 1 ·
+    yield p ·
+⟧
+
+// Emit: cmp rax, rcx (48 39 C8); setcc al (0F <cc> C0); movzx rax, al (48 0F B6 C0)
+// cmp_op: 0=eq(0x94=148), 1=ne(0x95=149), 2=lt(0x9C=156), 3=gt(0x9F=159)
+process qyn_emit_cmp_setcc⦅int64 buf ⸴ int64 off ⸴ int64 cmp_op⦆ → int64 ⟦
+    int64 p ↦ off ·
+    int64 cc ↦ 148 ·
+    when cmp_op ≡ 1 ⟦ cc ← 149 · ⟧
+    when cmp_op ≡ 2 ⟦ cc ← 156 · ⟧
+    when cmp_op ≡ 3 ⟦ cc ← 159 · ⟧
+    pe_set_byte⦅buf ⸴ p ⸴ 72⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 57⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 200⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 15⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ cc⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 192⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 72⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 15⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 182⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 192⦆ · p ← p ⊕ 1 ·
+    yield p ·
+⟧
+
+// Emit: mov [rbp - slot*8], rax (48 89 45 disp8)
+process qyn_emit_store_local⦅int64 buf ⸴ int64 off ⸴ int64 slot⦆ → int64 ⟦
+    int64 p ↦ off ·
+    int64 disp ↦ 256 ⊖ (slot ⊗ 8) ·
+    pe_set_byte⦅buf ⸴ p ⸴ 72⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 137⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 69⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ disp⦆ · p ← p ⊕ 1 ·
+    yield p ·
+⟧
+
+// Emit: mov rax, [rbp - slot*8] (48 8B 45 disp8)
+process qyn_emit_load_local⦅int64 buf ⸴ int64 off ⸴ int64 slot⦆ → int64 ⟦
+    int64 p ↦ off ·
+    int64 disp ↦ 256 ⊖ (slot ⊗ 8) ·
+    pe_set_byte⦅buf ⸴ p ⸴ 72⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 139⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 69⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ disp⦆ · p ← p ⊕ 1 ·
+    yield p ·
+⟧
+
+// Emit: call rel32 (E8 <disp32>)
+process qyn_emit_call_rel32⦅int64 buf ⸴ int64 off ⸴ int64 disp32⦆ → int64 ⟦
+    int64 p ↦ off ·
+    pe_set_byte⦅buf ⸴ p ⸴ 232⦆ · p ← p ⊕ 1 ·
+    pe_set_u32⦅buf ⸴ p ⸴ disp32⦆ · p ← p ⊕ 4 ·
+    yield p ·
+⟧
+
+// Emit: mov ecx, eax (89 C1); call [rip + disp32 ExitProcess] (FF 15 disp32); ret (C3)
+process qyn_emit_exit_rax⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    int64 p ↦ off ·
+    pe_set_byte⦅buf ⸴ p ⸴ 137⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 193⦆ · p ← p ⊕ 1 ·
+    int64 cur_rva ↦ (p ⊖ 512) ⊕ 4102 ·
+    int64 iat_exit ↦ 8264 ·
+    int64 disp32 ↦ iat_exit ⊖ cur_rva ·
+    pe_set_byte⦅buf ⸴ p ⸴ 255⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 21⦆ · p ← p ⊕ 1 ·
+    pe_set_u32⦅buf ⸴ p ⸴ disp32⦆ · p ← p ⊕ 4 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 195⦆ · p ← p ⊕ 1 ·
+    yield p ·
+⟧
+
+// M88-C: Unified expression lowering dispatcher
+// kind: 1=int_lit(val1), 2=load_local(slot=val1), 3=binop(op=val1: 0=add,1=sub,2=mul,3=div),
+//       4=cmp(op=val1: 0=eq,1=ne,2=lt,3=gt), 5=store_local(slot=val1), 6=call_rel32(disp=val1)
+process qyn_lower_expr⦅int64 buf ⸴ int64 off ⸴ int64 kind ⸴ int64 val1⦆ → int64 ⟦
+    int64 p ↦ off ·
+    when kind ≡ 1 ⟦
+        p ← qyn_emit_mov_rax_imm64⦅buf ⸴ p ⸴ val1⦆ ·
+    ⟧
+    when kind ≡ 2 ⟦
+        p ← qyn_emit_load_local⦅buf ⸴ p ⸴ val1⦆ ·
+    ⟧
+    when kind ≡ 3 ⟦
+        p ← qyn_emit_pop_rcx⦅buf ⸴ p⦆ ·
+        p ← qyn_emit_pop_rax⦅buf ⸴ p⦆ ·
+        when val1 ≡ 0 ⟦ p ← qyn_emit_add_rax_rcx⦅buf ⸴ p⦆ · ⟧
+        when val1 ≡ 1 ⟦ p ← qyn_emit_sub_rax_rcx⦅buf ⸴ p⦆ · ⟧
+        when val1 ≡ 2 ⟦ p ← qyn_emit_imul_rax_rcx⦅buf ⸴ p⦆ · ⟧
+        when val1 ≡ 3 ⟦ p ← qyn_emit_idiv_rcx⦅buf ⸴ p⦆ · ⟧
+    ⟧
+    when kind ≡ 4 ⟦
+        p ← qyn_emit_pop_rcx⦅buf ⸴ p⦆ ·
+        p ← qyn_emit_pop_rax⦅buf ⸴ p⦆ ·
+        p ← qyn_emit_cmp_setcc⦅buf ⸴ p ⸴ val1⦆ ·
+    ⟧
+    when kind ≡ 5 ⟦
+        p ← qyn_emit_store_local⦅buf ⸴ p ⸴ val1⦆ ·
+    ⟧
+    when kind ≡ 6 ⟦
+        p ← qyn_emit_call_rel32⦅buf ⸴ p ⸴ val1⦆ ·
+    ⟧
+    yield p ·
+⟧
+
+// ============================================================================
 // 3. Complete Standalone Native Compilation Entry Point
 // ============================================================================
 
@@ -275,7 +458,56 @@ process qyn_build_standalone⦅int64 out_path_ptr ⸴ int64 return_code⦆ → i
     yield 0 ·
 ⟧
 
+// M88-C: Build standalone PE32+ executable computing (a <op> b) via Qadav-native x86-64 lowering
+process qyn_build_expr_exe⦅int64 out_path_ptr ⸴ int64 a ⸴ int64 b ⸴ int64 op⦆ → int64 ⟦
+    int64 total_sz ↦ 1536 ·
+    int64 buf ↦ qadav_alloc⦅total_sz⦆ ·
+    when buf ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+
+    int64 d_res ↦ qyn_emit_dos_header⦅buf⦆ ·
+    int64 pe_sig_off ↦ qyn_emit_pe_signature⦅buf ⸴ 64⦆ ·
+    int64 coff_off ↦ qyn_emit_coff_header⦅buf ⸴ pe_sig_off ⸴ 2⦆ ·
+    int64 opt_off ↦ qyn_emit_opt_header⦅buf ⸴ coff_off ⸴ 4096 ⸴ 12288⦆ ·
+    int64 sec1_off ↦ qyn_emit_section_header⦅buf ⸴ opt_off ⸴ 46 ⸴ 116 ⸴ 512 ⸴ 4096 ⸴ 512 ⸴ 512 ⸴ 1610612768⦆ ·
+    int64 sec2_off ↦ qyn_emit_section_header⦅buf ⸴ sec1_off ⸴ 46 ⸴ 105 ⸴ 128 ⸴ 8192 ⸴ 512 ⸴ 1024 ⸴ 3221225536⦆ ·
+
+    // Lower: prologue; push a; push b; binop(op); store local 1; load local 1; exit(eax)
+    int64 p ↦ qyn_emit_prologue⦅buf ⸴ 512⦆ ·
+    p ← qyn_lower_expr⦅buf ⸴ p ⸴ 1 ⸴ a⦆ ·
+    p ← qyn_emit_push_rax⦅buf ⸴ p⦆ ·
+    p ← qyn_lower_expr⦅buf ⸴ p ⸴ 1 ⸴ b⦆ ·
+    p ← qyn_emit_push_rax⦅buf ⸴ p⦆ ·
+    p ← qyn_lower_expr⦅buf ⸴ p ⸴ 3 ⸴ op⦆ ·
+    p ← qyn_lower_expr⦅buf ⸴ p ⸴ 5 ⸴ 1⦆ ·
+    p ← qyn_lower_expr⦅buf ⸴ p ⸴ 2 ⸴ 1⦆ ·
+    p ← qyn_emit_exit_rax⦅buf ⸴ p⦆ ·
+
+    int64 idata_res ↦ qyn_emit_idata_section⦅buf ⸴ 1024 ⸴ 8192⦆ ·
+    int64 fd ↦ qadav_file_open_write⦅out_path_ptr⦆ ·
+    when fd ≻ 0 ⟦
+        qadav_file_write⦅fd ⸴ buf ⸴ total_sz⦆ ·
+        qadav_file_close⦅fd⦆ ·
+    ⟧
+    qadav_free⦅buf⦆ ·
+    yield 0 ·
+⟧
+
 process main⦅⦆ → int64 ⟦
-    // Standalone Self-Test: Generates a binary with exit code 42
+    // Standalone Self-Test: verify Qadav-native x86-64 lowering compiles cleanly
+    int64 buf ↦ qadav_alloc⦅1536⦆ ·
+    when buf ≻ 0 ⟦
+        int64 p ↦ qyn_emit_prologue⦅buf ⸴ 512⦆ ·
+        p ← qyn_lower_expr⦅buf ⸴ p ⸴ 1 ⸴ 30⦆ ·
+        p ← qyn_emit_push_rax⦅buf ⸴ p⦆ ·
+        p ← qyn_lower_expr⦅buf ⸴ p ⸴ 1 ⸴ 12⦆ ·
+        p ← qyn_emit_push_rax⦅buf ⸴ p⦆ ·
+        p ← qyn_lower_expr⦅buf ⸴ p ⸴ 3 ⸴ 0⦆ ·
+        p ← qyn_lower_expr⦅buf ⸴ p ⸴ 5 ⸴ 1⦆ ·
+        p ← qyn_lower_expr⦅buf ⸴ p ⸴ 2 ⸴ 1⦆ ·
+        p ← qyn_emit_exit_rax⦅buf ⸴ p⦆ ·
+        int64 b0 ↦ pe_get_byte⦅buf ⸴ 512⦆ ·
+        emit b0 ·
+        qadav_free⦅buf⦆ ·
+    ⟧
     yield 0 ·
 ⟧
