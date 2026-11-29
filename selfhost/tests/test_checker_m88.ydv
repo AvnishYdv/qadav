@@ -1,0 +1,46 @@
+// selfhost/tests/test_checker_m88.ydv
+// M88-K & M88-B executable test: verifies check_call_arity and check_symbol_visibility
+// compile cleanly to LLVM IR, link, and execute with expected outputs.
+
+process check_call_arity⦅text name ⸴ int64 declared ⸴ int64 actual⦆ → int64 ⟦
+    when declared ≡ 0 ⊖ 1 ⟦
+        yield 1 ·
+    ⟧
+    when declared ≡ actual ⟦
+        yield 1 ·
+    ⟧
+    emit "qyn: type error: wrong argument count" ·
+    emit name ·
+    yield 0 ·
+⟧
+
+process check_symbol_visibility⦅text mod_name ⸴ text sym_name ⸴ logic is_exported⦆ → logic ⟦
+    when is_exported ⟦
+        yield affirm ·
+    ⟧
+    emit "qyn: module error: private symbol cannot be imported" ·
+    yield deny ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    int64 arity_ok ↦ check_call_arity⦅"foo" ⸴ 2 ⸴ 2⦆ ·
+    int64 arity_bad ↦ check_call_arity⦅"bar" ⸴ 3 ⸴ 2⦆ ·
+    int64 arity_var ↦ check_call_arity⦅"vararg" ⸴ 0 ⊖ 1 ⸴ 7⦆ ·
+    emit arity_ok ·
+    emit arity_bad ·
+    emit arity_var ·
+
+    logic vis_ok ↦ check_symbol_visibility⦅"Math" ⸴ "add" ⸴ affirm⦆ ·
+    logic vis_bad ↦ check_symbol_visibility⦅"Math" ⸴ "secret" ⸴ deny⦆ ·
+    int64 vok ↦ 0 ·
+    when vis_ok ⟦
+        vok ← 1 ·
+    ⟧
+    int64 vbad ↦ 0 ·
+    when vis_bad ⟦
+        vbad ← 1 ·
+    ⟧
+    emit vok ·
+    emit vbad ·
+    yield 0 ·
+⟧
