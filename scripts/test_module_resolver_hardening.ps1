@@ -1,4 +1,4 @@
-﻿using module ..\compiler\qadav_module_resolver.psm1
+using module ..\compiler\qadav_module_resolver.psm1
 
 # scripts/test_module_resolver_hardening.ps1
 # Qadav Module System: Comprehensive Hardening & Diagnostic Verification Suite

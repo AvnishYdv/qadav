@@ -1,4 +1,4 @@
-﻿using module .\x86_instruction_encoder.psm1
+using module .\x86_instruction_encoder.psm1
 using module .\pe_serializer.psm1
 
 # Qadav Native Compiler Backend Engine: AST Lowering, Instruction Selection & Code Generator
@@ -48,33 +48,33 @@ class QadavNativeCompiler {
         $offset = $this.ByteCode.Count
         $this.EmitBytes([X86Encoder]::JmpRel32(0))
         $this.Fixups.Add(@{
-                Type           = "JMP"
-                SourceOffset   = $offset + 1
-                InstructionEnd = $offset + 5
-                TargetLabel    = $targetLabel
-            })
+            Type = "JMP"
+            SourceOffset = $offset + 1
+            InstructionEnd = $offset + 5
+            TargetLabel = $targetLabel
+        })
     }
 
     [void]EmitJcc([int]$condCode, [string]$targetLabel) {
         $offset = $this.ByteCode.Count
         $this.EmitBytes([X86Encoder]::JccRel32($condCode, 0))
         $this.Fixups.Add(@{
-                Type           = "JCC"
-                SourceOffset   = $offset + 2
-                InstructionEnd = $offset + 6
-                TargetLabel    = $targetLabel
-            })
+            Type = "JCC"
+            SourceOffset = $offset + 2
+            InstructionEnd = $offset + 6
+            TargetLabel = $targetLabel
+        })
     }
 
     [void]EmitCall([string]$targetLabel) {
         $offset = $this.ByteCode.Count
         $this.EmitBytes([X86Encoder]::CallRel32(0))
         $this.Fixups.Add(@{
-                Type           = "CALL"
-                SourceOffset   = $offset + 1
-                InstructionEnd = $offset + 5
-                TargetLabel    = $targetLabel
-            })
+            Type = "CALL"
+            SourceOffset = $offset + 1
+            InstructionEnd = $offset + 5
+            TargetLabel = $targetLabel
+        })
     }
 
     [void]ResolveFixups() {
@@ -165,16 +165,13 @@ class QadavNativeCompiler {
 
             if ($op -eq $opAdd -or $op -eq "+") {
                 $this.EmitBytes([X86Encoder]::AddRegReg([X86Encoder]::RAX, [X86Encoder]::R11))
-            }
-            elseif ($op -eq $opSub -or $op -eq "-") {
+            } elseif ($op -eq $opSub -or $op -eq "-") {
                 $this.EmitBytes([X86Encoder]::MovRegReg([X86Encoder]::R10, [X86Encoder]::R11))
                 $this.EmitBytes([X86Encoder]::SubRegReg([X86Encoder]::R10, [X86Encoder]::RAX))
                 $this.EmitBytes([X86Encoder]::MovRegReg([X86Encoder]::RAX, [X86Encoder]::R10))
-            }
-            elseif ($op -eq $opMul -or $op -eq "*") {
+            } elseif ($op -eq $opMul -or $op -eq "*") {
                 $this.EmitBytes([X86Encoder]::ImulRegReg([X86Encoder]::RAX, [X86Encoder]::R11))
-            }
-            elseif ($op -eq $opDiv -or $op -eq "/") {
+            } elseif ($op -eq $opDiv -or $op -eq "/") {
                 $this.EmitBytes([X86Encoder]::MovRegReg([X86Encoder]::R10, [X86Encoder]::RAX))
                 $this.EmitBytes([X86Encoder]::MovRegReg([X86Encoder]::RAX, [X86Encoder]::R11))
                 $this.EmitBytes([X86Encoder]::IdivReg([X86Encoder]::R10))
@@ -231,11 +228,11 @@ class QadavNativeCompiler {
 
     [int]LowerCond([string]$condStr) {
         $condStr = $condStr.Trim()
-        $cEq = [string][char]0x2261
-        $cNe = [string][char]0x2260
-        $cLt = [string][char]0x227A
-        $cGt = [string][char]0x227B
-        $cLe = [string][char]0x2264
+        $cEq  = [string][char]0x2261
+        $cNe  = [string][char]0x2260
+        $cLt  = [string][char]0x227A
+        $cGt  = [string][char]0x227B
+        $cLe  = [string][char]0x2264
         $cLe2 = [string][char]0x227C
         $cGe1 = [string][char]0x227D
         $cGe2 = [string][char]0x2265
@@ -258,8 +255,8 @@ class QadavNativeCompiler {
 
             if ($op -eq $cEq -or $op -eq "==") { return [X86Encoder]::COND_NE }
             if ($op -eq $cNe -or $op -eq "!=") { return [X86Encoder]::COND_E }
-            if ($op -eq $cLt -or $op -eq "<") { return [X86Encoder]::COND_GE }
-            if ($op -eq $cGt -or $op -eq ">") { return [X86Encoder]::COND_LE }
+            if ($op -eq $cLt -or $op -eq "<")  { return [X86Encoder]::COND_GE }
+            if ($op -eq $cGt -or $op -eq ">")  { return [X86Encoder]::COND_LE }
             if ($op -eq $cLe -or $op -eq $cLe2 -or $op -eq "<=") { return [X86Encoder]::COND_G }
             if ($op -eq $cGe1 -or $op -eq $cGe2 -or $op -eq ">=") { return [X86Encoder]::COND_L }
         }
@@ -313,8 +310,7 @@ class QadavNativeCompiler {
                     $disp32 = [int32](0x2048 - ($callRva + 6))
                     $this.EmitBytes([X86Encoder]::CallIndirectRip($disp32))
                     $this.EmitBytes([X86Encoder]::Epilogue())
-                }
-                else {
+                } else {
                     $this.EmitBytes([X86Encoder]::Epilogue())
                 }
                 continue

@@ -1,4 +1,4 @@
-﻿# compiler/qadav_module_resolver.psm1
+# compiler/qadav_module_resolver.psm1
 # Qadav Native Compiler: In-Compiler Module, Import & Namespace Resolver
 # Implements topological dependency sorting, cycle detection, symbol visibility,
 # and qualified namespace mangling without external dependencies.
