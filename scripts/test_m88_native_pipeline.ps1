@@ -39,7 +39,8 @@ try {
         "declare i64 @GetStdHandle(i64)",
         "declare i64 @ReadFile(i64, i64, i64, i64, i64)",
         "declare i64 @WriteFile(i64, i64, i64, i64, i64)",
-        "declare i64 @CloseHandle(i64)"
+        "declare i64 @CloseHandle(i64)",
+        "declare i64 @VirtualAlloc(i64, i64, i64, i64)"
     )
     foreach ($l in $lines) {
         $t = $l.Trim()
