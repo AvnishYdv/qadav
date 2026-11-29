@@ -129,12 +129,15 @@ try {
     Write-Host "`n>>> MEMORY ARCHITECTURE & LIFETIME SAFETY: PASSED (Exit 0) <<<" -ForegroundColor Green
     exit 0
 
-} catch {
+}
+catch {
     Write-Host "`nERROR during memory safety test: $_" -ForegroundColor Red
     Write-Host $_.ScriptStackTrace -ForegroundColor DarkRed
     exit 1
-} finally {
+}
+finally {
     if (-not $KeepArtifacts -and (Test-Path $workDir)) {
         Remove-Item -Path $workDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
+

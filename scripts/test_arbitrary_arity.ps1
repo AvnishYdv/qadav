@@ -1,4 +1,4 @@
-# scripts/test_arbitrary_arity.ps1
+﻿# scripts/test_arbitrary_arity.ps1
 # Comprehensive Verification Suite for Arbitrary Function Argument Arity (M75)
 # Tests: N = 0, 1, 5, 6, 8, 16, 32, 64, 100, Nested Calls, Recursive Calls, Negative Count & Type Tests
 # Pure PowerShell, Zero C, Zero Go, Zero Python
@@ -12,7 +12,7 @@ $qyn = Join-Path $binDir "qyn.exe"
 try {
     if (-not (Test-Path $tmpDir)) { New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null }
 
-$kernelLib = Join-Path $tmpDir "runtime_objs\kernel32.lib"
+$kernelLib = Join-Path $rootDir "TMP\runtime_objs\kernel32.lib"
 if (-not (Test-Path $kernelLib)) {
     $kernelLib = Join-Path $env:LOCALAPPDATA "Qadav\runtime\kernel32.lib"
 }
@@ -93,9 +93,10 @@ process main⦅⦆ → int64 ⟦
     $seenDecls = @{}
     $filteredLines = @()
     foreach ($line in $lines) {
-        if ($line -match '^\s*declare\s+') {
-            if (-not $seenDecls.ContainsKey($line)) {
-                $seenDecls[$line] = $true
+        $trimmed = $line.Trim()
+        if ($trimmed -match '^declare\s+') {
+            if (-not $seenDecls.ContainsKey($trimmed)) {
+                $seenDecls[$trimmed] = $true
                 $filteredLines += $line
             }
         } else {
@@ -133,8 +134,8 @@ process main⦅⦆ → int64 ⟦
         throw "Failed to compile test_arity_$argCount.exe"
     }
     
-    & $exeFile
-    $actualExit = $LASTEXITCODE
+    $p = Start-Process -FilePath $exeFile -PassThru -Wait -NoNewWindow
+    $actualExit = $p.ExitCode
     
     Write-Host "  Calculated Sum for N=${argCount}: $actualExit (Expected: $expectedSum)"
     if ($actualExit -eq ($expectedSum % 256) -or $actualExit -eq $expectedSum) {
@@ -216,8 +217,8 @@ process main⦅⦆ → int64 ⟦
     $rtObjs = "$rootDir\TMP\runtime_objs\io.o $rootDir\TMP\runtime_objs\rt.o"
     cmd.exe /c "clang -O2 `"$objFile`" $rtObjs -nostdlib -fuse-ld=lld -Wl,-entry:main -Wl,-subsystem:console `"$kernelLib`" -o `"$exeFile`""
 
-    & $exeFile
-    $actual = $LASTEXITCODE
+    $p = Start-Process -FilePath $exeFile -PassThru -Wait -NoNewWindow
+    $actual = $p.ExitCode
     # Expected: inner sum = 8. outer sum = 8 + 2 + 3 + 4 + 5 + 6 + 7 + 8 = 43.
     Write-Host "  Nested 8-arg execution result: $actual (Expected: 43)"
     if ($actual -eq 43) {
@@ -304,8 +305,8 @@ process main⦅⦆ → int64 ⟦
     $rtObjs = "$rootDir\TMP\runtime_objs\io.o $rootDir\TMP\runtime_objs\rt.o"
     cmd.exe /c "clang -O2 `"$objFile`" $rtObjs -nostdlib -fuse-ld=lld -Wl,-entry:main -Wl,-subsystem:console `"$kernelLib`" -o `"$exeFile`""
 
-    & $exeFile
-    $actual = $LASTEXITCODE
+    $p = Start-Process -FilePath $exeFile -PassThru -Wait -NoNewWindow
+    $actual = $p.ExitCode
     Write-Host "  Recursive 8-arg execution result: $actual (Expected: 36)"
     if ($actual -eq 36) {
         Write-Host "  [PASS] Recursive 8-Argument Function Verified (Exit: $actual)" -ForegroundColor Green

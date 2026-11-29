@@ -30,32 +30,30 @@ try {
         New-Item -ItemType Directory -Path $workDir -Force | Out-Null
     }
 
-
-
     # -------------------------------------------------------------------------
     # PART 1: Normal Multi-Module Compilation & Execution
     # -------------------------------------------------------------------------
     Write-Host "`n[1/7] Testing Normal Multi-Module Compilation & Execution..." -ForegroundColor Yellow
     $modMath = @"
-module MathOps ·
+module MathOps;
 
-export process compute_sum⸨int64 a ⸴ int64 b⸩ → int64 ⟦
-    int64 s ↦ a ⊕ b ·
-    yield s ·
-⟧
+export process compute_sum(int64 a, int64 b) -> int64 {
+    int64 s = a + b;
+    yield s;
+}
 "@
 
     $modApp = @"
-module AppRunner ·
+module AppRunner;
 
-import MathOps as M ·
+import MathOps as M;
 
-process main⸨⸩ → int64 ⟦
-    int64 x ↦ 25 ·
-    int64 y ↦ 17 ·
-    int64 total ↦ M::compute_sum⸨x ⸴ y⸩ ·
-    yield total ·
-⟧
+process main() -> int64 {
+    int64 x = 25;
+    int64 y = 17;
+    int64 total = M::compute_sum(x, y);
+    yield total;
+}
 "@
     $mathFile = Join-Path $workDir "MathOps.ydv"
     $appFile = Join-Path $workDir "AppRunner.ydv"
@@ -76,14 +74,14 @@ process main⸨⸩ → int64 ⟦
     # -------------------------------------------------------------------------
     Write-Host "`n[2/7] Testing Cyclic Dependency Diagnostics..." -ForegroundColor Yellow
     $modCycleA = @"
-module CycleA ·
-import CycleB ·
-export process get_a⸨⸩ → int64 ⟦ yield 1 · ⟧
+module CycleA;
+import CycleB;
+export process get_a() -> int64 { yield 1; }
 "@
     $modCycleB = @"
-module CycleB ·
-import CycleA ·
-export process get_b⸨⸩ → int64 ⟦ yield 2 · ⟧
+module CycleB;
+import CycleA;
+export process get_b() -> int64 { yield 2; }
 "@
     $cycleAFile = Join-Path $workDir "CycleA.ydv"
     $cycleBFile = Join-Path $workDir "CycleB.ydv"
@@ -112,7 +110,7 @@ export process get_b⸨⸩ → int64 ⟦ yield 2 · ⟧
     try {
         $resDup = [QadavModuleResolver]::new()
         $resDup.AddModule($mathFile)
-        $resDup.AddModule($mathFile) # adding same module twice
+        $resDup.AddModule($mathFile)
     } catch {
         if ($_.Exception.Message -match "Duplicate module name") {
             $dupModTrapped = $true
@@ -126,9 +124,9 @@ export process get_b⸨⸩ → int64 ⟦ yield 2 · ⟧
     # -------------------------------------------------------------------------
     Write-Host "`n[4/7] Testing Duplicate Export Symbol Diagnostics..." -ForegroundColor Yellow
     $modDupExport = @"
-module DupExportMod ·
-export process foo⸨⸩ → int64 ⟦ yield 1 · ⟧
-export process foo⸨⸩ → int64 ⟦ yield 2 · ⟧
+module DupExportMod;
+export process foo() -> int64 { yield 1; }
+export process foo() -> int64 { yield 2; }
 "@
     $dupExportFile = Join-Path $workDir "DupExportMod.ydv"
     [System.IO.File]::WriteAllText($dupExportFile, $modDupExport, [System.Text.Encoding]::UTF8)
@@ -149,16 +147,16 @@ export process foo⸨⸩ → int64 ⟦ yield 2 · ⟧
     # -------------------------------------------------------------------------
     Write-Host "`n[5/7] Testing Private/Public Symbol Visibility Enforcement..." -ForegroundColor Yellow
     $modPrivate = @"
-module PrivateLib ·
-process secret_internal⸨⸩ → int64 ⟦ yield 99 · ⟧
+module PrivateLib;
+process secret_internal() -> int64 { yield 99; }
 "@
     $modCaller = @"
-module PrivCaller ·
-import PrivateLib as P ·
-process main⸨⸩ → int64 ⟦
-    int64 s ↦ P::secret_internal⸨⸩ ·
-    yield s ·
-⟧
+module PrivCaller;
+import PrivateLib as P;
+process main() -> int64 {
+    int64 s = P::secret_internal();
+    yield s;
+}
 "@
     $privLibFile = Join-Path $workDir "PrivateLib.ydv"
     $privCallerFile = Join-Path $workDir "PrivCaller.ydv"
@@ -184,10 +182,10 @@ process main⸨⸩ → int64 ⟦
     # -------------------------------------------------------------------------
     Write-Host "`n[6/7] Testing Import Alias Collision Diagnostics..." -ForegroundColor Yellow
     $modAliasCollision = @"
-module AliasCollision ·
-import MathOps as X ·
-import PrivateLib as X ·
-process main⸨⸩ → int64 ⟦ yield 0 · ⟧
+module AliasCollision;
+import MathOps as X;
+import PrivateLib as X;
+process main() -> int64 { yield 0; }
 "@
     $aliasColFile = Join-Path $workDir "AliasCollision.ydv"
     [System.IO.File]::WriteAllText($aliasColFile, $modAliasCollision, [System.Text.Encoding]::UTF8)
@@ -208,9 +206,9 @@ process main⸨⸩ → int64 ⟦ yield 0 · ⟧
     # -------------------------------------------------------------------------
     Write-Host "`n[7/7] Testing Unresolved Module Diagnostics..." -ForegroundColor Yellow
     $modMissing = @"
-module MissingCaller ·
-import NonExistentModule as N ·
-process main⸨⸩ → int64 ⟦ yield 0 · ⟧
+module MissingCaller;
+import NonExistentModule as N;
+process main() -> int64 { yield 0; }
 "@
     $missingFile = Join-Path $workDir "MissingCaller.ydv"
     [System.IO.File]::WriteAllText($missingFile, $modMissing, [System.Text.Encoding]::UTF8)

@@ -45,15 +45,15 @@ try {
     Write-Host "`n>>> 3. Executing 4-Worker Real OS Process Concurrency Stress Test..." -ForegroundColor Yellow
 
     $workerSrc = @"
-process main⸨⸩ → int64 ⟦
-    int64 sum ↦ 0 ·
-    int64 i ↦ 1 ·
-    cycle i ≼ 25 ⟦
-        sum ← sum ⊕ 1 ·
-        i ← i ⊕ 1 ·
-    ⟧
-    yield sum ·
-⟧
+process main() -> int64 {
+    int64 sum = 0;
+    int64 i = 1;
+    cycle i <= 25 {
+        sum = sum + 1;
+        i = i + 1;
+    }
+    yield sum;
+}
 "@
     $workerYdv = Join-Path $tmp "worker.ydv"
     $workerExe = Join-Path $tmp "worker.exe"

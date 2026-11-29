@@ -1,7 +1,7 @@
 # scripts/verify_full_ecosystem.ps1
-# Qadav Complete Ecosystem Master Verification Suite
+# Qadav Complete Ecosystem Master Verification Suite (Comprehensive 15-Suite Battery)
 # Executes all core compiler, memory, collections, concurrency, module, self-hosting,
-# language completeness, QNMF scientific validation, and native differential suites.
+# language completeness, autograd, fair QNMF benchmark, and 100-case fuzzing suites.
 # Strictly enforces zero-leak test hygiene.
 
 $ErrorActionPreference = "Stop"
@@ -14,19 +14,20 @@ Write-Host "====================================================================
 
 $testSuites = @(
     @{ Name = "Project Invariants Audit"; Script = "scripts\check_invariants.ps1" },
-    @{ Name = "In-Compiler Multi-Module & Namespace Resolver"; Script = "scripts\test_compiler_modules.ps1" },
-    @{ Name = "M82 Arena Memory Allocator & Lifetime Safety"; Script = "scripts\verify_m82_arena_complete.ps1" },
-    @{ Name = "M83 Dynamic Collections & Hash Map Dictionary"; Script = "scripts\verify_m83_collections_complete.ps1" },
-    @{ Name = "P0 10-Point HashMap Collision, Rehash & Tombstone Suite"; Script = "scripts\test_hashmap_collisions.ps1" },
-    @{ Name = "M85 Native Multitasking, Atomics & Lock-Free Channel"; Script = "scripts\verify_m85_concurrency_complete.ps1" },
-    @{ Name = "P0 Concurrency, Lock-Free Ring Buffer & Hardware Atomics"; Script = "scripts\verify_p0_native_concurrency.ps1" },
-    @{ Name = "P1 M87 Native Self-Hosting & Independent Bootstrap"; Script = "scripts\verify_m87_selfhost_bootstrap.ps1" },
-    @{ Name = "P2 Language Completeness (Arity 0..100, Recursion, Nested)"; Script = "scripts\test_arbitrary_arity.ps1" },
-    @{ Name = "P4 QNMF Finite-Difference Numerical Gradients & Fair Baseline"; Script = "scripts\verify_qnmf_finite_difference.ps1" },
-    @{ Name = "M86 Direct Native Compiler 18-Case Differential Suite"; Script = "scripts\test_native_differential.ps1" },
+    @{ Name = "Module System Hardening & Diagnostics"; Script = "scripts\test_module_resolver_hardening.ps1" },
+    @{ Name = "Memory Architecture: Lifetime Safety & UAR"; Script = "scripts\test_memory_lifetime_safety.ps1" },
+    @{ Name = "M82 Arena Allocator & Alignment"; Script = "scripts\verify_m82_arena_complete.ps1" },
+    @{ Name = "M83 Dynamic Collections (Vector & StringBuilder)"; Script = "scripts\verify_m83_collections_complete.ps1" },
+    @{ Name = "P0 10-Point HashMap Collision & Tombstones"; Script = "scripts\test_hashmap_collisions.ps1" },
+    @{ Name = "P0 Win32 Multi-Thread MPMC Ring Buffer Stress"; Script = "scripts\test_lockfree_mpmc_stress.ps1" },
+    @{ Name = "P0 Hardware Atomics & Opcode Verification"; Script = "scripts\verify_p0_native_concurrency.ps1" },
+    @{ Name = "P1 M87 3-Stage Independent Bootstrap"; Script = "scripts\verify_m87_selfhost_bootstrap.ps1" },
+    @{ Name = "P2 Language Completeness (Arity 0..100 & Recursion)"; Script = "scripts\test_arbitrary_arity.ps1" },
+    @{ Name = "P4 Multi-Epsilon Autograd & Nonlinear Gradients"; Script = "scripts\test_autograd_multiepsilon.ps1" },
+    @{ Name = "P4 Fair Parameter-Normalized QNMF Benchmark"; Script = "scripts\benchmark_qnmf_fair_controlled.ps1" },
+    @{ Name = "M86 Direct Native Compiler 18-Case Differential"; Script = "scripts\test_native_differential.ps1" },
     @{ Name = "SHA3-256 NIST FIPS-202 Compliance Suite"; Script = "scripts\test_sha3_fips202.ps1" },
-    @{ Name = "Neural Learning & Generalization on Held-Out Split"; Script = "scripts\test_neural_generalization.ps1" },
-    @{ Name = "Compiler Fuzzer & Adversarial Syntax Hardening"; Script = "scripts\test_compiler_fuzzer.ps1" }
+    @{ Name = "100-Case High-Volume Compiler Fuzzing Campaign"; Script = "scripts\test_compiler_fuzzer_100.ps1" }
 )
 
 $passed = 0
@@ -69,7 +70,7 @@ if ($lingering.Count -eq 0) {
 }
 
 if ($failed -gt 0) {
-    exit 1
+    [Environment]::Exit(1)
 } else {
-    exit 0
+    [Environment]::Exit(0)
 }

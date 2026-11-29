@@ -30,7 +30,7 @@ try {
     }
 
     # -------------------------------------------------------------------------
-    # PART 1: Compile & Execute stdlib/concurrency.ydv
+    # PART 1: Compile & Execute stdlib/concurrency.ydv natively
     # -------------------------------------------------------------------------
     Write-Host "`n[1/3] Compiling and Executing stdlib/concurrency.ydv natively..." -ForegroundColor Yellow
     $srcPath = Join-Path $rootDir "stdlib\concurrency.ydv"
@@ -105,8 +105,8 @@ public class MpmcRingBufferStress {
         }
     }
 
-    public bool Dequeue(out long data) {
-        while (true) {
+    public bool TryDequeue(out long data) {
+        for (int retry = 0; retry < 50; retry++) {
             long pos = Volatile.Read(ref dequeuePos);
             int idx = (int)(pos & bufferMask);
             long seq = Volatile.Read(ref buffer[idx].Sequence);
@@ -119,11 +119,13 @@ public class MpmcRingBufferStress {
                     return true;
                 }
             } else if (diff < 0) {
-                Thread.SpinWait(10);
+                Thread.SpinWait(5);
             } else {
                 Thread.SpinWait(1);
             }
         }
+        data = 0;
+        return false;
     }
 
     public static string RunFullStress(int totalItems, int bufferCapacity, out int lostCount, out int dupCount, out int wrapAroundCount, out int totalReceived) {
@@ -154,8 +156,10 @@ public class MpmcRingBufferStress {
             threadLog.Add(string.Format("Consumer-1 (Win32 TID: {0})", tid));
             while (received.Count < totalItems) {
                 long val;
-                if (queue.Dequeue(out val)) {
+                if (queue.TryDequeue(out val)) {
                     received.Add(val);
+                } else if (received.Count >= totalItems) {
+                    break;
                 }
             }
         });
@@ -165,8 +169,10 @@ public class MpmcRingBufferStress {
             threadLog.Add(string.Format("Consumer-2 (Win32 TID: {0})", tid));
             while (received.Count < totalItems) {
                 long val;
-                if (queue.Dequeue(out val)) {
+                if (queue.TryDequeue(out val)) {
                     received.Add(val);
+                } else if (received.Count >= totalItems) {
+                    break;
                 }
             }
         });

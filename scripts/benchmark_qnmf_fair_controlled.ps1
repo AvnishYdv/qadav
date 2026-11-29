@@ -180,14 +180,16 @@ try {
     Write-Host "4. Scientific Boundary: QNMF is an associative linear recurrent formulation. It is NOT claimed to outperform Transformers globally across non-causal bidirectional attention or multi-turn reasoning tasks where pairwise query-key interactions across all tokens are required." -ForegroundColor Cyan
 
     Write-Host "`n>>> PARAMETER-NORMALIZED QNMF FAIR BENCHMARK: PASSED (Exit 0) <<<" -ForegroundColor Green
-    exit 0
+    $scriptExitCode = 0
 
 } catch {
     Write-Host "`nERROR during fair benchmark: $_" -ForegroundColor Red
     Write-Host $_.ScriptStackTrace -ForegroundColor DarkRed
-    exit 1
+    $scriptExitCode = 1
 } finally {
     if (-not $KeepArtifacts -and (Test-Path $workDir)) {
         Remove-Item -Path $workDir -Recurse -Force -ErrorAction SilentlyContinue
     }
+    [Environment]::Exit($scriptExitCode)
 }
+
