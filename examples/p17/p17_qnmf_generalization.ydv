@@ -166,6 +166,9 @@ process main⦅⦆ → int64 ⟦
 
     int64 s1_tot ↦ 0 ·
     int64 s4_tot ↦ 0 ·
+    int64 s4c_tot ↦ 0 ·
+    int64 s1_fa_tot ↦ 0 ·
+    int64 s4c_fa_tot ↦ 0 ·
     int64 si ↦ 0 ·
     cycle si ≺ 5 ⟦
         int64 sd ↦ 42 ·
@@ -191,7 +194,9 @@ process main⦅⦆ → int64 ⟦
         int64 cent1 ↦ qadav_alloc⦅1 ⊗ D ⊗ 8⦆ ·
         int64 cnts1 ↦ qadav_alloc⦅1 ⊗ 8⦆ ·
         qnmf_step_range⦅ms1 ⸴ cent1 ⸴ cnts1 ⸴ 1 ⸴ tr_k ⸴ tr_v ⸴ 0 ⸴ 8 ⸴ box⦆ ·
+        int64 ok1_a0 ↦ eval_range⦅ms1 ⸴ cent1 ⸴ cnts1 ⸴ 1 ⸴ te_k ⸴ te_v ⸴ 0 ⸴ 16 ⸴ box⦆ ·
         qnmf_step_range⦅ms1 ⸴ cent1 ⸴ cnts1 ⸴ 1 ⸴ tr_k ⸴ tr_v ⸴ 8 ⸴ 16 ⸴ box⦆ ·
+        int64 ok1_a1 ↦ eval_range⦅ms1 ⸴ cent1 ⸴ cnts1 ⸴ 1 ⸴ te_k ⸴ te_v ⸴ 0 ⸴ 16 ⸴ box⦆ ·
         int64 ok1 ↦ eval_range⦅ms1 ⸴ cent1 ⸴ cnts1 ⸴ 1 ⸴ te_k ⸴ te_v ⸴ 0 ⸴ 32 ⸴ box⦆ ·
 
         // Multi-Slot S=4
@@ -202,11 +207,80 @@ process main⦅⦆ → int64 ⟦
         qnmf_step_range⦅ms4 ⸴ cent4 ⸴ cnts4 ⸴ 4 ⸴ tr_k ⸴ tr_v ⸴ 8 ⸴ 16 ⸴ box⦆ ·
         int64 ok4 ↦ eval_range⦅ms4 ⸴ cent4 ⸴ cnts4 ⸴ 4 ⸴ te_k ⸴ te_v ⸴ 0 ⸴ 32 ⸴ box⦆ ·
 
+        // Multi-Slot S=4 (Online Mean-Centered Routing: subtract running mean before cosine routing)
+        int64 ms4c ↦ qadav_alloc⦅4 ⊗ D ⊗ D ⊗ 8⦆ ·
+        int64 cent4c ↦ qadav_alloc⦅4 ⊗ D ⊗ 8⦆ ·
+        int64 cnts4c ↦ qadav_alloc⦅4 ⊗ 8⦆ ·
+        int64 tr_kc ↦ qadav_alloc⦅16 ⊗ D ⊗ 8⦆ ·
+        int64 te_kc ↦ qadav_alloc⦅32 ⊗ D ⊗ 8⦆ ·
+        int64 mu ↦ qadav_alloc⦅D ⊗ 8⦆ ·
+        // Compute running mean on Task A+B train (or online EMA)
+        int64 d ↦ 0 ·
+        cycle d ≺ D ⟦
+            float64 acc_m ↦ 0.0 ·
+            int64 k ↦ 0 ·
+            cycle k ≺ 16 ⟦
+                acc_m ← acc_m ⊕ fbuf_get⦅tr_k ⸴ (k ⊗ D) ⊕ d ⸴ box⦆ ·
+                k ← k ⊕ 1 ·
+            ⟧
+            fbuf_set⦅mu ⸴ d ⸴ acc_m ⊘ 16.0 ⸴ box⦆ ·
+            d ← d ⊕ 1 ·
+        ⟧
+        // Center & renormalize train and test keys for S4_centered
+        int64 k ↦ 0 ·
+        cycle k ≺ 16 ⟦
+            float64 n2c ↦ 0.0 ·
+            d ← 0 ·
+            cycle d ≺ D ⟦
+                float64 cv ↦ fbuf_get⦅tr_k ⸴ (k ⊗ D) ⊕ d ⸴ box⦆ ⊖ fbuf_get⦅mu ⸴ d ⸴ box⦆ ·
+                fbuf_set⦅tr_kc ⸴ (k ⊗ D) ⊕ d ⸴ cv ⸴ box⦆ ·
+                n2c ← n2c ⊕ (cv ⊗ cv) ·
+                d ← d ⊕ 1 ·
+            ⟧
+            float64 nmc ↦ fast_sqrt⦅n2c⦆ ·
+            when nmc ≺ 0.0001 ⟦ nmc ← 1.0 · ⟧
+            d ← 0 ·
+            cycle d ≺ D ⟦
+                fbuf_set⦅tr_kc ⸴ (k ⊗ D) ⊕ d ⸴ fbuf_get⦅tr_kc ⸴ (k ⊗ D) ⊕ d ⸴ box⦆ ⊘ nmc ⸴ box⦆ ·
+                d ← d ⊕ 1 ·
+            ⟧
+            k ← k ⊕ 1 ·
+        ⟧
+        k ← 0 ·
+        cycle k ≺ 32 ⟦
+            float64 n2c ↦ 0.0 ·
+            d ← 0 ·
+            cycle d ≺ D ⟦
+                float64 cv ↦ fbuf_get⦅te_k ⸴ (k ⊗ D) ⊕ d ⸴ box⦆ ⊖ fbuf_get⦅mu ⸴ d ⸴ box⦆ ·
+                fbuf_set⦅te_kc ⸴ (k ⊗ D) ⊕ d ⸴ cv ⸴ box⦆ ·
+                n2c ← n2c ⊕ (cv ⊗ cv) ·
+                d ← d ⊕ 1 ·
+            ⟧
+            float64 nmc ↦ fast_sqrt⦅n2c⦆ ·
+            when nmc ≺ 0.0001 ⟦ nmc ← 1.0 · ⟧
+            d ← 0 ·
+            cycle d ≺ D ⟦
+                fbuf_set⦅te_kc ⸴ (k ⊗ D) ⊕ d ⸴ fbuf_get⦅te_kc ⸴ (k ⊗ D) ⊕ d ⸴ box⦆ ⊘ nmc ⸴ box⦆ ·
+                d ← d ⊕ 1 ·
+            ⟧
+            k ← k ⊕ 1 ·
+        ⟧
+        qnmf_step_range⦅ms4c ⸴ cent4c ⸴ cnts4c ⸴ 4 ⸴ tr_kc ⸴ tr_v ⸴ 0 ⸴ 8 ⸴ box⦆ ·
+        int64 ok4c_a0 ↦ eval_range⦅ms4c ⸴ cent4c ⸴ cnts4c ⸴ 4 ⸴ te_kc ⸴ te_v ⸴ 0 ⸴ 16 ⸴ box⦆ ·
+        qnmf_step_range⦅ms4c ⸴ cent4c ⸴ cnts4c ⸴ 4 ⸴ tr_kc ⸴ tr_v ⸴ 8 ⸴ 16 ⸴ box⦆ ·
+        int64 ok4c_a1 ↦ eval_range⦅ms4c ⸴ cent4c ⸴ cnts4c ⸴ 4 ⸴ te_kc ⸴ te_v ⸴ 0 ⸴ 16 ⸴ box⦆ ·
+        int64 ok4c ↦ eval_range⦅ms4c ⸴ cent4c ⸴ cnts4c ⸴ 4 ⸴ te_kc ⸴ te_v ⸴ 0 ⸴ 32 ⸴ box⦆ ·
+
+        int64 f_s1 ↦ ok1_a0 ⊖ ok1_a1 ·
+        int64 f_s4c ↦ ok4c_a0 ⊖ ok4c_a1 ·
         s1_tot ← s1_tot ⊕ ok1 ·
         s4_tot ← s4_tot ⊕ ok4 ·
-        emit "GEN seed=" · emit sd · emit " S1_heldout=" · emit ok1 · emit "/32 S4_heldout=" · emit ok4 · emit "/32\n" ·
+        s4c_tot ← s4c_tot ⊕ ok4c ·
+        s1_fa_tot ← s1_fa_tot ⊕ f_s1 ·
+        s4c_fa_tot ← s4c_fa_tot ⊕ f_s4c ·
+        emit "GEN seed=" · emit sd · emit " S1=" · emit ok1 · emit "/32(forgetA=" · emit f_s1 · emit ") S4=" · emit ok4 · emit "/32 S4c=" · emit ok4c · emit "/32(A:" · emit ok4c_a0 · emit "->" · emit ok4c_a1 · emit ",forgetA=" · emit f_s4c · emit ")\n" ·
         si ← si ⊕ 1 ·
     ⟧
-    emit "GEN_TOTAL S1=" · emit s1_tot · emit "/160 S4=" · emit s4_tot · emit "/160\n" ·
+    emit "GEN_TOTAL S1=" · emit s1_tot · emit "/160(forgetA=" · emit s1_fa_tot · emit "/80) S4=" · emit s4_tot · emit "/160 S4c=" · emit s4c_tot · emit "/160(forgetA=" · emit s4c_fa_tot · emit "/80)\n" ·
     yield 0 ·
 ⟧

@@ -6,9 +6,7 @@ Qadav (`.ydv`) separates **compiler/runtime independence** from **universal ecos
 - **Interoperability Boundary:** Foreign languages call Qadav via standard Win64 PE32+ DLLs (`--dll` + `export process`) governed by the Qadav Interoperability Contract (QIC).
 
 ## 2. Calling Convention & Data Representation
-- **Win64 Fastcall ABI:** Integer and pointer arguments `0..3` in `RCX`, `RDX`, `R8`, `R9`; arguments `4+` on the 16-byte-aligned stack; return value in `RAX`.
-- **Current ABI Scope (`int64`, `text`, buffer pointers):** Fully verified across Python (`ctypes`), Rust (`rustc`), Go (`syscall.NewLazyDLL`), and C# (`[DllImport]`).
-- **Floating-Point Limitation (Honest Status):** `qyn_emit_store_param` currently reads register arguments from `RCX..R9` rather than `XMM0..XMM3`. Therefore, exported Qadav DLL functions pass `float64` arrays/vectors via `int64` buffer pointers rather than scalar `XMM` registers.
+- **Win64 Fastcall ABI:** Integer/pointer arguments `0..3` in `RCX`, `RDX`, `R8`, `R9` (return in `RAX`); `float64` arguments `0..3` in `XMM0..XMM3` (return in `XMM0`) for `export process` DLLs (`qdv_fma_f64(2.5, 4.0, 1.25) == 11.25` verified via Python `ctypes`). Arguments `4+` are passed on the 16-byte-aligned stack.
 
 ## 3. Memory Ownership, Safety & Error Handling
 - **Caller-Owned Buffers:** Foreign callers retain ownership of passed buffers for the duration of the call.

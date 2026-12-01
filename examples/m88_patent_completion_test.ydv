@@ -1,0 +1,67 @@
+// examples/m88_patent_completion_test.ydv
+// M88 Completion: Pure-Native Verification of QECMT (#10), EEA (#21), and BARAT (#19)
+
+import eea
+import qecmt
+
+declare i64 @qadav_alloc(i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @atomic_add64(i64, i64)
+
+// BARAT (#19): 1-trimmed mean over N=5 worker gradients (rejects 1 Byzantine outlier)
+process barat_trimmed_mean5⦅int64 arr_ptr⦆ → int64 ⟦
+    // Bubble sort 5 int64 values in-place
+    int64 i ↦ 0 ·
+    cycle i ≺ 5 ⟦
+        int64 j ↦ i ⊕ 1 ·
+        cycle j ≺ 5 ⟦
+            int64 va ↦ atomic_add64⦅arr_ptr ⊕ (i ⊗ 8) ⸴ 0⦆ ·
+            int64 vb ↦ atomic_add64⦅arr_ptr ⊕ (j ⊗ 8) ⸴ 0⦆ ·
+            when va ≻ vb ⟦
+                pe_set_u64⦅arr_ptr ⊕ (i ⊗ 8) ⸴ 0 ⸴ vb⦆ ·
+                pe_set_u64⦅arr_ptr ⊕ (j ⊗ 8) ⸴ 0 ⸴ va⦆ ·
+            ⟧
+            j ← j ⊕ 1 ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    // Average middle 3 (indices 1, 2, 3), trimming min [0] and Byzantine max [4]
+    int64 s ↦ atomic_add64⦅arr_ptr ⊕ 8 ⸴ 0⦆ ⊕ atomic_add64⦅arr_ptr ⊕ 16 ⸴ 0⦆ ⊕ atomic_add64⦅arr_ptr ⊕ 24 ⸴ 0⦆ ·
+    yield s ⊘ 3 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    // 1. QECMT (#10): Epoch commitment chain + rate fail-stop
+    QecmtEpochState st ↦ record_init QecmtEpochState ⟦
+        epoch ↦ 0 ⸴ rate_bp ↦ 0 ⸴ max_rate_bp ↦ 500 ⸴ chain_hash ↦ 12345 ⸴ is_valid ↦ 1
+    ⟧ ·
+    int64 c1 ↦ qecmt_step_epoch⦅st ⸴ 250 ⸴ 777⦆ ·
+    int64 c2 ↦ qecmt_step_epoch⦅st ⸴ 300 ⸴ 888⦆ ·
+    int64 vr_ok ↦ qecmt_verify_record⦅st ⸴ c2⦆ ·
+    int64 vr_bad ↦ qecmt_verify_record⦅st ⸴ c2 ^ 1⦆ ·
+    int64 fail_stop ↦ qecmt_step_epoch⦅st ⸴ 600 ⸴ 999⦆ · // exceeds max_rate_bp=500 -> -2
+
+    // 2. EEA (#21): Popcount, Hamming distance, bound check, decay
+    int64 pop ↦ eea_popcount_byte⦅170⦆ · // 0xAA = 4
+    int64 b_ok ↦ eea_bound_check⦅2 ⸴ 4 ⸴ 1 ⸴ 3⦆ ·
+    int64 b_neg ↦ eea_bound_check⦅5 ⸴ 4 ⸴ 1 ⸴ 3⦆ · // -2
+    int64 dec ↦ eea_policy_decay⦅1000 ⸴ 1⦆ ·
+
+    // 3. BARAT (#19): 5 workers: [100, 102, 98, 100, 1000000] -> trimmed mean = (100+100+102)/3 = 100
+    int64 grads ↦ qadav_alloc⦅40⦆ ·
+    pe_set_u64⦅grads ⸴ 0 ⸴ 100⦆ ·
+    pe_set_u64⦅grads ⸴ 8 ⸴ 102⦆ ·
+    pe_set_u64⦅grads ⸴ 16 ⸴ 98⦆ ·
+    pe_set_u64⦅grads ⸴ 24 ⸴ 100⦆ ·
+    pe_set_u64⦅grads ⸴ 32 ⸴ 1000000⦆ · // Byzantine spike
+    int64 tm ↦ barat_trimmed_mean5⦅grads⦆ ·
+
+    emit "PATENT_COMPLETION qecmt=" · emit vr_ok · emit "/" · emit vr_bad · emit "/" · emit fail_stop ·
+    emit " eea=" · emit pop · emit "/" · emit b_ok · emit "/" · emit b_neg · emit "/" · emit dec ·
+    emit " barat_tm=" · emit tm · emit "\n" ·
+
+    when c1 ≻ 0 ∧ vr_ok ≡ 0 ∧ vr_bad ≠ 0 ∧ fail_stop ≡ (0 ⊖ 2) ∧ pop ≡ 4 ∧ b_ok ≡ 0 ∧ b_neg ≡ (0 ⊖ 2) ∧ tm ≡ 100 ⟦
+        yield 0 ·
+    ⟧
+    yield 1 ·
+⟧
