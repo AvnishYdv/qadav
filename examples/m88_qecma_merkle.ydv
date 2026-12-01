@@ -1,0 +1,62 @@
+// examples/m88_qecma_merkle.ydv
+// M88 Completion: Pure-Native Verification of Invention #12 (QECMA Cross-Modal Merkle Attestation)
+// Builds 41-byte leaf preimages (tag[1B] || sha3_256_digest[32B] || data_len[8B]) for Text & Tensor modalities,
+// hashes leaves with FIPS-202 SHA3-256, and computes 64-byte parent Merkle root + tamper detection.
+
+import sha3
+
+process qecma_build_leaf41⦅int64 tag ⸴ Sha3Digest dg ⸴ int64 dlen ⸴ int64 out41⦆ → int64 ⟦
+    pe_set_byte⦅out41 ⸴ 0 ⸴ tag & 255⦆ ·
+    pe_set_u64⦅out41 ⸴ 1 ⸴ dg.w0⦆ ·
+    pe_set_u64⦅out41 ⸴ 9 ⸴ dg.w1⦆ ·
+    pe_set_u64⦅out41 ⸴ 17 ⸴ dg.w2⦆ ·
+    pe_set_u64⦅out41 ⸴ 25 ⸴ dg.w3⦆ ·
+    pe_set_u64⦅out41 ⸴ 33 ⸴ dlen⦆ ·
+    yield 41 ·
+⟧
+
+process qecma_merkle_root⦅Sha3Digest left ⸴ Sha3Digest right⦆ → Sha3Digest ⟦
+    int64 pbuf ↦ qadav_alloc⦅64⦆ ·
+    pe_set_u64⦅pbuf ⸴ 0 ⸴ left.w0⦆ ·
+    pe_set_u64⦅pbuf ⸴ 8 ⸴ left.w1⦆ ·
+    pe_set_u64⦅pbuf ⸴ 16 ⸴ left.w2⦆ ·
+    pe_set_u64⦅pbuf ⸴ 24 ⸴ left.w3⦆ ·
+    pe_set_u64⦅pbuf ⸴ 32 ⸴ right.w0⦆ ·
+    pe_set_u64⦅pbuf ⸴ 40 ⸴ right.w1⦆ ·
+    pe_set_u64⦅pbuf ⸴ 48 ⸴ right.w2⦆ ·
+    pe_set_u64⦅pbuf ⸴ 56 ⸴ right.w3⦆ ·
+    yield sha3_256_bytes⦅pbuf ⸴ 64⦆ ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    int64 m_txt ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u64⦅m_txt ⸴ 0 ⸴ 1413827412⦆ · // "TEXT"
+    int64 m_tns ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u64⦅m_tns ⸴ 0 ⸴ 1397641812⦆ · // "TENS"
+
+    Sha3Digest d1 ↦ sha3_256_bytes⦅m_txt ⸴ 4⦆ ·
+    Sha3Digest d2 ↦ sha3_256_bytes⦅m_tns ⸴ 4⦆ ·
+
+    int64 l1_buf ↦ qadav_alloc⦅64⦆ ·
+    int64 l2_buf ↦ qadav_alloc⦅64⦆ ·
+    qecma_build_leaf41⦅1 ⸴ d1 ⸴ 4 ⸴ l1_buf⦆ ·
+    qecma_build_leaf41⦅2 ⸴ d2 ⸴ 4 ⸴ l2_buf⦆ ·
+
+    Sha3Digest h1 ↦ sha3_256_bytes⦅l1_buf ⸴ 41⦆ ·
+    Sha3Digest h2 ↦ sha3_256_bytes⦅l2_buf ⸴ 41⦆ ·
+    Sha3Digest root1 ↦ qecma_merkle_root⦅h1 ⸴ h2⦆ ·
+    Sha3Digest root2 ↦ qecma_merkle_root⦅h1 ⸴ h2⦆ ·
+    int64 match_ok ↦ sha3_ct_compare⦅root1 ⸴ root2⦆ · // 0 = match
+
+    // Tamper 1 byte in modality 2 -> root must change
+    pe_set_byte⦅m_tns ⸴ 0 ⸴ pe_get_byte⦅m_tns ⸴ 0⦆ ^ 1⦆ ·
+    Sha3Digest d2_bad ↦ sha3_256_bytes⦅m_tns ⸴ 4⦆ ·
+    qecma_build_leaf41⦅2 ⸴ d2_bad ⸴ 4 ⸴ l2_buf⦆ ·
+    Sha3Digest h2_bad ↦ sha3_256_bytes⦅l2_buf ⸴ 41⦆ ·
+    Sha3Digest root_bad ↦ qecma_merkle_root⦅h1 ⸴ h2_bad⦆ ·
+    int64 tamper_diff ↦ sha3_ct_compare⦅root1 ⸴ root_bad⦆ · // 1 = mismatch
+
+    emit "QECMA_MERKLE match=" · emit match_ok · emit " tamper_diff=" · emit tamper_diff · emit "\n" ·
+    when match_ok ≡ 0 ∧ tamper_diff ≡ 1 ⟦ yield 0 · ⟧
+    yield 1 ·
+⟧

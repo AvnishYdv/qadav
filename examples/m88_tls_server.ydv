@@ -1,0 +1,186 @@
+// examples/m88_tls_server.ydv
+// M88 Completion Stage 3: Pure-Qadav Windows Schannel TLS 1.2 Server (AcceptSecurityContext + Crypt32)
+// Loads "localhost" certificate from CurrentUser\MY, listens on 127.0.0.1:18944,
+// completes TLS 1.2 handshake with Qadav TLS client, decrypts "PING_TLS", sends encrypted "PONG_TLS".
+
+declare i64 @qadav_alloc(i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u16(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @atomic_add64(i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+
+declare i64 @WSAStartup(i64, i64)
+declare i64 @socket(i64, i64, i64)
+declare i64 @bind(i64, i64, i64)
+declare i64 @listen(i64, i64)
+declare i64 @accept(i64, i64, i64)
+declare i64 @send(i64, i64, i64, i64)
+declare i64 @recv(i64, i64, i64, i64)
+declare i64 @closesocket(i64)
+declare i64 @WSACleanup()
+
+declare i64 @CertOpenSystemStoreA(i64, i64)
+declare i64 @CertFindCertificateInStore(i64, i64, i64, i64, i64, i64)
+declare i64 @CertFreeCertificateContext(i64)
+
+declare i64 @AcquireCredentialsHandleA(i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @AcceptSecurityContext(i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @QueryContextAttributesA(i64, i64, i64)
+declare i64 @EncryptMessage(i64, i64, i64, i64)
+declare i64 @DecryptMessage(i64, i64, i64, i64)
+declare i64 @FreeContextBuffer(i64)
+declare i64 @DeleteSecurityContext(i64)
+declare i64 @FreeCredentialsHandle(i64)
+
+process main⦅⦆ → int64 ⟦
+    // 1. Open CurrentUser\MY certificate store and find "localhost" cert
+    int64 hStore ↦ CertOpenSystemStoreA⦅0 ⸴ "MY"⦆ ·
+    when hStore ≡ 0 ⟦ yield 10 · ⟧
+    // X509_ASN_ENCODING(1) | PKCS_7_ASN_ENCODING(0x10000) = 65537; CERT_FIND_SUBJECT_STR_A = 0x00070007 = 458759
+    int64 pCert ↦ CertFindCertificateInStore⦅hStore ⸴ 65537 ⸴ 0 ⸴ 458759 ⸴ "localhost" ⸴ 0⦆ ·
+    when pCert ≡ 0 ⟦ yield 11 · ⟧
+
+    int64 paCred ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u64⦅paCred ⸴ 0 ⸴ pCert⦆ ·
+    // SCHANNEL_CRED (80B on Win64): dwVersion=4 at +0, cCreds=1 at +4, paCred at +8, grbitEnabledProtocols at +56
+    int64 scred ↦ qadav_alloc⦅96⦆ ·
+    pe_set_u32⦅scred ⸴ 0 ⸴ 4⦆ ·
+    pe_set_u32⦅scred ⸴ 4 ⸴ 1⦆ ·
+    pe_set_u64⦅scred ⸴ 8 ⸴ paCred⦆ ·
+    pe_set_u32⦅scred ⸴ 56 ⸴ 1024⦆ · // SP_PROT_TLS1_2_SERVER
+
+    int64 hCred ↦ qadav_alloc⦅16⦆ ·
+    int64 tsExp ↦ qadav_alloc⦅16⦆ ·
+    // SECPKG_CRED_INBOUND = 1
+    int64 acq ↦ AcquireCredentialsHandleA⦅0 ⸴ "Microsoft Unified Security Protocol Provider" ⸴ 1 ⸴ 0 ⸴ scred ⸴ 0 ⸴ 0 ⸴ hCred ⸴ tsExp⦆ ·
+    when acq ≠ 0 ⟦ CertFreeCertificateContext⦅pCert⦆ · yield 12 · ⟧
+
+    // 2. TCP listen on 127.0.0.1:18944
+    int64 wsa ↦ qadav_alloc⦅512⦆ ·
+    when WSAStartup⦅514 ⸴ wsa⦆ ≠ 0 ⟦ yield 13 · ⟧
+    int64 srv ↦ socket⦅2 ⸴ 1 ⸴ 6⦆ ·
+    when srv ≺ 0 ⟦ WSACleanup⦅⦆ · yield 14 · ⟧
+    int64 addr ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u16⦅addr ⸴ 0 ⸴ 2⦆ ·
+    pe_set_u16⦅addr ⸴ 2 ⸴ 74⦆ · // htons(18944) = 74
+    pe_set_u32⦅addr ⸴ 4 ⸴ 16777343⦆ ·
+    when bind⦅srv ⸴ addr ⸴ 16⦆ ≠ 0 ⟦ closesocket⦅srv⦆ · WSACleanup⦅⦆ · yield 15 · ⟧
+    when listen⦅srv ⸴ 4⦆ ≠ 0 ⟦ closesocket⦅srv⦆ · WSACleanup⦅⦆ · yield 16 · ⟧
+
+    int64 cli ↦ accept⦅srv ⸴ 0 ⸴ 0⦆ ·
+    when cli ≺ 0 ⟦ closesocket⦅srv⦆ · WSACleanup⦅⦆ · yield 17 · ⟧
+
+    // 3. Schannel Server Handshake Loop via AcceptSecurityContext
+    int64 hCtx ↦ qadav_alloc⦅16⦆ ·
+    int64 ctxAttr ↦ qadav_alloc⦅8⦆ ·
+    int64 in_data ↦ qadav_alloc⦅32768⦆ ·
+    int64 in_len ↦ 0 ·
+    int64 inBufs ↦ qadav_alloc⦅32⦆ ·
+    int64 inDesc ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u32⦅inDesc ⸴ 0 ⸴ 0⦆ · pe_set_u32⦅inDesc ⸴ 4 ⸴ 2⦆ · pe_set_u64⦅inDesc ⸴ 8 ⸴ inBufs⦆ ·
+
+    int64 outBuf ↦ qadav_alloc⦅16⦆ ·
+    int64 outDesc ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u32⦅outDesc ⸴ 0 ⸴ 0⦆ · pe_set_u32⦅outDesc ⸴ 4 ⸴ 1⦆ · pe_set_u64⦅outDesc ⸴ 8 ⸴ outBuf⦆ ·
+
+    // ASC_REQ_SEQUENCE_DETECT(8)|REPLAY(4)|CONFID(16)|ALLOCATE_MEMORY(256)|STREAM(32768) = 33052
+    int64 ascFlags ↦ 33052 ·
+    int64 first_call ↦ 1 ·
+    int64 sc_u32 ↦ 590610 · // SEC_I_CONTINUE_NEEDED
+    int64 iter ↦ 0 ·
+
+    cycle sc_u32 ≠ 0 ∧ iter ≺ 20 ⟦
+        when in_len ≡ 0 ∨ sc_u32 ≡ 2148074264 ⟦
+            int64 nr ↦ recv⦅cli ⸴ in_data ⊕ in_len ⸴ 32768 ⊖ in_len ⸴ 0⦆ ·
+            when nr ≼ 0 ⟦ iter ← 99 · ⟧
+            otherwise ⟦ in_len ← in_len ⊕ nr · ⟧
+        ⟧
+        when iter ≺ 99 ⟦
+            pe_set_u32⦅inBufs ⸴ 0 ⸴ in_len⦆ · pe_set_u32⦅inBufs ⸴ 4 ⸴ 2⦆ · pe_set_u64⦅inBufs ⸴ 8 ⸴ in_data⦆ ·
+            pe_set_u32⦅inBufs ⸴ 16 ⸴ 0⦆ · pe_set_u32⦅inBufs ⸴ 20 ⸴ 0⦆ · pe_set_u64⦅inBufs ⸴ 24 ⸴ 0⦆ ·
+            pe_set_u32⦅outBuf ⸴ 0 ⸴ 0⦆ · pe_set_u32⦅outBuf ⸴ 4 ⸴ 2⦆ · pe_set_u64⦅outBuf ⸴ 8 ⸴ 0⦆ ·
+
+            int64 pCtxIn ↦ hCtx ·
+            when first_call ≡ 1 ⟦ pCtxIn ← 0 · ⟧
+            int64 sc ↦ AcceptSecurityContext⦅hCred ⸴ pCtxIn ⸴ inDesc ⸴ ascFlags ⸴ 16 ⸴ hCtx ⸴ outDesc ⸴ ctxAttr ⸴ tsExp⦆ ·
+            first_call ← 0 ·
+            sc_u32 ← sc & 4294967295 ·
+
+            int64 out_len ↦ atomic_add64⦅outBuf ⸴ 0⦆ & 4294967295 ·
+            int64 out_ptr ↦ atomic_add64⦅outBuf ⊕ 8 ⸴ 0⦆ ·
+            when out_len ≻ 0 ∧ out_ptr ≠ 0 ⟦
+                send⦅cli ⸴ out_ptr ⸴ out_len ⸴ 0⦆ ·
+                FreeContextBuffer⦅out_ptr⦆ ·
+            ⟧
+
+            when sc_u32 ≽ 2147483648 ∧ sc_u32 ≠ 2148074264 ⟦
+                iter ← 99 ·
+            ⟧
+            when sc_u32 ≠ 2148074264 ∧ iter ≺ 99 ⟦
+                int64 b1_type ↦ atomic_add64⦅inBufs ⊕ 20 ⸴ 0⦆ & 4294967295 ·
+                int64 b1_len ↦ atomic_add64⦅inBufs ⊕ 16 ⸴ 0⦆ & 4294967295 ·
+                when b1_type ≡ 5 ∧ b1_len ≻ 0 ⟦
+                    int64 start ↦ in_len ⊖ b1_len ·
+                    int64 k ↦ 0 ·
+                    cycle k ≺ b1_len ⟦
+                        pe_set_byte⦅in_data ⸴ k ⸴ pe_get_byte⦅in_data ⸴ start ⊕ k⦆⦆ ·
+                        k ← k ⊕ 1 ·
+                    ⟧
+                    in_len ← b1_len ·
+                ⟧ otherwise ⟦
+                    in_len ← 0 ·
+                ⟧
+            ⟧
+        ⟧
+        iter ← iter ⊕ 1 ·
+    ⟧
+
+    when sc_u32 ≠ 0 ⟦
+        emit "TLS_SRV_HS_FAIL iter=" · emit iter · emit " in_len=" · emit in_len · emit " sc=" · emit sc_u32 · emit "\n" ·
+        DeleteSecurityContext⦅hCtx⦆ · FreeCredentialsHandle⦅hCred⦆ · CertFreeCertificateContext⦅pCert⦆ ·
+        closesocket⦅cli⦆ · closesocket⦅srv⦆ · WSACleanup⦅⦆ ·
+        yield 20 ·
+    ⟧
+
+    // 4. Receive & Decrypt "PING_TLS" from Qadav Client
+    int64 decData ↦ qadav_alloc⦅8192⦆ ·
+    int64 n_enc ↦ recv⦅cli ⸴ decData ⸴ 8192 ⸴ 0⦆ ·
+    int64 decBufs ↦ qadav_alloc⦅64⦆ ·
+    pe_set_u32⦅decBufs ⸴ 0 ⸴ n_enc⦆ · pe_set_u32⦅decBufs ⸴ 4 ⸴ 1⦆ · pe_set_u64⦅decBufs ⸴ 8 ⸴ decData⦆ ·
+    pe_set_u32⦅decBufs ⸴ 20 ⸴ 0⦆ · pe_set_u32⦅decBufs ⸴ 36 ⸴ 0⦆ · pe_set_u32⦅decBufs ⸴ 52 ⸴ 0⦆ ·
+    int64 decDesc ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u32⦅decDesc ⸴ 0 ⸴ 0⦆ · pe_set_u32⦅decDesc ⸴ 4 ⸴ 4⦆ · pe_set_u64⦅decDesc ⸴ 8 ⸴ decBufs⦆ ·
+    int64 drc ↦ DecryptMessage⦅hCtx ⸴ decDesc ⸴ 0 ⸴ 0⦆ ·
+    int64 p_ptr ↦ atomic_add64⦅decBufs ⊕ 24 ⸴ 0⦆ ·
+    int64 w_in ↦ 0 ·
+    when p_ptr ≠ 0 ⟦ w_in ← atomic_add64⦅p_ptr ⸴ 0⦆ · ⟧
+
+    // 5. Encrypt & Send "PONG_TLS" back to Qadav Client
+    int64 sizes ↦ qadav_alloc⦅32⦆ ·
+    QueryContextAttributesA⦅hCtx ⸴ 4 ⸴ sizes⦆ ·
+    int64 cbHdr ↦ atomic_add64⦅sizes ⸴ 0⦆ & 4294967295 ·
+    int64 cbTrl ↦ atomic_add64⦅sizes ⊕ 8 ⸴ 0⦆ & 4294967295 ·
+    int64 msgBuf ↦ qadav_alloc⦅4096⦆ ·
+    pe_set_u32⦅msgBuf ⸴ cbHdr ⸴ 1196312912⦆ · // Wait: "PONG" = 0x474E4F50 = 1196314448
+    pe_set_u32⦅msgBuf ⸴ cbHdr ⸴ 1196314448⦆ · // "PONG"
+    pe_set_u32⦅msgBuf ⸴ cbHdr ⊕ 4 ⸴ 1397511263⦆ · // "_TLS"
+    int64 encBufs ↦ qadav_alloc⦅48⦆ ·
+    pe_set_u32⦅encBufs ⸴ 0 ⸴ cbHdr⦆ · pe_set_u32⦅encBufs ⸴ 4 ⸴ 7⦆ · pe_set_u64⦅encBufs ⸴ 8 ⸴ msgBuf⦆ ·
+    pe_set_u32⦅encBufs ⸴ 16 ⸴ 8⦆ · pe_set_u32⦅encBufs ⸴ 20 ⸴ 1⦆ · pe_set_u64⦅encBufs ⸴ 24 ⸴ msgBuf ⊕ cbHdr⦆ ·
+    pe_set_u32⦅encBufs ⸴ 32 ⸴ cbTrl⦆ · pe_set_u32⦅encBufs ⸴ 36 ⸴ 6⦆ · pe_set_u64⦅encBufs ⸴ 40 ⸴ msgBuf ⊕ cbHdr ⊕ 8⦆ ·
+    int64 encDesc ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u32⦅encDesc ⸴ 0 ⸴ 0⦆ · pe_set_u32⦅encDesc ⸴ 4 ⸴ 3⦆ · pe_set_u64⦅encDesc ⸴ 8 ⸴ encBufs⦆ ·
+    int64 erc ↦ EncryptMessage⦅hCtx ⸴ 0 ⸴ encDesc ⸴ 0⦆ ·
+    int64 tot_send ↦ (atomic_add64⦅encBufs ⸴ 0⦆ & 4294967295) ⊕ (atomic_add64⦅encBufs ⊕ 16 ⸴ 0⦆ & 4294967295) ⊕ (atomic_add64⦅encBufs ⊕ 32 ⸴ 0⦆ & 4294967295) ·
+    send⦅cli ⸴ msgBuf ⸴ tot_send ⸴ 0⦆ ·
+
+    emit "TLS_SRV hs=0 drc=" · emit drc · emit " erc=" · emit erc · emit " w_in=" · emit w_in · emit "\n" ·
+    DeleteSecurityContext⦅hCtx⦆ · FreeCredentialsHandle⦅hCred⦆ · CertFreeCertificateContext⦅pCert⦆ ·
+    closesocket⦅cli⦆ · closesocket⦅srv⦆ · WSACleanup⦅⦆ ·
+
+    // "PING_TLS" little-endian u64 = 0x534C545F474E4950 = 6002265171572967760
+    when drc ≡ 0 ∧ erc ≡ 0 ∧ w_in ≡ 6002265171572967760 ⟦ yield 0 · ⟧
+    yield 1 ·
+⟧
