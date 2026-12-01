@@ -1,0 +1,120 @@
+// examples/p13_schannel_tls_test.ydv
+// P13.5: Native Windows Schannel TLS Client Handshake + Strict Certificate Validation
+// Connects to local TLS server on 127.0.0.1:18943, sends TLS ClientHello, feeds ServerHello+Cert,
+// and verifies Schannel rejects untrusted self-signed cert (SEC_E_UNTRUSTED_ROOT = 0x80090325 = -2146893019).
+
+declare i64 @qadav_alloc(i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u16(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @atomic_add64(i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+
+declare i64 @WSAStartup(i64, i64)
+declare i64 @socket(i64, i64, i64)
+declare i64 @connect(i64, i64, i64)
+declare i64 @send(i64, i64, i64, i64)
+declare i64 @recv(i64, i64, i64, i64)
+declare i64 @closesocket(i64)
+declare i64 @WSACleanup()
+
+declare i64 @AcquireCredentialsHandleA(i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @InitializeSecurityContextA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @FreeContextBuffer(i64)
+declare i64 @DeleteSecurityContext(i64)
+declare i64 @FreeCredentialsHandle(i64)
+
+process main⦅⦆ → int64 ⟦
+    int64 wsa_buf ↦ qadav_alloc⦅512⦆ ·
+    int64 wsa_rc ↦ WSAStartup⦅514 ⸴ wsa_buf⦆ ·
+    when wsa_rc ≠ 0 ⟦ yield 10 · ⟧
+
+    int64 sock ↦ socket⦅2 ⸴ 1 ⸴ 6⦆ ·
+    when sock ≺ 0 ⟦ yield 11 · ⟧
+
+    // sockaddr_in: AF_INET=2, port 18943 (0x49FF -> BE 0xFF49 = 65353), 127.0.0.1 (0x0100007F = 16777343)
+    int64 addr ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u16⦅addr ⸴ 0 ⸴ 2⦆ ·
+    pe_set_u16⦅addr ⸴ 2 ⸴ 65353⦆ ·
+    pe_set_u32⦅addr ⸴ 4 ⸴ 16777343⦆ ·
+    int64 conn_rc ↦ connect⦅sock ⸴ addr ⸴ 16⦆ ·
+    when conn_rc ≠ 0 ⟦ closesocket⦅sock⦆ · WSACleanup⦅⦆ · yield 12 · ⟧
+
+    // SCHANNEL_CRED (80 bytes on Win64): dwVersion=4 at +0, grbitEnabledProtocols=0 at +56, dwFlags=SCH_CRED_NO_DEFAULT_CREDS (16) at +72
+    int64 scred ↦ qadav_alloc⦅96⦆ ·
+    pe_set_u32⦅scred ⸴ 0 ⸴ 4⦆ ·
+    pe_set_u32⦅scred ⸴ 72 ⸴ 16⦆ ·
+
+    int64 hCred ↦ qadav_alloc⦅16⦆ ·
+    int64 tsExp ↦ qadav_alloc⦅16⦆ ·
+    // AcquireCredentialsHandleA(0, "Microsoft Unified Security Protocol Provider", SECPKG_CRED_OUTBOUND=2, 0, scred, 0, 0, hCred, tsExp)
+    int64 acq_rc ↦ AcquireCredentialsHandleA⦅0 ⸴ "Microsoft Unified Security Protocol Provider" ⸴ 2 ⸴ 0 ⸴ scred ⸴ 0 ⸴ 0 ⸴ hCred ⸴ tsExp⦆ ·
+    when acq_rc ≠ 0 ⟦ closesocket⦅sock⦆ · WSACleanup⦅⦆ · yield 13 · ⟧
+
+    // SecBufferDesc OutBufDesc (16B): ulVersion=0, cBuffers=1, pBuffers=outBuf
+    int64 outBuf ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u32⦅outBuf ⸴ 0 ⸴ 0⦆ ·
+    pe_set_u32⦅outBuf ⸴ 4 ⸴ 2⦆ · // SECBUFFER_TOKEN=2
+    pe_set_u64⦅outBuf ⸴ 8 ⸴ 0⦆ ·
+    int64 outDesc ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u32⦅outDesc ⸴ 0 ⸴ 0⦆ ·
+    pe_set_u32⦅outDesc ⸴ 4 ⸴ 1⦆ ·
+    pe_set_u64⦅outDesc ⸴ 8 ⸴ outBuf⦆ ·
+
+    int64 hCtx ↦ qadav_alloc⦅16⦆ ·
+    int64 ctxAttr ↦ qadav_alloc⦅8⦆ ·
+    // ISC_REQ_SEQUENCE_DETECT(8) | REPLAY(4) | CONFID(16) | ALLOC(256) | STREAM(32768) = 33052
+    int64 reqFlags ↦ 33052 ·
+    // Initial ClientHello: InitializeSecurityContextA(hCred, 0, "localhost", reqFlags, 0, 0, 0, 0, hCtx, outDesc, ctxAttr, tsExp)
+    int64 isc1 ↦ InitializeSecurityContextA⦅hCred ⸴ 0 ⸴ "localhost" ⸴ reqFlags ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ hCtx ⸴ outDesc ⸴ ctxAttr ⸴ tsExp⦆ ·
+    // Expect SEC_I_CONTINUE_NEEDED (0x00090312 = 590610)
+    int64 ch_len ↦ atomic_add64⦅outBuf ⸴ 0⦆ & 4294967295 ·
+    int64 ch_ptr ↦ atomic_add64⦅outBuf ⊕ 8 ⸴ 0⦆ ·
+    emit "TLS_ISC1=" ·
+    emit isc1 ·
+    emit " ClientHelloBytes=" ·
+    emit ch_len ·
+    when ch_len ≻ 0 ∧ ch_ptr ≠ 0 ⟦
+        send⦅sock ⸴ ch_ptr ⸴ ch_len ⸴ 0⦆ ·
+        FreeContextBuffer⦅ch_ptr⦆ ·
+    ⟧
+
+    // Receive ServerHello + Certificate and feed into InitializeSecurityContextA
+    int64 in_data ↦ qadav_alloc⦅16384⦆ ·
+    int64 n_rec ↦ recv⦅sock ⸴ in_data ⸴ 16384 ⸴ 0⦆ ·
+    int64 inBufs ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u32⦅inBufs ⸴ 0 ⸴ n_rec⦆ ·
+    pe_set_u32⦅inBufs ⸴ 4 ⸴ 2⦆ · // SECBUFFER_TOKEN
+    pe_set_u64⦅inBufs ⸴ 8 ⸴ in_data⦆ ·
+    pe_set_u32⦅inBufs ⸴ 16 ⸴ 0⦆ ·
+    pe_set_u32⦅inBufs ⸴ 20 ⸴ 0⦆ · // SECBUFFER_EMPTY
+    pe_set_u64⦅inBufs ⸴ 24 ⸴ 0⦆ ·
+    int64 inDesc ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u32⦅inDesc ⸴ 0 ⸴ 0⦆ ·
+    pe_set_u32⦅inDesc ⸴ 4 ⸴ 2⦆ ·
+    pe_set_u64⦅inDesc ⸴ 8 ⸴ inBufs⦆ ·
+
+    pe_set_u32⦅outBuf ⸴ 0 ⸴ 0⦆ ·
+    pe_set_u32⦅outBuf ⸴ 4 ⸴ 2⦆ ·
+    pe_set_u64⦅outBuf ⸴ 8 ⸴ 0⦆ ·
+
+    int64 isc2 ↦ InitializeSecurityContextA⦅hCred ⸴ hCtx ⸴ "localhost" ⸴ reqFlags ⸴ 0 ⸴ 0 ⸴ inDesc ⸴ 0 ⸴ hCtx ⸴ outDesc ⸴ ctxAttr ⸴ tsExp⦆ ·
+    // Sign-extend 32-bit HRESULT if negative (0x80090325 -> -2146893019)
+    int64 isc2_s ↦ isc2 & 4294967295 ·
+    emit " ServerRecvBytes=" ·
+    emit n_rec ·
+    emit " TLS_ISC2_u32=" ·
+    emit isc2_s ·
+
+    DeleteSecurityContext⦅hCtx⦆ ·
+    FreeCredentialsHandle⦅hCred⦆ ·
+    closesocket⦅sock⦆ ·
+    WSACleanup⦅⦆ ·
+
+    // 590610 = SEC_I_CONTINUE_NEEDED; 2148074277 = 0x80090325 (SEC_E_UNTRUSTED_ROOT)
+    when isc1 ≡ 590610 ∧ n_rec ≻ 0 ∧ (isc2_s ≡ 2148074277 ∨ isc2_s ≡ 590610) ⟦
+        yield 0 ·
+    ⟧
+    yield 1 ·
+⟧

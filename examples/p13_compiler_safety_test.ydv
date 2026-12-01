@@ -1,0 +1,61 @@
+// examples/p13_compiler_safety_test.ydv
+// P13.1-P13.4: Chained Postfix, Nested Generics (>>, >>>), Right-Shift, and Static Ownership (move)
+
+record Pt ⟦
+    x ↦ int64 ·
+    y ↦ int64 ·
+⟧
+
+record Box ⟦
+    items ↦ array<int64> ·
+    pt ↦ Pt ·
+⟧
+
+process make_pt⦅int64 a ⸴ int64 b⦆ → Pt ⟦
+    yield record_init Pt ⟦ x ↦ a ⸴ y ↦ b ⟧ ·
+⟧
+
+process make_farr⦅⦆ → array<float64> ⟦
+    array<float64> r ↦ [1.25 ⸴ 2.75] ·
+    yield r ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    // 1. P13.1 Chained Postfix: pts[0].x, obj.items[i], fn().field, fn()[i], arr[i][j]
+    Pt p0 ↦ record_init Pt ⟦ x ↦ 19 ⸴ y ↦ 23 ⟧ ·
+    array<Pt> pts ↦ [p0] ·
+    int64 pt_sum ↦ pts[0].x ⊕ pts[0].y · // 42
+
+    array<int64> b_arr ↦ [100 ⸴ 200] ·
+    Box bx ↦ record_init Box ⟦ items ↦ b_arr ⸴ pt ↦ p0 ⟧ ·
+    int64 bx_val ↦ bx.items[1] ⊕ bx.pt.x · // 219
+
+    int64 fn_fld ↦ make_pt⦅11 ⸴ 31⦆.y · // 31
+    float64 fn_idx ↦ make_farr⦅⦆[0] ⊕ make_farr⦅⦆[1] · // 4.0
+
+    // 2. P13.2 Nested Generics without spaces (>>, >>>) + genuine right-shift (>>)
+    array<array<int64>> m2 ↦ [[10 ⸴ 20] ⸴ [30 ⸴ 40]] ·
+    int64 m2_v ↦ m2[1][1] · // 40
+
+    array<array<float64>> mf2 ↦ [[1.5 ⸴ 2.5]] ·
+    float64 mf_sum ↦ mf2[0][0] ⊕ mf2[0][1] · // 4.0
+
+    array<array<array<int64>>> m3 ↦ [[[7 ⸴ 8]]] ·
+    int64 m3_v ↦ m3[0][0][1] · // 8
+
+    int64 shr_v ↦ 1024 >> 3 · // 128
+
+    // 3. P13.3 Valid ownership transfer (move)
+    array<int64> owner1 ↦ [55 ⸴ 45] ·
+    array<int64> owner2 ↦ move owner1 ·
+    int64 mv_sum ↦ owner2[0] ⊕ owner2[1] · // 100
+
+    int64 f_ok ↦ 0 ·
+    when fn_idx ≻ 3.99 ∧ fn_idx ≺ 4.01 ∧ mf_sum ≻ 3.99 ∧ mf_sum ≺ 4.01 ⟦ f_ok ← 1 · ⟧
+
+    when pt_sum ≡ 42 ∧ bx_val ≡ 219 ∧ fn_fld ≡ 31 ∧ m2_v ≡ 40 ∧ m3_v ≡ 8 ∧ shr_v ≡ 128 ∧ mv_sum ≡ 100 ∧ f_ok ≡ 1 ⟦
+        emit "P13_COMPILER_SAFETY=PASS" ·
+        yield 0 ·
+    ⟧
+    yield 1 ·
+⟧

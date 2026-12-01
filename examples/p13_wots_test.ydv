@@ -1,0 +1,69 @@
+// examples/p13_wots_test.ydv
+// P13.6: Real 34-chain WOTS (w=256, SHA3-256) positive & adversarial verification
+import wots
+
+process main⦅⦆ → int64 ⟦
+    int64 seed ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u64⦅seed ⸴ 0 ⸴ 9876543210⦆ ·
+    pe_set_u64⦅seed ⸴ 8 ⸴ 1357924680⦆ ·
+
+    int64 sk ↦ qadav_alloc⦅1088⦆ ·
+    int64 pk ↦ qadav_alloc⦅1088⦆ ·
+    int64 pk2 ↦ qadav_alloc⦅1088⦆ ·
+    int64 sk2 ↦ qadav_alloc⦅1088⦆ ·
+    int64 sig ↦ qadav_alloc⦅1088⦆ ·
+
+    // 1. Deterministic reproducibility of keygen
+    wots_keygen_buf⦅seed ⸴ sk ⸴ pk⦆ ·
+    wots_keygen_buf⦅seed ⸴ sk2 ⸴ pk2⦆ ·
+    int64 det_ok ↦ 1 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 136 ⟦
+        when atomic_add64⦅pk ⊕ (i ⊗ 8) ⸴ 0⦆ ≠ atomic_add64⦅pk2 ⊕ (i ⊗ 8) ⸴ 0⦆ ⟦ det_ok ← 0 · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+
+    // 2. Sign 32-byte SHA3-256 message digest
+    Sha3Digest m_dig ↦ sha3_256_bytes⦅"AETHER_QADAV_P13_WOTS" ⸴ 21⦆ ·
+    int64 msg ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u64⦅msg ⸴ 0  ⸴ m_dig.w0⦆ ·
+    pe_set_u64⦅msg ⸴ 8  ⸴ m_dig.w1⦆ ·
+    pe_set_u64⦅msg ⸴ 16 ⸴ m_dig.w2⦆ ·
+    pe_set_u64⦅msg ⸴ 24 ⸴ m_dig.w3⦆ ·
+    wots_sign_buf⦅sk ⸴ msg ⸴ sig⦆ ·
+
+    int64 v_ok ↦ wots_verify_buf⦅pk ⸴ msg ⸴ sig⦆ · // expected 1
+
+    // 3. Tampered message -> must fail (0)
+    int64 b0 ↦ pe_get_byte⦅msg ⸴ 0⦆ ·
+    pe_set_byte⦅msg ⸴ 0 ⸴ b0 ^ 1⦆ ·
+    int64 v_bad_msg ↦ wots_verify_buf⦅pk ⸴ msg ⸴ sig⦆ · // expected 0
+    pe_set_byte⦅msg ⸴ 0 ⸴ b0⦆ ·
+
+    // 4. Tampered signature -> must fail (0)
+    int64 sb0 ↦ pe_get_byte⦅sig ⸴ 100⦆ ·
+    pe_set_byte⦅sig ⸴ 100 ⸴ sb0 ^ 1⦆ ·
+    int64 v_bad_sig ↦ wots_verify_buf⦅pk ⸴ msg ⸴ sig⦆ · // expected 0
+    pe_set_byte⦅sig ⸴ 100 ⸴ sb0⦆ ·
+
+    // 5. Altered public key -> must fail (0)
+    int64 pb0 ↦ pe_get_byte⦅pk ⸴ 50⦆ ·
+    pe_set_byte⦅pk ⸴ 50 ⸴ pb0 ^ 1⦆ ·
+    int64 v_bad_pk ↦ wots_verify_buf⦅pk ⸴ msg ⸴ sig⦆ · // expected 0
+
+    emit "WOTS det=" ·
+    emit det_ok ·
+    emit " valid=" ·
+    emit v_ok ·
+    emit " bad_msg=" ·
+    emit v_bad_msg ·
+    emit " bad_sig=" ·
+    emit v_bad_sig ·
+    emit " bad_pk=" ·
+    emit v_bad_pk ·
+
+    when det_ok ≡ 1 ∧ v_ok ≡ 1 ∧ v_bad_msg ≡ 0 ∧ v_bad_sig ≡ 0 ∧ v_bad_pk ≡ 0 ⟦
+        yield 0 ·
+    ⟧
+    yield 1 ·
+⟧

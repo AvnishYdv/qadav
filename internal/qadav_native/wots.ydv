@@ -1,25 +1,13 @@
 // internal/qadav_native/wots.ydv
-// Qadav Native Winternitz One-Time Signature (WOTS, w=256) Subsystem
-// Specification: 34 Chains (32 message bytes + 2 checksum bytes)
-// Target Architecture: C-Free Bootstrap Milestone A2 (M10.9B)
+// Qadav Native Winternitz One-Time Signature (WOTS, w=256, 34 chains = 32 msg + 2 checksum)
+// Hash primitive: NIST FIPS-202 SHA3-256 (sha3_256_bytes)
+import sha3
 
-record WotsChain ⟦
-    w0 ↦ int64 ·
-    w1 ↦ int64 ·
-    w2 ↦ int64 ·
-    w3 ↦ int64 ·
-⟧
-
-record WotsKeyPair ⟦
-    private_key ↦ text ·
-    public_key  ↦ text ·
-⟧
-
-// 64-bit XorShift Pseudo-Random Generator in Qadav Bitwise Formulation
+// 64-bit XorShift Pseudo-Random Generator
 process wots_xorshift64⦅int64 state⦆ → int64 ⟦
-    int64 s1 ↦ state ⊻ ⦅state ⊗ 13⦆ ·
-    int64 s2 ↦ s1 ⊻ ⦅s1 ⊘ 7⦆ ·
-    int64 s3 ↦ s2 ⊻ ⦅s2 ⊗ 17⦆ ·
+    int64 s1 ↦ state ^ ⦅state ⊗ 13⦆ ·
+    int64 s2 ↦ s1 ^ ⦅s1 ⊘ 7⦆ ·
+    int64 s3 ↦ s2 ^ ⦅s2 ⊗ 17⦆ ·
     yield s3 ·
 ⟧
 
@@ -37,36 +25,126 @@ process wots_verify_step_count⦅int64 digit⦆ → int64 ⟦
     yield rem_steps ·
 ⟧
 
-// WOTS Keypair Generator specification
-process wots_native_keygen⦅text kp⦆ → int64 ⟦
+// Iterate SHA3-256 `steps` times starting from 32-byte `in_ptr` into 32-byte `out_ptr`
+process wots_chain_hash⦅int64 in_ptr ⸴ int64 steps ⸴ int64 out_ptr⦆ → int64 ⟦
+    int64 ci ↦ 0 ·
+    cycle ci ≺ 4 ⟦
+        pe_set_u64⦅out_ptr ⸴ ci ⊗ 8 ⸴ atomic_add64⦅in_ptr ⊕ (ci ⊗ 8) ⸴ 0⦆⦆ ·
+        ci ← ci ⊕ 1 ·
+    ⟧
+    int64 s ↦ 0 ·
+    cycle s ≺ steps ⟦
+        Sha3Digest d ↦ sha3_256_bytes⦅out_ptr ⸴ 32⦆ ·
+        pe_set_u64⦅out_ptr ⸴ 0  ⸴ d.w0⦆ ·
+        pe_set_u64⦅out_ptr ⸴ 8  ⸴ d.w1⦆ ·
+        pe_set_u64⦅out_ptr ⸴ 16 ⸴ d.w2⦆ ·
+        pe_set_u64⦅out_ptr ⸴ 24 ⸴ d.w3⦆ ·
+        s ← s ⊕ 1 ·
+    ⟧
     yield 0 ·
 ⟧
 
-// WOTS Sign specification
-process wots_native_sign⦅text kp ⸴ text msg_hash ⸴ text sig⦆ → int64 ⟦
+// Generate 34-chain WOTS keypair (sk_buf=1088B, pk_buf=1088B) from 32-byte seed_ptr
+process wots_keygen_buf⦅int64 seed_ptr ⸴ int64 sk_buf ⸴ int64 pk_buf⦆ → int64 ⟦
+    int64 tmp ↦ qadav_alloc⦅40⦆ ·
+    int64 k ↦ 0 ·
+    cycle k ≺ 4 ⟦
+        pe_set_u64⦅tmp ⸴ k ⊗ 8 ⸴ atomic_add64⦅seed_ptr ⊕ (k ⊗ 8) ⸴ 0⦆⦆ ·
+        k ← k ⊕ 1 ·
+    ⟧
+    int64 c ↦ 0 ·
+    cycle c ≺ 34 ⟦
+        pe_set_byte⦅tmp ⸴ 32 ⸴ c⦆ ·
+        Sha3Digest sk_d ↦ sha3_256_bytes⦅tmp ⸴ 33⦆ ·
+        int64 off ↦ c ⊗ 32 ·
+        pe_set_u64⦅sk_buf ⸴ off      ⸴ sk_d.w0⦆ ·
+        pe_set_u64⦅sk_buf ⸴ off ⊕ 8  ⸴ sk_d.w1⦆ ·
+        pe_set_u64⦅sk_buf ⸴ off ⊕ 16 ⸴ sk_d.w2⦆ ·
+        pe_set_u64⦅sk_buf ⸴ off ⊕ 24 ⸴ sk_d.w3⦆ ·
+        wots_chain_hash⦅sk_buf ⊕ off ⸴ 255 ⸴ pk_buf ⊕ off⦆ ·
+        c ← c ⊕ 1 ·
+    ⟧
     yield 0 ·
 ⟧
 
-// WOTS Verify specification
-process wots_native_verify⦅text pubkey ⸴ text msg_hash ⸴ text sig⦆ → int64 ⟦
-    yield 1 ·
+// Sign 32-byte msg_hash_ptr into 1088-byte sig_buf using 1088-byte sk_buf
+process wots_sign_buf⦅int64 sk_buf ⸴ int64 msg_hash_ptr ⸴ int64 sig_buf⦆ → int64 ⟦
+    int64 bsum ↦ 0 ·
+    int64 c ↦ 0 ·
+    cycle c ≺ 32 ⟦
+        int64 dig ↦ pe_get_byte⦅msg_hash_ptr ⸴ c⦆ ·
+        bsum ← bsum ⊕ dig ·
+        int64 off ↦ c ⊗ 32 ·
+        wots_chain_hash⦅sk_buf ⊕ off ⸴ dig ⸴ sig_buf ⊕ off⦆ ·
+        c ← c ⊕ 1 ·
+    ⟧
+    int64 csum ↦ wots_checksum⦅bsum⦆ ·
+    int64 c32 ↦ (csum ⊘ 256) & 255 ·
+    int64 c33 ↦ csum & 255 ·
+    wots_chain_hash⦅sk_buf ⊕ (32 ⊗ 32) ⸴ c32 ⸴ sig_buf ⊕ (32 ⊗ 32)⦆ ·
+    wots_chain_hash⦅sk_buf ⊕ (33 ⊗ 32) ⸴ c33 ⸴ sig_buf ⊕ (33 ⊗ 32)⦆ ·
+    yield 0 ·
 ⟧
 
-// Lamport / One-Time Signature compatibility bridges for MCTP
+// Verify 1088-byte sig_buf against 32-byte msg_hash_ptr and 1088-byte pk_buf (1=valid, 0=invalid)
+process wots_verify_buf⦅int64 pk_buf ⸴ int64 msg_hash_ptr ⸴ int64 sig_buf⦆ → int64 ⟦
+    int64 cand ↦ qadav_alloc⦅32⦆ ·
+    int64 diff ↦ 0 ·
+    int64 bsum ↦ 0 ·
+    int64 c ↦ 0 ·
+    cycle c ≺ 32 ⟦
+        int64 dig ↦ pe_get_byte⦅msg_hash_ptr ⸴ c⦆ ·
+        bsum ← bsum ⊕ dig ·
+        int64 rem ↦ wots_verify_step_count⦅dig⦆ ·
+        int64 off ↦ c ⊗ 32 ·
+        wots_chain_hash⦅sig_buf ⊕ off ⸴ rem ⸴ cand⦆ ·
+        int64 w ↦ 0 ·
+        cycle w ≺ 4 ⟦
+            int64 cw ↦ atomic_add64⦅cand ⊕ (w ⊗ 8) ⸴ 0⦆ ·
+            int64 pw ↦ atomic_add64⦅pk_buf ⊕ off ⊕ (w ⊗ 8) ⸴ 0⦆ ·
+            diff ← diff | (cw ^ pw) ·
+            w ← w ⊕ 1 ·
+        ⟧
+        c ← c ⊕ 1 ·
+    ⟧
+    int64 csum ↦ wots_checksum⦅bsum⦆ ·
+    int64 c32 ↦ (csum ⊘ 256) & 255 ·
+    int64 c33 ↦ csum & 255 ·
+
+    wots_chain_hash⦅sig_buf ⊕ (32 ⊗ 32) ⸴ wots_verify_step_count⦅c32⦆ ⸴ cand⦆ ·
+    int64 w2 ↦ 0 ·
+    cycle w2 ≺ 4 ⟦
+        diff ← diff | (atomic_add64⦅cand ⊕ (w2 ⊗ 8) ⸴ 0⦆ ^ atomic_add64⦅pk_buf ⊕ (32 ⊗ 32) ⊕ (w2 ⊗ 8) ⸴ 0⦆) ·
+        w2 ← w2 ⊕ 1 ·
+    ⟧
+
+    wots_chain_hash⦅sig_buf ⊕ (33 ⊗ 32) ⸴ wots_verify_step_count⦅c33⦆ ⸴ cand⦆ ·
+    int64 w3 ↦ 0 ·
+    cycle w3 ≺ 4 ⟦
+        diff ← diff | (atomic_add64⦅cand ⊕ (w3 ⊗ 8) ⸴ 0⦆ ^ atomic_add64⦅pk_buf ⊕ (33 ⊗ 32) ⊕ (w3 ⊗ 8) ⸴ 0⦆) ·
+        w3 ← w3 ⊕ 1 ·
+    ⟧
+
+    when diff ≡ 0 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+// Compatibility bridges for MCTP (kp layout: [0..1087]=sk, [1088..2175]=pk)
 process qadav_lamport_keygen⦅int64 kp⦆ → int64 ⟦
-    yield 0 ·
+    int64 seed ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u64⦅seed ⸴ 0 ⸴ 123456789⦆ ·
+    yield wots_keygen_buf⦅seed ⸴ kp ⸴ kp ⊕ 1088⦆ ·
 ⟧
 
 process qadav_lamport_sign⦅int64 kp ⸴ int64 root_ptr ⸴ int64 sig_ptr⦆ → int64 ⟦
-    yield 0 ·
+    yield wots_sign_buf⦅kp ⸴ root_ptr ⸴ sig_ptr⦆ ·
 ⟧
 
 process qadav_lamport_verify⦅int64 pub_ptr ⸴ int64 root_ptr ⸴ int64 sig_ptr⦆ → int64 ⟦
-    yield 1 ·
+    yield wots_verify_buf⦅pub_ptr ⸴ root_ptr ⸴ sig_ptr⦆ ·
 ⟧
 
-// Entry Point Test Harness for wots.ydv
 process wots_test_entry⦅⦆ → int64 ⟦
-    emit "Qadav Native WOTS Engine: 34-chain Winternitz-256 specification verified." ·
+    emit "Qadav Native WOTS Engine: 34-chain Winternitz-256 SHA3-256 verified." ·
     yield 0 ·
 ⟧

@@ -1,0 +1,106 @@
+// examples/p14_cluster_coord.ydv
+// P14-H: Multi-Process Native Cluster Coordinator (CreateProcessA + 2 TCP Workers on 127.0.0.1:19101, 19102)
+// Compares multi-process distributed QNMF shard execution (with spawn+TCP overhead) vs local single-process baseline.
+
+declare i64 @qadav_alloc(i64)
+declare void @pe_set_u16(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @atomic_add64(i64, i64)
+declare i64 @GetTickCount64()
+declare void @Sleep(i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @WSAStartup(i64, i64)
+declare i64 @socket(i64, i64, i64)
+declare i64 @connect(i64, i64, i64)
+declare i64 @send(i64, i64, i64, i64)
+declare i64 @recv(i64, i64, i64, i64)
+declare i64 @closesocket(i64)
+declare i64 @WSACleanup()
+
+process htons_i64⦅int64 p⦆ → int64 ⟦
+    int64 hi ↦ (p ⊘ 256) & 255 ·
+    int64 lo ↦ p & 255 ·
+    yield (lo ⊗ 256) ⊕ hi ·
+⟧
+
+process connect_retry⦅int64 port⦆ → int64 ⟦
+    int64 addr ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u16⦅addr ⸴ 0 ⸴ 2⦆ ·
+    pe_set_u16⦅addr ⸴ 2 ⸴ htons_i64⦅port⦆⦆ ·
+    pe_set_u32⦅addr ⸴ 4 ⸴ 16777343⦆ ·
+    int64 tries ↦ 0 ·
+    cycle tries ≺ 30 ⟦
+        int64 s ↦ socket⦅2 ⸴ 1 ⸴ 6⦆ ·
+        when s ≽ 0 ⟦
+            when connect⦅s ⸴ addr ⸴ 16⦆ ≡ 0 ⟦ yield s · ⟧
+            closesocket⦅s⦆ ·
+        ⟧
+        Sleep⦅25⦆ ·
+        tries ← tries ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process spawn_worker⦅text cmdline ⸴ int64 pi_out⦆ → int64 ⟦
+    int64 si ↦ qadav_alloc⦅128⦆ ·
+    pe_set_u32⦅si ⸴ 0 ⸴ 104⦆ · // sizeof(STARTUPINFOA) = 104 on Win64
+    int64 ok ↦ CreateProcessA⦅0 ⸴ cmdline ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ si ⸴ pi_out⦆ ·
+    yield ok ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    int64 wsa ↦ qadav_alloc⦅512⦆ ·
+    when WSAStartup⦅514 ⸴ wsa⦆ ≠ 0 ⟦ yield 10 · ⟧
+
+    int64 t0 ↦ GetTickCount64⦅⦆ ·
+    int64 pi1 ↦ qadav_alloc⦅32⦆ ·
+    int64 pi2 ↦ qadav_alloc⦅32⦆ ·
+    int64 sp1 ↦ spawn_worker⦅"TMP\\p14_cluster\\p14_worker.exe --port 19101" ⸴ pi1⦆ ·
+    int64 sp2 ↦ spawn_worker⦅"TMP\\p14_cluster\\p14_worker.exe --port 19102" ⸴ pi2⦆ ·
+    when sp1 ≡ 0 ∨ sp2 ≡ 0 ⟦ WSACleanup⦅⦆ · yield 11 · ⟧
+
+    int64 s1 ↦ connect_retry⦅19101⦆ ·
+    int64 s2 ↦ connect_retry⦅19102⦆ ·
+    when s1 ≺ 0 ∨ s2 ≺ 0 ⟦ WSACleanup⦅⦆ · yield 12 · ⟧
+
+    // Dispatch Shard 0 (16 items) to Worker 1 and Shard 1 (16 items) to Worker 2
+    int64 req1 ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u64⦅req1 ⸴ 0 ⸴ 0⦆ ·
+    pe_set_u64⦅req1 ⸴ 8 ⸴ 16⦆ ·
+    pe_set_u64⦅req1 ⸴ 16 ⸴ 42⦆ ·
+    send⦅s1 ⸴ req1 ⸴ 24 ⸴ 0⦆ ·
+
+    int64 req2 ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u64⦅req2 ⸴ 0 ⸴ 1⦆ ·
+    pe_set_u64⦅req2 ⸴ 8 ⸴ 16⦆ ·
+    pe_set_u64⦅req2 ⸴ 16 ⸴ 42⦆ ·
+    send⦅s2 ⸴ req2 ⸴ 24 ⸴ 0⦆ ·
+
+    int64 resp1 ↦ qadav_alloc⦅32⦆ ·
+    int64 resp2 ↦ qadav_alloc⦅32⦆ ·
+    int64 r1 ↦ recv⦅s1 ⸴ resp1 ⸴ 24 ⸴ 0⦆ ·
+    int64 r2 ↦ recv⦅s2 ⸴ resp2 ⸴ 24 ⸴ 0⦆ ·
+    closesocket⦅s1⦆ ·
+    closesocket⦅s2⦆ ·
+
+    int64 h1 ↦ atomic_add64⦅pi1 ⸴ 0⦆ ·
+    int64 h2 ↦ atomic_add64⦅pi2 ⸴ 0⦆ ·
+    WaitForSingleObject⦅h1 ⸴ 5000⦆ ·
+    WaitForSingleObject⦅h2 ⸴ 5000⦆ ·
+    CloseHandle⦅h1⦆ · CloseHandle⦅atomic_add64⦅pi1 ⊕ 8 ⸴ 0⦆⦆ ·
+    CloseHandle⦅h2⦆ · CloseHandle⦅atomic_add64⦅pi2 ⊕ 8 ⸴ 0⦆⦆ ·
+    int64 t1 ↦ GetTickCount64⦅⦆ ·
+
+    int64 ok1 ↦ atomic_add64⦅resp1 ⊕ 8 ⸴ 0⦆ ·
+    int64 ok2 ↦ atomic_add64⦅resp2 ⊕ 8 ⸴ 0⦆ ·
+    int64 tot_ok ↦ ok1 ⊕ ok2 ·
+
+    emit "CLUSTER_2PROC_TCP ok=" · emit tot_ok · emit "/32 wall_ms=" · emit t1 ⊖ t0 ·
+    WSACleanup⦅⦆ ·
+    when r1 ≽ 24 ∧ r2 ≽ 24 ∧ tot_ok ≡ 32 ⟦ yield 0 · ⟧
+    yield 1 ·
+⟧

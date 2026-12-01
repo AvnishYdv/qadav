@@ -1,0 +1,450 @@
+// examples/qnmf_p13_dynamic_slots.ydv
+// P13.7-P13.10: Dynamic Content-Addressed Multi-Slot QNMF vs Single-Slot QNMF vs Independent Transformer KV-Cache
+// Dimensions: D=16, 32, 64 | Seeds: 42, 123, 999, 2026, 7777 | Continual Learning: A->B->A and A->B->C->A->B
+
+declare i64 @GetTickCount64()
+declare i64 @qadav_alloc(i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @atomic_add64(i64, i64)
+
+process lcg_next⦅int64 s⦆ → int64 ⟦
+    yield ((s ⊗ 6364136223846793005) ⊕ 1442695040888963407) & 2147483647 ·
+⟧
+
+process fbuf_alloc⦅int64 n⦆ → int64 ⟦
+    yield qadav_alloc⦅n ⊗ 8 ⊕ 64⦆ ·
+⟧
+
+process fbuf_get⦅int64 buf ⸴ int64 idx ⸴ array<float64> box⦆ → float64 ⟦
+    int64 bptr ↦ atomic_add64⦅box ⸴ 0⦆ ·
+    int64 bits ↦ atomic_add64⦅buf ⊕ (idx ⊗ 8) ⸴ 0⦆ ·
+    pe_set_u64⦅bptr ⸴ 0 ⸴ bits⦆ ·
+    yield box[0] ·
+⟧
+
+process fbuf_set⦅int64 buf ⸴ int64 idx ⸴ float64 val ⸴ array<float64> box⦆ → int64 ⟦
+    int64 bptr ↦ atomic_add64⦅box ⸴ 0⦆ ·
+    box[0] ← val ·
+    int64 bits ↦ atomic_add64⦅bptr ⸴ 0⦆ ·
+    pe_set_u64⦅buf ⸴ idx ⊗ 8 ⸴ bits⦆ ·
+    yield 0 ·
+⟧
+
+process fast_sqrt⦅float64 x⦆ → float64 ⟦
+    when x ≼ 0.0 ⟦ yield 0.0 · ⟧
+    float64 g ↦ 1.0 ·
+    when x ≻ 1.0 ⟦ g ← x ⊗ 0.5 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ 10 ⟦
+        g ← 0.5 ⊗ (g ⊕ (x ⊘ g)) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield g ·
+⟧
+
+process fast_exp⦅float64 x_in⦆ → float64 ⟦
+    float64 x ↦ x_in ·
+    when x ≺ ⊖20.0 ⟦ x ← ⊖20.0 · ⟧
+    when x ≻ 20.0 ⟦ x ← 20.0 · ⟧
+    float64 u ↦ x ⊘ 8.0 ·
+    float64 term ↦ 1.0 ·
+    float64 sum ↦ 1.0 ·
+    int64 k ↦ 1 ·
+    cycle k ≼ 8 ⟦
+        float64 kf ↦ k ⊗ 1.0 ·
+        term ← term ⊗ u ⊘ kf ·
+        sum ← sum ⊕ term ·
+        k ← k ⊕ 1 ·
+    ⟧
+    sum ← sum ⊗ sum ·
+    sum ← sum ⊗ sum ·
+    sum ← sum ⊗ sum ·
+    yield sum ·
+⟧
+
+// Generate unit-normalized PRNG key vector of dimension D at buf[slot * D .. +D]
+process gen_rand_key⦅int64 buf ⸴ int64 slot ⸴ int64 D ⸴ int64 seed ⸴ int64 kid ⸴ float64 noise_amp ⸴ array<float64> box⦆ → int64 ⟦
+    int64 rng ↦ (seed ⊗ 1315423911) ⊕ (kid ⊗ 2654435761) ·
+    float64 n2 ↦ 0.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ D ⟦
+        rng ← lcg_next⦅rng⦆ ·
+        int64 r1 ↦ (rng & 1023) ⊖ 512 ·
+        float64 v ↦ (r1 ⊗ 1.0) ⊘ 512.0 ·
+        when noise_amp ≻ 0.0 ⟦
+            int64 nrng ↦ (rng ⊗ 1103515245) ⊕ 12345 ·
+            int64 r2 ↦ (nrng & 255) ⊖ 128 ·
+            v ← v ⊕ (noise_amp ⊗ ((r2 ⊗ 1.0) ⊘ 128.0)) ·
+        ⟧
+        fbuf_set⦅buf ⸴ (slot ⊗ D) ⊕ i ⸴ v ⸴ box⦆ ·
+        n2 ← n2 ⊕ (v ⊗ v) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    float64 norm ↦ fast_sqrt⦅n2⦆ ·
+    when norm ≺ 0.0001 ⟦ norm ← 1.0 · ⟧
+    i ← 0 ·
+    cycle i ≺ D ⟦
+        float64 cur ↦ fbuf_get⦅buf ⸴ (slot ⊗ D) ⊕ i ⸴ box⦆ ·
+        fbuf_set⦅buf ⸴ (slot ⊗ D) ⊕ i ⸴ cur ⊘ norm ⸴ box⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Generate 1-hot target value class in 0..D-1
+process gen_target_val⦅int64 buf ⸴ int64 slot ⸴ int64 D ⸴ int64 cls ⸴ array<float64> box⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ D ⟦
+        float64 v ↦ 0.0 ·
+        when i ≡ cls ⟦ v ← 1.0 · ⟧
+        fbuf_set⦅buf ⸴ (slot ⊗ D) ⊕ i ⸴ v ⸴ box⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process argmax_buf⦅int64 buf ⸴ int64 off ⸴ int64 D ⸴ array<float64> box⦆ → int64 ⟦
+    int64 bi ↦ 0 ·
+    float64 bv ↦ fbuf_get⦅buf ⸴ off ⸴ box⦆ ·
+    int64 i ↦ 1 ·
+    cycle i ≺ D ⟦
+        float64 vi ↦ fbuf_get⦅buf ⸴ off ⊕ i ⸴ box⦆ ·
+        when vi ≻ bv ⟦ bv ← vi · bi ← i · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield bi ·
+⟧
+
+// Dynamic Content-Addressed QNMF Slot Router (purely from key content k_buf[k_off..+D], NO key IDs!)
+// cent_buf: S * D, cnt_buf: S * 8 (int64 counts)
+process qnmf_dyn_select_slot⦅int64 cent_buf ⸴ int64 cnt_buf ⸴ int64 S ⸴ int64 D ⸴ int64 k_buf ⸴ int64 k_off ⸴ int64 is_write ⸴ array<float64> box⦆ → int64 ⟦
+    int64 best_s ↦ 0 ·
+    float64 best_sim ↦ ⊖1000.0 ·
+    int64 free_s ↦ 0 ⊖ 1 ·
+    int64 min_cnt_s ↦ 0 ·
+    int64 min_cnt ↦ 999999 ·
+
+    int64 s ↦ 0 ·
+    cycle s ≺ S ⟦
+        int64 c_s ↦ atomic_add64⦅cnt_buf ⊕ (s ⊗ 8) ⸴ 0⦆ ·
+        when c_s ≡ 0 ⟦
+            when free_s ≺ 0 ⟦ free_s ← s · ⟧
+        ⟧ otherwise ⟦
+            when c_s ≺ min_cnt ⟦ min_cnt ← c_s · min_cnt_s ← s · ⟧
+            float64 dot ↦ 0.0 ·
+            int64 i ↦ 0 ·
+            cycle i ≺ D ⟦
+                float64 ki ↦ fbuf_get⦅k_buf ⸴ k_off ⊕ i ⸴ box⦆ ·
+                float64 ci ↦ fbuf_get⦅cent_buf ⸴ (s ⊗ D) ⊕ i ⸴ box⦆ ·
+                dot ← dot ⊕ (ki ⊗ ci) ·
+                i ← i ⊕ 1 ·
+            ⟧
+            when dot ≻ best_sim ⟦
+                best_sim ← dot ·
+                best_s ← s ·
+            ⟧
+        ⟧
+        s ← s ⊕ 1 ·
+    ⟧
+
+    when is_write ≡ 1 ⟦
+        // Allocate free slot if novel (best_sim < 0.75) or if no slots active yet
+        when free_s ≽ 0 ∧ best_sim ≺ 0.75 ⟦
+            best_s ← free_s ·
+            int64 i ↦ 0 ·
+            cycle i ≺ D ⟦
+                float64 ki ↦ fbuf_get⦅k_buf ⸴ k_off ⊕ i ⸴ box⦆ ·
+                fbuf_set⦅cent_buf ⸴ (best_s ⊗ D) ⊕ i ⸴ ki ⸴ box⦆ ·
+                i ← i ⊕ 1 ·
+            ⟧
+            pe_set_u64⦅cnt_buf ⸴ best_s ⊗ 8 ⸴ 1⦆ ·
+        ⟧ otherwise ⟦
+            // Update centroid EMA (0.85 * old + 0.15 * new) and renormalize
+            float64 n2 ↦ 0.0 ·
+            int64 i ↦ 0 ·
+            cycle i ≺ D ⟦
+                float64 ki ↦ fbuf_get⦅k_buf ⸴ k_off ⊕ i ⸴ box⦆ ·
+                float64 ci ↦ fbuf_get⦅cent_buf ⸴ (best_s ⊗ D) ⊕ i ⸴ box⦆ ·
+                float64 nc ↦ (0.85 ⊗ ci) ⊕ (0.15 ⊗ ki) ·
+                fbuf_set⦅cent_buf ⸴ (best_s ⊗ D) ⊕ i ⸴ nc ⸴ box⦆ ·
+                n2 ← n2 ⊕ (nc ⊗ nc) ·
+                i ← i ⊕ 1 ·
+            ⟧
+            float64 nm ↦ fast_sqrt⦅n2⦆ ·
+            when nm ≺ 0.0001 ⟦ nm ← 1.0 · ⟧
+            i ← 0 ·
+            cycle i ≺ D ⟦
+                float64 nc2 ↦ fbuf_get⦅cent_buf ⸴ (best_s ⊗ D) ⊕ i ⸴ box⦆ ·
+                fbuf_set⦅cent_buf ⸴ (best_s ⊗ D) ⊕ i ⸴ nc2 ⊘ nm ⸴ box⦆ ·
+                i ← i ⊕ 1 ·
+            ⟧
+            int64 old_c ↦ atomic_add64⦅cnt_buf ⊕ (best_s ⊗ 8) ⸴ 0⦆ ·
+            pe_set_u64⦅cnt_buf ⸴ best_s ⊗ 8 ⸴ old_c ⊕ 1⦆ ·
+        ⟧
+    ⟧
+    yield best_s ·
+⟧
+
+process qnmf_slot_query⦅int64 m_buf ⸴ int64 slot_idx ⸴ int64 D ⸴ int64 k_buf ⸴ int64 k_off ⸴ int64 out_buf ⸴ array<float64> box⦆ → int64 ⟦
+    int64 base ↦ slot_idx ⊗ D ⊗ D ·
+    int64 r ↦ 0 ·
+    cycle r ≺ D ⟦
+        float64 acc ↦ 0.0 ·
+        int64 c ↦ 0 ·
+        cycle c ≺ D ⟦
+            float64 mr ↦ fbuf_get⦅m_buf ⸴ base ⊕ (r ⊗ D) ⊕ c ⸴ box⦆ ·
+            float64 kc ↦ fbuf_get⦅k_buf ⸴ k_off ⊕ c ⸴ box⦆ ·
+            acc ← acc ⊕ (mr ⊗ kc) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        fbuf_set⦅out_buf ⸴ r ⸴ acc ⸴ box⦆ ·
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process qnmf_slot_delta⦅int64 m_buf ⸴ int64 slot_idx ⸴ int64 D ⸴ int64 k_buf ⸴ int64 k_off ⸴ int64 v_buf ⸴ int64 v_off ⸴ float64 lr ⸴ int64 tmp_pred ⸴ array<float64> box⦆ → int64 ⟦
+    qnmf_slot_query⦅m_buf ⸴ slot_idx ⸴ D ⸴ k_buf ⸴ k_off ⸴ tmp_pred ⸴ box⦆ ·
+    int64 base ↦ slot_idx ⊗ D ⊗ D ·
+    int64 r ↦ 0 ·
+    cycle r ≺ D ⟦
+        float64 vr ↦ fbuf_get⦅v_buf ⸴ v_off ⊕ r ⸴ box⦆ ·
+        float64 pr ↦ fbuf_get⦅tmp_pred ⸴ r ⸴ box⦆ ·
+        float64 err ↦ vr ⊖ pr ·
+        int64 c ↦ 0 ·
+        cycle c ≺ D ⟦
+            float64 kc ↦ fbuf_get⦅k_buf ⸴ k_off ⊕ c ⸴ box⦆ ·
+            int64 idx ↦ base ⊕ (r ⊗ D) ⊕ c ·
+            float64 cur ↦ fbuf_get⦅m_buf ⸴ idx ⸴ box⦆ ·
+            fbuf_set⦅m_buf ⸴ idx ⸴ cur ⊕ (lr ⊗ err ⊗ kc) ⸴ box⦆ ·
+            c ← c ⊕ 1 ·
+        ⟧
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Independent Transformer Scaled Dot-Product KV-Cache Baseline (NO shared QNMF logic)
+process tf_indep_query⦅int64 tf_k ⸴ int64 tf_v ⸴ int64 n_ctx ⸴ int64 D ⸴ int64 q_buf ⸴ int64 q_off ⸴ int64 sc_buf ⸴ int64 out_buf ⸴ array<float64> box⦆ → int64 ⟦
+    float64 max_s ↦ ⊖1000000.0 ·
+    int64 t ↦ 0 ·
+    cycle t ≺ n_ctx ⟦
+        float64 dot ↦ 0.0 ·
+        int64 i ↦ 0 ·
+        cycle i ≺ D ⟦
+            float64 qi ↦ fbuf_get⦅q_buf ⸴ q_off ⊕ i ⸴ box⦆ ·
+            float64 ki ↦ fbuf_get⦅tf_k ⸴ (t ⊗ D) ⊕ i ⸴ box⦆ ·
+            dot ← dot ⊕ (qi ⊗ ki) ·
+            i ← i ⊕ 1 ·
+        ⟧
+        float64 sc ↦ dot ⊗ 8.0 · // sharp softmax over unit vectors
+        when sc ≻ max_s ⟦ max_s ← sc · ⟧
+        fbuf_set⦅sc_buf ⸴ t ⸴ sc ⸴ box⦆ ·
+        t ← t ⊕ 1 ·
+    ⟧
+    float64 sum_w ↦ 0.0 ·
+    t ← 0 ·
+    cycle t ≺ n_ctx ⟦
+        float64 w ↦ fast_exp⦅fbuf_get⦅sc_buf ⸴ t ⸴ box⦆ ⊖ max_s⦆ ·
+        sum_w ← sum_w ⊕ w ·
+        fbuf_set⦅sc_buf ⸴ t ⸴ w ⸴ box⦆ ·
+        t ← t ⊕ 1 ·
+    ⟧
+    when sum_w ≺ 0.000001 ⟦ sum_w ← 1.0 · ⟧
+    int64 j ↦ 0 ·
+    cycle j ≺ D ⟦ fbuf_set⦅out_buf ⸴ j ⸴ 0.0 ⸴ box⦆ · j ← j ⊕ 1 · ⟧
+    t ← 0 ·
+    cycle t ≺ n_ctx ⟦
+        float64 alpha ↦ fbuf_get⦅sc_buf ⸴ t ⸴ box⦆ ⊘ sum_w ·
+        j ← 0 ·
+        cycle j ≺ D ⟦
+            float64 oj ↦ fbuf_get⦅out_buf ⸴ j ⸴ box⦆ ·
+            float64 vj ↦ fbuf_get⦅tf_v ⸴ (t ⊗ D) ⊕ j ⸴ box⦆ ·
+            fbuf_set⦅out_buf ⸴ j ⸴ oj ⊕ (alpha ⊗ vj) ⸴ box⦆ ·
+            j ← j ⊕ 1 ·
+        ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process run_dim_experiment⦅int64 D ⸴ int64 N ⸴ int64 S ⸴ int64 seed⦆ → int64 ⟦
+    array<float64> box ↦ [0.0] ·
+    int64 ds_k ↦ fbuf_alloc⦅N ⊗ D⦆ ·
+    int64 ds_k_noisy ↦ fbuf_alloc⦅N ⊗ D⦆ ·
+    int64 ds_v ↦ fbuf_alloc⦅N ⊗ D⦆ ·
+    int64 tmp_pred ↦ fbuf_alloc⦅D⦆ ·
+    int64 sc_buf ↦ fbuf_alloc⦅N⦆ ·
+
+    int64 t ↦ 0 ·
+    cycle t ≺ N ⟦
+        gen_rand_key⦅ds_k ⸴ t ⸴ D ⸴ seed ⸴ t ⸴ 0.0 ⸴ box⦆ ·
+        gen_rand_key⦅ds_k_noisy ⸴ t ⸴ D ⸴ seed ⸴ t ⸴ 0.05 ⸴ box⦆ ·
+        int64 cls ↦ (t ⊗ 7 ⊕ seed) & (D ⊖ 1) ·
+        gen_target_val⦅ds_v ⸴ t ⸴ D ⸴ cls ⸴ box⦆ ·
+        t ← t ⊕ 1 ·
+    ⟧
+
+    // 1. Single-Slot QNMF (S=1, 3 epochs)
+    int64 m1 ↦ fbuf_alloc⦅D ⊗ D⦆ ·
+    int64 t0 ↦ GetTickCount64⦅⦆ ·
+    int64 ep ↦ 0 ·
+    cycle ep ≺ 3 ⟦
+        t ← 0 ·
+        cycle t ≺ N ⟦
+            qnmf_slot_delta⦅m1 ⸴ 0 ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ ds_v ⸴ t ⊗ D ⸴ 0.8 ⸴ tmp_pred ⸴ box⦆ ·
+            t ← t ⊕ 1 ·
+        ⟧
+        ep ← ep ⊕ 1 ·
+    ⟧
+    int64 t1 ↦ GetTickCount64⦅⦆ ·
+    int64 s1_clean ↦ 0 ·
+    int64 s1_noisy ↦ 0 ·
+    t ← 0 ·
+    cycle t ≺ N ⟦
+        int64 tgt ↦ argmax_buf⦅ds_v ⸴ t ⊗ D ⸴ D ⸴ box⦆ ·
+        qnmf_slot_query⦅m1 ⸴ 0 ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ tmp_pred ⸴ box⦆ ·
+        when argmax_buf⦅tmp_pred ⸴ 0 ⸴ D ⸴ box⦆ ≡ tgt ⟦ s1_clean ← s1_clean ⊕ 1 · ⟧
+        qnmf_slot_query⦅m1 ⸴ 0 ⸴ D ⸴ ds_k_noisy ⸴ t ⊗ D ⸴ tmp_pred ⸴ box⦆ ·
+        when argmax_buf⦅tmp_pred ⸴ 0 ⸴ D ⸴ box⦆ ≡ tgt ⟦ s1_noisy ← s1_noisy ⊕ 1 · ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+
+    // 2. Dynamic Content-Addressed Multi-Slot QNMF (S slots, 3 epochs)
+    int64 ms ↦ fbuf_alloc⦅S ⊗ D ⊗ D⦆ ·
+    int64 cent ↦ fbuf_alloc⦅S ⊗ D⦆ ·
+    int64 cnts ↦ qadav_alloc⦅S ⊗ 8 ⊕ 16⦆ ·
+    int64 t2 ↦ GetTickCount64⦅⦆ ·
+    ep ← 0 ·
+    cycle ep ≺ 3 ⟦
+        t ← 0 ·
+        cycle t ≺ N ⟦
+            int64 sl ↦ qnmf_dyn_select_slot⦅cent ⸴ cnts ⸴ S ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ 1 ⸴ box⦆ ·
+            qnmf_slot_delta⦅ms ⸴ sl ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ ds_v ⸴ t ⊗ D ⸴ 0.8 ⸴ tmp_pred ⸴ box⦆ ·
+            t ← t ⊕ 1 ·
+        ⟧
+        ep ← ep ⊕ 1 ·
+    ⟧
+    int64 t3 ↦ GetTickCount64⦅⦆ ·
+    int64 ms_clean ↦ 0 ·
+    int64 ms_noisy ↦ 0 ·
+    t ← 0 ·
+    cycle t ≺ N ⟦
+        int64 tgt2 ↦ argmax_buf⦅ds_v ⸴ t ⊗ D ⸴ D ⸴ box⦆ ·
+        int64 slq ↦ qnmf_dyn_select_slot⦅cent ⸴ cnts ⸴ S ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ 0 ⸴ box⦆ ·
+        qnmf_slot_query⦅ms ⸴ slq ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ tmp_pred ⸴ box⦆ ·
+        when argmax_buf⦅tmp_pred ⸴ 0 ⸴ D ⸴ box⦆ ≡ tgt2 ⟦ ms_clean ← ms_clean ⊕ 1 · ⟧
+        int64 slqn ↦ qnmf_dyn_select_slot⦅cent ⸴ cnts ⸴ S ⸴ D ⸴ ds_k_noisy ⸴ t ⊗ D ⸴ 0 ⸴ box⦆ ·
+        qnmf_slot_query⦅ms ⸴ slqn ⸴ D ⸴ ds_k_noisy ⸴ t ⊗ D ⸴ tmp_pred ⸴ box⦆ ·
+        when argmax_buf⦅tmp_pred ⸴ 0 ⸴ D ⸴ box⦆ ≡ tgt2 ⟦ ms_noisy ← ms_noisy ⊕ 1 · ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+
+    // 3. Independent Transformer KV-Cache
+    int64 t4 ↦ GetTickCount64⦅⦆ ·
+    int64 tf_clean ↦ 0 ·
+    int64 tf_noisy ↦ 0 ·
+    t ← 0 ·
+    cycle t ≺ N ⟦
+        int64 tgt3 ↦ argmax_buf⦅ds_v ⸴ t ⊗ D ⸴ D ⸴ box⦆ ·
+        tf_indep_query⦅ds_k ⸴ ds_v ⸴ N ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ sc_buf ⸴ tmp_pred ⸴ box⦆ ·
+        when argmax_buf⦅tmp_pred ⸴ 0 ⸴ D ⸴ box⦆ ≡ tgt3 ⟦ tf_clean ← tf_clean ⊕ 1 · ⟧
+        tf_indep_query⦅ds_k ⸴ ds_v ⸴ N ⸴ D ⸴ ds_k_noisy ⸴ t ⊗ D ⸴ sc_buf ⸴ tmp_pred ⸴ box⦆ ·
+        when argmax_buf⦅tmp_pred ⸴ 0 ⸴ D ⸴ box⦆ ≡ tgt3 ⟦ tf_noisy ← tf_noisy ⊕ 1 · ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+    int64 t5 ↦ GetTickCount64⦅⦆ ·
+
+    emit "EXP D=" · emit D · emit " N=" · emit N · emit " S=" · emit S · emit " seed=" · emit seed ·
+    emit " | S1=" · emit s1_clean · emit "/" · emit N · emit " (noisy=" · emit s1_noisy · emit ", " · emit t1 ⊖ t0 · emit "ms)" ·
+    emit " | DynMS=" · emit ms_clean · emit "/" · emit N · emit " (noisy=" · emit ms_noisy · emit ", " · emit t3 ⊖ t2 · emit "ms)" ·
+    emit " | TF=" · emit tf_clean · emit "/" · emit N · emit " (noisy=" · emit tf_noisy · emit ", " · emit t5 ⊖ t4 · emit "ms)" ·
+    yield 0 ·
+⟧
+
+// Continual Learning: A(12) -> B(12) -> C(12) -> eval A, B
+process run_continual_abc⦅int64 D ⸴ int64 S ⸴ int64 seed⦆ → int64 ⟦
+    array<float64> box ↦ [0.0] ·
+    int64 N_tot ↦ 36 · // A=0..11, B=12..23, C=24..35
+    int64 ds_k ↦ fbuf_alloc⦅N_tot ⊗ D⦆ ·
+    int64 ds_v ↦ fbuf_alloc⦅N_tot ⊗ D⦆ ·
+    int64 tmp_pred ↦ fbuf_alloc⦅D⦆ ·
+
+    int64 t ↦ 0 ·
+    cycle t ≺ N_tot ⟦
+        gen_rand_key⦅ds_k ⸴ t ⸴ D ⸴ seed ⸴ t ⊕ 500 ⸴ 0.0 ⸴ box⦆ ·
+        int64 cls ↦ (t ⊗ 5 ⊕ seed) & (D ⊖ 1) ·
+        gen_target_val⦅ds_v ⸴ t ⸴ D ⸴ cls ⸴ box⦆ ·
+        t ← t ⊕ 1 ·
+    ⟧
+
+    int64 m1 ↦ fbuf_alloc⦅D ⊗ D⦆ ·
+    int64 ms ↦ fbuf_alloc⦅S ⊗ D ⊗ D⦆ ·
+    int64 cent ↦ fbuf_alloc⦅S ⊗ D⦆ ·
+    int64 cnts ↦ qadav_alloc⦅S ⊗ 8 ⊕ 16⦆ ·
+
+    // Phase A (0..11), then Phase B (12..23), then Phase C (24..35)
+    int64 phase ↦ 0 ·
+    cycle phase ≺ 3 ⟦
+        int64 start_t ↦ phase ⊗ 12 ·
+        int64 ep ↦ 0 ·
+        cycle ep ≺ 3 ⟦
+            t ← start_t ·
+            cycle t ≺ start_t ⊕ 12 ⟦
+                qnmf_slot_delta⦅m1 ⸴ 0 ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ ds_v ⸴ t ⊗ D ⸴ 0.7 ⸴ tmp_pred ⸴ box⦆ ·
+                int64 sl ↦ qnmf_dyn_select_slot⦅cent ⸴ cnts ⸴ S ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ 1 ⸴ box⦆ ·
+                qnmf_slot_delta⦅ms ⸴ sl ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ ds_v ⸴ t ⊗ D ⸴ 0.7 ⸴ tmp_pred ⸴ box⦆ ·
+                t ← t ⊕ 1 ·
+            ⟧
+            ep ← ep ⊕ 1 ·
+        ⟧
+        phase ← phase ⊕ 1 ·
+    ⟧
+
+    int64 s1_a ↦ 0 ·
+    int64 ms_a ↦ 0 ·
+    t ← 0 ·
+    cycle t ≺ 12 ⟦
+        int64 tgt ↦ argmax_buf⦅ds_v ⸴ t ⊗ D ⸴ D ⸴ box⦆ ·
+        qnmf_slot_query⦅m1 ⸴ 0 ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ tmp_pred ⸴ box⦆ ·
+        when argmax_buf⦅tmp_pred ⸴ 0 ⸴ D ⸴ box⦆ ≡ tgt ⟦ s1_a ← s1_a ⊕ 1 · ⟧
+        int64 slq ↦ qnmf_dyn_select_slot⦅cent ⸴ cnts ⸴ S ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ 0 ⸴ box⦆ ·
+        qnmf_slot_query⦅ms ⸴ slq ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ tmp_pred ⸴ box⦆ ·
+        when argmax_buf⦅tmp_pred ⸴ 0 ⸴ D ⸴ box⦆ ≡ tgt ⟦ ms_a ← ms_a ⊕ 1 · ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+    emit "CONT_ABC D=" · emit D · emit " seed=" · emit seed · emit " S1_RetA=" · emit s1_a · emit "/12 DynMS_RetA=" · emit ms_a · emit "/12" ·
+    yield 0 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    emit "=== P13.7-P13.10: Dynamic Content-Addressed QNMF (D=16,32,64 | 5 Seeds) ===" ·
+    // D=16, N=24 (>D, over-capacity), S=8 across 5 seeds
+    run_dim_experiment⦅16 ⸴ 24 ⸴ 8 ⸴ 42⦆ ·
+    run_dim_experiment⦅16 ⸴ 24 ⸴ 8 ⸴ 123⦆ ·
+    run_dim_experiment⦅16 ⸴ 24 ⸴ 8 ⸴ 999⦆ ·
+    run_dim_experiment⦅16 ⸴ 24 ⸴ 8 ⸴ 2026⦆ ·
+    run_dim_experiment⦅16 ⸴ 24 ⸴ 8 ⸴ 7777⦆ ·
+
+    // D=32, N=32, S=8 across 5 seeds
+    run_dim_experiment⦅32 ⸴ 32 ⸴ 8 ⸴ 42⦆ ·
+    run_dim_experiment⦅32 ⸴ 32 ⸴ 8 ⸴ 123⦆ ·
+    run_dim_experiment⦅32 ⸴ 32 ⸴ 8 ⸴ 999⦆ ·
+    run_dim_experiment⦅32 ⸴ 32 ⸴ 8 ⸴ 2026⦆ ·
+    run_dim_experiment⦅32 ⸴ 32 ⸴ 8 ⸴ 7777⦆ ·
+
+    // D=64, N=64, S=8 across 5 seeds
+    run_dim_experiment⦅64 ⸴ 64 ⸴ 8 ⸴ 42⦆ ·
+    run_dim_experiment⦅64 ⸴ 64 ⸴ 8 ⸴ 123⦆ ·
+    run_dim_experiment⦅64 ⸴ 64 ⸴ 8 ⸴ 999⦆ ·
+    run_dim_experiment⦅64 ⸴ 64 ⸴ 8 ⸴ 2026⦆ ·
+    run_dim_experiment⦅64 ⸴ 64 ⸴ 8 ⸴ 7777⦆ ·
+
+    // Continual Learning A->B->C (D=16, S=8, 5 seeds)
+    run_continual_abc⦅16 ⸴ 8 ⸴ 42⦆ ·
+    run_continual_abc⦅16 ⸴ 8 ⸴ 123⦆ ·
+    run_continual_abc⦅16 ⸴ 8 ⸴ 999⦆ ·
+    run_continual_abc⦅16 ⸴ 8 ⸴ 2026⦆ ·
+    run_continual_abc⦅16 ⸴ 8 ⸴ 7777⦆ ·
+    yield 0 ·
+⟧

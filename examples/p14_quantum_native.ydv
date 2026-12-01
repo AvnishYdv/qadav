@@ -1,0 +1,192 @@
+// examples/p14_quantum_native.ydv
+// P14-G: Classical O(n^2) Clifford Stabilizer Simulation (n=16, 64, 128) + Quasinary Ising SA vs Random Search (5 Seeds)
+
+declare i64 @qadav_alloc(i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare i64 @GetTickCount64()
+
+// O(n^2) Symplectic Stabilizer Tableau for n qubits: row r has X[0..n-1], Z[0..n-1], phase[2n]
+process stab_init⦅int64 n⦆ → int64 ⟦
+    int64 stride ↦ (n ⊗ 2) ⊕ 1 ·
+    int64 tab ↦ qadav_alloc⦅32 ⊕ (n ⊗ 2 ⊗ stride)⦆ ·
+    // Destabilizer i = X_i, Stabilizer n+i = Z_i
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        pe_set_byte⦅tab ⸴ 32 ⊕ (i ⊗ stride) ⊕ i ⸴ 1⦆ ·
+        pe_set_byte⦅tab ⸴ 32 ⊕ ((n ⊕ i) ⊗ stride) ⊕ n ⊕ i ⸴ 1⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield tab ·
+⟧
+
+// Hadamard gate on qubit q: swap X_q <-> Z_q and update phase r ^= (X_q & Z_q)
+process stab_h⦅int64 tab ⸴ int64 n ⸴ int64 q⦆ → int64 ⟦
+    int64 stride ↦ (n ⊗ 2) ⊕ 1 ·
+    int64 r ↦ 0 ·
+    cycle r ≺ (n ⊗ 2) ⟦
+        int64 base ↦ 32 ⊕ (r ⊗ stride) ·
+        int64 xq ↦ pe_get_byte⦅tab ⸴ base ⊕ q⦆ ·
+        int64 zq ↦ pe_get_byte⦅tab ⸴ base ⊕ n ⊕ q⦆ ·
+        int64 ph ↦ pe_get_byte⦅tab ⸴ base ⊕ (n ⊗ 2)⦆ ·
+        pe_set_byte⦅tab ⸴ base ⊕ (n ⊗ 2) ⸴ ph ^ (xq & zq)⦆ ·
+        pe_set_byte⦅tab ⸴ base ⊕ q ⸴ zq⦆ ·
+        pe_set_byte⦅tab ⸴ base ⊕ n ⊕ q ⸴ xq⦆ ·
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// CNOT(ctrl, targ): r ^= x_c*z_t*(x_t ^ z_c ^ 1); x_t ^= x_c; z_c ^= z_t
+process stab_cnot⦅int64 tab ⸴ int64 n ⸴ int64 c ⸴ int64 t⦆ → int64 ⟦
+    int64 stride ↦ (n ⊗ 2) ⊕ 1 ·
+    int64 r ↦ 0 ·
+    cycle r ≺ (n ⊗ 2) ⟦
+        int64 base ↦ 32 ⊕ (r ⊗ stride) ·
+        int64 xc ↦ pe_get_byte⦅tab ⸴ base ⊕ c⦆ ·
+        int64 zc ↦ pe_get_byte⦅tab ⸴ base ⊕ n ⊕ c⦆ ·
+        int64 xt ↦ pe_get_byte⦅tab ⸴ base ⊕ t⦆ ·
+        int64 zt ↦ pe_get_byte⦅tab ⸴ base ⊕ n ⊕ t⦆ ·
+        int64 ph ↦ pe_get_byte⦅tab ⸴ base ⊕ (n ⊗ 2)⦆ ·
+        pe_set_byte⦅tab ⸴ base ⊕ (n ⊗ 2) ⸴ ph ^ (xc & zt & (xt ^ zc ^ 1))⦆ ·
+        pe_set_byte⦅tab ⸴ base ⊕ t ⸴ xt ^ xc⦆ ·
+        pe_set_byte⦅tab ⸴ base ⊕ n ⊕ c ⸴ zc ^ zt⦆ ·
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process bench_clifford_ghz⦅int64 n⦆ → int64 ⟦
+    int64 t0 ↦ GetTickCount64⦅⦆ ·
+    int64 tab ↦ stab_init⦅n⦆ ·
+    stab_h⦅tab ⸴ n ⸴ 0⦆ ·
+    int64 q ↦ 1 ·
+    cycle q ≺ n ⟦
+        stab_cnot⦅tab ⸴ n ⸴ 0 ⸴ q⦆ ·
+        q ← q ⊕ 1 ·
+    ⟧
+    int64 t1 ↦ GetTickCount64⦅⦆ ·
+    // Verify stabilizer row n (was Z_0 -> H -> X_0 -> CNOT -> X_0 X_1 ... X_{n-1}): all X[0..n-1] == 1
+    int64 stride ↦ (n ⊗ 2) ⊕ 1 ·
+    int64 row_n ↦ 32 ⊕ (n ⊗ stride) ·
+    int64 x_sum ↦ 0 ·
+    int64 k ↦ 0 ·
+    cycle k ≺ n ⟦
+        x_sum ← x_sum ⊕ pe_get_byte⦅tab ⸴ row_n ⊕ k⦆ ·
+        k ← k ⊕ 1 ·
+    ⟧
+    int64 mem_bytes ↦ 32 ⊕ (n ⊗ 2 ⊗ stride) ·
+    emit "CLIFFORD_GHZ n=" · emit n · emit " X_weight=" · emit x_sum · emit "/" · emit n ·
+    emit " mem=" · emit mem_bytes · emit "B time=" · emit t1 ⊖ t0 · emit "ms" ·
+    when x_sum ≡ n ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+// 2D Toroidal Spin-Glass Energy with Frustrated Couplings (+1/-1) on 6x6 (36 spins)
+process spinglass_energy⦅array<int64> g ⸴ int64 R ⸴ int64 C ⸴ int64 seed⦆ → int64 ⟦
+    int64 e ↦ 0 ·
+    int64 r ↦ 0 ·
+    cycle r ≺ R ⟦
+        int64 c ↦ 0 ·
+        cycle c ≺ C ⟦
+            int64 idx ↦ (r ⊗ C) ⊕ c ·
+            int64 cur ↦ g[idx] ·
+            int64 c_r ↦ (c ⊕ 1) ⊖ (((c ⊕ 1) ⊘ C) ⊗ C) ·
+            int64 r_d ↦ (r ⊕ 1) ⊖ (((r ⊕ 1) ⊘ R) ⊗ R) ·
+            int64 jh ↦ 1 ·
+            when (((idx ⊗ 17 ⊕ seed) & 3) ≡ 0) ⟦ jh ← 0 ⊖ 1 · ⟧
+            int64 jv ↦ 1 ·
+            when (((idx ⊗ 31 ⊕ seed) & 3) ≡ 1) ⟦ jv ← 0 ⊖ 1 · ⟧
+            e ← e ⊖ (jh ⊗ cur ⊗ g[(r ⊗ C) ⊕ c_r]) ⊖ (jv ⊗ cur ⊗ g[(r_d ⊗ C) ⊕ c]) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        r ← r ⊕ 1 ·
+    ⟧
+    yield e ·
+⟧
+
+process bench_ising_sa_vs_rand⦅int64 seed⦆ → int64 ⟦
+    int64 R ↦ 6 ·
+    int64 C ↦ 6 ·
+    int64 N ↦ 36 ·
+    int64 iters ↦ 300 ·
+
+    // Init checkerboard/mixed spins
+    array<int64> g_sa ↦ [
+        1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴
+        0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴
+        1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴
+        0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴
+        1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴
+        0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 1
+    ] ·
+    array<int64> g_rnd ↦ [
+        1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴
+        0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴
+        1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴
+        0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴
+        1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴
+        0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 1
+    ] ·
+
+    // 1. Simulated Annealing (300 evals)
+    int64 e_cur ↦ spinglass_energy⦅g_sa ⸴ R ⸴ C ⸴ seed⦆ ·
+    int64 best_sa ↦ e_cur ·
+    int64 rng ↦ seed ⊗ 1103515245 ⊕ 12345 ·
+    int64 it ↦ 0 ·
+    cycle it ≺ iters ⟦
+        rng ← ((rng ⊗ 1103515245) ⊕ 12345) & 2147483647 ·
+        int64 idx ↦ rng ⊖ ((rng ⊘ N) ⊗ N) ·
+        int64 old_v ↦ g_sa[idx] ·
+        g_sa[idx] ← 0 ⊖ old_v ·
+        int64 e_new ↦ spinglass_energy⦅g_sa ⸴ R ⸴ C ⸴ seed⦆ ·
+        int64 dE ↦ e_new ⊖ e_cur ·
+        int64 acc ↦ 0 ·
+        when dE ≼ 0 ⟦ acc ← 1 · ⟧
+        when dE ≻ 0 ∧ dE ≼ 4 ∧ it ≺ (iters ⊘ 2) ⟦
+            when (rng & 3) ≡ 0 ⟦ acc ← 1 · ⟧
+        ⟧
+        when acc ≡ 1 ⟦
+            e_cur ← e_new ·
+            when e_cur ≺ best_sa ⟦ best_sa ← e_cur · ⟧
+        ⟧ otherwise ⟦
+            g_sa[idx] ← old_v ·
+        ⟧
+        it ← it ⊕ 1 ·
+    ⟧
+
+    // 2. Equal-Budget Uniform Random Search (300 evals)
+    int64 best_rnd ↦ spinglass_energy⦅g_rnd ⸴ R ⸴ C ⸴ seed⦆ ·
+    int64 rng2 ↦ seed ⊗ 1103515245 ⊕ 12345 ·
+    it ← 0 ·
+    cycle it ≺ iters ⟦
+        int64 k ↦ 0 ·
+        cycle k ≺ N ⟦
+            rng2 ← ((rng2 ⊗ 1103515245) ⊕ 12345) & 2147483647 ·
+            when (rng2 & 1) ≡ 0 ⟦ g_rnd[k] ← 1 · ⟧ otherwise ⟦ g_rnd[k] ← 0 ⊖ 1 · ⟧
+            k ← k ⊕ 1 ·
+        ⟧
+        int64 er ↦ spinglass_energy⦅g_rnd ⸴ R ⸴ C ⸴ seed⦆ ·
+        when er ≺ best_rnd ⟦ best_rnd ← er · ⟧
+        it ← it ⊕ 1 ·
+    ⟧
+
+    emit "SPINGLASS_6x6 seed=" · emit seed · emit " SA_bestE=" · emit best_sa · emit " Rand_bestE=" · emit best_rnd ·
+    yield 0 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    emit "=== P14-G: Quantum-Inspired Native Computation ===" ·
+    int64 ok1 ↦ bench_clifford_ghz⦅16⦆ ·
+    int64 ok2 ↦ bench_clifford_ghz⦅64⦆ ·
+    int64 ok3 ↦ bench_clifford_ghz⦅128⦆ ·
+
+    bench_ising_sa_vs_rand⦅42⦆ ·
+    bench_ising_sa_vs_rand⦅123⦆ ·
+    bench_ising_sa_vs_rand⦅999⦆ ·
+    bench_ising_sa_vs_rand⦅2026⦆ ·
+    bench_ising_sa_vs_rand⦅7777⦆ ·
+
+    when ok1 ≡ 1 ∧ ok2 ≡ 1 ∧ ok3 ≡ 1 ⟦ yield 0 · ⟧
+    yield 1 ·
+⟧

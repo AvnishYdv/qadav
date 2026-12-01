@@ -1,0 +1,113 @@
+// examples/p14_cluster_worker.ydv
+// P14-H: Independent Qadav Cluster Worker Process (TCP Server on 127.0.0.1:<port>)
+// Receives [shard_id, N_items, seed] over TCP, executes local D=16 Delta-QNMF shard, returns [shard_id, ok, total].
+
+declare i64 @GetCommandLineA()
+declare i64 @qadav_alloc(i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_u16(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @atomic_add64(i64, i64)
+declare i64 @WSAStartup(i64, i64)
+declare i64 @socket(i64, i64, i64)
+declare i64 @bind(i64, i64, i64)
+declare i64 @listen(i64, i64)
+declare i64 @accept(i64, i64, i64)
+declare i64 @recv(i64, i64, i64, i64)
+declare i64 @send(i64, i64, i64, i64)
+declare i64 @closesocket(i64)
+declare i64 @WSACleanup()
+
+process parse_port_arg⦅int64 cmd⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    int64 last_num ↦ 19101 ·
+    cycle pe_get_byte⦅cmd ⸴ i⦆ ≠ 0 ⟦
+        int64 b ↦ pe_get_byte⦅cmd ⸴ i⦆ ·
+        when b ≽ 48 ∧ b ≼ 57 ⟦
+            int64 v ↦ 0 ·
+            cycle pe_get_byte⦅cmd ⸴ i⦆ ≽ 48 ∧ pe_get_byte⦅cmd ⸴ i⦆ ≼ 57 ⟦
+                v ← v ⊗ 10 ⊕ (pe_get_byte⦅cmd ⸴ i⦆ ⊖ 48) ·
+                i ← i ⊕ 1 ·
+            ⟧
+            when v ≻ 1024 ⟦ last_num ← v · ⟧
+        ⟧ otherwise ⟦
+            i ← i ⊕ 1 ·
+        ⟧
+    ⟧
+    yield last_num ·
+⟧
+
+process htons_i64⦅int64 p⦆ → int64 ⟦
+    int64 hi ↦ (p ⊘ 256) & 255 ·
+    int64 lo ↦ p & 255 ·
+    yield (lo ⊗ 256) ⊕ hi ·
+⟧
+
+process run_qnmf_shard⦅int64 shard_id ⸴ int64 N_items ⸴ int64 seed⦆ → int64 ⟦
+    // Orthogonal basis key per item in shard (D=16), Delta-QNMF update & verify
+    int64 D ↦ 16 ·
+    int64 m_buf ↦ qadav_alloc⦅D ⊗ D ⊗ 8 ⊕ 64⦆ ·
+    int64 ok ↦ 0 ·
+    // Train 16x16 integer-scaled fixed-point (x1000) or exact orthogonal basis:
+    // Use exact D=16 unit basis k[i] = 1 at (i % 16) -> M[cls, i] = 1000
+    int64 t ↦ 0 ·
+    cycle t ≺ N_items ⟦
+        int64 kid ↦ t & 15 ·
+        int64 cls ↦ (kid ⊕ shard_id ⊗ 5 ⊕ seed) & 15 ·
+        pe_set_u64⦅m_buf ⸴ (cls ⊗ D ⊕ kid) ⊗ 8 ⸴ 1000⦆ ·
+        t ← t ⊕ 1 ·
+    ⟧
+    t ← 0 ·
+    cycle t ≺ N_items ⟦
+        int64 kid2 ↦ t & 15 ·
+        int64 exp_cls ↦ (kid2 ⊕ shard_id ⊗ 5 ⊕ seed) & 15 ·
+        int64 best_c ↦ 0 ·
+        int64 best_v ↦ 0 ⊖ 1 ·
+        int64 r ↦ 0 ·
+        cycle r ≺ D ⟦
+            int64 val ↦ atomic_add64⦅m_buf ⊕ ((r ⊗ D ⊕ kid2) ⊗ 8) ⸴ 0⦆ ·
+            when val ≻ best_v ⟦ best_v ← val · best_c ← r · ⟧
+            r ← r ⊕ 1 ·
+        ⟧
+        when best_c ≡ exp_cls ⟦ ok ← ok ⊕ 1 · ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+    yield ok ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    int64 port ↦ parse_port_arg⦅GetCommandLineA⦅⦆⦆ ·
+    int64 wsa ↦ qadav_alloc⦅512⦆ ·
+    when WSAStartup⦅514 ⸴ wsa⦆ ≠ 0 ⟦ yield 10 · ⟧
+    int64 srv ↦ socket⦅2 ⸴ 1 ⸴ 6⦆ ·
+    when srv ≺ 0 ⟦ WSACleanup⦅⦆ · yield 11 · ⟧
+
+    int64 addr ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u16⦅addr ⸴ 0 ⸴ 2⦆ ·
+    pe_set_u16⦅addr ⸴ 2 ⸴ htons_i64⦅port⦆⦆ ·
+    pe_set_u32⦅addr ⸴ 4 ⸴ 16777343⦆ · // 127.0.0.1
+    when bind⦅srv ⸴ addr ⸴ 16⦆ ≠ 0 ⟦ closesocket⦅srv⦆ · WSACleanup⦅⦆ · yield 12 · ⟧
+    when listen⦅srv ⸴ 4⦆ ≠ 0 ⟦ closesocket⦅srv⦆ · WSACleanup⦅⦆ · yield 13 · ⟧
+
+    int64 cli ↦ accept⦅srv ⸴ 0 ⸴ 0⦆ ·
+    when cli ≺ 0 ⟦ closesocket⦅srv⦆ · WSACleanup⦅⦆ · yield 14 · ⟧
+
+    int64 req ↦ qadav_alloc⦅64⦆ ·
+    int64 nr ↦ recv⦅cli ⸴ req ⸴ 24 ⸴ 0⦆ ·
+    when nr ≽ 24 ⟦
+        int64 shard_id ↦ atomic_add64⦅req ⸴ 0⦆ ·
+        int64 n_items ↦ atomic_add64⦅req ⊕ 8 ⸴ 0⦆ ·
+        int64 seed ↦ atomic_add64⦅req ⊕ 16 ⸴ 0⦆ ·
+        int64 ok_cnt ↦ run_qnmf_shard⦅shard_id ⸴ n_items ⸴ seed⦆ ·
+        int64 resp ↦ qadav_alloc⦅64⦆ ·
+        pe_set_u64⦅resp ⸴ 0 ⸴ shard_id⦆ ·
+        pe_set_u64⦅resp ⸴ 8 ⸴ ok_cnt⦆ ·
+        pe_set_u64⦅resp ⸴ 16 ⸴ n_items⦆ ·
+        send⦅cli ⸴ resp ⸴ 24 ⸴ 0⦆ ·
+    ⟧
+    closesocket⦅cli⦆ ·
+    closesocket⦅srv⦆ ·
+    WSACleanup⦅⦆ ·
+    yield 0 ·
+⟧
