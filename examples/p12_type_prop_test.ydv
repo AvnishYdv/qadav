@@ -1,0 +1,60 @@
+// examples/p12_type_prop_test.ydv
+// P12-B1: Typed arrays (array<float64>, array<text>, nested, record), element type propagation, and forward-call return-type propagation
+
+record Pt ⟦
+    x ↦ int64 ·
+    y ↦ int64 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    // 1. Direct expression indexing on array<float64> WITHOUT local float64 binding
+    array<float64> fs ↦ [1.5 ⸴ 2.5 ⸴ 3.0] ·
+    float64 sum_f ↦ fs[0] ⊕ fs[1] ⊕ fs[2] · // 7.0
+    int64 sum_ok ↦ 0 ·
+    when sum_f ≻ 6.99 ∧ sum_f ≺ 7.01 ⟦ sum_ok ← 1 · ⟧
+
+    // 2. array<text> element propagation
+    array<text> ts ↦ ["P12" ⸴ "TypedArray"] ·
+    emit ts[0] ·
+    emit "-" ·
+    emit ts[1] ·
+
+    // 3. Nested array<array<int64> > indexing
+    array<array<int64> > mat ↦ [[10 ⸴ 20] ⸴ [30 ⸴ 40]] ·
+    int64 m_val ↦ mat[1][0] ⊕ mat[0][1] · // 30 + 20 = 50
+
+    // 4. array<Pt> record element propagation
+    Pt p0 ↦ record_init Pt ⟦ x ↦ 19 ⸴ y ↦ 23 ⟧ ·
+    array<Pt> pts ↦ [p0] ·
+    Pt first_pt ↦ pts[0] ·
+    int64 pt_sum ↦ first_pt.x ⊕ first_pt.y · // 42
+
+    // 5. Forward calls returning float64, text, and array<float64>
+    float64 ff ↦ fwd_f64⦅2.25⦆ · // 4.5
+    int64 ff_ok ↦ 0 ·
+    when ff ≻ 4.49 ∧ ff ≺ 4.51 ⟦ ff_ok ← 1 · ⟧
+    emit "|" ·
+    emit fwd_text⦅⦆ ·
+    array<float64> fa ↦ fwd_farr⦅⦆ ·
+    float64 fa_sum ↦ fa[0] ⊕ fa[1] · // 5.5
+    int64 fa_ok ↦ 0 ·
+    when fa_sum ≻ 5.49 ∧ fa_sum ≺ 5.51 ⟦ fa_ok ← 1 · ⟧
+
+    when sum_ok ≡ 1 ∧ m_val ≡ 50 ∧ pt_sum ≡ 42 ∧ ff_ok ≡ 1 ∧ fa_ok ≡ 1 ⟦
+        yield 0 ·
+    ⟧
+    yield 1 ·
+⟧
+
+process fwd_f64⦅float64 v⦆ → float64 ⟦
+    yield v ⊗ 2.0 ·
+⟧
+
+process fwd_text⦅⦆ → text ⟦
+    yield "FWD_OK" ·
+⟧
+
+process fwd_farr⦅⦆ → array<float64> ⟦
+    array<float64> r ↦ [2.25 ⸴ 3.25] ·
+    yield r ·
+⟧

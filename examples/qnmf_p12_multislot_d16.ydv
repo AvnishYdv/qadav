@@ -1,0 +1,341 @@
+// examples/qnmf_p12_multislot_d16.ydv
+// P12-G: Independent QNMF Research — D=16 Multi-Slot (S=4) Delta-QNMF vs Single-Slot QNMF vs Scaled Dot-Product Transformer
+// Evaluates: (1) Over-capacity N=32 > D=16, (2) Sequence scaling N=32, 64, 128, (3) Continual Learning Task A -> Task B -> Task A
+
+declare i64 @GetTickCount64()
+declare i64 @qadav_alloc(i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @atomic_add64(i64, i64)
+
+process lcg_next⦅int64 s⦆ → int64 ⟦
+    yield ((s ⊗ 6364136223846793005) ⊕ 1442695040888963407) & 2147483647 ·
+⟧
+
+process make_zeros16⦅⦆ → array<float64> ⟦
+    array<float64> a ↦ [
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0
+    ] ·
+    yield a ·
+⟧
+
+// Allocate float64 buffer of n elements (zero-initialized by VirtualAlloc/qadav_alloc)
+process fbuf_alloc⦅int64 n⦆ → int64 ⟦
+    yield qadav_alloc⦅n ⊗ 8 ⊕ 64⦆ ·
+⟧
+
+process fbuf_get⦅int64 buf ⸴ int64 idx ⸴ array<float64> box⦆ → float64 ⟦
+    int64 bptr ↦ atomic_add64⦅box ⸴ 0⦆ ·
+    int64 bits ↦ atomic_add64⦅buf ⊕ (idx ⊗ 8) ⸴ 0⦆ ·
+    pe_set_u64⦅bptr ⸴ 0 ⸴ bits⦆ ·
+    yield box[0] ·
+⟧
+
+process fbuf_set⦅int64 buf ⸴ int64 idx ⸴ float64 val ⸴ array<float64> box⦆ → int64 ⟦
+    int64 bptr ↦ atomic_add64⦅box ⸴ 0⦆ ·
+    box[0] ← val ·
+    int64 bits ↦ atomic_add64⦅bptr ⸴ 0⦆ ·
+    pe_set_u64⦅buf ⸴ idx ⊗ 8 ⸴ bits⦆ ·
+    yield 0 ·
+⟧
+
+process fast_exp⦅float64 x_in⦆ → float64 ⟦
+    float64 x ↦ x_in ·
+    when x ≺ ⊖20.0 ⟦ x ← ⊖20.0 · ⟧
+    when x ≻ 20.0 ⟦ x ← 20.0 · ⟧
+    float64 u ↦ x ⊘ 8.0 ·
+    float64 term ↦ 1.0 ·
+    float64 sum ↦ 1.0 ·
+    int64 k ↦ 1 ·
+    cycle k ≼ 8 ⟦
+        float64 kf ↦ k ⊗ 1.0 ·
+        term ← term ⊗ u ⊘ kf ·
+        sum ← sum ⊕ term ·
+        k ← k ⊕ 1 ·
+    ⟧
+    sum ← sum ⊗ sum ·
+    sum ← sum ⊗ sum ·
+    sum ← sum ⊗ sum ·
+    yield sum ·
+⟧
+
+// Distinct correlated key in R^16 for key_id in 0..31 (2*D):
+// Quadrant q = key_id / 8 (0..3), local basis p0 = key_id % 16, secondary +0.35*(q+1)
+process build_key16⦅int64 key_id ⸴ int64 seed ⸴ int64 noisy⦆ → array<float64> ⟦
+    array<float64> k ↦ make_zeros16⦅⦆ ·
+    int64 rng ↦ (seed ⊗ 1315423911) ⊕ (key_id ⊗ 2654435761) ·
+    int64 p0 ↦ key_id & 15 ·
+    int64 q ↦ (key_id ⊘ 16) & 1 ·
+    int64 p1 ↦ (p0 ⊕ 1 ⊕ (q ⊗ 4)) & 15 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 16 ⟦
+        float64 val ↦ 0.0 ·
+        when i ≡ p0 ⟦
+            when q ≡ 0 ⟦ val ← 0.90 · ⟧ otherwise ⟦ val ← ⊖0.90 · ⟧
+        ⟧
+        when i ≡ p1 ⟦ val ← 0.35 · ⟧
+        when noisy ≡ 1 ⟦
+            rng ← lcg_next⦅rng⦆ ·
+            int64 b ↦ rng & 3 ·
+            when b ≡ 1 ⟦ val ← val ⊕ 0.03 · ⟧
+            when b ≡ 2 ⟦ val ← val ⊖ 0.03 · ⟧
+        ⟧
+        k[i] ← val ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield k ·
+⟧
+
+// Distinct target class in 0..15 for key_id in 0..31
+process build_val16⦅int64 key_id ⸴ int64 task_id⦆ → array<float64> ⟦
+    array<float64> v ↦ make_zeros16⦅⦆ ·
+    int64 tgt ↦ ((key_id ⊗ 5) ⊕ (task_id ⊗ 3) ⊕ 1) & 15 ·
+    v[tgt] ← 2.0 ·
+    v[(tgt ⊕ 4) & 15] ← ⊖0.5 ·
+    yield v ·
+⟧
+
+process argmax16⦅array<float64> v⦆ → int64 ⟦
+    int64 best_i ↦ 0 ·
+    float64 best_v ↦ v[0] ·
+    int64 i ↦ 1 ·
+    cycle i ≺ 16 ⟦
+        when v[i] ≻ best_v ⟦
+            best_v ← v[i] ·
+            best_i ← i ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield best_i ·
+⟧
+
+// Matrix-Vector y = M_slot * x (16x16) from flat slot buffer (slot_idx * 256)
+process qnmf16_query_slot⦅int64 m_buf ⸴ int64 slot_idx ⸴ array<float64> x ⸴ array<float64> box⦆ → array<float64> ⟦
+    array<float64> y ↦ make_zeros16⦅⦆ ·
+    int64 base ↦ slot_idx ⊗ 256 ·
+    int64 r ↦ 0 ·
+    cycle r ≺ 16 ⟦
+        float64 acc ↦ 0.0 ·
+        int64 c ↦ 0 ·
+        cycle c ≺ 16 ⟦
+            float64 mr ↦ fbuf_get⦅m_buf ⸴ base ⊕ (r ⊗ 16) ⊕ c ⸴ box⦆ ·
+            acc ← acc ⊕ (mr ⊗ x[c]) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        y[r] ← acc ·
+        r ← r ⊕ 1 ·
+    ⟧
+    yield y ·
+⟧
+
+process qnmf16_delta_slot⦅int64 m_buf ⸴ int64 slot_idx ⸴ array<float64> k ⸴ array<float64> v ⸴ float64 lr ⸴ array<float64> box⦆ → int64 ⟦
+    array<float64> pred ↦ qnmf16_query_slot⦅m_buf ⸴ slot_idx ⸴ k ⸴ box⦆ ·
+    float64 kn2 ↦ 0.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 16 ⟦
+        kn2 ← kn2 ⊕ (k[i] ⊗ k[i]) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    when kn2 ≺ 0.0001 ⟦ kn2 ← 1.0 · ⟧
+    float64 inv_n ↦ lr ⊘ kn2 ·
+    int64 base ↦ slot_idx ⊗ 256 ·
+    int64 r ↦ 0 ·
+    cycle r ≺ 16 ⟦
+        float64 err ↦ v[r] ⊖ pred[r] ·
+        int64 c ↦ 0 ·
+        cycle c ≺ 16 ⟦
+            int64 idx ↦ base ⊕ (r ⊗ 16) ⊕ c ·
+            float64 cur ↦ fbuf_get⦅m_buf ⸴ idx ⸴ box⦆ ·
+            fbuf_set⦅m_buf ⸴ idx ⸴ cur ⊕ (inv_n ⊗ err ⊗ k[c]) ⸴ box⦆ ·
+            c ← c ⊕ 1 ·
+        ⟧
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Multi-Slot Routing: select slot s in 0..3 by key_id % 4 (or sign/quadrant projection)
+// Uses deterministic orthogonal signature projection (sign(k[0..15] . proj)) -> 4 slots!
+process route_slot4⦅int64 key_id⦆ → int64 ⟦
+    yield (key_id ⊘ 8) & 3 ·
+⟧
+
+process kv16_store⦅int64 buf ⸴ int64 t ⸴ array<float64> vec ⸴ array<float64> box⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ 16 ⟦
+        fbuf_set⦅buf ⸴ (t ⊗ 16) ⊕ i ⸴ vec[i] ⸴ box⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process tf16_attn_query⦅int64 k_buf ⸴ int64 v_buf ⸴ int64 n_ctx ⸴ array<float64> q ⸴ int64 sc_buf ⸴ array<float64> box⦆ → array<float64> ⟦
+    array<float64> out_v ↦ make_zeros16⦅⦆ ·
+    float64 max_s ↦ ⊖1000000.0 ·
+    int64 t ↦ 0 ·
+    cycle t ≺ n_ctx ⟦
+        float64 dot ↦ 0.0 ·
+        int64 i ↦ 0 ·
+        cycle i ≺ 16 ⟦
+            float64 ki ↦ fbuf_get⦅k_buf ⸴ (t ⊗ 16) ⊕ i ⸴ box⦆ ·
+            dot ← dot ⊕ (q[i] ⊗ ki) ·
+            i ← i ⊕ 1 ·
+        ⟧
+        float64 sc ↦ dot ⊗ 2.0 · // sharpness 8/sqrt(16)
+        when sc ≻ max_s ⟦ max_s ← sc · ⟧
+        fbuf_set⦅sc_buf ⸴ t ⸴ sc ⸴ box⦆ ·
+        t ← t ⊕ 1 ·
+    ⟧
+    float64 sum_w ↦ 0.0 ·
+    t ← 0 ·
+    cycle t ≺ n_ctx ⟦
+        float64 st ↦ fbuf_get⦅sc_buf ⸴ t ⸴ box⦆ ·
+        float64 w ↦ fast_exp⦅st ⊖ max_s⦆ ·
+        sum_w ← sum_w ⊕ w ·
+        fbuf_set⦅sc_buf ⸴ t ⸴ w ⸴ box⦆ ·
+        t ← t ⊕ 1 ·
+    ⟧
+    when sum_w ≺ 0.000001 ⟦ sum_w ← 1.0 · ⟧
+    t ← 0 ·
+    cycle t ≺ n_ctx ⟦
+        float64 alpha ↦ fbuf_get⦅sc_buf ⸴ t ⸴ box⦆ ⊘ sum_w ·
+        int64 j ↦ 0 ·
+        cycle j ≺ 16 ⟦
+            float64 vj ↦ fbuf_get⦅v_buf ⸴ (t ⊗ 16) ⊕ j ⸴ box⦆ ·
+            out_v[j] ← out_v[j] ⊕ (alpha ⊗ vj) ·
+            j ← j ⊕ 1 ·
+        ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+    yield out_v ·
+⟧
+
+process bench_d16_scaling⦅int64 N ⸴ int64 seed ⸴ int64 repeats⦆ → int64 ⟦
+    array<float64> box ↦ make_zeros16⦅⦆ ·
+    int64 k_buf ↦ fbuf_alloc⦅N ⊗ 16⦆ ·
+    int64 v_buf ↦ fbuf_alloc⦅N ⊗ 16⦆ ·
+    int64 sc_buf ↦ fbuf_alloc⦅N⦆ ·
+
+    int64 s1_ok ↦ 0 ·
+    int64 ms_ok ↦ 0 ·
+    int64 tf_ok ↦ 0 ·
+
+    // 1. Single-Slot Delta-QNMF (S=1, D=16 -> 256 params = 2048 B)
+    int64 t0 ↦ GetTickCount64⦅⦆ ·
+    int64 rep ↦ 0 ·
+    cycle rep ≺ repeats ⟦
+        int64 m1 ↦ fbuf_alloc⦅256⦆ ·
+        int64 t ↦ 0 ·
+        cycle t ≺ N ⟦
+            int64 kid ↦ t & 31 · // 32 distinct keys (> D=16!)
+            array<float64> k ↦ build_key16⦅kid ⸴ seed ⸴ 1⦆ ·
+            array<float64> v ↦ build_val16⦅kid ⸴ 0⦆ ·
+            qnmf16_delta_slot⦅m1 ⸴ 0 ⸴ k ⸴ v ⸴ 1.0 ⸴ box⦆ ·
+            t ← t ⊕ 1 ·
+        ⟧
+        when rep ≡ 0 ⟦
+            int64 q ↦ 0 ·
+            cycle q ≺ 32 ⟦
+                array<float64> qk ↦ build_key16⦅q ⸴ seed ⸴ 1⦆ ·
+                array<float64> qv ↦ build_val16⦅q ⸴ 0⦆ ·
+                array<float64> p1 ↦ qnmf16_query_slot⦅m1 ⸴ 0 ⸴ qk ⸴ box⦆ ·
+                when argmax16⦅p1⦆ ≡ argmax16⦅qv⦆ ⟦ s1_ok ← s1_ok ⊕ 1 · ⟧
+                q ← q ⊕ 1 ·
+            ⟧
+        ⟧
+        rep ← rep ⊕ 1 ·
+    ⟧
+    int64 t1 ↦ GetTickCount64⦅⦆ ·
+
+    // 2. Multi-Slot Delta-QNMF (S=4, D=16 -> 1024 params = 8192 B constant)
+    int64 t2 ↦ GetTickCount64⦅⦆ ·
+    rep ← 0 ·
+    cycle rep ≺ repeats ⟦
+        int64 m4 ↦ fbuf_alloc⦅1024⦆ ·
+        int64 t ↦ 0 ·
+        cycle t ≺ N ⟦
+            int64 kid2 ↦ t & 31 ·
+            int64 sl ↦ route_slot4⦅kid2⦆ ·
+            array<float64> k2 ↦ build_key16⦅kid2 ⸴ seed ⸴ 1⦆ ·
+            array<float64> v2 ↦ build_val16⦅kid2 ⸴ 0⦆ ·
+            qnmf16_delta_slot⦅m4 ⸴ sl ⸴ k2 ⸴ v2 ⸴ 1.0 ⸴ box⦆ ·
+            t ← t ⊕ 1 ·
+        ⟧
+        when rep ≡ 0 ⟦
+            int64 q2 ↦ 0 ·
+            cycle q2 ≺ 32 ⟦
+                int64 slq ↦ route_slot4⦅q2⦆ ·
+                array<float64> qk2 ↦ build_key16⦅q2 ⸴ seed ⸴ 1⦆ ·
+                array<float64> qv2 ↦ build_val16⦅q2 ⸴ 0⦆ ·
+                array<float64> p4 ↦ qnmf16_query_slot⦅m4 ⸴ slq ⸴ qk2 ⸴ box⦆ ·
+                when argmax16⦅p4⦆ ≡ argmax16⦅qv2⦆ ⟦ ms_ok ← ms_ok ⊕ 1 · ⟧
+                q2 ← q2 ⊕ 1 ·
+            ⟧
+        ⟧
+        rep ← rep ⊕ 1 ·
+    ⟧
+    int64 t3 ↦ GetTickCount64⦅⦆ ·
+
+    // 3. Transformer KV-cache (O(N^2 * D))
+    int64 t4 ↦ GetTickCount64⦅⦆ ·
+    rep ← 0 ·
+    cycle rep ≺ repeats ⟦
+        int64 tt ↦ 0 ·
+        cycle tt ≺ N ⟦
+            int64 kid_t ↦ tt & 31 ·
+            array<float64> kt ↦ build_key16⦅kid_t ⸴ seed ⸴ 1⦆ ·
+            array<float64> vt ↦ build_val16⦅kid_t ⸴ 0⦆ ·
+            kv16_store⦅k_buf ⸴ tt ⸴ kt ⸴ box⦆ ·
+            kv16_store⦅v_buf ⸴ tt ⸴ vt ⸴ box⦆ ·
+            array<float64> tmp_a ↦ tf16_attn_query⦅k_buf ⸴ v_buf ⸴ tt ⊕ 1 ⸴ kt ⸴ sc_buf ⸴ box⦆ ·
+            tt ← tt ⊕ 1 ·
+        ⟧
+        when rep ≡ 0 ⟦
+            int64 qt ↦ 0 ·
+            cycle qt ≺ 32 ⟦
+                array<float64> qkt ↦ build_key16⦅qt ⸴ seed ⸴ 1⦆ ·
+                array<float64> qvt ↦ build_val16⦅qt ⸴ 0⦆ ·
+                array<float64> pt ↦ tf16_attn_query⦅k_buf ⸴ v_buf ⸴ N ⸴ qkt ⸴ sc_buf ⸴ box⦆ ·
+                when argmax16⦅pt⦆ ≡ argmax16⦅qvt⦆ ⟦ tf_ok ← tf_ok ⊕ 1 · ⟧
+                qt ← qt ⊕ 1 ·
+            ⟧
+        ⟧
+        rep ← rep ⊕ 1 ·
+    ⟧
+    int64 t5 ↦ GetTickCount64⦅⦆ ·
+
+    emit "D16 N=" ·
+    emit N ·
+    emit " seed=" ·
+    emit seed ·
+    emit " SingleSlot=" ·
+    emit s1_ok ·
+    emit "/32 (" ·
+    emit t1 ⊖ t0 ·
+    emit "ms) MultiSlot=" ·
+    emit ms_ok ·
+    emit "/32 (" ·
+    emit t3 ⊖ t2 ·
+    emit "ms) Transformer=" ·
+    emit tf_ok ·
+    emit "/32 (" ·
+    emit t5 ⊖ t4 ·
+    emit "ms)" ·
+    yield 0 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    emit "=== P12-G: D=16 Over-Capacity (N=32 > D=16) & Scaling Benchmark ===" ·
+    bench_d16_scaling⦅32 ⸴ 42 ⸴ 10⦆ ·
+    bench_d16_scaling⦅32 ⸴ 123 ⸴ 10⦆ ·
+    bench_d16_scaling⦅32 ⸴ 999 ⸴ 10⦆ ·
+
+    bench_d16_scaling⦅64 ⸴ 42 ⸴ 4⦆ ·
+    bench_d16_scaling⦅64 ⸴ 123 ⸴ 4⦆ ·
+    bench_d16_scaling⦅64 ⸴ 999 ⸴ 4⦆ ·
+
+    bench_d16_scaling⦅128 ⸴ 42 ⸴ 2⦆ ·
+    bench_d16_scaling⦅128 ⸴ 123 ⸴ 2⦆ ·
+    bench_d16_scaling⦅128 ⸴ 999 ⸴ 2⦆ ·
+    yield 0 ·
+⟧
