@@ -1,0 +1,193 @@
+// examples/p15_qadav_kv_cli.ydv
+// P15 Stage 10: Real-World Native CLI Application — Qadav Integrity-Checked Key-Value Vault (p15_kv_cli.exe)
+// Commands:
+//   p15_kv_cli.exe put <key> <val>
+//   p15_kv_cli.exe get <key>
+//   p15_kv_cli.exe verify
+
+declare i64 @qadav_alloc(i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare i64 @atomic_add64(i64, i64)
+declare i64 @GetCommandLineA()
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+
+process fnv1a_64⦅int64 buf ⸴ int64 len⦆ → int64 ⟦
+    int64 h ↦ 0 ⊖ 3750763034362895579 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ len ⟦
+        int64 b ↦ pe_get_byte⦅buf ⸴ i⦆ ·
+        h ← (h ^ b) ⊗ 1099511628211 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield h ·
+⟧
+
+// Extract nth whitespace-separated token (0=exe, 1=cmd, 2=arg1, 3=arg2) into out_buf, returns len
+process cli_get_arg⦅int64 cmdline ⸴ int64 target_idx ⸴ int64 out_buf ⸴ int64 max_len⦆ → int64 ⟦
+    int64 pos ↦ 0 ·
+    int64 cur_idx ↦ 0 ·
+    cycle cur_idx ≼ target_idx ⟦
+        // skip spaces
+        cycle pe_get_byte⦅cmdline ⸴ pos⦆ ≡ 32 ⟦ pos ← pos ⊕ 1 · ⟧
+        int64 ch ↦ pe_get_byte⦅cmdline ⸴ pos⦆ ·
+        when ch ≡ 0 ⟦ pe_set_byte⦅out_buf ⸴ 0 ⸴ 0⦆ · yield 0 · ⟧
+        int64 in_q ↦ 0 ·
+        when ch ≡ 34 ⟦ in_q ← 1 · pos ← pos ⊕ 1 · ⟧
+        int64 w ↦ 0 ·
+        int64 done ↦ 0 ·
+        cycle done ≡ 0 ⟦
+            int64 c ↦ pe_get_byte⦅cmdline ⸴ pos⦆ ·
+            when c ≡ 0 ⟦ done ← 1 · ⟧
+            otherwise ⟦
+                when in_q ≡ 1 ∧ c ≡ 34 ⟦ pos ← pos ⊕ 1 · done ← 1 · ⟧
+                otherwise ⟦
+                    when in_q ≡ 0 ∧ c ≡ 32 ⟦ done ← 1 · ⟧
+                    otherwise ⟦
+                        when cur_idx ≡ target_idx ∧ w ≺ (max_len ⊖ 1) ⟦
+                            pe_set_byte⦅out_buf ⸴ w ⸴ c⦆ ·
+                            w ← w ⊕ 1 ·
+                        ⟧
+                        pos ← pos ⊕ 1 ·
+                    ⟧
+                ⟧
+            ⟧
+        ⟧
+        when cur_idx ≡ target_idx ⟦
+            pe_set_byte⦅out_buf ⸴ w ⸴ 0⦆ ·
+            yield w ·
+        ⟧
+        cur_idx ← cur_idx ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process cstr_eq⦅int64 a ⸴ int64 b ⸴ int64 max_n⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ max_n ⟦
+        int64 ca ↦ pe_get_byte⦅a ⸴ i⦆ ·
+        int64 cb ↦ pe_get_byte⦅b ⸴ i⦆ ·
+        when ca ≠ cb ⟦ yield 0 · ⟧
+        when ca ≡ 0 ⟦ yield 1 · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 1 ·
+⟧
+
+process load_vault⦅int64 db_path ⸴ int64 buf ⸴ int64 out_cnt⦆ → int64 ⟦
+    int64 gen_rd ↦ 0 ⊖ 2147483648 ·
+    int64 hr ↦ CreateFileA⦅db_path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when hr ≺ 0 ⟦
+        pe_set_u64⦅out_cnt ⸴ 0 ⸴ 0⦆ ·
+        yield 1 · // file does not exist yet
+    ⟧
+    int64 nr ↦ qadav_alloc⦅16⦆ ·
+    ReadFile⦅hr ⸴ buf ⸴ 8192 ⸴ nr ⸴ 0⦆ ·
+    CloseHandle⦅hr⦆ ·
+    int64 got ↦ atomic_add64⦅nr ⸴ 0⦆ & 4294967295 ·
+    when got ≺ 16 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 magic ↦ atomic_add64⦅buf ⸴ 0⦆ & 4294967295 ·
+    when magic ≠ 827738961 ⟦ yield 0 ⊖ 3 · ⟧ // "QKV1" = 0x31564B51
+    int64 cnt ↦ atomic_add64⦅buf ⊕ 4 ⸴ 0⦆ & 4294967295 ·
+    when got ≺ (16 ⊕ (cnt ⊗ 64)) ⟦ yield 0 ⊖ 2 · ⟧
+    int64 stored_h ↦ atomic_add64⦅buf ⊕ 8 ⸴ 0⦆ ·
+    int64 comp_h ↦ fnv1a_64⦅buf ⊕ 16 ⸴ cnt ⊗ 64⦆ ·
+    when stored_h ≠ comp_h ⟦ yield 0 ⊖ 4 · ⟧
+    pe_set_u64⦅out_cnt ⸴ 0 ⸴ cnt⦆ ·
+    yield 0 ·
+⟧
+
+process save_vault⦅int64 db_path ⸴ int64 buf ⸴ int64 cnt⦆ → int64 ⟦
+    pe_set_u32⦅buf ⸴ 0 ⸴ 827738961⦆ · // "QKV1"
+    pe_set_u32⦅buf ⸴ 4 ⸴ cnt⦆ ·
+    int64 h ↦ fnv1a_64⦅buf ⊕ 16 ⸴ cnt ⊗ 64⦆ ·
+    pe_set_u64⦅buf ⸴ 8 ⸴ h⦆ ·
+    int64 tot ↦ 16 ⊕ (cnt ⊗ 64) ·
+    int64 gen_wr ↦ 1073741824 ·
+    int64 hw ↦ CreateFileA⦅db_path ⸴ gen_wr ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    when hw ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 nw ↦ qadav_alloc⦅16⦆ ·
+    WriteFile⦅hw ⸴ buf ⸴ tot ⸴ nw ⸴ 0⦆ ·
+    CloseHandle⦅hw⦆ ·
+    yield 0 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    text db_path ↦ "TMP\\p15_vault.db" ·
+    int64 cmdline ↦ GetCommandLineA⦅⦆ ·
+    int64 arg_cmd ↦ qadav_alloc⦅64⦆ ·
+    int64 arg_k ↦ qadav_alloc⦅64⦆ ·
+    int64 arg_v ↦ qadav_alloc⦅64⦆ ·
+    cli_get_arg⦅cmdline ⸴ 1 ⸴ arg_cmd ⸴ 64⦆ ·
+    cli_get_arg⦅cmdline ⸴ 2 ⸴ arg_k ⸴ 64⦆ ·
+    cli_get_arg⦅cmdline ⸴ 3 ⸴ arg_v ⸴ 64⦆ ·
+
+    int64 vbuf ↦ qadav_alloc⦅8192⦆ ·
+    int64 cnt_box ↦ qadav_alloc⦅16⦆ ·
+    int64 lrc ↦ load_vault⦅db_path ⸴ vbuf ⸴ cnt_box⦆ ·
+    int64 cnt ↦ atomic_add64⦅cnt_box ⸴ 0⦆ ·
+
+    int64 c0 ↦ pe_get_byte⦅arg_cmd ⸴ 0⦆ ·
+    // 'v' = 118 -> verify
+    when c0 ≡ 118 ⟦
+        when lrc ≡ 0 ⟦
+            emit "KV_VERIFY ok count=" · emit cnt · emit "\n" ·
+            yield 0 ·
+        ⟧
+        emit "KV_VERIFY tampered rc=" · emit lrc · emit "\n" ·
+        yield 4 ·
+    ⟧
+
+    when lrc ≺ 0 ⟦
+        emit "KV_CORRUPT rc=" · emit lrc · emit "\n" ·
+        yield 4 ·
+    ⟧
+
+    // 'p' = 112 -> put <key> <val>
+    when c0 ≡ 112 ⟦
+        int64 found_idx ↦ 0 ⊖ 1 ·
+        int64 i ↦ 0 ·
+        cycle i ≺ cnt ⟦
+            int64 rec ↦ vbuf ⊕ 16 ⊕ (i ⊗ 64) ·
+            when cstr_eq⦅rec ⸴ arg_k ⸴ 32⦆ ≡ 1 ⟦ found_idx ← i · ⟧
+            i ← i ⊕ 1 ·
+        ⟧
+        when found_idx ≺ 0 ⟦
+            found_idx ← cnt ·
+            cnt ← cnt ⊕ 1 ·
+        ⟧
+        int64 dst ↦ vbuf ⊕ 16 ⊕ (found_idx ⊗ 64) ·
+        int64 j ↦ 0 ·
+        cycle j ≺ 32 ⟦
+            pe_set_byte⦅dst ⸴ j ⸴ pe_get_byte⦅arg_k ⸴ j⦆⦆ ·
+            pe_set_byte⦅dst ⊕ 32 ⸴ j ⸴ pe_get_byte⦅arg_v ⸴ j⦆⦆ ·
+            j ← j ⊕ 1 ·
+        ⟧
+        save_vault⦅db_path ⸴ vbuf ⸴ cnt⦆ ·
+        emit "KV_PUT count=" · emit cnt · emit "\n" ·
+        yield 0 ·
+    ⟧
+
+    // 'g' = 103 -> get <key>
+    when c0 ≡ 103 ⟦
+        int64 i ↦ 0 ·
+        cycle i ≺ cnt ⟦
+            int64 rec ↦ vbuf ⊕ 16 ⊕ (i ⊗ 64) ·
+            when cstr_eq⦅rec ⸴ arg_k ⸴ 32⦆ ≡ 1 ⟦
+                emit "KV_GET match_idx=" · emit i · emit " val_b0=" · emit pe_get_byte⦅rec ⊕ 32 ⸴ 0⦆ · emit "\n" ·
+                yield 0 ·
+            ⟧
+            i ← i ⊕ 1 ·
+        ⟧
+        emit "KV_NOT_FOUND\n" ·
+        yield 3 ·
+    ⟧
+
+    emit "USAGE: put <k> <v> | get <k> | verify\n" ·
+    yield 2 ·
+⟧

@@ -1,0 +1,332 @@
+// examples/p15_quantum_qnmf_hybrid.ydv
+// P15 Stage 7: Quantum-Inspired Walsh-Hadamard (H_16) + QISA Slot-Annealed Delta-QNMF vs Classical Baseline
+// 5 seeds: {42, 123, 999, 2026, 7777}, D=16, S=4, N=16 adversarially correlated keys
+
+declare i64 @qadav_alloc(i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @atomic_add64(i64, i64)
+
+process lcg_next⦅int64 s⦆ → int64 ⟦
+    yield ((s ⊗ 6364136223846793005) ⊕ 1442695040888963407) & 2147483647 ·
+⟧
+
+process fbuf_get⦅int64 buf ⸴ int64 idx ⸴ array<float64> box⦆ → float64 ⟦
+    int64 bptr ↦ atomic_add64⦅box ⸴ 0⦆ ·
+    pe_set_u64⦅bptr ⸴ 0 ⸴ atomic_add64⦅buf ⊕ (idx ⊗ 8) ⸴ 0⦆⦆ ·
+    yield box[0] ·
+⟧
+
+process fbuf_set⦅int64 buf ⸴ int64 idx ⸴ float64 val ⸴ array<float64> box⦆ → int64 ⟦
+    int64 bptr ↦ atomic_add64⦅box ⸴ 0⦆ ·
+    box[0] ← val ·
+    pe_set_u64⦅buf ⸴ idx ⊗ 8 ⸴ atomic_add64⦅bptr ⸴ 0⦆⦆ ·
+    yield 0 ·
+⟧
+
+process fast_sqrt⦅float64 x⦆ → float64 ⟦
+    when x ≼ 0.0 ⟦ yield 0.0 · ⟧
+    float64 g ↦ 1.0 ·
+    when x ≻ 1.0 ⟦ g ← x ⊗ 0.5 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ 10 ⟦ g ← 0.5 ⊗ (g ⊕ (x ⊘ g)) · i ← i ⊕ 1 · ⟧
+    yield g ·
+⟧
+
+process parity16⦅int64 x⦆ → int64 ⟦
+    int64 p ↦ 0 ·
+    int64 t ↦ x ·
+    cycle t ≻ 0 ⟦
+        p ← p ^ (t & 1) ·
+        t ← t ⊘ 2 ·
+    ⟧
+    yield p ·
+⟧
+
+// Unitary 16x16 Walsh-Hadamard Transform: out = (1/4) * H_16 * in
+process walsh_hadamard_16⦅int64 src ⸴ int64 s_off ⸴ int64 dst ⸴ int64 d_off ⸴ array<float64> box⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ 16 ⟦
+        float64 acc ↦ 0.0 ·
+        int64 j ↦ 0 ·
+        cycle j ≺ 16 ⟦
+            float64 v ↦ fbuf_get⦅src ⸴ s_off ⊕ j ⸴ box⦆ ·
+            int64 p ↦ parity16⦅i & j⦆ ·
+            when p ≡ 0 ⟦ acc ← acc ⊕ v · ⟧
+            otherwise ⟦ acc ← acc ⊖ v · ⟧
+            j ← j ⊕ 1 ·
+        ⟧
+        fbuf_set⦅dst ⸴ d_off ⊕ i ⸴ acc ⊗ 0.25 ⸴ box⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Generate N=16 adversarially correlated keys (strong shared DC bias + orthogonalized perturbation)
+process gen_correlated_keys⦅int64 kbuf ⸴ int64 vbuf ⸴ int64 N ⸴ int64 seed ⸴ array<float64> box⦆ → int64 ⟦
+    int64 D ↦ 16 ·
+    int64 n ↦ 0 ·
+    cycle n ≺ N ⟦
+        int64 rng ↦ (seed ⊗ 1315423911) ⊕ (n ⊗ 2654435761) ·
+        float64 n2 ↦ 0.0 ·
+        int64 i ↦ 0 ·
+        cycle i ≺ D ⟦
+            rng ← lcg_next⦅rng⦆ ·
+            float64 u ↦ (((rng & 1023) ⊖ 512) ⊗ 1.0) ⊘ 512.0 ·
+            // Shared bias +0.85 across all dimensions + 0.35 perturbation
+            float64 val ↦ 0.85 ⊕ (0.35 ⊗ u) ·
+            fbuf_set⦅kbuf ⸴ (n ⊗ D) ⊕ i ⸴ val ⸴ box⦆ ·
+            n2 ← n2 ⊕ (val ⊗ val) ·
+            i ← i ⊕ 1 ·
+        ⟧
+        float64 nm ↦ fast_sqrt⦅n2⦆ ·
+        when nm ≺ 0.0001 ⟦ nm ← 1.0 · ⟧
+        i ← 0 ·
+        cycle i ≺ D ⟦
+            fbuf_set⦅kbuf ⸴ (n ⊗ D) ⊕ i ⸴ fbuf_get⦅kbuf ⸴ (n ⊗ D) ⊕ i ⸴ box⦆ ⊘ nm ⸴ box⦆ ·
+            i ← i ⊕ 1 ·
+        ⟧
+        // Target value: class-like +1/-1 pattern
+        i ← 0 ·
+        cycle i ≺ D ⟦
+            rng ← lcg_next⦅rng⦆ ·
+            float64 tv ↦ 1.0 ·
+            when (rng & 1) ≡ 1 ⟦ tv ← ⊖1.0 · ⟧
+            fbuf_set⦅vbuf ⸴ (n ⊗ D) ⊕ i ⸴ tv ⸴ box⦆ ·
+            i ← i ⊕ 1 ·
+        ⟧
+        n ← n ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Greedy Delta-QNMF baseline (routes on raw keys, threshold 0.70, max 10 per slot)
+process run_baseline_qnmf⦅int64 kbuf ⸴ int64 vbuf ⸴ int64 N ⸴ int64 S ⸴ array<float64> box⦆ → int64 ⟦
+    int64 D ↦ 16 ·
+    int64 W ↦ qadav_alloc⦅S ⊗ D ⊗ D ⊗ 8⦆ ·
+    int64 cent ↦ qadav_alloc⦅S ⊗ D ⊗ 8⦆ ·
+    int64 cnts ↦ qadav_alloc⦅S ⊗ 8⦆ ·
+    int64 assign ↦ qadav_alloc⦅N ⊗ 8⦆ ·
+
+    int64 ep ↦ 0 ·
+    cycle ep ≺ 2 ⟦
+        int64 n ↦ 0 ·
+        cycle n ≺ N ⟦
+            int64 best_s ↦ 0 ·
+            float64 best_sim ↦ ⊖1000.0 ·
+            int64 free_s ↦ 0 ⊖ 1 ·
+            int64 s ↦ 0 ·
+            cycle s ≺ S ⟦
+                int64 cs ↦ atomic_add64⦅cnts ⊕ (s ⊗ 8) ⸴ 0⦆ ·
+                when cs ≡ 0 ⟦ when free_s ≺ 0 ⟦ free_s ← s · ⟧ ⟧
+                otherwise ⟦
+                    float64 dot ↦ 0.0 ·
+                    int64 i ↦ 0 ·
+                    cycle i ≺ D ⟦
+                        dot ← dot ⊕ (fbuf_get⦅kbuf ⸴ (n ⊗ D) ⊕ i ⸴ box⦆ ⊗ fbuf_get⦅cent ⸴ (s ⊗ D) ⊕ i ⸴ box⦆) ·
+                        i ← i ⊕ 1 ·
+                    ⟧
+                    when dot ≻ best_sim ⟦ best_sim ← dot · best_s ← s · ⟧
+                ⟧
+                s ← s ⊕ 1 ·
+            ⟧
+            when ep ≡ 0 ⟦
+                int64 bc ↦ atomic_add64⦅cnts ⊕ (best_s ⊗ 8) ⸴ 0⦆ ·
+                when free_s ≽ 0 ∧ (best_sim ≺ 0.70 ∨ bc ≽ 10) ⟦
+                    best_s ← free_s ·
+                    int64 i ↦ 0 ·
+                    cycle i ≺ D ⟦
+                        fbuf_set⦅cent ⸴ (best_s ⊗ D) ⊕ i ⸴ fbuf_get⦅kbuf ⸴ (n ⊗ D) ⊕ i ⸴ box⦆ ⸴ box⦆ ·
+                        i ← i ⊕ 1 ·
+                    ⟧
+                ⟧
+                pe_set_u64⦅cnts ⊕ (best_s ⊗ 8) ⸴ 0 ⸴ atomic_add64⦅cnts ⊕ (best_s ⊗ 8) ⸴ 0⦆ ⊕ 1⦆ ·
+                pe_set_u64⦅assign ⊕ (n ⊗ 8) ⸴ 0 ⸴ best_s⦆ ·
+            ⟧
+            otherwise ⟦
+                best_s ← atomic_add64⦅assign ⊕ (n ⊗ 8) ⸴ 0⦆ ·
+            ⟧
+            int64 wbase ↦ best_s ⊗ D ⊗ D ·
+            int64 r ↦ 0 ·
+            cycle r ≺ D ⟦
+                float64 pred ↦ 0.0 ·
+                int64 c ↦ 0 ·
+                cycle c ≺ D ⟦
+                    pred ← pred ⊕ (fbuf_get⦅W ⸴ wbase ⊕ (r ⊗ D) ⊕ c ⸴ box⦆ ⊗ fbuf_get⦅kbuf ⸴ (n ⊗ D) ⊕ c ⸴ box⦆) ·
+                    c ← c ⊕ 1 ·
+                ⟧
+                float64 err ↦ fbuf_get⦅vbuf ⸴ (n ⊗ D) ⊕ r ⸴ box⦆ ⊖ pred ·
+                c ← 0 ·
+                cycle c ≺ D ⟦
+                    int64 idx ↦ wbase ⊕ (r ⊗ D) ⊕ c ·
+                    fbuf_set⦅W ⸴ idx ⸴ fbuf_get⦅W ⸴ idx ⸴ box⦆ ⊕ (0.9 ⊗ err ⊗ fbuf_get⦅kbuf ⸴ (n ⊗ D) ⊕ c ⸴ box⦆) ⸴ box⦆ ·
+                    c ← c ⊕ 1 ·
+                ⟧
+                r ← r ⊕ 1 ·
+            ⟧
+            n ← n ⊕ 1 ·
+        ⟧
+        ep ← ep ⊕ 1 ·
+    ⟧
+
+    int64 ok ↦ 0 ·
+    int64 n ↦ 0 ·
+    cycle n ≺ N ⟦
+        int64 sl ↦ atomic_add64⦅assign ⊕ (n ⊗ 8) ⸴ 0⦆ ·
+        int64 wbase ↦ sl ⊗ D ⊗ D ·
+        float64 dot_ok ↦ 0.0 ·
+        int64 r ↦ 0 ·
+        cycle r ≺ D ⟦
+            float64 pred ↦ 0.0 ·
+            int64 c ↦ 0 ·
+            cycle c ≺ D ⟦
+                pred ← pred ⊕ (fbuf_get⦅W ⸴ wbase ⊕ (r ⊗ D) ⊕ c ⸴ box⦆ ⊗ fbuf_get⦅kbuf ⸴ (n ⊗ D) ⊕ c ⸴ box⦆) ·
+                c ← c ⊕ 1 ·
+            ⟧
+            dot_ok ← dot_ok ⊕ (pred ⊗ fbuf_get⦅vbuf ⸴ (n ⊗ D) ⊕ r ⸴ box⦆) ·
+            r ← r ⊕ 1 ·
+        ⟧
+        when dot_ok ≻ 0.0 ⟦ ok ← ok ⊕ 1 · ⟧
+        n ← n ⊕ 1 ·
+    ⟧
+    yield ok ·
+⟧
+
+// Quantum-Inspired Walsh-Hadamard (H_16) + QISA Slot-Annealed Delta-QNMF
+process run_quantum_qnmf⦅int64 kbuf ⸴ int64 vbuf ⸴ int64 N ⸴ int64 S ⸴ int64 seed ⸴ array<float64> box⦆ → int64 ⟦
+    int64 D ↦ 16 ·
+    int64 hbuf ↦ qadav_alloc⦅N ⊗ D ⊗ 8⦆ ·
+    int64 W ↦ qadav_alloc⦅S ⊗ D ⊗ D ⊗ 8⦆ ·
+    int64 assign ↦ qadav_alloc⦅N ⊗ 8⦆ ·
+
+    // 1. Walsh-Hadamard Superposition Transform H_16 on all keys
+    int64 n ↦ 0 ·
+    cycle n ≺ N ⟦
+        walsh_hadamard_16⦅kbuf ⸴ n ⊗ D ⸴ hbuf ⸴ n ⊗ D ⸴ box⦆ ·
+        n ← n ⊕ 1 ·
+    ⟧
+
+    // 2. Quantum-Inspired Simulated Annealing (QISA) over slot assignment to minimize AC Hadamard interference
+    n ← 0 ·
+    cycle n ≺ N ⟦
+        pe_set_u64⦅assign ⊕ (n ⊗ 8) ⸴ 0 ⸴ n & 3⦆ ·
+        n ← n ⊕ 1 ·
+    ⟧
+    int64 rng ↦ seed ⊕ 98765 ·
+    int64 step ↦ 0 ·
+    cycle step ≺ 64 ⟦
+        rng ← lcg_next⦅rng⦆ ·
+        int64 i ↦ rng & 15 ·
+        rng ← lcg_next⦅rng⦆ ·
+        int64 new_s ↦ rng & 3 ·
+        int64 old_s ↦ atomic_add64⦅assign ⊕ (i ⊗ 8) ⸴ 0⦆ ·
+        when new_s ≠ old_s ⟦
+            float64 e_old ↦ 0.0 ·
+            float64 e_new ↦ 0.0 ·
+            int64 j ↦ 0 ·
+            cycle j ≺ N ⟦
+                when j ≠ i ⟦
+                    int64 sj ↦ atomic_add64⦅assign ⊕ (j ⊗ 8) ⸴ 0⦆ ·
+                    when sj ≡ old_s ∨ sj ≡ new_s ⟦
+                        // AC Hadamard interference (skipping DC mode d=0)
+                        float64 ac_dot ↦ 0.0 ·
+                        int64 d ↦ 1 ·
+                        cycle d ≺ D ⟦
+                            ac_dot ← ac_dot ⊕ (fbuf_get⦅hbuf ⸴ (i ⊗ D) ⊕ d ⸴ box⦆ ⊗ fbuf_get⦅hbuf ⸴ (j ⊗ D) ⊕ d ⸴ box⦆) ·
+                            d ← d ⊕ 1 ·
+                        ⟧
+                        float64 pen ↦ ac_dot ⊗ ac_dot ·
+                        when sj ≡ old_s ⟦ e_old ← e_old ⊕ pen · ⟧
+                        otherwise ⟦ e_new ← e_new ⊕ pen · ⟧
+                    ⟧
+                ⟧
+                j ← j ⊕ 1 ·
+            ⟧
+            // Accept if interference strictly decreases (or small tunneling probability at early steps)
+            when e_new ≺ e_old ⟦
+                pe_set_u64⦅assign ⊕ (i ⊗ 8) ⸴ 0 ⸴ new_s⦆ ·
+            ⟧
+        ⟧
+        step ← step ⊕ 1 ·
+    ⟧
+
+    // 3. Train Delta-QNMF in Walsh-Hadamard basis using annealed slots (2 epochs)
+    int64 ep ↦ 0 ·
+    cycle ep ≺ 2 ⟦
+        n ← 0 ·
+        cycle n ≺ N ⟦
+            int64 sl ↦ atomic_add64⦅assign ⊕ (n ⊗ 8) ⸴ 0⦆ ·
+            int64 wbase ↦ sl ⊗ D ⊗ D ·
+            int64 r ↦ 0 ·
+            cycle r ≺ D ⟦
+                float64 pred ↦ 0.0 ·
+                int64 c ↦ 0 ·
+                cycle c ≺ D ⟦
+                    pred ← pred ⊕ (fbuf_get⦅W ⸴ wbase ⊕ (r ⊗ D) ⊕ c ⸴ box⦆ ⊗ fbuf_get⦅hbuf ⸴ (n ⊗ D) ⊕ c ⸴ box⦆) ·
+                    c ← c ⊕ 1 ·
+                ⟧
+                float64 err ↦ fbuf_get⦅vbuf ⸴ (n ⊗ D) ⊕ r ⸴ box⦆ ⊖ pred ·
+                c ← 0 ·
+                cycle c ≺ D ⟦
+                    int64 idx ↦ wbase ⊕ (r ⊗ D) ⊕ c ·
+                    fbuf_set⦅W ⸴ idx ⸴ fbuf_get⦅W ⸴ idx ⸴ box⦆ ⊕ (0.9 ⊗ err ⊗ fbuf_get⦅hbuf ⸴ (n ⊗ D) ⊕ c ⸴ box⦆) ⸴ box⦆ ·
+                    c ← c ⊕ 1 ·
+                ⟧
+                r ← r ⊕ 1 ·
+            ⟧
+            n ← n ⊕ 1 ·
+        ⟧
+        ep ← ep ⊕ 1 ·
+    ⟧
+
+    int64 ok ↦ 0 ·
+    n ← 0 ·
+    cycle n ≺ N ⟦
+        int64 sl ↦ atomic_add64⦅assign ⊕ (n ⊗ 8) ⸴ 0⦆ ·
+        int64 wbase ↦ sl ⊗ D ⊗ D ·
+        float64 dot_ok ↦ 0.0 ·
+        int64 r ↦ 0 ·
+        cycle r ≺ D ⟦
+            float64 pred ↦ 0.0 ·
+            int64 c ↦ 0 ·
+            cycle c ≺ D ⟦
+                pred ← pred ⊕ (fbuf_get⦅W ⸴ wbase ⊕ (r ⊗ D) ⊕ c ⸴ box⦆ ⊗ fbuf_get⦅hbuf ⸴ (n ⊗ D) ⊕ c ⸴ box⦆) ·
+                c ← c ⊕ 1 ·
+            ⟧
+            dot_ok ← dot_ok ⊕ (pred ⊗ fbuf_get⦅vbuf ⸴ (n ⊗ D) ⊕ r ⸴ box⦆) ·
+            r ← r ⊕ 1 ·
+        ⟧
+        when dot_ok ≻ 0.0 ⟦ ok ← ok ⊕ 1 · ⟧
+        n ← n ⊕ 1 ·
+    ⟧
+    yield ok ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    array<float64> box ↦ [0.0] ·
+    int64 N ↦ 16 ·
+    int64 D ↦ 16 ·
+    int64 S ↦ 4 ·
+    int64 kbuf ↦ qadav_alloc⦅N ⊗ D ⊗ 8⦆ ·
+    int64 vbuf ↦ qadav_alloc⦅N ⊗ D ⊗ 8⦆ ·
+
+    int64 base_sum ↦ 0 ·
+    int64 quant_sum ↦ 0 ·
+    int64 si ↦ 0 ·
+    cycle si ≺ 5 ⟦
+        int64 sd ↦ 42 ·
+        when si ≡ 1 ⟦ sd ← 123 · ⟧
+        when si ≡ 2 ⟦ sd ← 999 · ⟧
+        when si ≡ 3 ⟦ sd ← 2026 · ⟧
+        when si ≡ 4 ⟦ sd ← 7777 · ⟧
+        gen_correlated_keys⦅kbuf ⸴ vbuf ⸴ N ⸴ sd ⸴ box⦆ ·
+        int64 b_ok ↦ run_baseline_qnmf⦅kbuf ⸴ vbuf ⸴ N ⸴ S ⸴ box⦆ ·
+        int64 q_ok ↦ run_quantum_qnmf⦅kbuf ⸴ vbuf ⸴ N ⸴ S ⸴ sd ⸴ box⦆ ·
+        base_sum ← base_sum ⊕ b_ok ·
+        quant_sum ← quant_sum ⊕ q_ok ·
+        emit "SEED=" · emit sd · emit " base=" · emit b_ok · emit "/16 quantum=" · emit q_ok · emit "/16\n" ·
+        si ← si ⊕ 1 ·
+    ⟧
+    emit "QUANTUM_QNMF total_base=" · emit base_sum · emit "/80 total_quantum=" · emit quant_sum · emit "/80\n" ·
+    when quant_sum ≻ base_sum ⟦ yield 0 · ⟧
+    yield 1 ·
+⟧

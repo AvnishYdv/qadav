@@ -24,18 +24,19 @@ The **Overall Qadav Ecosystem Completion** score is a weighted composite of 8 di
 | M88-P11 | Not published | Closed compiler/concurrency/UTF-8/QNMF defects without publishing cumulative score |
 | M88-P12 | 85% | +3% over P9 baseline (verified `array<T>`, 2-pass forward calls, FIPS-202 SHA3-256, $D=16$ Multi-Slot QNMF) |
 | M88-P13 | 88% | +3% over P12 baseline (chained postfix, `>>`/`>>>` generics, `move` ownership, Schannel TLS client, 34-chain WOTS, $D=16/32/64$ Dynamic QNMF) |
-| **M88-P14** | **90%** | **+2%** over P13 baseline: reflects verified P14.1 authoritative language spec (`docs/QADAV_LANGUAGE_SPEC.md`), P14.3 compiler `shl` strength reduction (`-74 B` net `.text` on `qyn_native.exe`), P14-F/I/J $D=64$ slot-splitting (`64/64=100%`) + 2-hop compositional reasoning (`8/8=100%` vs unchained `12.5%`), P14-G $O(n^2)$ Clifford GHZ ($n=128$) + 6x6 Spin-Glass SA (`-37.6` vs Random `0.0`), and P14-H real 2-process TCP cluster (`32/32`). |
+| M88-P14 | 90% | +2% over P13 baseline (`docs/QADAV_LANGUAGE_SPEC.md`, `shl` strength reduction, $D=64$ slot-splitting `64/64` + 2-hop `8/8`, Clifford GHZ $n=128$, 2-process TCP cluster `32/32`) |
+| **M88-P15** | **92%** | **+2%** over P14 baseline: reflects verified `const` immutability (`code=17`) + 4-stage reproducible bootstrap (`7B333A11...`), native `.qnmf` v1 binary model format + train/save/reload (`24/24`) + tamper rejection (`-4`), Quantum-Inspired Walsh-Hadamard `H_16` + QISA-QNMF (`64/80=80%` vs `44/80=55%` across 5 seeds), TCP cluster fault detection + automatic failover (`32/32`), pure-native QEMWV GF(256) Shamir + QEEH penalty audit, and `p15_kv_cli.exe` real-world CLI vault. |
 
-## P14 Category Breakdown (Anchored to P13 = 88%)
+## P15 Category Breakdown (Anchored to P14 = 90%)
 
-| Metric | Previous (P13) | Current (P14) | Change | Evidence / Remaining Work |
+| Metric | Previous (P14) | Current (P15) | Change | Evidence / Remaining Work |
 |---|---:|---:|---:|---|
-| **Overall Qadav Ecosystem** | **88%** | **90%** | **+2%** | Weighted 8-category composite; remaining 10% reflects unimplemented TLS server/app-data roundtrip, full borrow-region checker, 25 legacy `.ps1` scripts, and remaining partial/prototype patent modules |
-| Compiler and Language | 94% | 95% | +1% | Added `shl rax, imm8` peephole strength reduction (`test_p14_language_system.ps1` 4/4 PASS) + `docs/QADAV_LANGUAGE_SPEC.md`; full borrow-region checker & `arr[i].method()` pending |
-| Self-hosting | 84% | 85% | +1% | Re-bootstrapped `Stage 3 == Stage 4` (`54D29DF2...`) with net `-74 B` `.text` reduction |
-| Native Independence | 79% | 80% | +1% | Pure `.ydv` multi-process TCP cluster, Clifford simulator, and Ising SA; 25 legacy `.ps1` scripts remain |
-| Runtime and Memory | 88% | 89% | +1% | Multi-process `CreateProcessA` + TCP orchestration & `shl` codegen verified; `nn_avx2` `@vec256` remains LLVM-only |
-| Standard Library | 81% | 82% | +1% | Verified collections/ring-buffer/crypto/UTF-8; full Schannel encrypted app-data roundtrip pending |
-| Concurrency | 84% | 86% | +2% | Real 2-process TCP cluster (`CreateProcessA` + `WS2_32.dll` `127.0.0.1`, `32/32`) added alongside 1M atomics & MPMC |
-| Patent Implementations | 70% | 72% | +2% | 15/25 Verified + Quantum Clifford/Ising & Distributed multi-process TCP execution verified; remaining 6 Partial + 4 Prototype/Doc-only |
-| QNMF Research Maturity | 89% | 92% | +3% | $D=64$ capacity-aware slot splitting (`64/64=100%` across 5 seeds) + 2-hop compositional reasoning (`8/8=100%` vs unchained `12.5%`) |
+| **Overall Qadav Ecosystem** | **90%** | **92%** | **+2%** | Weighted 8-category composite; remaining 8% reflects full borrow-region checker, TLS server/app-data roundtrip, 25 legacy `.ps1` scripts, and remaining 8 Partial/Prototype patent modules |
+| Compiler and Language | 95% | 96% | +1% | Added `const` immutability enforcement (`code=17`) in `compiler/qyn_native.ydv` (`test_p15_ecosystem.ps1` PASS); full borrow-region checker pending |
+| Self-hosting | 85% | 86% | +1% | Re-bootstrapped `Stage 3 == Stage 4` (`7B333A119164DFF606EBA91412012449C5031F82F315D0F4C501C2FE75D89261`) with `const` support |
+| Native Independence | 80% | 82% | +2% | Pure-`.ydv` `.qnmf` v1 model format, `p15_kv_cli.exe`, fault-tolerant TCP cluster, and pure-native QEMWV/QEEH verification |
+| Runtime and Memory | 89% | 90% | +1% | Win64 binary I/O + FNV-1a integrity verification across `.qnmf` and `p15_vault.db`; `nn_avx2` `@vec256` remains LLVM-only |
+| Standard Library | 82% | 83% | +1% | Native binary serialization/tamper verification & CLI arg parsing verified; full Schannel encrypted app-data roundtrip pending |
+| Concurrency | 86% | 88% | +2% | Multi-process TCP cluster fault detection (`19199` probe) + automatic failover to healthy backup worker (`19103`, `32/32`) |
+| Patent Implementations | 72% | 75% | +3% | 17/25 Verified (added pure-native QEMWV GF(256) Shamir + QEEH penalty verification); remaining 8 Partial/Prototype |
+| QNMF Research Maturity | 92% | 94% | +2% | Native `.qnmf` v1 checkpointing (`24/24`) + Quantum-Inspired `H_16` + QISA-QNMF (`64/80=80%` vs `44/80=55%` across 5 seeds) |

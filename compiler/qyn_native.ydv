@@ -1239,6 +1239,14 @@ process ctx_classify_kw⦅int64 src ⸴ int64 off ⸴ int64 len⦆ → int64 ⟦
         c3 ← pe_get_byte⦅src ⸴ off ⊕ 3⦆ ·
         when c1 ≡ 111 ∧ c2 ≡ 118 ∧ c3 ≡ 101 ⟦ yield 93 · ⟧
     ⟧
+    // "const" (5: 99,111,110,115,116) -> 94
+    when len ≡ 5 ∧ c0 ≡ 99 ⟦
+        c1 ← pe_get_byte⦅src ⸴ off ⊕ 1⦆ ·
+        c2 ← pe_get_byte⦅src ⸴ off ⊕ 2⦆ ·
+        c3 ← pe_get_byte⦅src ⸴ off ⊕ 3⦆ ·
+        c4 ← pe_get_byte⦅src ⸴ off ⊕ 4⦆ ·
+        when c1 ≡ 111 ∧ c2 ≡ 110 ∧ c3 ≡ 115 ∧ c4 ≡ 116 ⟦ yield 94 · ⟧
+    ⟧
     yield 1 ·
 ⟧
 
@@ -1640,6 +1648,23 @@ process qyn_sym_lookup⦅int64 ctx ⸴ int64 tok_idx⦆ → int64 ⟦
     int64 err_u ↦ ctx_set_err⦅ctx ⸴ 4 ⸴ ctx_tok_line⦅ctx ⸴ tok_idx⦆ ⸴ ctx_tok_col⦅ctx ⸴ tok_idx⦆⦆ ·
     int64 _etk ↦ ctx_set_u64⦅ctx ⸴ 248 ⸴ tok_idx⦆ ·
     yield 0 ⊖ 1 ·
+⟧
+
+process qyn_sym_get_own⦅int64 ctx ⸴ int64 tok_idx⦆ → int64 ⟦
+    int64 src ↦ ctx_get_u64⦅ctx ⸴ 0⦆ ·
+    int64 noff ↦ ctx_tok_soff⦅ctx ⸴ tok_idx⦆ ·
+    int64 nlen ↦ ctx_tok_slen⦅ctx ⸴ tok_idx⦆ ·
+    int64 i ↦ ctx_get_u64⦅ctx ⸴ 32⦆ ⊖ 1 ·
+    cycle i ≽ 0 ⟦
+        int64 soff ↦ (i ⊗ 32) ⊕ 526848 ·
+        when ctx_get_u32⦅ctx ⸴ soff ⊕ 24⦆ ≡ 1 ⟦
+            when ctx_bytes_eq⦅src ⊕ noff ⸴ nlen ⸴ src ⊕ ctx_get_u64⦅ctx ⸴ soff⦆ ⸴ ctx_get_u32⦅ctx ⸴ soff ⊕ 8⦆⦆ ≡ 1 ⟦
+                yield ctx_get_u32⦅ctx ⸴ soff ⊕ 28⦆ ·
+            ⟧
+        ⟧
+        i ← i ⊖ 1 ·
+    ⟧
+    yield 0 ·
 ⟧
 
 process qyn_sym_exists⦅int64 ctx ⸴ int64 tok_idx⦆ → int64 ⟦
@@ -3411,7 +3436,13 @@ process qyn_parse_stmt⦅int64 ctx⦆ → int64 ⟦
         yield 0 ·
     ⟧
 
-    // Local declaration: (int64|text|float64|logic|tensor|array|array<T>) name (↦|=) expr ·
+    // Local declaration: [const] (int64|text|float64|logic|tensor|array|array<T>) name (↦|=) expr ·
+    int64 is_const_decl ↦ 0 ·
+    when k ≡ 94 ⟦
+        is_const_decl ← 1 ·
+        int64 t_cnst ↦ qyn_advance⦅ctx⦆ ·
+        k ← qyn_cur_kind⦅ctx⦆ ·
+    ⟧
     when k ≡ 11 ∨ k ≡ 17 ∨ k ≡ 63 ∨ k ≡ 64 ∨ k ≡ 67 ∨ k ≡ 68 ⟦
         int64 decl_ty ↦ qyn_parse_type_id⦅ctx⦆ ·
         when decl_ty ≺ 0 ⟦ yield ctx_set_err⦅ctx ⸴ 2 ⸴ 0 ⸴ 0⦆ · ⟧
@@ -3430,6 +3461,7 @@ process qyn_parse_stmt⦅int64 ctx⦆ → int64 ⟦
         int64 scnt_d ↦ ctx_get_u64⦅ctx ⸴ 32⦆ ·
         int64 last_soff ↦ ((scnt_d ⊖ 1) ⊗ 32) ⊕ 526848 ·
         pe_set_u32⦅ctx ⸴ last_soff ⊕ 20 ⸴ decl_ty⦆ ·
+        when is_const_decl ≡ 1 ⟦ pe_set_u32⦅ctx ⸴ last_soff ⊕ 28 ⸴ 3⦆ · ⟧
         p ← ctx_get_u64⦅ctx ⸴ 56⦆ ·
         p ← qyn_emit_store_local_d32⦅pe_buf ⸴ p ⸴ slot⦆ ·
         int64 _cr_23 ↦ ctx_set_pc⦅ctx ⸴ p⦆ ·
@@ -3557,7 +3589,11 @@ process qyn_parse_stmt⦅int64 ctx⦆ → int64 ⟦
         name_tok ← qyn_advance⦅ctx⦆ ·
         int64 t_as ↦ qyn_advance⦅ctx⦆ ·
         slot ← qyn_sym_lookup⦅ctx ⸴ name_tok⦆ ·
+        when slot ≡ (0 ⊖ 2) ⟦ yield 16 · ⟧
         when slot ≺ 0 ⟦ yield 4 · ⟧
+        when qyn_sym_get_own⦅ctx ⸴ name_tok⦆ ≡ 3 ⟦
+            yield ctx_set_err⦅ctx ⸴ 17 ⸴ ctx_tok_line⦅ctx ⸴ name_tok⦆ ⸴ ctx_tok_col⦅ctx ⸴ name_tok⦆⦆ ·
+        ⟧
         er ← qyn_parse_expr⦅ctx⦆ ·
         when er ≠ 0 ⟦ yield er · ⟧
         p ← ctx_get_u64⦅ctx ⸴ 56⦆ ·

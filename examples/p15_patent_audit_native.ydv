@@ -1,0 +1,120 @@
+// examples/p15_patent_audit_native.ydv
+// P15 Stage 9: Pure-Native Qadav Verification of Invention #6 (QEEH Ethical Penalty) & Invention #10 (QEMWV GF(256) Shamir Vault)
+// Zero external C runtime stubs; compiled directly by bin/qyn_native.exe.
+
+declare i64 @qadav_alloc(i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @atomic_add64(i64, i64)
+
+// --- Invention #10: QEMWV GF(256) AES-field arithmetic (0x11B) ---
+process gf256_mul⦅int64 a ⸴ int64 b⦆ → int64 ⟦
+    int64 res ↦ 0 ·
+    int64 ca ↦ a & 255 ·
+    int64 cb ↦ b & 255 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        when (cb & 1) ≡ 1 ⟦ res ← res ^ ca · ⟧
+        int64 hi ↦ ca & 128 ·
+        ca ← (ca ⊗ 2) & 255 ·
+        when hi ≠ 0 ⟦ ca ← ca ^ 27 · ⟧
+        cb ← cb ⊘ 2 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield res & 255 ·
+⟧
+
+process gf256_inv⦅int64 a⦆ → int64 ⟦
+    when (a & 255) ≡ 0 ⟦ yield 0 · ⟧
+    int64 x ↦ 1 ·
+    cycle x ≺ 256 ⟦
+        when gf256_mul⦅a ⸴ x⦆ ≡ 1 ⟦ yield x · ⟧
+        x ← x ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Shamir (2,3) split byte s -> shares at x=1,2,3 using slope a1
+process shamir_eval⦅int64 s ⸴ int64 a1 ⸴ int64 x⦆ → int64 ⟦
+    yield (s ^ gf256_mul⦅a1 ⸴ x⦆) & 255 ·
+⟧
+
+// Lagrange interpolation at x=0 for 2 points (x1,y1), (x2,y2) in GF(256)
+process shamir_reconstruct2⦅int64 x1 ⸴ int64 y1 ⸴ int64 x2 ⸴ int64 y2⦆ → int64 ⟦
+    int64 num1 ↦ x2 ·
+    int64 den1 ↦ x1 ^ x2 ·
+    int64 l1 ↦ gf256_mul⦅num1 ⸴ gf256_inv⦅den1⦆⦆ ·
+
+    int64 num2 ↦ x1 ·
+    int64 den2 ↦ x2 ^ x1 ·
+    int64 l2 ↦ gf256_mul⦅num2 ⸴ gf256_inv⦅den2⦆⦆ ·
+
+    yield (gf256_mul⦅y1 ⸴ l1⦆ ^ gf256_mul⦅y2 ⸴ l2⦆) & 255 ·
+⟧
+
+// --- Invention #6: QEEH Ethical Penalty Function & Boundary Hash ---
+process qeeh_penalty_energy⦅int64 pens ⸴ int64 conds ⸴ int64 n⦆ → int64 ⟦
+    int64 scale ↦ 1000000 ·
+    int64 total ↦ 0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        int64 p ↦ atomic_add64⦅pens ⊕ (i ⊗ 8) ⸴ 0⦆ ·
+        int64 c ↦ atomic_add64⦅conds ⊕ (i ⊗ 8) ⸴ 0⦆ ·
+        int64 viol ↦ scale ⊖ c ·
+        when viol ≺ 0 ⟦ viol ← 0 · ⟧
+        total ← total ⊕ ((p ⊗ viol) ⊘ scale) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield total ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    // 1. Verify QEMWV (Invention #10): 16-byte model weight secret split into 3 shares, reconstruct from (1,3) and (2,3)
+    int64 secret ↦ qadav_alloc⦅32⦆ ·
+    int64 s1 ↦ qadav_alloc⦅32⦆ ·
+    int64 s2 ↦ qadav_alloc⦅32⦆ ·
+    int64 s3 ↦ qadav_alloc⦅32⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 16 ⟦
+        int64 sb ↦ (i ⊗ 17 ⊕ 91) & 255 ·
+        int64 slope ↦ (i ⊗ 53 ⊕ 19) & 255 ·
+        pe_set_byte⦅secret ⸴ i ⸴ sb⦆ ·
+        pe_set_byte⦅s1 ⸴ i ⸴ shamir_eval⦅sb ⸴ slope ⸴ 1⦆⦆ ·
+        pe_set_byte⦅s2 ⸴ i ⸴ shamir_eval⦅sb ⸴ slope ⸴ 2⦆⦆ ·
+        pe_set_byte⦅s3 ⸴ i ⸴ shamir_eval⦅sb ⸴ slope ⸴ 3⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+
+    int64 rec_ok ↦ 0 ·
+    i ← 0 ·
+    cycle i ≺ 16 ⟦
+        int64 orig ↦ pe_get_byte⦅secret ⸴ i⦆ ·
+        int64 r13 ↦ shamir_reconstruct2⦅1 ⸴ pe_get_byte⦅s1 ⸴ i⦆ ⸴ 3 ⸴ pe_get_byte⦅s3 ⸴ i⦆⦆ ·
+        int64 r23 ↦ shamir_reconstruct2⦅2 ⸴ pe_get_byte⦅s2 ⸴ i⦆ ⸴ 3 ⸴ pe_get_byte⦅s3 ⸴ i⦆⦆ ·
+        when r13 ≡ orig ∧ r23 ≡ orig ⟦ rec_ok ← rec_ok ⊕ 1 · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+
+    // Tampered share check: corrupt s3[0] by XOR 0x55 -> must NOT match orig
+    int64 bad_r ↦ shamir_reconstruct2⦅1 ⸴ pe_get_byte⦅s1 ⸴ 0⦆ ⸴ 3 ⸴ (pe_get_byte⦅s3 ⸴ 0⦆ ^ 85)⦆ ·
+    int64 tamper_caught ↦ 0 ·
+    when bad_r ≠ pe_get_byte⦅secret ⸴ 0⦆ ⟦ tamper_caught ← 1 · ⟧
+
+    // 2. Verify QEEH (Invention #6): 3 rules
+    int64 pens ↦ qadav_alloc⦅32⦆ ·
+    int64 conds ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u64⦅pens ⸴ 0 ⸴ 500000⦆ · pe_set_u64⦅conds ⸴ 0 ⸴ 1000000⦆ · // satisfied -> 0
+    pe_set_u64⦅pens ⸴ 8 ⸴ 800000⦆ · pe_set_u64⦅conds ⸴ 8 ⸴ 1000000⦆ · // satisfied -> 0
+    pe_set_u64⦅pens ⸴ 16 ⸴ 1000000⦆ · pe_set_u64⦅conds ⸴ 16 ⸴ 1000000⦆ · // satisfied -> 0
+    int64 e_safe ↦ qeeh_penalty_energy⦅pens ⸴ conds ⸴ 3⦆ ·
+
+    pe_set_u64⦅conds ⸴ 8 ⸴ 250000⦆ · // 75% violation on rule 1 -> 800000 * 0.75 = 600000
+    int64 e_viol ↦ qeeh_penalty_energy⦅pens ⸴ conds ⸴ 3⦆ ·
+
+    emit "PATENT_AUDIT qemwv_rec=" · emit rec_ok · emit "/16 tamper_caught=" · emit tamper_caught ·
+    emit " qeeh_safe=" · emit e_safe · emit " qeeh_viol=" · emit e_viol · emit "\n" ·
+
+    when rec_ok ≡ 16 ∧ tamper_caught ≡ 1 ∧ e_safe ≡ 0 ∧ e_viol ≡ 600000 ⟦ yield 0 · ⟧
+    yield 1 ·
+⟧

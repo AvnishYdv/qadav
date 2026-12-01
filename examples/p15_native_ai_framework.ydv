@@ -1,0 +1,281 @@
+// examples/p15_native_ai_framework.ydv
+// P15 Stage 5-6: Qadav-Native AI Model Format (.qnmf v1) + Train -> Save -> Tamper Check -> Reload -> Infer
+
+declare i64 @qadav_alloc(i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare i64 @atomic_add64(i64, i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+
+process lcg_next⦅int64 s⦆ → int64 ⟦
+    yield ((s ⊗ 6364136223846793005) ⊕ 1442695040888963407) & 2147483647 ·
+⟧
+
+process fbuf_get⦅int64 buf ⸴ int64 idx ⸴ array<float64> box⦆ → float64 ⟦
+    int64 bptr ↦ atomic_add64⦅box ⸴ 0⦆ ·
+    pe_set_u64⦅bptr ⸴ 0 ⸴ atomic_add64⦅buf ⊕ (idx ⊗ 8) ⸴ 0⦆⦆ ·
+    yield box[0] ·
+⟧
+
+process fbuf_set⦅int64 buf ⸴ int64 idx ⸴ float64 val ⸴ array<float64> box⦆ → int64 ⟦
+    int64 bptr ↦ atomic_add64⦅box ⸴ 0⦆ ·
+    box[0] ← val ·
+    pe_set_u64⦅buf ⸴ idx ⊗ 8 ⸴ atomic_add64⦅bptr ⸴ 0⦆⦆ ·
+    yield 0 ·
+⟧
+
+process fast_sqrt⦅float64 x⦆ → float64 ⟦
+    when x ≼ 0.0 ⟦ yield 0.0 · ⟧
+    float64 g ↦ 1.0 ·
+    when x ≻ 1.0 ⟦ g ← x ⊗ 0.5 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ 10 ⟦ g ← 0.5 ⊗ (g ⊕ (x ⊘ g)) · i ← i ⊕ 1 · ⟧
+    yield g ·
+⟧
+
+process fnv1a_64⦅int64 buf ⸴ int64 len⦆ → int64 ⟦
+    int64 h ↦ 0 ⊖ 3750763034362895579 · // FNV offset basis
+    int64 i ↦ 0 ·
+    cycle i ≺ len ⟦
+        int64 b ↦ pe_get_byte⦅buf ⸴ i⦆ ·
+        h ← (h ^ b) ⊗ 1099511628211 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield h ·
+⟧
+
+process gen_key16⦅int64 buf ⸴ int64 slot ⸴ int64 seed ⸴ int64 kid ⸴ array<float64> box⦆ → int64 ⟦
+    int64 D ↦ 16 ·
+    int64 rng ↦ (seed ⊗ 1315423911) ⊕ (kid ⊗ 2654435761) ·
+    float64 n2 ↦ 0.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ D ⟦
+        rng ← lcg_next⦅rng⦆ ·
+        float64 v ↦ (((rng & 1023) ⊖ 512) ⊗ 1.0) ⊘ 512.0 ·
+        fbuf_set⦅buf ⸴ (slot ⊗ D) ⊕ i ⸴ v ⸴ box⦆ ·
+        n2 ← n2 ⊕ (v ⊗ v) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    float64 nm ↦ fast_sqrt⦅n2⦆ ·
+    when nm ≺ 0.0001 ⟦ nm ← 1.0 · ⟧
+    i ← 0 ·
+    cycle i ≺ D ⟦
+        fbuf_set⦅buf ⸴ (slot ⊗ D) ⊕ i ⸴ fbuf_get⦅buf ⸴ (slot ⊗ D) ⊕ i ⸴ box⦆ ⊘ nm ⸴ box⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process qnmf_route⦅int64 cent ⸴ int64 cnts ⸴ int64 S ⸴ int64 D ⸴ int64 k_buf ⸴ int64 k_off ⸴ int64 is_write ⸴ array<float64> box⦆ → int64 ⟦
+    int64 best_s ↦ 0 ·
+    float64 best_sim ↦ ⊖1000.0 ·
+    int64 free_s ↦ 0 ⊖ 1 ·
+    int64 s ↦ 0 ·
+    cycle s ≺ S ⟦
+        int64 c_s ↦ atomic_add64⦅cnts ⊕ (s ⊗ 8) ⸴ 0⦆ ·
+        when c_s ≡ 0 ⟦ when free_s ≺ 0 ⟦ free_s ← s · ⟧ ⟧
+        otherwise ⟦
+            float64 dot ↦ 0.0 ·
+            int64 i ↦ 0 ·
+            cycle i ≺ D ⟦
+                dot ← dot ⊕ (fbuf_get⦅k_buf ⸴ k_off ⊕ i ⸴ box⦆ ⊗ fbuf_get⦅cent ⸴ (s ⊗ D) ⊕ i ⸴ box⦆) ·
+                i ← i ⊕ 1 ·
+            ⟧
+            when dot ≻ best_sim ⟦ best_sim ← dot · best_s ← s · ⟧
+        ⟧
+        s ← s ⊕ 1 ·
+    ⟧
+    when is_write ≡ 1 ⟦
+        int64 bc ↦ atomic_add64⦅cnts ⊕ (best_s ⊗ 8) ⸴ 0⦆ ·
+        when free_s ≽ 0 ∧ (best_sim ≺ 0.75 ∨ bc ≽ 6) ⟦
+            best_s ← free_s ·
+            int64 i ↦ 0 ·
+            cycle i ≺ D ⟦
+                fbuf_set⦅cent ⸴ (best_s ⊗ D) ⊕ i ⸴ fbuf_get⦅k_buf ⸴ k_off ⊕ i ⸴ box⦆ ⸴ box⦆ ·
+                i ← i ⊕ 1 ·
+            ⟧
+            pe_set_u64⦅cnts ⸴ best_s ⊗ 8 ⸴ 1⦆ ·
+        ⟧ otherwise ⟦
+            pe_set_u64⦅cnts ⸴ best_s ⊗ 8 ⸴ bc ⊕ 1⦆ ·
+        ⟧
+    ⟧
+    yield best_s ·
+⟧
+
+process qnmf_query⦅int64 ms ⸴ int64 sl ⸴ int64 D ⸴ int64 k_buf ⸴ int64 k_off ⸴ int64 out_b ⸴ array<float64> box⦆ → int64 ⟦
+    int64 base ↦ sl ⊗ D ⊗ D ·
+    int64 r ↦ 0 ·
+    cycle r ≺ D ⟦
+        float64 acc ↦ 0.0 ·
+        int64 c ↦ 0 ·
+        cycle c ≺ D ⟦
+            acc ← acc ⊕ (fbuf_get⦅ms ⸴ base ⊕ (r ⊗ D) ⊕ c ⸴ box⦆ ⊗ fbuf_get⦅k_buf ⸴ k_off ⊕ c ⸴ box⦆) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        fbuf_set⦅out_b ⸴ r ⸴ acc ⸴ box⦆ ·
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process qnmf_delta⦅int64 ms ⸴ int64 sl ⸴ int64 D ⸴ int64 k_buf ⸴ int64 k_off ⸴ int64 tgt ⸴ float64 lr ⸴ int64 tmp ⸴ array<float64> box⦆ → int64 ⟦
+    qnmf_query⦅ms ⸴ sl ⸴ D ⸴ k_buf ⸴ k_off ⸴ tmp ⸴ box⦆ ·
+    int64 base ↦ sl ⊗ D ⊗ D ·
+    int64 r ↦ 0 ·
+    cycle r ≺ D ⟦
+        float64 tv ↦ 0.0 ·
+        when r ≡ tgt ⟦ tv ← 1.0 · ⟧
+        float64 err ↦ tv ⊖ fbuf_get⦅tmp ⸴ r ⸴ box⦆ ·
+        int64 c ↦ 0 ·
+        cycle c ≺ D ⟦
+            int64 idx ↦ base ⊕ (r ⊗ D) ⊕ c ·
+            fbuf_set⦅ms ⸴ idx ⸴ fbuf_get⦅ms ⸴ idx ⸴ box⦆ ⊕ (lr ⊗ err ⊗ fbuf_get⦅k_buf ⸴ k_off ⊕ c ⸴ box⦆) ⸴ box⦆ ·
+            c ← c ⊕ 1 ·
+        ⟧
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process argmax_buf⦅int64 buf ⸴ int64 D ⸴ array<float64> box⦆ → int64 ⟦
+    int64 bi ↦ 0 ·
+    float64 bv ↦ fbuf_get⦅buf ⸴ 0 ⸴ box⦆ ·
+    int64 i ↦ 1 ·
+    cycle i ≺ D ⟦
+        float64 vi ↦ fbuf_get⦅buf ⸴ i ⸴ box⦆ ·
+        when vi ≻ bv ⟦ bv ← vi · bi ← i · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield bi ·
+⟧
+
+// Serialize .qnmf v1 checkpoint: 32B header + ms (8192B) + cent (512B) + cnts (32B) = 8768 B
+process qnmf_save_ckpt⦅text path ⸴ int64 D ⸴ int64 S ⸴ int64 ms ⸴ int64 cent ⸴ int64 cnts⦆ → int64 ⟦
+    int64 ms_b ↦ S ⊗ D ⊗ D ⊗ 8 ·
+    int64 ct_b ↦ S ⊗ D ⊗ 8 ·
+    int64 cn_b ↦ S ⊗ 8 ·
+    int64 pay_b ↦ ms_b ⊕ ct_b ⊕ cn_b ·
+    int64 tot_b ↦ 32 ⊕ pay_b ·
+    int64 fbuf ↦ qadav_alloc⦅tot_b ⊕ 64⦆ ·
+
+    int64 i ↦ 0 ·
+    cycle i ≺ (ms_b ⊘ 8) ⟦ pe_set_u64⦅fbuf ⸴ 32 ⊕ (i ⊗ 8) ⸴ atomic_add64⦅ms ⊕ (i ⊗ 8) ⸴ 0⦆⦆ · i ← i ⊕ 1 · ⟧
+    i ← 0 ·
+    cycle i ≺ (ct_b ⊘ 8) ⟦ pe_set_u64⦅fbuf ⸴ 32 ⊕ ms_b ⊕ (i ⊗ 8) ⸴ atomic_add64⦅cent ⊕ (i ⊗ 8) ⸴ 0⦆⦆ · i ← i ⊕ 1 · ⟧
+    i ← 0 ·
+    cycle i ≺ S ⟦ pe_set_u64⦅fbuf ⸴ 32 ⊕ ms_b ⊕ ct_b ⊕ (i ⊗ 8) ⸴ atomic_add64⦅cnts ⊕ (i ⊗ 8) ⸴ 0⦆⦆ · i ← i ⊕ 1 · ⟧
+
+    int64 csum ↦ fnv1a_64⦅fbuf ⊕ 32 ⸴ pay_b⦆ ·
+    pe_set_u32⦅fbuf ⸴ 0 ⸴ 1179471441⦆ · // "QNMF"
+    pe_set_u32⦅fbuf ⸴ 4 ⸴ 1⦆ ·          // version 1
+    pe_set_u32⦅fbuf ⸴ 8 ⸴ D⦆ ·
+    pe_set_u32⦅fbuf ⸴ 12 ⸴ S⦆ ·
+    pe_set_u64⦅fbuf ⸴ 16 ⸴ pay_b⦆ ·
+    pe_set_u64⦅fbuf ⸴ 24 ⸴ csum⦆ ·
+
+    int64 h ↦ CreateFileA⦅path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    when h ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 nw ↦ qadav_alloc⦅16⦆ ·
+    WriteFile⦅h ⸴ fbuf ⸴ tot_b ⸴ nw ⸴ 0⦆ ·
+    CloseHandle⦅h⦆ ·
+    yield tot_b ·
+⟧
+
+process qnmf_load_verify_ckpt⦅int64 fbuf ⸴ int64 tot_b ⸴ int64 D ⸴ int64 S ⸴ int64 ms ⸴ int64 cent ⸴ int64 cnts⦆ → int64 ⟦
+    int64 magic ↦ atomic_add64⦅fbuf ⸴ 0⦆ & 4294967295 ·
+    when magic ≠ 1179471441 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 ver ↦ (atomic_add64⦅fbuf ⸴ 0⦆ ⊘ 4294967296) & 4294967295 ·
+    when ver ≠ 1 ⟦ yield 0 ⊖ 3 · ⟧
+    int64 pay_b ↦ atomic_add64⦅fbuf ⊕ 16 ⸴ 0⦆ ·
+    int64 exp_cs ↦ atomic_add64⦅fbuf ⊕ 24 ⸴ 0⦆ ·
+    int64 got_cs ↦ fnv1a_64⦅fbuf ⊕ 32 ⸴ pay_b⦆ ·
+    when got_cs ≠ exp_cs ⟦ yield 0 ⊖ 4 · ⟧ // Tampered/corrupted payload
+
+    int64 ms_b ↦ S ⊗ D ⊗ D ⊗ 8 ·
+    int64 ct_b ↦ S ⊗ D ⊗ 8 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ (ms_b ⊘ 8) ⟦ pe_set_u64⦅ms ⸴ i ⊗ 8 ⸴ atomic_add64⦅fbuf ⊕ 32 ⊕ (i ⊗ 8) ⸴ 0⦆⦆ · i ← i ⊕ 1 · ⟧
+    i ← 0 ·
+    cycle i ≺ (ct_b ⊘ 8) ⟦ pe_set_u64⦅cent ⸴ i ⊗ 8 ⸴ atomic_add64⦅fbuf ⊕ 32 ⊕ ms_b ⊕ (i ⊗ 8) ⸴ 0⦆⦆ · i ← i ⊕ 1 · ⟧
+    i ← 0 ·
+    cycle i ≺ S ⟦ pe_set_u64⦅cnts ⸴ i ⊗ 8 ⸴ atomic_add64⦅fbuf ⊕ 32 ⊕ ms_b ⊕ ct_b ⊕ (i ⊗ 8) ⸴ 0⦆⦆ · i ← i ⊕ 1 · ⟧
+    yield 0 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    const int64 D ↦ 16 ·
+    const int64 S ↦ 8 ·
+    const int64 N ↦ 24 ·
+    array<float64> box ↦ [0.0] ·
+    int64 ds_k ↦ qadav_alloc⦅N ⊗ D ⊗ 8 ⊕ 64⦆ ·
+    int64 tmp ↦ qadav_alloc⦅D ⊗ 8 ⊕ 64⦆ ·
+    int64 t ↦ 0 ·
+    cycle t ≺ N ⟦ gen_key16⦅ds_k ⸴ t ⸴ 42 ⸴ t ⸴ box⦆ · t ← t ⊕ 1 · ⟧
+
+    int64 ms ↦ qadav_alloc⦅S ⊗ D ⊗ D ⊗ 8 ⊕ 64⦆ ·
+    int64 cent ↦ qadav_alloc⦅S ⊗ D ⊗ 8 ⊕ 64⦆ ·
+    int64 cnts ↦ qadav_alloc⦅S ⊗ 8 ⊕ 16⦆ ·
+
+    int64 ep ↦ 0 ·
+    cycle ep ≺ 3 ⟦
+        t ← 0 ·
+        cycle t ≺ N ⟦
+            int64 sl ↦ qnmf_route⦅cent ⸴ cnts ⸴ S ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ 1 ⸴ box⦆ ·
+            int64 tgt ↦ (t ⊗ 5 ⊕ 1) & 15 ·
+            qnmf_delta⦅ms ⸴ sl ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ tgt ⸴ 0.85 ⸴ tmp ⸴ box⦆ ·
+            t ← t ⊕ 1 ·
+        ⟧
+        ep ← ep ⊕ 1 ·
+    ⟧
+
+    int64 pre_ok ↦ 0 ·
+    t ← 0 ·
+    cycle t ≺ N ⟦
+        int64 slq ↦ qnmf_route⦅cent ⸴ cnts ⸴ S ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ 0 ⸴ box⦆ ·
+        qnmf_query⦅ms ⸴ slq ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ tmp ⸴ box⦆ ·
+        when argmax_buf⦅tmp ⸴ D ⸴ box⦆ ≡ ((t ⊗ 5 ⊕ 1) & 15) ⟦ pre_ok ← pre_ok ⊕ 1 · ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+
+    // Save .qnmf v1 checkpoint
+    text ckpt_path ↦ "TMP\\p15_model.qnmf" ·
+    int64 saved_b ↦ qnmf_save_ckpt⦅ckpt_path ⸴ D ⸴ S ⸴ ms ⸴ cent ⸴ cnts⦆ ·
+
+    // Load into fresh zeroed buffers
+    int64 gen_rd ↦ 0 ⊖ 2147483648 ·
+    int64 hr ↦ CreateFileA⦅ckpt_path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when hr ≺ 0 ⟦ yield 20 · ⟧
+    int64 rbuf ↦ qadav_alloc⦅32768⦆ ·
+    int64 nr ↦ qadav_alloc⦅16⦆ ·
+    ReadFile⦅hr ⸴ rbuf ⸴ 32768 ⸴ nr ⸴ 0⦆ ·
+    CloseHandle⦅hr⦆ ·
+    int64 got_b ↦ atomic_add64⦅nr ⸴ 0⦆ & 4294967295 ·
+
+    int64 ms2 ↦ qadav_alloc⦅S ⊗ D ⊗ D ⊗ 8 ⊕ 64⦆ ·
+    int64 cent2 ↦ qadav_alloc⦅S ⊗ D ⊗ 8 ⊕ 64⦆ ·
+    int64 cnts2 ↦ qadav_alloc⦅S ⊗ 8 ⊕ 16⦆ ·
+    int64 ld_rc ↦ qnmf_load_verify_ckpt⦅rbuf ⸴ got_b ⸴ D ⸴ S ⸴ ms2 ⸴ cent2 ⸴ cnts2⦆ ·
+
+    int64 post_ok ↦ 0 ·
+    t ← 0 ·
+    cycle t ≺ N ⟦
+        int64 slq2 ↦ qnmf_route⦅cent2 ⸴ cnts2 ⸴ S ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ 0 ⸴ box⦆ ·
+        qnmf_query⦅ms2 ⸴ slq2 ⸴ D ⸴ ds_k ⸴ t ⊗ D ⸴ tmp ⸴ box⦆ ·
+        when argmax_buf⦅tmp ⸴ D ⸴ box⦆ ≡ ((t ⊗ 5 ⊕ 1) & 15) ⟦ post_ok ← post_ok ⊕ 1 · ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+
+    // Negative tamper test: flip 1 byte in rbuf payload -> must return -4
+    pe_set_byte⦅rbuf ⸴ 100 ⸴ pe_get_byte⦅rbuf ⸴ 100⦆ ^ 1⦆ ·
+    int64 tamper_rc ↦ qnmf_load_verify_ckpt⦅rbuf ⸴ got_b ⸴ D ⸴ S ⸴ ms2 ⸴ cent2 ⸴ cnts2⦆ ·
+
+    emit "AI_FW pre=" · emit pre_ok · emit "/24 savedB=" · emit saved_b · emit " ld_rc=" · emit ld_rc ·
+    emit " post=" · emit post_ok · emit "/24 tamper_rc=" · emit tamper_rc ·
+    when pre_ok ≡ 24 ∧ post_ok ≡ 24 ∧ ld_rc ≡ 0 ∧ tamper_rc ≡ (0 ⊖ 4) ⟦ yield 0 · ⟧
+    yield 1 ·
+⟧
