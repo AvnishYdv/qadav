@@ -1,0 +1,135 @@
+// examples/p16_cluster_checkpoint_coord.ydv
+// P16 Part 9: Distributed TCP Cluster Checkpointing, Duplicate-Task Prevention & Recovery
+// 1. Worker 2 (19102) completes Shard 1 (16/16) -> saved to TMP\p16_cluster_ckpt.bin (done_mask=2).
+// 2. Worker 1 (19199) fails -> checkpoint saved -> recovery phase reads checkpoint,
+//    skips Shard 1 (dup_prevented=1), fails over Shard 0 to Worker 3 (19103) -> 32/32.
+
+declare i64 @qadav_alloc(i64)
+declare void @pe_set_u16(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @atomic_add64(i64, i64)
+declare i64 @GetTickCount64()
+declare void @Sleep(i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @WSAStartup(i64, i64)
+declare i64 @socket(i64, i64, i64)
+declare i64 @connect(i64, i64, i64)
+declare i64 @send(i64, i64, i64, i64)
+declare i64 @recv(i64, i64, i64, i64)
+declare i64 @closesocket(i64)
+declare i64 @WSACleanup()
+
+process htons_i64⦅int64 p⦆ → int64 ⟦
+    int64 hi ↦ (p ⊘ 256) & 255 ·
+    int64 lo ↦ p & 255 ·
+    yield (lo ⊗ 256) ⊕ hi ·
+⟧
+
+process connect_retry_n⦅int64 port ⸴ int64 max_tries⦆ → int64 ⟦
+    int64 addr ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u16⦅addr ⸴ 0 ⸴ 2⦆ ·
+    pe_set_u16⦅addr ⸴ 2 ⸴ htons_i64⦅port⦆⦆ ·
+    pe_set_u32⦅addr ⸴ 4 ⸴ 16777343⦆ ·
+    int64 tries ↦ 0 ·
+    cycle tries ≺ max_tries ⟦
+        int64 s ↦ socket⦅2 ⸴ 1 ⸴ 6⦆ ·
+        when s ≽ 0 ⟦
+            when connect⦅s ⸴ addr ⸴ 16⦆ ≡ 0 ⟦ yield s · ⟧
+            closesocket⦅s⦆ ·
+        ⟧
+        Sleep⦅20⦆ ·
+        tries ← tries ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process spawn_worker⦅text cmdline ⸴ int64 pi_out⦆ → int64 ⟦
+    int64 si ↦ qadav_alloc⦅128⦆ ·
+    pe_set_u32⦅si ⸴ 0 ⸴ 104⦆ ·
+    yield CreateProcessA⦅0 ⸴ cmdline ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ si ⸴ pi_out⦆ ·
+⟧
+
+process dispatch_shard⦅int64 sock ⸴ int64 shard_id ⸴ int64 n_items ⸴ int64 seed⦆ → int64 ⟦
+    int64 req ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u64⦅req ⸴ 0 ⸴ shard_id⦆ ·
+    pe_set_u64⦅req ⸴ 8 ⸴ n_items⦆ ·
+    pe_set_u64⦅req ⸴ 16 ⸴ seed⦆ ·
+    yield send⦅sock ⸴ req ⸴ 24 ⸴ 0⦆ ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    int64 wsa ↦ qadav_alloc⦅512⦆ ·
+    when WSAStartup⦅514 ⸴ wsa⦆ ≠ 0 ⟦ yield 10 · ⟧
+    int64 t0 ↦ GetTickCount64⦅⦆ ·
+
+    // Phase 1: Execute Shard 1 on Worker 2 (19102)
+    int64 pi2 ↦ qadav_alloc⦅32⦆ ·
+    when spawn_worker⦅"TMP\\p15_cluster\\p14_worker.exe --port 19102" ⸴ pi2⦆ ≡ 0 ⟦ WSACleanup⦅⦆ · yield 11 · ⟧
+    int64 s2 ↦ connect_retry_n⦅19102 ⸴ 30⦆ ·
+    when s2 ≺ 0 ⟦ WSACleanup⦅⦆ · yield 12 · ⟧
+    dispatch_shard⦅s2 ⸴ 1 ⸴ 16 ⸴ 42⦆ ·
+    int64 resp1 ↦ qadav_alloc⦅32⦆ ·
+    int64 r1 ↦ recv⦅s2 ⸴ resp1 ⸴ 24 ⸴ 0⦆ ·
+    closesocket⦅s2⦆ ·
+    WaitForSingleObject⦅atomic_add64⦅pi2 ⸴ 0⦆ ⸴ 5000⦆ ·
+    CloseHandle⦅atomic_add64⦅pi2 ⸴ 0⦆⦆ · CloseHandle⦅atomic_add64⦅pi2 ⊕ 8 ⸴ 0⦆⦆ ·
+    int64 ok1 ↦ atomic_add64⦅resp1 ⊕ 8 ⸴ 0⦆ ·
+
+    // Probe Worker 1 (19199) -> fault detected, save checkpoint with done_mask=2 (Shard 1 done)
+    int64 s1 ↦ connect_retry_n⦅19199 ⸴ 2⦆ ·
+    int64 fault_det ↦ 0 ·
+    when s1 ≺ 0 ⟦ fault_det ← 1 · ⟧
+
+    text ckpt_path ↦ "TMP\\p16_cluster_ckpt.bin" ·
+    int64 ckbuf ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u64⦅ckbuf ⸴ 0 ⸴ 2⦆ ·    // done_mask = bit 1 (Shard 1 complete)
+    pe_set_u64⦅ckbuf ⸴ 8 ⸴ 0⦆ ·    // ok0 = 0
+    pe_set_u64⦅ckbuf ⸴ 16 ⸴ ok1⦆ · // ok1 = 16
+    int64 hw ↦ CreateFileA⦅ckpt_path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    int64 nw ↦ qadav_alloc⦅16⦆ ·
+    WriteFile⦅hw ⸴ ckbuf ⸴ 24 ⸴ nw ⸴ 0⦆ ·
+    CloseHandle⦅hw⦆ ·
+
+    // Phase 2: Recover from checkpoint, prevent duplicate Shard 1, failover Shard 0 to 19103
+    int64 rbuf ↦ qadav_alloc⦅32⦆ ·
+    int64 gen_rd ↦ 0 ⊖ 2147483648 ·
+    int64 hr ↦ CreateFileA⦅ckpt_path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    int64 nr ↦ qadav_alloc⦅16⦆ ·
+    ReadFile⦅hr ⸴ rbuf ⸴ 24 ⸴ nr ⸴ 0⦆ ·
+    CloseHandle⦅hr⦆ ·
+
+    int64 rec_mask ↦ atomic_add64⦅rbuf ⸴ 0⦆ ·
+    int64 rec_ok1 ↦ atomic_add64⦅rbuf ⊕ 16 ⸴ 0⦆ ·
+    int64 dup_prevented ↦ 0 ·
+    when (rec_mask & 2) ≠ 0 ⟦ dup_prevented ← 1 · ⟧
+
+    int64 ok0 ↦ 0 ·
+    when (rec_mask & 1) ≡ 0 ⟦
+        int64 pi3 ↦ qadav_alloc⦅32⦆ ·
+        when spawn_worker⦅"TMP\\p15_cluster\\p14_worker.exe --port 19103" ⸴ pi3⦆ ≡ 0 ⟦ WSACleanup⦅⦆ · yield 13 · ⟧
+        int64 s3 ↦ connect_retry_n⦅19103 ⸴ 30⦆ ·
+        when s3 ≺ 0 ⟦ WSACleanup⦅⦆ · yield 14 · ⟧
+        dispatch_shard⦅s3 ⸴ 0 ⸴ 16 ⸴ 42⦆ ·
+        int64 resp0 ↦ qadav_alloc⦅32⦆ ·
+        recv⦅s3 ⸴ resp0 ⸴ 24 ⸴ 0⦆ ·
+        closesocket⦅s3⦆ ·
+        WaitForSingleObject⦅atomic_add64⦅pi3 ⸴ 0⦆ ⸴ 5000⦆ ·
+        CloseHandle⦅atomic_add64⦅pi3 ⸴ 0⦆⦆ · CloseHandle⦅atomic_add64⦅pi3 ⊕ 8 ⸴ 0⦆⦆ ·
+        ok0 ← atomic_add64⦅resp0 ⊕ 8 ⸴ 0⦆ ·
+    ⟧
+
+    int64 tot_ok ↦ ok0 ⊕ rec_ok1 ·
+    int64 t1 ↦ GetTickCount64⦅⦆ ·
+    emit "CLUSTER_CKPT_RECOVER fault=" · emit fault_det ·
+    emit " dup_prevented=" · emit dup_prevented ·
+    emit " ok=" · emit tot_ok · emit "/32 wall_ms=" · emit t1 ⊖ t0 · emit "\n" ·
+    WSACleanup⦅⦆ ·
+    when fault_det ≡ 1 ∧ dup_prevented ≡ 1 ∧ tot_ok ≡ 32 ⟦ yield 0 · ⟧
+    yield 1 ·
+⟧

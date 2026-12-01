@@ -1,0 +1,212 @@
+// examples/p17/p17_qnmf_generalization.ydv
+// P17-G: Held-Out Generalization & Continual Learning Retention (Single-Slot S=1 vs Multi-Slot S=4 QNMF)
+// Task A: Classes 0,1 (8 train, 16 unseen held-out); Task B: Classes 2,3 (8 train, 16 unseen held-out).
+// Sequential training (Task A -> Task B, zero replay). 5 seeds: {42, 123, 999, 2026, 7777}.
+
+declare i64 @qadav_alloc(i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @atomic_add64(i64, i64)
+
+process lcg_next⦅int64 s⦆ → int64 ⟦
+    yield ((s ⊗ 6364136223846793005) ⊕ 1442695040888963407) & 2147483647 ·
+⟧
+
+process fbuf_get⦅int64 buf ⸴ int64 idx ⸴ array<float64> box⦆ → float64 ⟦
+    int64 bptr ↦ atomic_add64⦅box ⸴ 0⦆ ·
+    pe_set_u64⦅bptr ⸴ 0 ⸴ atomic_add64⦅buf ⊕ (idx ⊗ 8) ⸴ 0⦆⦆ ·
+    yield box[0] ·
+⟧
+
+process fbuf_set⦅int64 buf ⸴ int64 idx ⸴ float64 val ⸴ array<float64> box⦆ → int64 ⟦
+    int64 bptr ↦ atomic_add64⦅box ⸴ 0⦆ ·
+    box[0] ← val ·
+    pe_set_u64⦅buf ⸴ idx ⊗ 8 ⸴ atomic_add64⦅bptr ⸴ 0⦆⦆ ·
+    yield 0 ·
+⟧
+
+process fast_sqrt⦅float64 x⦆ → float64 ⟦
+    when x ≼ 0.0 ⟦ yield 0.0 · ⟧
+    float64 g ↦ 1.0 ·
+    when x ≻ 1.0 ⟦ g ← x ⊗ 0.5 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ 10 ⟦ g ← 0.5 ⊗ (g ⊕ (x ⊘ g)) · i ← i ⊕ 1 · ⟧
+    yield g ·
+⟧
+
+// Generate 4 orthogonal-ish class prototypes in R^16 + noisy sample
+process gen_sample⦅int64 kbuf ⸴ int64 vbuf ⸴ int64 idx ⸴ int64 cls ⸴ int64 seed ⸴ int64 sample_id ⸴ array<float64> box⦆ → int64 ⟦
+    int64 D ↦ 16 ·
+    int64 rng ↦ (seed ⊗ 1315423911) ⊕ (sample_id ⊗ 2654435761) ⊕ (cls ⊗ 97531) ·
+    float64 n2 ↦ 0.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ D ⟦
+        rng ← lcg_next⦅rng⦆ ·
+        float64 noise ↦ ((((rng & 1023) ⊖ 512) ⊗ 1.0) ⊘ 512.0) ⊗ 0.55 ·
+        float64 proto ↦ 0.70 ·
+        when (i ⊘ 4) ≡ cls ⟦ proto ← 1.40 · ⟧
+        float64 val ↦ proto ⊕ noise ·
+        fbuf_set⦅kbuf ⸴ (idx ⊗ D) ⊕ i ⸴ val ⸴ box⦆ ·
+        n2 ← n2 ⊕ (val ⊗ val) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    float64 nm ↦ fast_sqrt⦅n2⦆ ·
+    when nm ≺ 0.0001 ⟦ nm ← 1.0 · ⟧
+    i ← 0 ·
+    cycle i ≺ D ⟦
+        fbuf_set⦅kbuf ⸴ (idx ⊗ D) ⊕ i ⸴ fbuf_get⦅kbuf ⸴ (idx ⊗ D) ⊕ i ⸴ box⦆ ⊘ nm ⸴ box⦆ ·
+        fbuf_set⦅vbuf ⸴ (idx ⊗ D) ⊕ i ⸴ 0.0 ⸴ box⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    fbuf_set⦅vbuf ⸴ (idx ⊗ D) ⊕ cls ⸴ 1.0 ⸴ box⦆ ·
+    yield 0 ·
+⟧
+
+process qnmf_route⦅int64 cent ⸴ int64 cnts ⸴ int64 S ⸴ int64 D ⸴ int64 k_buf ⸴ int64 k_off ⸴ int64 is_write ⸴ array<float64> box⦆ → int64 ⟦
+    int64 best_s ↦ 0 ·
+    float64 best_sim ↦ ⊖1000.0 ·
+    int64 free_s ↦ 0 ⊖ 1 ·
+    int64 s ↦ 0 ·
+    cycle s ≺ S ⟦
+        int64 c_s ↦ atomic_add64⦅cnts ⊕ (s ⊗ 8) ⸴ 0⦆ ·
+        when c_s ≡ 0 ⟦ when free_s ≺ 0 ⟦ free_s ← s · ⟧ ⟧
+        otherwise ⟦
+            float64 dot ↦ 0.0 ·
+            int64 i ↦ 0 ·
+            cycle i ≺ D ⟦
+                dot ← dot ⊕ (fbuf_get⦅k_buf ⸴ k_off ⊕ i ⸴ box⦆ ⊗ fbuf_get⦅cent ⸴ (s ⊗ D) ⊕ i ⸴ box⦆) ·
+                i ← i ⊕ 1 ·
+            ⟧
+            when dot ≻ best_sim ⟦ best_sim ← dot · best_s ← s · ⟧
+        ⟧
+        s ← s ⊕ 1 ·
+    ⟧
+    when is_write ≡ 1 ⟦
+        when free_s ≽ 0 ∧ best_sim ≺ 0.60 ⟦
+            best_s ← free_s ·
+            int64 i ↦ 0 ·
+            cycle i ≺ D ⟦
+                fbuf_set⦅cent ⸴ (best_s ⊗ D) ⊕ i ⸴ fbuf_get⦅k_buf ⸴ k_off ⊕ i ⸴ box⦆ ⸴ box⦆ ·
+                i ← i ⊕ 1 ·
+            ⟧
+        ⟧
+        pe_set_u64⦅cnts ⊕ (best_s ⊗ 8) ⸴ 0 ⸴ atomic_add64⦅cnts ⊕ (best_s ⊗ 8) ⸴ 0⦆ ⊕ 1⦆ ·
+    ⟧
+    yield best_s ·
+⟧
+
+process qnmf_step_range⦅int64 ms ⸴ int64 cent ⸴ int64 cnts ⸴ int64 S ⸴ int64 kbuf ⸴ int64 vbuf ⸴ int64 i0 ⸴ int64 i1 ⸴ array<float64> box⦆ → int64 ⟦
+    int64 D ↦ 16 ·
+    int64 ep ↦ 0 ·
+    cycle ep ≺ 3 ⟦
+        int64 n ↦ i0 ·
+        cycle n ≺ i1 ⟦
+            int64 wr ↦ 0 ·
+            when ep ≡ 0 ⟦ wr ← 1 · ⟧
+            int64 sl ↦ qnmf_route⦅cent ⸴ cnts ⸴ S ⸴ D ⸴ kbuf ⸴ n ⊗ D ⸴ wr ⸴ box⦆ ·
+            int64 wbase ↦ sl ⊗ D ⊗ D ·
+            int64 r ↦ 0 ·
+            cycle r ≺ D ⟦
+                float64 pred ↦ 0.0 ·
+                int64 c ↦ 0 ·
+                cycle c ≺ D ⟦
+                    pred ← pred ⊕ (fbuf_get⦅ms ⸴ wbase ⊕ (r ⊗ D) ⊕ c ⸴ box⦆ ⊗ fbuf_get⦅kbuf ⸴ (n ⊗ D) ⊕ c ⸴ box⦆) ·
+                    c ← c ⊕ 1 ·
+                ⟧
+                float64 err ↦ fbuf_get⦅vbuf ⸴ (n ⊗ D) ⊕ r ⸴ box⦆ ⊖ pred ·
+                c ← 0 ·
+                cycle c ≺ D ⟦
+                    int64 idx ↦ wbase ⊕ (r ⊗ D) ⊕ c ·
+                    fbuf_set⦅ms ⸴ idx ⸴ fbuf_get⦅ms ⸴ idx ⸴ box⦆ ⊕ (0.4 ⊗ err ⊗ fbuf_get⦅kbuf ⸴ (n ⊗ D) ⊕ c ⸴ box⦆) ⸴ box⦆ ·
+                    c ← c ⊕ 1 ·
+                ⟧
+                r ← r ⊕ 1 ·
+            ⟧
+            n ← n ⊕ 1 ·
+        ⟧
+        ep ← ep ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process eval_range⦅int64 ms ⸴ int64 cent ⸴ int64 cnts ⸴ int64 S ⸴ int64 kbuf ⸴ int64 vbuf ⸴ int64 i0 ⸴ int64 i1 ⸴ array<float64> box⦆ → int64 ⟦
+    int64 D ↦ 16 ·
+    int64 ok ↦ 0 ·
+    int64 n ↦ i0 ·
+    cycle n ≺ i1 ⟦
+        int64 sl ↦ qnmf_route⦅cent ⸴ cnts ⸴ S ⸴ D ⸴ kbuf ⸴ n ⊗ D ⸴ 0 ⸴ box⦆ ·
+        int64 wbase ↦ sl ⊗ D ⊗ D ·
+        int64 best_c ↦ 0 ·
+        float64 best_v ↦ ⊖1000.0 ·
+        int64 exp_c ↦ 0 ·
+        int64 r ↦ 0 ·
+        cycle r ≺ 4 ⟦
+            float64 acc ↦ 0.0 ·
+            int64 c ↦ 0 ·
+            cycle c ≺ D ⟦
+                acc ← acc ⊕ (fbuf_get⦅ms ⸴ wbase ⊕ (r ⊗ D) ⊕ c ⸴ box⦆ ⊗ fbuf_get⦅kbuf ⸴ (n ⊗ D) ⊕ c ⸴ box⦆) ·
+                c ← c ⊕ 1 ·
+            ⟧
+            when acc ≻ best_v ⟦ best_v ← acc · best_c ← r · ⟧
+            when fbuf_get⦅vbuf ⸴ (n ⊗ D) ⊕ r ⸴ box⦆ ≻ 0.5 ⟦ exp_c ← r · ⟧
+            r ← r ⊕ 1 ·
+        ⟧
+        when best_c ≡ exp_c ⟦ ok ← ok ⊕ 1 · ⟧
+        n ← n ⊕ 1 ·
+    ⟧
+    yield ok ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    array<float64> box ↦ [0.0] ·
+    int64 D ↦ 16 ·
+    int64 tr_k ↦ qadav_alloc⦅16 ⊗ D ⊗ 8⦆ ·
+    int64 tr_v ↦ qadav_alloc⦅16 ⊗ D ⊗ 8⦆ ·
+    int64 te_k ↦ qadav_alloc⦅32 ⊗ D ⊗ 8⦆ ·
+    int64 te_v ↦ qadav_alloc⦅32 ⊗ D ⊗ 8⦆ ·
+
+    int64 s1_tot ↦ 0 ·
+    int64 s4_tot ↦ 0 ·
+    int64 si ↦ 0 ·
+    cycle si ≺ 5 ⟦
+        int64 sd ↦ 42 ·
+        when si ≡ 1 ⟦ sd ← 123 · ⟧
+        when si ≡ 2 ⟦ sd ← 999 · ⟧
+        when si ≡ 3 ⟦ sd ← 2026 · ⟧
+        when si ≡ 4 ⟦ sd ← 7777 · ⟧
+
+        // 16 train (0..7 Task A, 8..15 Task B), 32 held-out test (0..15 Task A, 16..31 Task B)
+        int64 i ↦ 0 ·
+        cycle i ≺ 16 ⟦
+            gen_sample⦅tr_k ⸴ tr_v ⸴ i ⸴ i ⊘ 4 ⸴ sd ⸴ i ⸴ box⦆ ·
+            i ← i ⊕ 1 ·
+        ⟧
+        i ← 0 ·
+        cycle i ≺ 32 ⟦
+            gen_sample⦅te_k ⸴ te_v ⸴ i ⸴ i ⊘ 8 ⸴ sd ⸴ 100 ⊕ i ⸴ box⦆ ·
+            i ← i ⊕ 1 ·
+        ⟧
+
+        // Single-Slot S=1
+        int64 ms1 ↦ qadav_alloc⦅1 ⊗ D ⊗ D ⊗ 8⦆ ·
+        int64 cent1 ↦ qadav_alloc⦅1 ⊗ D ⊗ 8⦆ ·
+        int64 cnts1 ↦ qadav_alloc⦅1 ⊗ 8⦆ ·
+        qnmf_step_range⦅ms1 ⸴ cent1 ⸴ cnts1 ⸴ 1 ⸴ tr_k ⸴ tr_v ⸴ 0 ⸴ 8 ⸴ box⦆ ·
+        qnmf_step_range⦅ms1 ⸴ cent1 ⸴ cnts1 ⸴ 1 ⸴ tr_k ⸴ tr_v ⸴ 8 ⸴ 16 ⸴ box⦆ ·
+        int64 ok1 ↦ eval_range⦅ms1 ⸴ cent1 ⸴ cnts1 ⸴ 1 ⸴ te_k ⸴ te_v ⸴ 0 ⸴ 32 ⸴ box⦆ ·
+
+        // Multi-Slot S=4
+        int64 ms4 ↦ qadav_alloc⦅4 ⊗ D ⊗ D ⊗ 8⦆ ·
+        int64 cent4 ↦ qadav_alloc⦅4 ⊗ D ⊗ 8⦆ ·
+        int64 cnts4 ↦ qadav_alloc⦅4 ⊗ 8⦆ ·
+        qnmf_step_range⦅ms4 ⸴ cent4 ⸴ cnts4 ⸴ 4 ⸴ tr_k ⸴ tr_v ⸴ 0 ⸴ 8 ⸴ box⦆ ·
+        qnmf_step_range⦅ms4 ⸴ cent4 ⸴ cnts4 ⸴ 4 ⸴ tr_k ⸴ tr_v ⸴ 8 ⸴ 16 ⸴ box⦆ ·
+        int64 ok4 ↦ eval_range⦅ms4 ⸴ cent4 ⸴ cnts4 ⸴ 4 ⸴ te_k ⸴ te_v ⸴ 0 ⸴ 32 ⸴ box⦆ ·
+
+        s1_tot ← s1_tot ⊕ ok1 ·
+        s4_tot ← s4_tot ⊕ ok4 ·
+        emit "GEN seed=" · emit sd · emit " S1_heldout=" · emit ok1 · emit "/32 S4_heldout=" · emit ok4 · emit "/32\n" ·
+        si ← si ⊕ 1 ·
+    ⟧
+    emit "GEN_TOTAL S1=" · emit s1_tot · emit "/160 S4=" · emit s4_tot · emit "/160\n" ·
+    yield 0 ·
+⟧

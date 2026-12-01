@@ -1,0 +1,50 @@
+// examples/p16_qadav_lib.ydv
+// P16 Universal Interoperability: Native Win64 DLL compiled by bin/qyn_native.exe --dll
+// Exports Win64 ABI functions for C, Rust, Go, Python, and C# callers.
+
+declare i64 @pe_get_byte(i64, i64)
+declare i64 @atomic_add64(i64, i64)
+
+// QIC v1.0 = (1 << 16) | 0 = 65536
+export process qdv_abi_version⦅⦆ → int64 ⟦
+    yield 65536 ·
+⟧
+
+// Arithmetic & Win64 register argument test: (a + b) * c
+export process qdv_add_mul⦅int64 a ⸴ int64 b ⸴ int64 c⦆ → int64 ⟦
+    yield (a ⊕ b) ⊗ c ·
+⟧
+
+// Win64 XMM0..XMM2 float64 ABI test: a * b + c -> XMM0
+export process qdv_fma_f64⦅float64 a ⸴ float64 b ⸴ float64 c⦆ → float64 ⟦
+    yield (a ⊗ b) ⊕ c ·
+⟧
+
+// FNV-1a 64-bit buffer hash with null/length validation (-1 null ptr, -2 negative len)
+export process qdv_fnv1a_buf⦅int64 ptr ⸴ int64 len⦆ → int64 ⟦
+    when ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when len ≺ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 h ↦ 0 ⊖ 3750763034362895579 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ len ⟦
+        int64 b ↦ pe_get_byte⦅ptr ⸴ i⦆ ·
+        h ← (h ^ b) ⊗ 1099511628211 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield h ·
+⟧
+
+// Fixed-point dot product of two int64[n] arrays (-1 null ptr, -2 invalid len)
+export process qdv_dot_i64⦅int64 a_ptr ⸴ int64 b_ptr ⸴ int64 n⦆ → int64 ⟦
+    when a_ptr ≡ 0 ∨ b_ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when n ≺ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 acc ↦ 0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        int64 va ↦ atomic_add64⦅a_ptr ⊕ (i ⊗ 8) ⸴ 0⦆ ·
+        int64 vb ↦ atomic_add64⦅b_ptr ⊕ (i ⊗ 8) ⸴ 0⦆ ·
+        acc ← acc ⊕ (va ⊗ vb) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield acc ·
+⟧

@@ -1,4 +1,4 @@
-# Qadav (.ydv) Authoritative Language Specification — M88-P14
+# Qadav (.ydv) Authoritative Language Specification — M88-P16 (v2.0)
 
 ## 1. Lexical Structure & Dual-Notation Identity
 Qadav (`.ydv`) is a UTF-8, statically typed, systems- and AI-native programming language targeting freestanding Win64 PE32+ binaries via `bin/qyn_native.exe`.
@@ -21,12 +21,14 @@ Qadav (`.ydv`) is a UTF-8, statically typed, systems- and AI-native programming 
 - Two-pass signature pre-registration (`qyn_preregister_fns`) resolves forward `process` return types and enforces arity (`code=5`).
 - Native Win64 CallN marshalling supports `0..100+` arguments with 16-byte stack alignment.
 
-## 4. Memory, Ownership & Control Flow
+## 4. Memory, Ownership, Immutability & Control Flow
+- **Immutability (`const`):** `const <Type> name ↦ expr ·` binds an immutable variable; any subsequent reassignment (`name ← ...`) is rejected at compile time (`code=17`).
 - **Ownership (`move`):** `move var` transfers ownership and marks `var` as `MOVED`; subsequent reads or double-moves fail at compile time (`code=16`).
 - **Scope Safety:** Out-of-scope variable access fails at compile time (`code=4`).
 - **Bounds Safety:** Array and string indexing emit runtime bounds checks trapping to `ExitProcess(99)`.
 - **Control Flow:** `when ... ⟦ ... ⟧ otherwise ⟦ ... ⟧`, `cycle cond ⟦ ... ⟧` with nested `break` and `continue`, `static_assert <const_expr>`.
 
-## 5. Module System & Native Runtime ABI
+## 5. Module System, DLL Exports & Native Runtime ABI
 - `import <name>` searches CWD, `stdlib\`, `internal\qadav_native\`, `selfhost\`, `examples\`, entry-file parent directory, and `-I <dir>` / `--include <dir>` paths with cycle detection (`code=11`).
+- **Shared-Library Compilation (`--dll` & `export process`):** `bin/qyn_native.exe <src.ydv> --dll -o <out.dll>` emits a Win64 PE32+ DLL (`IMAGE_FILE_DLL`), a `DllMain` entrypoint returning `1`, and a lexicographically sorted PE32+ `.edata` Export Directory in `.rdata` for every `export process` symbol, conforming to [QADAV_INTEROP_CONTRACT.md](file:///C:/Users/avnis/Downloads/Qadav/docs/QADAV_INTEROP_CONTRACT.md).
 - Native PE32+ `.idata` imports `KERNEL32.dll` (30), `WS2_32.dll` (10), and `Secur32.dll` (8 Schannel TLS).
