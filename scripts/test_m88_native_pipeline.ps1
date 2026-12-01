@@ -1,4 +1,4 @@
-# scripts/test_m88_native_pipeline.ps1
+﻿# scripts/test_m88_native_pipeline.ps1
 # M88 Prompt 2 End-to-End Verification Suite for Qadav-Native Compiler (compiler/qyn_native.ydv)
 # Tests real .ydv source -> qyn_native_e2e.exe -> PE32+ .exe -> real Windows execution!
 
@@ -15,57 +15,11 @@ try {
     Write-Host "  M88-L: QADAV-NATIVE COMPILER END-TO-END PIPELINE VERIFICATION" -ForegroundColor Cyan
     Write-Host "================================================================================" -ForegroundColor Cyan
 
-    # 1. Build compiler/qyn_native.ydv -> qyn_native_e2e.exe
-    $llPath = Join-Path $tmpDir "qn.ll"
-    $objPath = Join-Path $tmpDir "qn.o"
-    $s1Exe = Join-Path $tmpDir "qyn_stage1.exe"
+    # 1. Build compiler/qyn_native.ydv -> qyn_native_e2e.exe (100% Qadav-native, zero bin/qyn.exe/clang/lld)
+    $s1Exe = Join-Path $rootDir "bin\qyn_native.exe"
     $compilerExe = Join-Path $tmpDir "qyn_native_e2e.exe"
-
-    & (Join-Path $rootDir "bin\qyn.exe") emit-llvm (Join-Path $rootDir "compiler\qyn_stage1_boot.ydv") | Out-File -FilePath $llPath -Encoding ascii
-    $lines = Get-Content $llPath
-    $seen = @{}
-    $filtered = @()
-    $decls = @(
-        "declare i64 @pe_get_byte(i64, i64)",
-        "declare void @pe_set_byte(i64, i64, i64)",
-        "declare void @pe_set_u16(i64, i64, i64)",
-        "declare void @pe_set_u32(i64, i64, i64)",
-        "declare void @pe_set_u64(i64, i64, i64)",
-        "declare i64 @qadav_file_open_read(i64)",
-        "declare i64 @qadav_file_open_write(i64)",
-        "declare i64 @qadav_file_read(i64, i64, i64)",
-        "declare i64 @qadav_file_write(i64, i64, i64)",
-        "declare i64 @qadav_file_close(i64)",
-        "declare i64 @GetCommandLineA()",
-        "declare i64 @GetStdHandle(i64)",
-        "declare i64 @ReadFile(i64, i64, i64, i64, i64)",
-        "declare i64 @WriteFile(i64, i64, i64, i64, i64)",
-        "declare i64 @CloseHandle(i64)",
-        "declare i64 @VirtualAlloc(i64, i64, i64, i64)"
-    )
-    foreach ($l in $lines) {
-        $t = $l.Trim()
-        if ($t -match '^declare\s+') {
-            if (-not $seen.ContainsKey($t)) { $seen[$t] = $true; $filtered += $l }
-        } else {
-            $filtered += $l
-            if ($t -match '^source_filename') { $filtered += $decls }
-        }
-    }
-    Set-Content -Path $llPath -Value $filtered -Encoding ascii
-    & clang -c -O2 $llPath -o $objPath -Wno-override-module
-    if ($LASTEXITCODE -ne 0) { throw "clang failed to compile qyn_native.ydv" }
-
-    $rtObjs = @(
-        (Join-Path $rootDir "TMP\runtime_objs\io.o"),
-        (Join-Path $rootDir "TMP\runtime_objs\rt.o"),
-        (Join-Path $rootDir "TMP\runtime_objs\pe.o"),
-        (Join-Path $rootDir "TMP\runtime_objs\alloc.o")
-    ) -join " "
-    $kernelLib = Join-Path $rootDir "TMP\runtime_objs\kernel32.lib"
-    cmd.exe /c "clang -O2 `"$objPath`" $rtObjs -nostdlib -fuse-ld=lld -Wl,-entry:main -Wl,-subsystem:console `"$kernelLib`" -o `"$s1Exe`""
-    if (-not (Test-Path $s1Exe)) { throw "Failed to link qyn_stage1.exe" }
-    cmd.exe /c "`"$s1Exe`" --stdin < `"$(Join-Path $rootDir 'compiler\qyn_native.ydv')`" > `"$compilerExe`""
+    if (-not (Test-Path $s1Exe)) { throw "Missing bin\qyn_native.exe" }
+    & $s1Exe (Join-Path $rootDir "compiler\qyn_native.ydv") -o $compilerExe
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $compilerExe)) { throw "Failed to compile qyn_native.ydv with Stage 1" }
     Write-Host "[BUILD PASS] qyn_native_e2e.exe built natively via Stage 1 ($((Get-Item $compilerExe).Length) bytes)" -ForegroundColor Green
 

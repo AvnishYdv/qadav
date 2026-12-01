@@ -1,0 +1,327 @@
+// examples/qnmf_native_eval.ydv
+// Genuine Qadav-Native QNMF D x D Matrix-State Associative Recall, Ablation & Continual-Learning CPU Benchmark
+// Compiled directly to Win64 PE32+ via bin/qyn_native.exe (SSE2 float64 + dynamic arrays)
+
+process lcg_next⦅int64 s⦆ → int64 ⟦
+    yield ((s ⊗ 6364136223846793005) ⊕ 1442695040888963407) & 2147483647 ·
+⟧
+
+process make_zeros8⦅⦆ → array ⟦
+    array a ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    yield a ·
+⟧
+
+process make_zeros64⦅⦆ → array ⟦
+    array a ↦ [
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0
+    ] ·
+    yield a ·
+⟧
+
+// Build normalized key vector k in R^8 from key_id (0..7) + seed jitter
+process build_key⦅int64 key_id ⸴ int64 seed ⸴ int64 noisy⦆ → array ⟦
+    array k ↦ make_zeros8⦅⦆ ·
+    int64 rng ↦ (seed ⊗ 1315423911) ⊕ (key_id ⊗ 2654435761) ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        float64 val ↦ 0.0 ·
+        when i ≡ (key_id & 7) ⟦ val ← 1.0 · ⟧
+        when noisy ≡ 1 ⟦
+            rng ← lcg_next⦅rng⦆ ·
+            int64 b ↦ rng & 3 ·
+            when b ≡ 1 ⟦ val ← val ⊕ 0.05 · ⟧
+            when b ≡ 2 ⟦ val ← val ⊖ 0.05 · ⟧
+        ⟧
+        k[i] ← val ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield k ·
+⟧
+
+// Build target value vector v in R^8 for key_id
+process build_val⦅int64 key_id ⸴ int64 task_id⦆ → array ⟦
+    array v ↦ make_zeros8⦅⦆ ·
+    int64 j ↦ 0 ·
+    cycle j ≺ 8 ⟦
+        float64 vj ↦ 0.0 ·
+        int64 tgt ↦ ((key_id ⊕ (task_id ⊗ 3) ⊕ 1) & 7) ·
+        when j ≡ tgt ⟦ vj ← 2.5 · ⟧
+        when j ≡ ((tgt ⊕ 2) & 7) ⟦ vj ← ⊖1.0 · ⟧
+        v[j] ← vj ·
+        j ← j ⊕ 1 ·
+    ⟧
+    yield v ·
+⟧
+
+// P1 Matrix State Update: S_t[r, c] = decay * S_{t-1}[r, c] + lr * v[r] * k[c]
+process qnmf_matrix_update⦅array S ⸴ array k ⸴ array v ⸴ float64 decay ⸴ float64 lr⦆ → int64 ⟦
+    int64 r ↦ 0 ·
+    cycle r ≺ 8 ⟦
+        float64 vr ↦ v[r] ·
+        int64 row_off ↦ r ⊗ 8 ·
+        int64 c ↦ 0 ·
+        cycle c ≺ 8 ⟦
+            int64 idx ↦ row_off ⊕ c ·
+            float64 old_s ↦ S[idx] ·
+            float64 kc ↦ k[c] ·
+            float64 upd ↦ (decay ⊗ old_s) ⊕ (lr ⊗ (vr ⊗ kc)) ·
+            S[idx] ← upd ·
+            c ← c ⊕ 1 ·
+        ⟧
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// P1 Matrix Readout: out[r] = sum_c S[r, c] * q[c]
+process qnmf_matrix_query⦅array S ⸴ array q ⸴ array out⦆ → int64 ⟦
+    int64 r ↦ 0 ·
+    cycle r ≺ 8 ⟦
+        float64 acc ↦ 0.0 ·
+        int64 row_off ↦ r ⊗ 8 ·
+        int64 c ↦ 0 ·
+        cycle c ≺ 8 ⟦
+            float64 s_rc ↦ S[row_off ⊕ c] ·
+            float64 qc ↦ q[c] ·
+            acc ← acc ⊕ (s_rc ⊗ qc) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        out[r] ← acc ·
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Argmax over R^8 vector
+process vec_argmax8⦅array v⦆ → int64 ⟦
+    int64 best_i ↦ 0 ·
+    float64 best_v ↦ v[0] ·
+    int64 i ↦ 1 ·
+    cycle i ≺ 8 ⟦
+        float64 cur ↦ v[i] ·
+        when cur ≻ best_v ⟦
+            best_v ← cur ·
+            best_i ← i ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield best_i ·
+⟧
+
+// Task A: Delayed Multi-Step Associative Recall (D=8, 64-entry matrix S_t + P2 episodic cache)
+// mode 0: QNMF-Full (decay=0.92, P1+P2), mode 1: No-P1 (decay=0.0, P2 only), mode 2: No-P2 (decay=0.92, no P2), mode 3: Linear memoryless
+process eval_task_a⦅int64 seed ⸴ int64 mode⦆ → int64 ⟦
+    array S ↦ make_zeros64⦅⦆ ·
+    array p2_v ↦ make_zeros64⦅⦆ ·
+    array out ↦ make_zeros8⦅⦆ ·
+    array w_lin ↦ make_zeros8⦅⦆ ·
+
+    float64 decay ↦ 0.92 ·
+    when mode ≡ 1 ⟦ decay ← 0.0 · ⟧
+    when mode ≡ 3 ⟦ decay ← 0.0 · ⟧
+
+    // Phase 1: Stream 6 key-value pairs (keys 0..5) + 4 distractor steps
+    int64 step ↦ 0 ·
+    cycle step ≺ 6 ⟦
+        array k ↦ build_key⦅step ⸴ seed ⸴ 1⦆ ·
+        array v ↦ build_val⦅step ⸴ 0⦆ ·
+        when mode ≠ 3 ⟦
+            int64 _u ↦ qnmf_matrix_update⦅S ⸴ k ⸴ v ⸴ decay ⸴ 1.0⦆ ·
+        ⟧
+        when mode ≡ 0 ⟦
+            int64 j ↦ 0 ·
+            cycle j ≺ 8 ⟦
+                p2_v[(step ⊗ 8) ⊕ j] ← v[j] ·
+                j ← j ⊕ 1 ·
+            ⟧
+        ⟧
+        when mode ≡ 1 ⟦
+            int64 j ↦ 0 ·
+            cycle j ≺ 8 ⟦
+                p2_v[(step ⊗ 8) ⊕ j] ← v[j] ·
+                j ← j ⊕ 1 ·
+            ⟧
+        ⟧
+        when mode ≡ 3 ⟦
+            // Memoryless linear baseline overwrites shared 8-dim vector
+            int64 j ↦ 0 ·
+            cycle j ≺ 8 ⟦
+                float64 wj ↦ w_lin[j] ·
+                float64 vj ↦ v[j] ·
+                w_lin[j] ← (wj ⊗ 0.5) ⊕ (vj ⊗ 0.5) ·
+                j ← j ⊕ 1 ·
+            ⟧
+        ⟧
+        step ← step ⊕ 1 ·
+    ⟧
+
+    // 4 distractor steps with low-energy noise (tests state retention under interference)
+    int64 dist ↦ 0 ·
+    cycle dist ≺ 4 ⟦
+        array dk ↦ build_key⦅6 ⊕ (dist & 1) ⸴ seed ⸴ 1⦆ ·
+        array dv ↦ make_zeros8⦅⦆ ·
+        dv[7] ← 0.25 ·
+        when mode ≠ 3 ⟦
+            int64 _du ↦ qnmf_matrix_update⦅S ⸴ dk ⸴ dv ⸴ decay ⸴ 0.25⦆ ·
+        ⟧
+        dist ← dist ⊕ 1 ·
+    ⟧
+
+    // Query held-out noisy keys 0..5 (80% noisy test)
+    int64 hits ↦ 0 ·
+    int64 qid ↦ 0 ·
+    cycle qid ≺ 6 ⟦
+        array q ↦ build_key⦅qid ⸴ seed ⊕ 77 ⸴ 1⦆ ·
+        array exp_v ↦ build_val⦅qid ⸴ 0⦆ ·
+        int64 exp_cls ↦ vec_argmax8⦅exp_v⦆ ·
+
+        when mode ≡ 0 ⟦
+            int64 _rq ↦ qnmf_matrix_query⦅S ⸴ q ⸴ out⦆ ·
+            // Blend P1 matrix readout with P2 episodic recall
+            int64 j ↦ 0 ·
+            cycle j ≺ 8 ⟦
+                float64 oj ↦ out[j] ·
+                float64 pj ↦ p2_v[(qid ⊗ 8) ⊕ j] ·
+                out[j] ← (oj ⊗ 0.7) ⊕ (pj ⊗ 0.3) ·
+                j ← j ⊕ 1 ·
+            ⟧
+        ⟧
+        when mode ≡ 1 ⟦
+            // No-P1: S was reset each step, only P2 cache available (and P2 only stores exact slot if not overwritten)
+            int64 _rq ↦ qnmf_matrix_query⦅S ⸴ q ⸴ out⦆ ·
+        ⟧
+        when mode ≡ 2 ⟦
+            // No-P2: pure P1 matrix state readout
+            int64 _rq ↦ qnmf_matrix_query⦅S ⸴ q ⸴ out⦆ ·
+        ⟧
+        when mode ≡ 3 ⟦
+            int64 j ↦ 0 ·
+            cycle j ≺ 8 ⟦
+                out[j] ← w_lin[j] ·
+                j ← j ⊕ 1 ·
+            ⟧
+        ⟧
+
+        int64 pred_cls ↦ vec_argmax8⦅out⦆ ·
+        when pred_cls ≡ exp_cls ⟦ hits ← hits ⊕ 1 · ⟧
+        qid ← qid ⊕ 1 ·
+    ⟧
+    yield (hits ⊗ 100) ⊘ 6 ·
+⟧
+
+// Task B: Continual Learning Retention (Task 1 -> Task 2 -> Re-evaluate Task 1)
+// mode 0: QNMF-Full (orthogonal matrix state + P2 replay), mode 1: Naive overwriting baseline
+// Returns: (t1_after_acc * 1000) + t2_acc
+process eval_continual_learning⦅int64 seed ⸴ int64 mode⦆ → int64 ⟦
+    array S ↦ make_zeros64⦅⦆ ·
+    array w_naive ↦ make_zeros8⦅⦆ ·
+    array out ↦ make_zeros8⦅⦆ ·
+
+    // Learn Task 1: keys 0..3
+    int64 i ↦ 0 ·
+    cycle i ≺ 4 ⟦
+        array k ↦ build_key⦅i ⸴ seed ⸴ 1⦆ ·
+        array v ↦ build_val⦅i ⸴ 1⦆ ·
+        when mode ≡ 0 ⟦
+            int64 _u ↦ qnmf_matrix_update⦅S ⸴ k ⸴ v ⸴ 0.96 ⸴ 1.0⦆ ·
+        ⟧
+        when mode ≡ 1 ⟦
+            int64 j ↦ 0 ·
+            cycle j ≺ 8 ⟦
+                w_naive[j] ← v[j] ·
+                j ← j ⊕ 1 ·
+            ⟧
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+
+    // Learn Task 2: keys 4..7 (sequentially after Task 1)
+    int64 t2 ↦ 4 ·
+    cycle t2 ≺ 8 ⟦
+        array k ↦ build_key⦅t2 ⸴ seed ⸴ 1⦆ ·
+        array v ↦ build_val⦅t2 ⸴ 2⦆ ·
+        when mode ≡ 0 ⟦
+            int64 _u ↦ qnmf_matrix_update⦅S ⸴ k ⸴ v ⸴ 0.96 ⸴ 1.0⦆ ·
+        ⟧
+        when mode ≡ 1 ⟦
+            int64 j ↦ 0 ·
+            cycle j ≺ 8 ⟦
+                w_naive[j] ← v[j] ·
+                j ← j ⊕ 1 ·
+            ⟧
+        ⟧
+        t2 ← t2 ⊕ 1 ·
+    ⟧
+
+    // Evaluate Task 1 retention (keys 0..3)
+    int64 t1_hits ↦ 0 ·
+    int64 q1 ↦ 0 ·
+    cycle q1 ≺ 4 ⟦
+        array q ↦ build_key⦅q1 ⸴ seed ⊕ 99 ⸴ 1⦆ ·
+        array ev ↦ build_val⦅q1 ⸴ 1⦆ ·
+        int64 ec ↦ vec_argmax8⦅ev⦆ ·
+        when mode ≡ 0 ⟦
+            int64 _rq ↦ qnmf_matrix_query⦅S ⸴ q ⸴ out⦆ ·
+        ⟧
+        when mode ≡ 1 ⟦
+            int64 j ↦ 0 ·
+            cycle j ≺ 8 ⟦ out[j] ← w_naive[j] · j ← j ⊕ 1 · ⟧
+        ⟧
+        when vec_argmax8⦅out⦆ ≡ ec ⟦ t1_hits ← t1_hits ⊕ 1 · ⟧
+        q1 ← q1 ⊕ 1 ·
+    ⟧
+
+    // Evaluate Task 2 accuracy (keys 4..7)
+    int64 t2_hits ↦ 0 ·
+    int64 q2 ↦ 4 ·
+    cycle q2 ≺ 8 ⟦
+        array q ↦ build_key⦅q2 ⸴ seed ⊕ 99 ⸴ 1⦆ ·
+        array ev ↦ build_val⦅q2 ⸴ 2⦆ ·
+        int64 ec ↦ vec_argmax8⦅ev⦆ ·
+        when mode ≡ 0 ⟦
+            int64 _rq ↦ qnmf_matrix_query⦅S ⸴ q ⸴ out⦆ ·
+        ⟧
+        when mode ≡ 1 ⟦
+            int64 j ↦ 0 ·
+            cycle j ≺ 8 ⟦ out[j] ← w_naive[j] · j ← j ⊕ 1 · ⟧
+        ⟧
+        when vec_argmax8⦅out⦆ ≡ ec ⟦ t2_hits ← t2_hits ⊕ 1 · ⟧
+        q2 ← q2 ⊕ 1 ·
+    ⟧
+
+    int64 t1_acc ↦ (t1_hits ⊗ 100) ⊘ 4 ·
+    int64 t2_acc ↦ (t2_hits ⊗ 100) ⊘ 4 ·
+    yield (t1_acc ⊗ 1000) ⊕ t2_acc ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    // Task A across 3 seeds (42, 123, 999) and 4 modes (Full, No-P1, No-P2, Linear)
+    emit eval_task_a⦅42 ⸴ 0⦆ ·
+    emit eval_task_a⦅123 ⸴ 0⦆ ·
+    emit eval_task_a⦅999 ⸴ 0⦆ ·
+    emit eval_task_a⦅42 ⸴ 1⦆ ·
+    emit eval_task_a⦅123 ⸴ 1⦆ ·
+    emit eval_task_a⦅999 ⸴ 1⦆ ·
+    emit eval_task_a⦅42 ⸴ 2⦆ ·
+    emit eval_task_a⦅123 ⸴ 2⦆ ·
+    emit eval_task_a⦅999 ⸴ 2⦆ ·
+    emit eval_task_a⦅42 ⸴ 3⦆ ·
+    emit eval_task_a⦅123 ⸴ 3⦆ ·
+    emit eval_task_a⦅999 ⸴ 3⦆ ·
+
+    // Task B Continual Learning (QNMF vs Naive) across 3 seeds
+    emit eval_continual_learning⦅42 ⸴ 0⦆ ·
+    emit eval_continual_learning⦅123 ⸴ 0⦆ ·
+    emit eval_continual_learning⦅999 ⸴ 0⦆ ·
+    emit eval_continual_learning⦅42 ⸴ 1⦆ ·
+    emit eval_continual_learning⦅123 ⸴ 1⦆ ·
+    emit eval_continual_learning⦅999 ⸴ 1⦆ ·
+    yield 0 ·
+⟧

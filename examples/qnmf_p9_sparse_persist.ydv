@@ -1,0 +1,295 @@
+// examples/qnmf_p9_sparse_persist.ydv
+// M88-P9-H: Sparse Top-2 Gated Compositional Delta-QNMF + Native .qnmf Binary State Persistence
+// Pure Qadav (.ydv) -> Compiled natively via bin/qyn_native.exe
+
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @qadav_alloc(i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+
+process lcg_next⦅int64 s⦆ → int64 ⟦
+    yield ((s ⊗ 6364136223846793005) ⊕ 1442695040888963407) & 2147483647 ·
+⟧
+
+process make_zeros8⦅⦆ → array ⟦
+    array a ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    yield a ·
+⟧
+
+process make_zeros64⦅⦆ → array ⟦
+    array a ↦ [
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0
+    ] ·
+    yield a ·
+⟧
+
+// High-noise entity key (+-0.08 jitter across all 8 dims)
+process build_noisy_key⦅int64 eid ⸴ int64 seed ⸴ int64 noisy⦆ → array ⟦
+    array k ↦ make_zeros8⦅⦆ ·
+    int64 rng ↦ (seed ⊗ 1315423911) ⊕ (eid ⊗ 2654435761) ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        float64 val ↦ 0.0 ·
+        when i ≡ (eid & 7) ⟦ val ← 1.0 · ⟧
+        when noisy ≡ 1 ⟦
+            rng ← lcg_next⦅rng⦆ ·
+            int64 b ↦ rng & 3 ·
+            when b ≡ 1 ⟦ val ← val ⊕ 0.08 · ⟧
+            when b ≡ 2 ⟦ val ← val ⊖ 0.08 · ⟧
+        ⟧
+        k[i] ← val ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield k ·
+⟧
+
+process build_hop1_mid⦅int64 eid⦆ → array ⟦
+    array m ↦ make_zeros8⦅⦆ ·
+    m[(eid ⊕ 4) & 7] ← 1.0 ·
+    yield m ·
+⟧
+
+// P9-H: Sparse Top-2 Gate on R^8 vector (zeros 6 smallest-magnitude dimensions)
+process sparse_top2⦅array v⦆ → int64 ⟦
+    int64 i1 ↦ 0 ⊖ 1 ·
+    int64 i2 ↦ 0 ⊖ 1 ·
+    float64 m1 ↦ ⊖1.0 ·
+    float64 m2 ↦ ⊖1.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        float64 av ↦ v[i] ·
+        when av ≺ 0.0 ⟦ av ← ⊖av · ⟧
+        when av ≻ m1 ⟦
+            m2 ← m1 · i2 ← i1 ·
+            m1 ← av · i1 ← i ·
+        ⟧ otherwise ⟦
+            when av ≻ m2 ⟦ m2 ← av · i2 ← i · ⟧
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    int64 j ↦ 0 ·
+    cycle j ≺ 8 ⟦
+        when j ≠ i1 ∧ j ≠ i2 ⟦ v[j] ← 0.0 · ⟧
+        j ← j ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process bind_rel⦅array m ⸴ int64 rel_id⦆ → array ⟦
+    array q ↦ make_zeros8⦅⦆ ·
+    int64 shift ↦ rel_id ⊗ 2 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        float64 mi ↦ m[i] ·
+        q[(i ⊕ shift) & 7] ← mi ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield q ·
+⟧
+
+process build_hop2_val⦅int64 eid ⸴ int64 rel_id⦆ → array ⟦
+    array v ↦ make_zeros8⦅⦆ ·
+    v[((eid ⊕ 4 ⊕ (rel_id ⊗ 2)) & 7)] ← 2.5 ·
+    yield v ·
+⟧
+
+process matrix_query⦅array S ⸴ array q ⸴ array out⦆ → int64 ⟦
+    int64 r ↦ 0 ·
+    cycle r ≺ 8 ⟦
+        float64 acc ↦ 0.0 ·
+        int64 roff ↦ r ⊗ 8 ·
+        int64 c ↦ 0 ·
+        cycle c ≺ 8 ⟦
+            float64 src ↦ S[roff ⊕ c] ·
+            float64 qc ↦ q[c] ·
+            acc ← acc ⊕ (src ⊗ qc) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        out[r] ← acc ·
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process delta_update⦅array S ⸴ array k ⸴ array v ⸴ float64 decay⦆ → int64 ⟦
+    array pred ↦ make_zeros8⦅⦆ ·
+    int64 _q ↦ matrix_query⦅S ⸴ k ⸴ pred⦆ ·
+    float64 knorm2 ↦ 0.000001 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        float64 ki ↦ k[i] ·
+        knorm2 ← knorm2 ⊕ (ki ⊗ ki) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    float64 lr ↦ 1.0 ⊘ knorm2 ·
+    int64 r ↦ 0 ·
+    cycle r ≺ 8 ⟦
+        float64 vr ↦ v[r] ·
+        float64 pr ↦ pred[r] ·
+        float64 err_r ↦ vr ⊖ pr ·
+        int64 roff ↦ r ⊗ 8 ·
+        int64 c ↦ 0 ·
+        cycle c ≺ 8 ⟦
+            int64 idx ↦ roff ⊕ c ·
+            float64 olds ↦ S[idx] ·
+            float64 kc ↦ k[c] ·
+            S[idx] ← (decay ⊗ olds) ⊕ (lr ⊗ (err_r ⊗ kc)) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process vec_argmax8⦅array v⦆ → int64 ⟦
+    int64 bi ↦ 0 ·
+    float64 bv ↦ v[0] ·
+    int64 i ↦ 1 ·
+    cycle i ≺ 8 ⟦
+        float64 cv ↦ v[i] ·
+        when cv ≻ bv ⟦ bv ← cv · bi ← i · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield bi ·
+⟧
+
+process save_qnmf_state⦅array S1 ⸴ array S2 ⸴ int64 path_cstr⦆ → int64 ⟦
+    int64 buf ↦ qadav_alloc⦅1056⦆ ·
+    pe_set_u64⦅buf ⸴ 0 ⸴ 1364086086⦆ · // magic
+    int64 i ↦ 0 ·
+    cycle i ≺ 64 ⟦
+        pe_set_u64⦅buf ⸴ 8 ⊕ (i ⊗ 8) ⸴ S1[i]⦆ ·
+        pe_set_u64⦅buf ⸴ 520 ⊕ (i ⊗ 8) ⸴ S2[i]⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    int64 hf ↦ CreateFileA⦅path_cstr ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    when hf ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
+    int64 wn ↦ qadav_alloc⦅16⦆ ·
+    WriteFile⦅hf ⸴ buf ⸴ 1032 ⸴ wn ⸴ 0⦆ ·
+    CloseHandle⦅hf⦆ ·
+    yield 0 ·
+⟧
+
+process load_qnmf_state⦅array S1 ⸴ array S2 ⸴ int64 path_cstr⦆ → int64 ⟦
+    int64 gen_rd ↦ 0 ⊖ 2147483648 ·
+    int64 hf ↦ CreateFileA⦅path_cstr ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when hf ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
+    int64 buf ↦ qadav_alloc⦅1056⦆ ·
+    int64 nr ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u32⦅nr ⸴ 0 ⸴ 0⦆ ·
+    ReadFile⦅hf ⸴ buf ⸴ 1032 ⸴ nr ⸴ 0⦆ ·
+    CloseHandle⦅hf⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 64 ⟦
+        int64 o1 ↦ 8 ⊕ (i ⊗ 8) ·
+        int64 o2 ↦ 520 ⊕ (i ⊗ 8) ·
+        int64 v1 ↦ 0 ·
+        int64 v2 ↦ 0 ·
+        int64 mul ↦ 1 ·
+        int64 b ↦ 0 ·
+        cycle b ≺ 8 ⟦
+            v1 ← v1 ⊕ (pe_get_byte⦅buf ⸴ o1 ⊕ b⦆ ⊗ mul) ·
+            v2 ← v2 ⊕ (pe_get_byte⦅buf ⸴ o2 ⊕ b⦆ ⊗ mul) ·
+            mul ← mul ⊗ 256 ·
+            b ← b ⊕ 1 ·
+        ⟧
+        S1[i] ← v1 ·
+        S2[i] ← v2 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process eval_p9_seed⦅int64 seed ⸴ int64 mode⦆ → int64 ⟦
+    array S1 ↦ make_zeros64⦅⦆ ·
+    array S2 ↦ make_zeros64⦅⦆ ·
+    array w_lin ↦ make_zeros8⦅⦆ ·
+    array mid ↦ make_zeros8⦅⦆ ·
+    array out ↦ make_zeros8⦅⦆ ·
+
+    when mode ≠ 2 ⟦
+        int64 eid ↦ 0 ·
+        cycle eid ≺ 4 ⟦
+            array k1 ↦ build_noisy_key⦅eid ⸴ seed ⸴ 1⦆ ·
+            array m1 ↦ build_hop1_mid⦅eid⦆ ·
+            when mode ≠ 3 ⟦ int64 _u1 ↦ delta_update⦅S1 ⸴ k1 ⸴ m1 ⸴ 0.98⦆ · ⟧
+            int64 rel ↦ 0 ·
+            cycle rel ≺ 2 ⟦
+                array q2 ↦ bind_rel⦅m1 ⸴ rel⦆ ·
+                array v2 ↦ build_hop2_val⦅eid ⸴ rel⦆ ·
+                when mode ≺ 2 ⟦ int64 _u2 ↦ delta_update⦅S2 ⸴ q2 ⸴ v2 ⸴ 0.98⦆ · ⟧
+                when mode ≡ 3 ⟦
+                    int64 j ↦ 0 ·
+                    cycle j ≺ 8 ⟦
+                        float64 wj ↦ w_lin[j] ·
+                        float64 vj ↦ v2[j] ·
+                        w_lin[j] ← (wj ⊗ 0.5) ⊕ (vj ⊗ 0.5) ·
+                        j ← j ⊕ 1 ·
+                    ⟧
+                ⟧
+                rel ← rel ⊕ 1 ·
+            ⟧
+            eid ← eid ⊕ 1 ·
+        ⟧
+        when mode ≡ 0 ∧ seed ≡ 42 ⟦
+            save_qnmf_state⦅S1 ⸴ S2 ⸴ "state.qnmf"⦆ ·
+        ⟧
+    ⟧ otherwise ⟦
+        // Mode 2: reload persisted state from disk into fresh zero matrices
+        when load_qnmf_state⦅S1 ⸴ S2 ⸴ "state.qnmf"⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    ⟧
+
+    int64 hits ↦ 0 ·
+    int64 qe ↦ 0 ·
+    cycle qe ≺ 4 ⟦
+        array qk1 ↦ build_noisy_key⦅qe ⸴ seed ⊕ 777 ⸴ 1⦆ ·
+        int64 qr ↦ 0 ·
+        cycle qr ≺ 2 ⟦
+            array ev ↦ build_hop2_val⦅qe ⸴ qr⦆ ·
+            int64 ec ↦ vec_argmax8⦅ev⦆ ·
+            when mode ≠ 3 ⟦
+                int64 _h1 ↦ matrix_query⦅S1 ⸴ qk1 ⸴ mid⦆ ·
+                when mode ≡ 0 ∨ mode ≡ 2 ⟦ int64 _sp ↦ sparse_top2⦅mid⦆ · ⟧
+                array q2 ↦ bind_rel⦅mid ⸴ qr⦆ ·
+                int64 _h2 ↦ matrix_query⦅S2 ⸴ q2 ⸴ out⦆ ·
+            ⟧ otherwise ⟦
+                int64 j ↦ 0 ·
+                cycle j ≺ 8 ⟦ out[j] ← w_lin[j] · j ← j ⊕ 1 · ⟧
+            ⟧
+            when vec_argmax8⦅out⦆ ≡ ec ⟦ hits ← hits ⊕ 1 · ⟧
+            qr ← qr ⊕ 1 ·
+        ⟧
+        qe ← qe ⊕ 1 ·
+    ⟧
+    yield (hits ⊗ 100) ⊘ 8 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    // Mode 0: Sparse Top-2 QNMF (3 seeds) — seed 42 saves state.qnmf
+    emit eval_p9_seed⦅42 ⸴ 0⦆ ·
+    emit eval_p9_seed⦅123 ⸴ 0⦆ ·
+    emit eval_p9_seed⦅999 ⸴ 0⦆ ·
+    // Mode 1: Dense (No-Sparse) QNMF Ablation (3 seeds)
+    emit eval_p9_seed⦅42 ⸴ 1⦆ ·
+    emit eval_p9_seed⦅123 ⸴ 1⦆ ·
+    emit eval_p9_seed⦅999 ⸴ 1⦆ ·
+    // Mode 2: Reloaded .qnmf Checkpoint (seed 42, zero training)
+    emit eval_p9_seed⦅42 ⸴ 2⦆ ·
+    // Mode 3: Linear Baseline (3 seeds)
+    emit eval_p9_seed⦅42 ⸴ 3⦆ ·
+    emit eval_p9_seed⦅123 ⸴ 3⦆ ·
+    emit eval_p9_seed⦅999 ⸴ 3⦆ ·
+    yield 0 ·
+⟧

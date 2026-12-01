@@ -1,4 +1,4 @@
-# scripts/verify_p0_native_concurrency.ps1
+﻿# scripts/verify_p0_native_concurrency.ps1
 # Qadav Milestone P0: Concurrency, Atomics, Spinlock & Ring Buffer Forensic Verification
 # Proves hardware atomic instructions (LOCK XADD, LOCK CMPXCHG, PAUSE),
 # multi-process OS contention, and lock-free ring buffer invariants.

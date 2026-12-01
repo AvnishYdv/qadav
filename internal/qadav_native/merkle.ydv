@@ -45,9 +45,37 @@ process merkle_calc_leaf_count⦅int64 code_size ⸴ int64 block_size⦆ → int
     yield n ·
 ⟧
 
+process merkle_hash_pair⦅int64 left ⸴ int64 right⦆ → int64 ⟦
+    int64 h ↦ 1469598103934665603 ^ 1 · // domain separation 0x01 for internal nodes
+    h ← ((h ^ left) ⊗ 1099511628211) & 9223372036854775807 ·
+    h ← ((h ^ right) ⊗ 1099511628211) & 9223372036854775807 ·
+    yield h ·
+⟧
+
+process merkle_build_root4⦅array leaves⦆ → int64 ⟦
+    int64 n0 ↦ merkle_hash_pair⦅leaves[0] ⸴ leaves[1]⦆ ·
+    int64 n1 ↦ merkle_hash_pair⦅leaves[2] ⸴ leaves[3]⦆ ·
+    yield merkle_hash_pair⦅n0 ⸴ n1⦆ ·
+⟧
+
+process merkle_verify_leaf0⦅int64 leaf0 ⸴ int64 sib0 ⸴ int64 sib1 ⸴ int64 expected_root⦆ → int64 ⟦
+    int64 n0 ↦ merkle_hash_pair⦅leaf0 ⸴ sib0⦆ ·
+    int64 root ↦ merkle_hash_pair⦅n0 ⸴ sib1⦆ ·
+    when root ≡ expected_root ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
 // Entry Point Test Harness for merkle.ydv
 process main⦅⦆ → int64 ⟦
-    emit "Qadav Native Merkle Engine: Binary Merkle tree specification verified." ·
+    when merkle_tree_depth⦅5⦆ ≠ 4 ⟦ yield 1 · ⟧
+    when merkle_calc_leaf_count⦅10000 ⸴ 4096⦆ ≠ 3 ⟦ yield 2 · ⟧
+    array leaves ↦ [101 ⸴ 202 ⸴ 303 ⸴ 404] ·
+    int64 root ↦ merkle_build_root4⦅leaves⦆ ·
+    int64 sib1 ↦ merkle_hash_pair⦅leaves[2] ⸴ leaves[3]⦆ ·
+    when merkle_verify_leaf0⦅101 ⸴ 202 ⸴ sib1 ⸴ root⦆ ≠ 1 ⟦ yield 3 · ⟧
+    // Tampered leaf must fail inclusion proof
+    when merkle_verify_leaf0⦅999 ⸴ 202 ⸴ sib1 ⸴ root⦆ ≠ 0 ⟦ yield 4 · ⟧
+    emit "Qadav Native Merkle Engine: Binary Merkle tree & inclusion proof verified." ·
     yield 0 ·
 ⟧
 

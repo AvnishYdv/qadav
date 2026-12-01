@@ -51,3 +51,34 @@ process sandbox_should_decohere_host⦅int64 is_matched ⸴ int64 is_tamper_flag
     ⟧
     yield 0 ·
 ⟧
+
+record SandboxCtx ⟦
+    state      ↦ int64 ·
+    policy_id  ↦ int64 ·
+    exec_count ↦ int64 ·
+    audit_hash ↦ int64 ·
+⟧
+
+process sandbox_mix64⦅int64 h ⸴ int64 x⦆ → int64 ⟦
+    yield ((h ^ x) ⊗ 1099511628211) & 9223372036854775807 ·
+⟧
+
+process sandbox_exec_step⦅SandboxCtx sb ⸴ int64 tool_res ⸴ int64 is_trig⦆ → int64 ⟦
+    when sandbox_can_run⦅sb.state⦆ ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 viol ↦ sandbox_is_trigger_violation⦅is_trig ⸴ tool_res⦆ ·
+    sb.exec_count ← sb.exec_count ⊕ 1 ·
+    sb.audit_hash ← sandbox_mix64⦅sb.audit_hash ⸴ tool_res⦆ ·
+    when viol ≡ 1 ⟦
+        sb.state ← 2 · // quarantined
+        yield 0 ⊖ 2 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    SandboxCtx sb ↦ record_init SandboxCtx ⟦ state ↦ 0 ⸴ policy_id ↦ 7 ⸴ exec_count ↦ 0 ⸴ audit_hash ↦ 1469598103934665603 ⟧ ·
+    when sandbox_exec_step⦅sb ⸴ 10 ⸴ 0⦆ ≠ 0 ⟦ yield 1 · ⟧
+    when sandbox_exec_step⦅sb ⸴ 0 ⊖ 1 ⸴ 1⦆ ≠ (0 ⊖ 2) ⟦ yield 2 · ⟧
+    when sandbox_exec_step⦅sb ⸴ 10 ⸴ 0⦆ ≠ (0 ⊖ 1) ⟦ yield 3 · ⟧
+    yield 0 ·
+⟧

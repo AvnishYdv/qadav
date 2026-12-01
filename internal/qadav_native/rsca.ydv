@@ -1,7 +1,6 @@
 // internal/qadav_native/rsca.ydv
-// Qadav Native Recursive Self-Compilation Attestation (RSCA, Invention #27)
-// Specification: 144-Byte Preimage Linkage, Bit-Exact Deterministic Fixpoint Verification
-// Target Architecture: C-Free Bootstrap Milestone A4 (M10.9D-FIX)
+// Qadav Native Recursive Self-Compilation Attestation (RSCA, Invention #23)
+// Specification: 144-Byte Preimage Linkage, Rolling Chain Commit & Deterministic Fixpoint Verification
 
 record RscaStageMetadata ⟦
     stage_num     ↦ int64 ·
@@ -11,55 +10,52 @@ record RscaStageMetadata ⟦
 
 // Preimage constant size: 8 (stage) + 8 (timestamp) + 32 (source) + 32 (compiler) + 32 (output) + 32 (prev_stage) = 144 bytes
 process rsca_preimage_size⦅⦆ → int64 ⟦
-    int64 meta ↦ 8 ⊕ 8 ·
-    int64 hashes ↦ 32 ⊕ 32 ⊕ 32 ⊕ 32 ·
-    int64 total ↦ meta ⊕ hashes ·
-    yield total · // 144 bytes
+    yield 144 ·
 ⟧
 
-// Minimum stages required for recursive self-hosting attestation (Stage 0, Stage 1, Stage 2)
 process rsca_min_stages⦅⦆ → int64 ⟦
     yield 3 ·
 ⟧
 
-// Quantum Decoherence Fail-Stop Exit Code (0xDEADBEEF = 3735928559)
 process rsca_decoherence_code⦅⦆ → int64 ⟦
-    int64 code ↦ 3735928559 · // 0xDEADBEEF
-    yield code ·
+    yield 3735928559 ·
 ⟧
 
-// Inter-stage cryptographic hash linkage verification
+process rsca_chain_commit⦅int64 prev_commit ⸴ int64 stage_idx ⸴ int64 src_hash ⸴ int64 bin_hash⦆ → int64 ⟦
+    int64 h ↦ ((prev_commit ^ stage_idx) ⊗ 1099511628211) & 9223372036854775807 ·
+    h ← ((h ^ src_hash) ⊗ 1099511628211) & 9223372036854775807 ·
+    h ← ((h ^ bin_hash) ⊗ 1099511628211) & 9223372036854775807 ·
+    yield h ·
+⟧
+
 process rsca_verify_linkage⦅int64 stage_idx ⸴ int64 hash_match ⸴ int64 prev_link_match⦆ → int64 ⟦
-    when hash_match ≡ 0 ⟦
-        yield 0 ·
-    ⟧
-    when stage_idx ≻ 0 ∧ prev_link_match ≡ 0 ⟦
-        yield 0 ·
-    ⟧
+    when hash_match ≡ 0 ⟦ yield 0 · ⟧
+    when stage_idx ≻ 0 ∧ prev_link_match ≡ 0 ⟦ yield 0 · ⟧
     yield 1 ·
 ⟧
 
-// Deterministic fixpoint check: Stage 1 and Stage 2 outputs bit-exact identical
 process rsca_verify_fixpoint⦅int64 stage_count ⸴ int64 s1_s2_match⦆ → int64 ⟦
-    when stage_count ≺ 3 ⟦
-        yield 1 · // Sub-chains below 3 stages verify if individual records pass
-    ⟧
-    when s1_s2_match ≡ 1 ⟦
-        yield 1 ·
-    ⟧
+    when stage_count ≺ 3 ⟦ yield 1 · ⟧
+    when s1_s2_match ≡ 1 ⟦ yield 1 · ⟧
     yield 0 ·
 ⟧
 
-// Stage uniqueness comparison
 process rsca_stage_is_distinct⦅int64 a ⸴ int64 b⦆ → int64 ⟦
-    when a ≡ b ⟦
-        yield 0 ·
-    ⟧
+    when a ≡ b ⟦ yield 0 · ⟧
     yield 1 ·
 ⟧
 
-// Subsystem process
 process rsca_ydv_main⦅⦆ → int64 ⟦
     emit "Qadav Native RSCA Subsystem operational (Recursive Bootstrap Attestation & Deterministic Fixpoint)." ·
+    yield 0 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    int64 c1 ↦ rsca_chain_commit⦅1469598103934665603 ⸴ 1 ⸴ 555 ⸴ 1001⦆ ·
+    int64 c2 ↦ rsca_chain_commit⦅c1 ⸴ 2 ⸴ 555 ⸴ 2002⦆ ·
+    int64 c3 ↦ rsca_chain_commit⦅c2 ⸴ 3 ⸴ 555 ⸴ 2002⦆ ·
+    int64 fp_ok ↦ rsca_verify_fixpoint⦅3 ⸴ 1⦆ ·
+    int64 fp_bad ↦ rsca_verify_fixpoint⦅3 ⸴ 0⦆ ·
+    when c1 ≼ 0 ∨ c2 ≼ 0 ∨ c3 ≼ 0 ∨ fp_ok ≠ 1 ∨ fp_bad ≠ 0 ⟦ yield 1 · ⟧
     yield 0 ·
 ⟧

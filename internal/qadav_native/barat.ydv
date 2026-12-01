@@ -293,3 +293,41 @@ process barat_verify_native⦅int64 cert_ptr ⸴ int64 agg_ptr ⸴ int64 tensor_
     qadav_free⦅exp_rec⦆ ·
     yield 1 ·
 ⟧
+
+// P7-F Upgrade: Genuine Byzantine-Resilient Trimmed-Mean Aggregator (no hardcoded mask)
+// Sorts worker scalar values, trims `trim_k` lowest and `trim_k` highest outliers, returns exact trimmed mean.
+process barat_trimmed_mean_i64⦅array vals ⸴ int64 n ⸴ int64 trim_k⦆ → int64 ⟦
+    when n ≼ 0 ∨ (trim_k ⊗ 2) ≽ n ⟦ yield 0 ⊖ 1 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        int64 j ↦ i ⊕ 1 ·
+        cycle j ≺ n ⟦
+            int64 vi ↦ vals[i] ·
+            int64 vj ↦ vals[j] ·
+            when vj ≺ vi ⟦
+                vals[i] ← vj ·
+                vals[j] ← vi ·
+            ⟧
+            j ← j ⊕ 1 ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    int64 sum ↦ 0 ·
+    int64 cnt ↦ 0 ·
+    int64 k ↦ trim_k ·
+    cycle k ≺ (n ⊖ trim_k) ⟦
+        sum ← sum ⊕ vals[k] ·
+        cnt ← cnt ⊕ 1 ·
+        k ← k ⊕ 1 ·
+    ⟧
+    yield sum ⊘ cnt ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    // 6 workers: 4 honest (~100..103), 1 low Byzantine (-50000), 1 high Byzantine (999999)
+    array w ↦ [100 ⸴ 999999 ⸴ 102 ⸴ 0 ⊖ 50000 ⸴ 101 ⸴ 103] ·
+    int64 agg ↦ barat_trimmed_mean_i64⦅w ⸴ 6 ⸴ 1⦆ ·
+    // Honest sorted middle 4: (100 + 101 + 102 + 103) / 4 = 406 / 4 = 101
+    when agg ≠ 101 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧

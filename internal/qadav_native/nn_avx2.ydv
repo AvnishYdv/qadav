@@ -154,9 +154,13 @@ process vec_rmsnorm_256⦅int64 x_ptr ⸴ int64 w_ptr ⸴ int64 dst_ptr ⸴ int6
         acc ← next_acc ·
         off ← off ⊕ 32 ·
     ⟧
+    float64 n_f ↦ n ⊗ 1.0 ·
+    when n_f ≼ 0.0 ⟦ n_f ← 1.0 · ⟧
     float64 sum_sq ↦ vec4_hsum⦅acc⦆ ·
-    float64 rms ↦ qadav_sqrt⦅sum_sq⦆ ·
-    vec4f64 vinv ↦ vec4_splat⦅rms⦆ ·
+    float64 mean_sq ↦ (sum_sq ⊘ n_f) ⊕ eps ·
+    float64 rms ↦ qadav_sqrt⦅mean_sq⦆ ·
+    float64 inv_rms ↦ 1.0 ⊘ rms ·
+    vec4f64 vinv ↦ vec4_splat⦅inv_rms⦆ ·
     
     off ← 0 ·
     cycle off ≺ n_simd_bytes ⟦
@@ -187,8 +191,11 @@ process vec_layernorm_256⦅int64 x_ptr ⸴ int64 w_ptr ⸴ int64 b_ptr ⸴ int6
         acc_mean ← next_m ·
         off ← off ⊕ 32 ·
     ⟧
+    float64 n_f ↦ n ⊗ 1.0 ·
+    when n_f ≼ 0.0 ⟦ n_f ← 1.0 · ⟧
     float64 sum_x ↦ vec4_hsum⦅acc_mean⦆ ·
-    vec4f64 vmean ↦ vec4_splat⦅sum_x⦆ ·
+    float64 mean_x ↦ sum_x ⊘ n_f ·
+    vec4f64 vmean ↦ vec4_splat⦅mean_x⦆ ·
     
     off ← 0 ·
     vec4f64 acc_var ↦ vec4_sub⦅vx0 ⸴ vx0⦆ ·
@@ -201,8 +208,10 @@ process vec_layernorm_256⦅int64 x_ptr ⸴ int64 w_ptr ⸴ int64 b_ptr ⸴ int6
         off ← off ⊕ 32 ·
     ⟧
     float64 sum_diff_sq ↦ vec4_hsum⦅acc_var⦆ ·
-    float64 std_dev ↦ qadav_sqrt⦅sum_diff_sq⦆ ·
-    vec4f64 vinv ↦ vec4_splat⦅std_dev⦆ ·
+    float64 var_x ↦ (sum_diff_sq ⊘ n_f) ⊕ eps ·
+    float64 std_dev ↦ qadav_sqrt⦅var_x⦆ ·
+    float64 inv_std ↦ 1.0 ⊘ std_dev ·
+    vec4f64 vinv ↦ vec4_splat⦅inv_std⦆ ·
     
     off ← 0 ·
     cycle off ≺ n_simd_bytes ⟦

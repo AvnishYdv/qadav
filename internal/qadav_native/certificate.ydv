@@ -48,6 +48,38 @@ process cert_preimage_len⦅int64 witness_len⦆ → int64 ⟦
     yield fixed_hdr ⊕ witness_len ·
 ⟧
 
+record ReasonCert ⟦
+    kind       ↦ int64 ·
+    wlen       ↦ int64 ·
+    conf_fp    ↦ int64 ·
+    claim_hash ↦ int64 ·
+    commit     ↦ int64 ·
+⟧
+
+process cert_mix64⦅int64 h ⸴ int64 x⦆ → int64 ⟦
+    yield ((h ^ x) ⊗ 1099511628211) & 9223372036854775807 ·
+⟧
+
+process cert_issue_and_verify⦅int64 kind ⸴ int64 wlen ⸴ int64 conf_fp ⸴ int64 claim_h⦆ → int64 ⟦
+    when cert_validate_kind⦅kind⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when cert_validate_witness_len⦅wlen⦆ ≠ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    when cert_validate_confidence⦅conf_fp⦆ ≠ 0 ⟦ yield 0 ⊖ 3 · ⟧
+    when claim_h ≡ 0 ⟦ yield 0 ⊖ 4 · ⟧
+    int64 h ↦ cert_mix64⦅1469598103934665603 ⸴ kind⦆ ·
+    h ← cert_mix64⦅h ⸴ wlen⦆ ·
+    h ← cert_mix64⦅h ⸴ conf_fp⦆ ·
+    h ← cert_mix64⦅h ⸴ claim_h⦆ ·
+    yield h ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    int64 c_ok ↦ cert_issue_and_verify⦅2 ⸴ 64 ⸴ 950000 ⸴ 1234567⦆ ·
+    int64 c_bad_kind ↦ cert_issue_and_verify⦅9 ⸴ 64 ⸴ 950000 ⸴ 1234567⦆ ·
+    int64 c_bad_conf ↦ cert_issue_and_verify⦅2 ⸴ 64 ⸴ 1500000 ⸴ 1234567⦆ ·
+    when c_ok ≼ 0 ∨ c_bad_kind ≠ (0 ⊖ 1) ∨ c_bad_conf ≠ (0 ⊖ 3) ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
 process cert_commit_len⦅int64 id_len⦆ → int64 ⟦
     int64 fixed_commit ↦ 32 ·
     yield fixed_commit ⊕ id_len ·

@@ -1,0 +1,79 @@
+// examples/p8_test_framework_demo.ydv
+// M88-P8-D: Qadav-Native Unit, Property-Based & Deterministic Randomized Testing Framework
+// Pure Qadav (.ydv) -> Compiled natively via bin/qyn_native.exe
+
+record TestSuite ⟦
+    passed ↦ int64 ·
+    failed ↦ int64 ·
+    seed   ↦ int64 ·
+    digest ↦ int64 ·
+⟧
+
+process ts_new⦅int64 seed⦆ → TestSuite ⟦
+    TestSuite s ↦ record_init TestSuite ⟦ passed ↦ 0 ⸴ failed ↦ 0 ⸴ seed ↦ seed ⸴ digest ↦ 1469598103934665603 ⟧ ·
+    yield s ·
+⟧
+
+process ts_record⦅TestSuite s ⸴ int64 ok⦆ → int64 ⟦
+    when ok ≡ 1 ⟦
+        s.passed ← s.passed ⊕ 1 ·
+    ⟧ otherwise ⟦
+        s.failed ← s.failed ⊕ 1 ·
+    ⟧
+    s.digest ← ((s.digest ^ ok) ⊗ 1099511628211) & 9223372036854775807 ·
+    yield ok ·
+⟧
+
+process t_assert_eq⦅TestSuite s ⸴ int64 got ⸴ int64 exp⦆ → int64 ⟦
+    when got ≡ exp ⟦ yield ts_record⦅s ⸴ 1⦆ · ⟧
+    emit "[FAIL] assert_eq mismatch:" ·
+    emit got ·
+    emit exp ·
+    yield ts_record⦅s ⸴ 0⦆ ·
+⟧
+
+process t_assert_near_f64⦅TestSuite s ⸴ float64 got ⸴ float64 exp ⸴ float64 tol⦆ → int64 ⟦
+    float64 d ↦ got ⊖ exp ·
+    when d ≺ 0.0 ⟦ d ← ⊖d · ⟧
+    when d ≼ tol ⟦ yield ts_record⦅s ⸴ 1⦆ · ⟧
+    emit "[FAIL] assert_near_f64 out of tolerance" ·
+    yield ts_record⦅s ⸴ 0⦆ ·
+⟧
+
+process ts_next_rng⦅TestSuite s⦆ → int64 ⟦
+    s.seed ← ((s.seed ⊗ 6364136223846793005) ⊕ 1442695040888963407) & 2147483647 ·
+    yield s.seed ·
+⟧
+
+process ts_finish⦅TestSuite s⦆ → int64 ⟦
+    emit s.passed ·
+    emit s.failed ·
+    when s.failed ≻ 0 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    TestSuite s ↦ ts_new⦅42⦆ ·
+
+    // 1. Unit assertions
+    t_assert_eq⦅s ⸴ 6 ⊗ 7 ⸴ 42⦆ ·
+    t_assert_near_f64⦅s ⸴ 1.25 ⊕ 2.75 ⸴ 4.0 ⸴ 0.0001⦆ ·
+
+    // 2. Deterministic property-based randomized testing (200 iterations):
+    // Verify bitwise XOR involution: (a ^ b) ^ b == a, and addition commutativity: a + b == b + a
+    int64 i ↦ 0 ·
+    cycle i ≺ 200 ⟦
+        int64 a ↦ ts_next_rng⦅s⦆ ·
+        int64 b ↦ ts_next_rng⦅s⦆ ·
+        t_assert_eq⦅s ⸴ (a ^ b) ^ b ⸴ a⦆ ·
+        t_assert_eq⦅s ⸴ a ⊕ b ⸴ b ⊕ a⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+
+    // 3. Negative failure-detection check on isolated sub-suite (must NOT fabricate pass)
+    TestSuite neg ↦ ts_new⦅99⦆ ·
+    t_assert_eq⦅neg ⸴ 10 ⸴ 20⦆ ·
+    t_assert_eq⦅s ⸴ neg.failed ⸴ 1⦆ ·
+
+    yield ts_finish⦅s⦆ ·
+⟧

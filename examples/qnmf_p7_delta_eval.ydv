@@ -1,0 +1,245 @@
+// examples/qnmf_p7_delta_eval.ydv
+// M88-P7-G: Delta-QNMF (Error-Corrective Delta Rule + Surprise Gating) vs Standard Additive QNMF
+// Controlled multi-seed CPU experiment with non-orthogonal correlated keys + 24 distractor steps
+// Compiled directly to Win64 PE32+ via bin/qyn_native.exe
+
+process lcg_next⦅int64 s⦆ → int64 ⟦
+    yield ((s ⊗ 6364136223846793005) ⊕ 1442695040888963407) & 2147483647 ·
+⟧
+
+process make_zeros8⦅⦆ → array ⟦
+    array a ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    yield a ·
+⟧
+
+process make_zeros64⦅⦆ → array ⟦
+    array a ↦ [
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0
+    ] ·
+    yield a ·
+⟧
+
+// Correlated non-orthogonal key in R^8: primary basis + 0.35 overlap on neighbor + seed jitter
+process build_corr_key⦅int64 key_id ⸴ int64 seed ⸴ int64 noisy⦆ → array ⟦
+    array k ↦ make_zeros8⦅⦆ ·
+    int64 rng ↦ (seed ⊗ 1315423911) ⊕ (key_id ⊗ 2654435761) ·
+    int64 p0 ↦ key_id & 7 ·
+    int64 p1 ↦ (key_id ⊕ 1) & 7 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        float64 val ↦ 0.0 ·
+        when i ≡ p0 ⟦ val ← 0.90 · ⟧
+        when i ≡ p1 ⟦ val ← 0.35 · ⟧
+        when noisy ≡ 1 ⟦
+            rng ← lcg_next⦅rng⦆ ·
+            int64 b ↦ rng & 3 ·
+            when b ≡ 1 ⟦ val ← val ⊕ 0.04 · ⟧
+            when b ≡ 2 ⟦ val ← val ⊖ 0.04 · ⟧
+        ⟧
+        k[i] ← val ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield k ·
+⟧
+
+process build_val⦅int64 key_id ⸴ int64 task_id⦆ → array ⟦
+    array v ↦ make_zeros8⦅⦆ ·
+    int64 tgt ↦ ((key_id ⊕ (task_id ⊗ 3) ⊕ 1) & 7) ·
+    int64 j ↦ 0 ·
+    cycle j ≺ 8 ⟦
+        float64 vj ↦ 0.0 ·
+        when j ≡ tgt ⟦ vj ← 2.5 · ⟧
+        when j ≡ ((tgt ⊕ 2) & 7) ⟦ vj ← ⊖1.0 · ⟧
+        v[j] ← vj ·
+        j ← j ⊕ 1 ·
+    ⟧
+    yield v ·
+⟧
+
+process matrix_query⦅array S ⸴ array q ⸴ array out⦆ → int64 ⟦
+    int64 r ↦ 0 ·
+    cycle r ≺ 8 ⟦
+        float64 acc ↦ 0.0 ·
+        int64 row_off ↦ r ⊗ 8 ·
+        int64 c ↦ 0 ·
+        cycle c ≺ 8 ⟦
+            float64 s_rc ↦ S[row_off ⊕ c] ·
+            float64 qc ↦ q[c] ·
+            acc ← acc ⊕ (s_rc ⊗ qc) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        out[r] ← acc ·
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// P7-G: Delta-Rule + Surprise-Gated Matrix Update
+// S_t = decay * S_{t-1} + beta_t * ((v_t - S_{t-1} k_t) k_t^T) / (||k_t||^2 + 1e-6)
+process delta_matrix_update⦅array S ⸴ array k ⸴ array v ⸴ float64 decay ⸴ float64 gate_scale ⸴ int64 use_surprise⦆ → int64 ⟦
+    array pred ↦ make_zeros8⦅⦆ ·
+    int64 _q ↦ matrix_query⦅S ⸴ k ⸴ pred⦆ ·
+
+    float64 knorm2 ↦ 0.000001 ·
+    float64 err_l1 ↦ 0.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        float64 ki ↦ k[i] ·
+        float64 vi ↦ v[i] ·
+        float64 pi ↦ pred[i] ·
+        float64 ei ↦ vi ⊖ pi ·
+        when ei ≺ 0.0 ⟦ ei ← ⊖ei · ⟧
+        err_l1 ← err_l1 ⊕ ei ·
+        knorm2 ← knorm2 ⊕ (ki ⊗ ki) ·
+        i ← i ⊕ 1 ·
+    ⟧
+
+    float64 beta ↦ gate_scale ·
+    when use_surprise ≡ 1 ⟦
+        float64 raw_b ↦ (err_l1 ⊘ 8.0) ⊗ gate_scale ·
+        when raw_b ≻ 1.0 ⟦ raw_b ← 1.0 · ⟧
+        when raw_b ≺ 0.05 ⟦ raw_b ← 0.05 · ⟧
+        beta ← raw_b ·
+    ⟧
+
+    float64 step_lr ↦ beta ⊘ knorm2 ·
+    int64 r ↦ 0 ·
+    cycle r ≺ 8 ⟦
+        float64 vr ↦ v[r] ·
+        float64 pr ↦ pred[r] ·
+        float64 err_r ↦ vr ⊖ pr ·
+        int64 row_off ↦ r ⊗ 8 ·
+        int64 c ↦ 0 ·
+        cycle c ≺ 8 ⟦
+            int64 idx ↦ row_off ⊕ c ·
+            float64 old_s ↦ S[idx] ·
+            float64 kc ↦ k[c] ·
+            S[idx] ← (decay ⊗ old_s) ⊕ (step_lr ⊗ (err_r ⊗ kc)) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// P6 Baseline: Additive Hebbian Matrix Update S_t = decay * S_{t-1} + lr * v_t * k_t^T
+process add_matrix_update⦅array S ⸴ array k ⸴ array v ⸴ float64 decay ⸴ float64 lr⦆ → int64 ⟦
+    int64 r ↦ 0 ·
+    cycle r ≺ 8 ⟦
+        float64 vr ↦ v[r] ·
+        int64 row_off ↦ r ⊗ 8 ·
+        int64 c ↦ 0 ·
+        cycle c ≺ 8 ⟦
+            int64 idx ↦ row_off ⊕ c ·
+            float64 old_s ↦ S[idx] ·
+            float64 kc ↦ k[c] ·
+            S[idx] ← (decay ⊗ old_s) ⊕ (lr ⊗ (vr ⊗ kc)) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process vec_argmax8⦅array v⦆ → int64 ⟦
+    int64 best_i ↦ 0 ·
+    float64 best_v ↦ v[0] ·
+    int64 i ↦ 1 ·
+    cycle i ≺ 8 ⟦
+        float64 cur ↦ v[i] ·
+        when cur ≻ best_v ⟦ best_v ← cur · best_i ← i · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield best_i ·
+⟧
+
+// mode 0: P7 Delta-QNMF (decay=0.98, surprise-gated)
+// mode 1: P6 Additive QNMF (decay=0.92, blind additive)
+// mode 2: Delta-No-Surprise (decay=0.98, fixed beta=1.0 -> distractors overwrite!)
+// mode 3: Linear memoryless baseline
+process eval_long_distractor_corr⦅int64 seed ⸴ int64 mode⦆ → int64 ⟦
+    array S ↦ make_zeros64⦅⦆ ·
+    array out ↦ make_zeros8⦅⦆ ·
+    array w_lin ↦ make_zeros8⦅⦆ ·
+
+    // 2 epochs of 6 correlated keys (0..5)
+    int64 ep ↦ 0 ·
+    cycle ep ≺ 2 ⟦
+        int64 step ↦ 0 ·
+        cycle step ≺ 6 ⟦
+            array k ↦ build_corr_key⦅step ⸴ seed ⊕ ep ⸴ 1⦆ ·
+            array v ↦ build_val⦅step ⸴ 0⦆ ·
+            when mode ≡ 0 ⟦ int64 _u0 ↦ delta_matrix_update⦅S ⸴ k ⸴ v ⸴ 0.98 ⸴ 1.0 ⸴ 1⦆ · ⟧
+            when mode ≡ 1 ⟦ int64 _u1 ↦ add_matrix_update⦅S ⸴ k ⸴ v ⸴ 0.92 ⸴ 1.0⦆ · ⟧
+            when mode ≡ 2 ⟦ int64 _u2 ↦ delta_matrix_update⦅S ⸴ k ⸴ v ⸴ 0.98 ⸴ 1.0 ⸴ 0⦆ · ⟧
+            when mode ≡ 3 ⟦
+                int64 j ↦ 0 ·
+                cycle j ≺ 8 ⟦
+                    float64 wj ↦ w_lin[j] ·
+                    float64 vj ↦ v[j] ·
+                    w_lin[j] ← (wj ⊗ 0.5) ⊕ (vj ⊗ 0.5) ·
+                    j ← j ⊕ 1 ·
+                ⟧
+            ⟧
+            step ← step ⊕ 1 ·
+        ⟧
+        ep ← ep ⊕ 1 ·
+    ⟧
+
+    // 24 distractor steps on overlapping subspaces (keys 6, 7) with low-surprise target
+    int64 dist ↦ 0 ·
+    cycle dist ≺ 24 ⟦
+        array dk ↦ build_corr_key⦅6 ⊕ (dist & 1) ⸴ seed ⊕ dist ⸴ 1⦆ ·
+        array dv ↦ make_zeros8⦅⦆ ·
+        dv[7] ← 0.4 ·
+        when mode ≡ 0 ⟦ int64 _d0 ↦ delta_matrix_update⦅S ⸴ dk ⸴ dv ⸴ 0.98 ⸴ 0.5 ⸴ 1⦆ · ⟧
+        when mode ≡ 1 ⟦ int64 _d1 ↦ add_matrix_update⦅S ⸴ dk ⸴ dv ⸴ 0.92 ⸴ 0.5⦆ · ⟧
+        when mode ≡ 2 ⟦ int64 _d2 ↦ delta_matrix_update⦅S ⸴ dk ⸴ dv ⸴ 0.98 ⸴ 1.0 ⸴ 0⦆ · ⟧
+        dist ← dist ⊕ 1 ·
+    ⟧
+
+    // Evaluate held-out noisy correlated queries (0..5)
+    int64 hits ↦ 0 ·
+    int64 qid ↦ 0 ·
+    cycle qid ≺ 6 ⟦
+        array q ↦ build_corr_key⦅qid ⸴ seed ⊕ 333 ⸴ 1⦆ ·
+        array ev ↦ build_val⦅qid ⸴ 0⦆ ·
+        int64 ec ↦ vec_argmax8⦅ev⦆ ·
+        when mode ≠ 3 ⟦
+            int64 _rq ↦ matrix_query⦅S ⸴ q ⸴ out⦆ ·
+        ⟧ otherwise ⟦
+            int64 j ↦ 0 ·
+            cycle j ≺ 8 ⟦ out[j] ← w_lin[j] · j ← j ⊕ 1 · ⟧
+        ⟧
+        when vec_argmax8⦅out⦆ ≡ ec ⟦ hits ← hits ⊕ 1 · ⟧
+        qid ← qid ⊕ 1 ·
+    ⟧
+    yield (hits ⊗ 100) ⊘ 6 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    // Mode 0: Delta-QNMF (3 seeds)
+    emit eval_long_distractor_corr⦅42 ⸴ 0⦆ ·
+    emit eval_long_distractor_corr⦅123 ⸴ 0⦆ ·
+    emit eval_long_distractor_corr⦅999 ⸴ 0⦆ ·
+    // Mode 1: P6 Additive QNMF (3 seeds)
+    emit eval_long_distractor_corr⦅42 ⸴ 1⦆ ·
+    emit eval_long_distractor_corr⦅123 ⸴ 1⦆ ·
+    emit eval_long_distractor_corr⦅999 ⸴ 1⦆ ·
+    // Mode 2: Delta No-Surprise Ablation (3 seeds)
+    emit eval_long_distractor_corr⦅42 ⸴ 2⦆ ·
+    emit eval_long_distractor_corr⦅123 ⸴ 2⦆ ·
+    emit eval_long_distractor_corr⦅999 ⸴ 2⦆ ·
+    // Mode 3: Linear Baseline (3 seeds)
+    emit eval_long_distractor_corr⦅42 ⸴ 3⦆ ·
+    emit eval_long_distractor_corr⦅123 ⸴ 3⦆ ·
+    emit eval_long_distractor_corr⦅999 ⸴ 3⦆ ·
+    yield 0 ·
+⟧

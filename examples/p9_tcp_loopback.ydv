@@ -1,0 +1,76 @@
+// examples/p9_tcp_loopback.ydv
+// M88-P9-C: Native Win32 Winsock2 (WS2_32.dll) Plaintext TCP Loopback Client/Server Verification
+// Note: Plaintext TCP only (TLS is NOT implemented).
+// Pure Qadav (.ydv) -> Compiled natively via bin/qyn_native.exe
+
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_u16(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare i64 @qadav_alloc(i64)
+declare i64 @WSAStartup(i64, i64)
+declare i64 @socket(i64, i64, i64)
+declare i64 @bind(i64, i64, i64)
+declare i64 @listen(i64, i64)
+declare i64 @accept(i64, i64, i64)
+declare i64 @connect(i64, i64, i64)
+declare i64 @send(i64, i64, i64, i64)
+declare i64 @recv(i64, i64, i64, i64)
+declare i64 @closesocket(i64)
+declare i64 @WSACleanup()
+
+process main⦅⦆ → int64 ⟦
+    int64 wsa ↦ qadav_alloc⦅512⦆ ·
+    when WSAStartup⦅514 ⸴ wsa⦆ ≠ 0 ⟦ yield 1 · ⟧
+
+    int64 srv ↦ socket⦅2 ⸴ 1 ⸴ 6⦆ · // AF_INET=2, SOCK_STREAM=1, IPPROTO_TCP=6
+    when srv ≡ (0 ⊖ 1) ⟦ WSACleanup⦅⦆ · yield 2 · ⟧
+
+    // sockaddr_in (16 bytes): sin_family=2, sin_port=htons(18899)=54089, sin_addr=127.0.0.1=16777343
+    int64 sa ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u16⦅sa ⸴ 0 ⸴ 2⦆ ·
+    pe_set_u16⦅sa ⸴ 2 ⸴ 54089⦆ ·
+    pe_set_u32⦅sa ⸴ 4 ⸴ 16777343⦆ ·
+    pe_set_u32⦅sa ⸴ 8 ⸴ 0⦆ ·
+    pe_set_u32⦅sa ⸴ 12 ⸴ 0⦆ ·
+
+    when bind⦅srv ⸴ sa ⸴ 16⦆ ≠ 0 ⟦ closesocket⦅srv⦆ · WSACleanup⦅⦆ · yield 3 · ⟧
+    when listen⦅srv ⸴ 1⦆ ≠ 0 ⟦ closesocket⦅srv⦆ · WSACleanup⦅⦆ · yield 4 · ⟧
+
+    int64 cli ↦ socket⦅2 ⸴ 1 ⸴ 6⦆ ·
+    when cli ≡ (0 ⊖ 1) ⟦ closesocket⦅srv⦆ · WSACleanup⦅⦆ · yield 5 · ⟧
+    when connect⦅cli ⸴ sa ⸴ 16⦆ ≠ 0 ⟦
+        closesocket⦅cli⦆ · closesocket⦅srv⦆ · WSACleanup⦅⦆ · yield 6 ·
+    ⟧
+
+    int64 acc ↦ accept⦅srv ⸴ 0 ⸴ 0⦆ ·
+    when acc ≡ (0 ⊖ 1) ⟦
+        closesocket⦅cli⦆ · closesocket⦅srv⦆ · WSACleanup⦅⦆ · yield 7 ·
+    ⟧
+
+    int64 msg ↦ "QADAV_P9_TCP_OK" ·
+    int64 sent ↦ send⦅cli ⸴ msg ⸴ 15 ⸴ 0⦆ ·
+    when sent ≠ 15 ⟦
+        closesocket⦅acc⦆ · closesocket⦅cli⦆ · closesocket⦅srv⦆ · WSACleanup⦅⦆ · yield 8 ·
+    ⟧
+
+    int64 rbuf ↦ qadav_alloc⦅64⦆ ·
+    int64 got ↦ recv⦅acc ⸴ rbuf ⸴ 64 ⸴ 0⦆ ·
+    when got ≠ 15 ⟦
+        closesocket⦅acc⦆ · closesocket⦅cli⦆ · closesocket⦅srv⦆ · WSACleanup⦅⦆ · yield 9 ·
+    ⟧
+
+    int64 i ↦ 0 ·
+    cycle i ≺ 15 ⟦
+        when pe_get_byte⦅rbuf ⸴ i⦆ ≠ pe_get_byte⦅msg ⸴ i⦆ ⟦
+            closesocket⦅acc⦆ · closesocket⦅cli⦆ · closesocket⦅srv⦆ · WSACleanup⦅⦆ · yield 10 ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+
+    closesocket⦅acc⦆ ·
+    closesocket⦅cli⦆ ·
+    closesocket⦅srv⦆ ·
+    WSACleanup⦅⦆ ·
+    emit got ·
+    yield 0 ·
+⟧

@@ -1,0 +1,262 @@
+// examples/p7_memory_collections_bench.ydv
+// M88-P7-B & P7-D: Native Region Arena (Epoch UAR + Reuse), FNV-1a HashMap (Tombstones), and Ring-Buffer Queue
+// Compiled directly to Win64 PE32+ via bin/qyn_native.exe
+
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @qadav_alloc(i64)
+
+record RegionArena ⟦
+    cap        ↦ int64 ·
+    used       ↦ int64 ·
+    epoch      ↦ int64 ·
+    alloc_cnt  ↦ int64 ·
+    reuse_cnt  ↦ int64 ·
+    oom_cnt    ↦ int64 ·
+    buf        ↦ int64 ·
+⟧
+
+process arena_create⦅int64 capacity⦆ → RegionArena ⟦
+    int64 aligned_cap ↦ (capacity ⊕ 15) & (0 ⊖ 16) ·
+    int64 mem ↦ qadav_alloc⦅aligned_cap⦆ ·
+    RegionArena a ↦ record_init RegionArena ⟦
+        cap ↦ aligned_cap ⸴ used ↦ 0 ⸴ epoch ↦ 1 ⸴ alloc_cnt ↦ 0 ⸴ reuse_cnt ↦ 0 ⸴ oom_cnt ↦ 0 ⸴ buf ↦ mem
+    ⟧ ·
+    yield a ·
+⟧
+
+// Returns packed handle (epoch << 32) | offset, or -1 on invalid/OOM
+process arena_alloc⦅RegionArena a ⸴ int64 sz⦆ → int64 ⟦
+    when sz ≼ 0 ∨ sz ≻ a.cap ⟦ yield 0 ⊖ 1 · ⟧
+    int64 asz ↦ (sz ⊕ 15) & (0 ⊖ 16) ·
+    when asz ≺ sz ⟦ yield 0 ⊖ 1 · ⟧ // overflow guard
+    when (a.used ⊕ asz) ≻ a.cap ⟦
+        a.oom_cnt ← a.oom_cnt ⊕ 1 ·
+        yield 0 ⊖ 1 ·
+    ⟧
+    int64 off ↦ a.used ·
+    a.used ← off ⊕ asz ·
+    a.alloc_cnt ← a.alloc_cnt ⊕ 1 ·
+    yield (a.epoch << 32) | off ·
+⟧
+
+// Validates epoch (UAR protection) & bounds before returning raw address, or < 0 error
+process arena_deref⦅RegionArena a ⸴ int64 handle⦆ → int64 ⟦
+    when handle ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 h_ep ↦ handle >> 32 ·
+    int64 h_off ↦ handle & 4294967295 ·
+    when h_ep ≠ a.epoch ⟦ yield 0 ⊖ 2 · ⟧ // Use-After-Reset trapped!
+    when h_off ≽ a.used ⟦ yield 0 ⊖ 3 · ⟧ // Out-of-bounds trapped!
+    yield a.buf ⊕ h_off ·
+⟧
+
+process arena_reset⦅RegionArena a⦆ → int64 ⟦
+    when a.used ≡ 0 ⟦ yield 0 ⊖ 4 · ⟧ // Double-reset trapped!
+    a.used ← 0 ·
+    a.epoch ← a.epoch ⊕ 1 ·
+    a.reuse_cnt ← a.reuse_cnt ⊕ 1 ·
+    yield 0 ·
+⟧
+
+// P7-D: Open-Addressing FNV-1a HashMap (256 slots, states: 0=empty, 1=occupied, 2=tombstone)
+record HashMap256 ⟦
+    keys   ↦ int64 ·
+    vals   ↦ int64 ·
+    states ↦ int64 ·
+    count  ↦ int64 ·
+⟧
+
+process hm_create⦅⦆ → HashMap256 ⟦
+    int64 kmem ↦ qadav_alloc⦅2048⦆ ·
+    int64 vmem ↦ qadav_alloc⦅2048⦆ ·
+    int64 smem ↦ qadav_alloc⦅2048⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 256 ⟦
+        pe_set_u64⦅smem ⸴ i ⊗ 8 ⸴ 0⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    HashMap256 hm ↦ record_init HashMap256 ⟦ keys ↦ kmem ⸴ vals ↦ vmem ⸴ states ↦ smem ⸴ count ↦ 0 ⟧ ·
+    yield hm ·
+⟧
+
+process hm_hash⦅int64 key⦆ → int64 ⟦
+    int64 h ↦ (1469598103934665603 ^ key) ⊗ 1099511628211 ·
+    yield ((h ^ (h >> 32)) & 255) ·
+⟧
+
+process hm_get_u64⦅int64 base ⸴ int64 idx⦆ → int64 ⟦
+    int64 off ↦ idx ⊗ 8 ·
+    int64 res ↦ 0 ·
+    int64 mul ↦ 1 ·
+    int64 b ↦ 0 ·
+    cycle b ≺ 8 ⟦
+        res ← res ⊕ (pe_get_byte⦅base ⸴ off ⊕ b⦆ ⊗ mul) ·
+        mul ← mul ⊗ 256 ·
+        b ← b ⊕ 1 ·
+    ⟧
+    yield res ·
+⟧
+
+process hm_put⦅HashMap256 hm ⸴ int64 key ⸴ int64 val⦆ → int64 ⟦
+    int64 idx ↦ hm_hash⦅key⦆ ·
+    int64 first_tomb ↦ 0 ⊖ 1 ·
+    int64 probe ↦ 0 ·
+    cycle probe ≺ 256 ⟦
+        int64 cur ↦ (idx ⊕ probe) & 255 ·
+        int64 st ↦ hm_get_u64⦅hm.states ⸴ cur⦆ ·
+        when st ≡ 0 ⟦
+            int64 target ↦ cur ·
+            when first_tomb ≽ 0 ⟦ target ← first_tomb · ⟧
+            pe_set_u64⦅hm.keys ⸴ target ⊗ 8 ⸴ key⦆ ·
+            pe_set_u64⦅hm.vals ⸴ target ⊗ 8 ⸴ val⦆ ·
+            pe_set_u64⦅hm.states ⸴ target ⊗ 8 ⸴ 1⦆ ·
+            hm.count ← hm.count ⊕ 1 ·
+            yield 0 ·
+        ⟧
+        when st ≡ 2 ∧ first_tomb ≺ 0 ⟦
+            first_tomb ← cur ·
+        ⟧
+        when st ≡ 1 ⟦
+            int64 kcur ↦ hm_get_u64⦅hm.keys ⸴ cur⦆ ·
+            when kcur ≡ key ⟦
+                pe_set_u64⦅hm.vals ⸴ cur ⊗ 8 ⸴ val⦆ ·
+                yield 0 ·
+            ⟧
+        ⟧
+        probe ← probe ⊕ 1 ·
+    ⟧
+    when first_tomb ≽ 0 ⟦
+        pe_set_u64⦅hm.keys ⸴ first_tomb ⊗ 8 ⸴ key⦆ ·
+        pe_set_u64⦅hm.vals ⸴ first_tomb ⊗ 8 ⸴ val⦆ ·
+        pe_set_u64⦅hm.states ⸴ first_tomb ⊗ 8 ⸴ 1⦆ ·
+        hm.count ← hm.count ⊕ 1 ·
+        yield 0 ·
+    ⟧
+    yield 0 ⊖ 1 · // Table full
+⟧
+
+process hm_get⦅HashMap256 hm ⸴ int64 key⦆ → int64 ⟦
+    int64 idx ↦ hm_hash⦅key⦆ ·
+    int64 probe ↦ 0 ·
+    cycle probe ≺ 256 ⟦
+        int64 cur ↦ (idx ⊕ probe) & 255 ·
+        int64 st ↦ hm_get_u64⦅hm.states ⸴ cur⦆ ·
+        when st ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        when st ≡ 1 ⟦
+            when hm_get_u64⦅hm.keys ⸴ cur⦆ ≡ key ⟦
+                yield hm_get_u64⦅hm.vals ⸴ cur⦆ ·
+            ⟧
+        ⟧
+        probe ← probe ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process hm_del⦅HashMap256 hm ⸴ int64 key⦆ → int64 ⟦
+    int64 idx ↦ hm_hash⦅key⦆ ·
+    int64 probe ↦ 0 ·
+    cycle probe ≺ 256 ⟦
+        int64 cur ↦ (idx ⊕ probe) & 255 ·
+        int64 st ↦ hm_get_u64⦅hm.states ⸴ cur⦆ ·
+        when st ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        when st ≡ 1 ∧ hm_get_u64⦅hm.keys ⸴ cur⦆ ≡ key ⟦
+            pe_set_u64⦅hm.states ⸴ cur ⊗ 8 ⸴ 2⦆ · // tombstone
+            hm.count ← hm.count ⊖ 1 ·
+            yield 0 ·
+        ⟧
+        probe ← probe ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+// P7-D: Bounded Ring-Buffer Queue (64 slots)
+record RingQueue64 ⟦
+    buf   ↦ int64 ·
+    head  ↦ int64 ·
+    tail  ↦ int64 ·
+    count ↦ int64 ·
+⟧
+
+process rq_create⦅⦆ → RingQueue64 ⟦
+    int64 mem ↦ qadav_alloc⦅512⦆ ·
+    RingQueue64 q ↦ record_init RingQueue64 ⟦ buf ↦ mem ⸴ head ↦ 0 ⸴ tail ↦ 0 ⸴ count ↦ 0 ⟧ ·
+    yield q ·
+⟧
+
+process rq_push⦅RingQueue64 q ⸴ int64 val⦆ → int64 ⟦
+    when q.count ≽ 64 ⟦ yield 0 ⊖ 1 · ⟧
+    pe_set_u64⦅q.buf ⸴ q.tail ⊗ 8 ⸴ val⦆ ·
+    q.tail ← (q.tail ⊕ 1) & 63 ·
+    q.count ← q.count ⊕ 1 ·
+    yield 0 ·
+⟧
+
+process rq_pop⦅RingQueue64 q⦆ → int64 ⟦
+    when q.count ≼ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 val ↦ hm_get_u64⦅q.buf ⸴ q.head⦆ ·
+    q.head ← (q.head ⊕ 1) & 63 ·
+    q.count ← q.count ⊖ 1 ·
+    yield val ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    // 1. Arena safety & 10,000-iteration reuse benchmark
+    RegionArena a ↦ arena_create⦅4096⦆ ·
+    int64 h1 ↦ arena_alloc⦅a ⸴ 64⦆ ·
+    when h1 ≺ 0 ⟦ yield 1 · ⟧
+    int64 ptr1 ↦ arena_deref⦅a ⸴ h1⦆ ·
+    when ptr1 ≺ 0 ⟦ yield 2 · ⟧
+    pe_set_u64⦅ptr1 ⸴ 0 ⸴ 123456789⦆ ·
+    when hm_get_u64⦅ptr1 ⸴ 0⦆ ≠ 123456789 ⟦ yield 3 · ⟧
+
+    // OOM check
+    when arena_alloc⦅a ⸴ 8192⦆ ≠ (0 ⊖ 1) ⟦ yield 4 · ⟧
+    // Reset & UAR check
+    when arena_reset⦅a⦆ ≠ 0 ⟦ yield 5 · ⟧
+    when arena_deref⦅a ⸴ h1⦆ ≠ (0 ⊖ 2) ⟦ yield 6 · ⟧
+    // Double-reset check
+    when arena_reset⦅a⦆ ≠ (0 ⊖ 4) ⟦ yield 7 · ⟧
+
+    // 10,000 alloc/reset cycles (zero heap leaks via region reuse)
+    int64 it ↦ 0 ·
+    cycle it ≺ 10000 ⟦
+        int64 ht ↦ arena_alloc⦅a ⸴ 128⦆ ·
+        when ht ≺ 0 ⟦ yield 8 · ⟧
+        when arena_reset⦅a⦆ ≠ 0 ⟦ yield 9 · ⟧
+        it ← it ⊕ 1 ·
+    ⟧
+
+    // 2. HashMap256 collision, delete-tombstone & re-insert test (128 keys)
+    HashMap256 hm ↦ hm_create⦅⦆ ·
+    int64 k ↦ 0 ·
+    cycle k ≺ 128 ⟦
+        when hm_put⦅hm ⸴ k ⊗ 256 ⊕ (k & 7) ⸴ k ⊗ 10 ⊕ 7⦆ ≠ 0 ⟦ yield 10 · ⟧
+        k ← k ⊕ 1 ·
+    ⟧
+    when hm.count ≠ 128 ⟦ yield 11 · ⟧
+    k ← 0 ·
+    cycle k ≺ 64 ⟦
+        when hm_del⦅hm ⸴ k ⊗ 256 ⊕ (k & 7)⦆ ≠ 0 ⟦ yield 12 · ⟧
+        k ← k ⊕ 1 ·
+    ⟧
+    k ← 64 ·
+    cycle k ≺ 128 ⟦
+        when hm_get⦅hm ⸴ k ⊗ 256 ⊕ (k & 7)⦆ ≠ (k ⊗ 10 ⊕ 7) ⟦ yield 13 · ⟧
+        k ← k ⊕ 1 ·
+    ⟧
+
+    // 3. RingQueue64 FIFO wrap-around test (500 items)
+    RingQueue64 rq ↦ rq_create⦅⦆ ·
+    int64 r ↦ 0 ·
+    cycle r ≺ 500 ⟦
+        when rq_push⦅rq ⸴ r ⊕ 100⦆ ≠ 0 ⟦ yield 14 · ⟧
+        when rq_pop⦅rq⦆ ≠ (r ⊕ 100) ⟦ yield 15 · ⟧
+        r ← r ⊕ 1 ·
+    ⟧
+    when rq_pop⦅rq⦆ ≠ (0 ⊖ 2) ⟦ yield 16 · ⟧
+
+    emit a.alloc_cnt ·
+    emit a.reuse_cnt ·
+    emit hm.count ·
+    yield 0 ·
+⟧

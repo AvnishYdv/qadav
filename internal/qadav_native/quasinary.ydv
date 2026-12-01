@@ -164,3 +164,50 @@ process quasi_minimize_loop⦅int64 grid_ptr ⸴ int64 R ⸴ int64 C ⸴ int64 i
     ⟧
     yield iterations ·
 ⟧
+
+// P8-G Upgrade: Genuine Delta-E Simulated Annealing on 4x4 Quasinary Lattice (array)
+process quasi_ising_energy_arr⦅array g ⸴ int64 R ⸴ int64 C⦆ → int64 ⟦
+    int64 e ↦ 0 ·
+    int64 r ↦ 0 ·
+    cycle r ≺ R ⟦
+        int64 c ↦ 0 ·
+        cycle c ≺ C ⟦
+            int64 cur ↦ g[(r ⊗ C) ⊕ c] ·
+            int64 c_r ↦ (c ⊕ 1) ⊖ (((c ⊕ 1) ⊘ C) ⊗ C) ·
+            int64 r_d ↦ (r ⊕ 1) ⊖ (((r ⊕ 1) ⊘ R) ⊗ R) ·
+            e ← e ⊖ (cur ⊗ g[(r ⊗ C) ⊕ c_r]) ⊖ (cur ⊗ g[(r_d ⊗ C) ⊕ c]) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        r ← r ⊕ 1 ·
+    ⟧
+    yield e ·
+⟧
+
+process quasi_sa_minimize_arr⦅array g ⸴ int64 R ⸴ int64 C ⸴ int64 iters⦆ → int64 ⟦
+    int64 e_cur ↦ quasi_ising_energy_arr⦅g ⸴ R ⸴ C⦆ ·
+    int64 seed ↦ 12345 ·
+    int64 it ↦ 0 ·
+    cycle it ≺ iters ⟦
+        seed ← ((seed ⊗ 1103515245) ⊕ 12345) & 2147483647 ·
+        int64 idx ↦ seed ⊖ ((seed ⊘ (R ⊗ C)) ⊗ (R ⊗ C)) ·
+        int64 old_v ↦ g[idx] ·
+        int64 cand ↦ 0 ⊖ old_v ·
+        when cand ≡ 0 ⟦ cand ← 1 · ⟧
+        g[idx] ← cand ·
+        int64 e_new ↦ quasi_ising_energy_arr⦅g ⸴ R ⸴ C⦆ ·
+        int64 dE ↦ e_new ⊖ e_cur ·
+        // Cooling schedule: accept all dE <= 0; at high temp (early iters) accept small dE <= 2
+        int64 accept ↦ 0 ·
+        when dE ≼ 0 ⟦ accept ← 1 · ⟧
+        when dE ≻ 0 ∧ dE ≼ 2 ∧ it ≺ (iters ⊘ 3) ⟦
+            when (seed & 3) ≡ 0 ⟦ accept ← 1 · ⟧
+        ⟧
+        when accept ≡ 1 ⟦
+            e_cur ← e_new ·
+        ⟧ otherwise ⟦
+            g[idx] ← old_v ·
+        ⟧
+        it ← it ⊕ 1 ·
+    ⟧
+    yield e_cur ·
+⟧

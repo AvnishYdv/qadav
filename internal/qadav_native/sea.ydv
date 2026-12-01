@@ -56,3 +56,28 @@ process sea_proposal_check⦅int64 step_ok ⸴ int64 link_ok ⸴ int64 hash_ok�
     ⟧
     yield 1 ·
 ⟧
+
+record SeaLineage ⟦
+    step_idx   ↦ int64 ·
+    timestamp  ↦ int64 ·
+    chain_hash ↦ int64 ·
+⟧
+
+process sea_advance_lineage⦅SeaLineage lin ⸴ int64 new_ts ⸴ int64 reason_h⦆ → int64 ⟦
+    when sea_timestamp_monotonic⦅lin.timestamp ⸴ new_ts⦆ ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when reason_h ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    lin.step_idx ← lin.step_idx ⊕ 1 ·
+    lin.timestamp ← new_ts ·
+    int64 h ↦ ((lin.chain_hash ^ lin.step_idx) ⊗ 1099511628211) & 9223372036854775807 ·
+    h ← ((h ^ reason_h) ⊗ 1099511628211) & 9223372036854775807 ·
+    lin.chain_hash ← h ·
+    yield h ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    SeaLineage lin ↦ record_init SeaLineage ⟦ step_idx ↦ 0 ⸴ timestamp ↦ 100 ⸴ chain_hash ↦ 1469598103934665603 ⟧ ·
+    int64 h1 ↦ sea_advance_lineage⦅lin ⸴ 150 ⸴ 999111⦆ ·
+    int64 bad_ts ↦ sea_advance_lineage⦅lin ⸴ 120 ⸴ 999111⦆ ·
+    when h1 ≼ 0 ∨ bad_ts ≠ (0 ⊖ 1) ∨ lin.step_idx ≠ 1 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧

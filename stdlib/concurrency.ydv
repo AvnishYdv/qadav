@@ -119,6 +119,96 @@ process chan_mpmc_slot_index⦅int64 pos ⸴ int64 capacity⦆ → int64 ⟦
 ⟧
 
 // ============================================================================
+// Runtime MPMC Bounded Ring-Buffer Channel (Hardware Atomics)
+// ============================================================================
+declare i64 @qadav_alloc(i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @atomic_add64(i64, i64)
+declare i64 @atomic_cas64(i64, i64, i64)
+declare void @cpu_pause()
+declare void @Sleep(i64)
+
+process chan_create⦅int64 capacity⦆ → int64 ⟦
+    int64 cap ↦ capacity ·
+    when cap ≺ 2 ⟦ cap ← 2 · ⟧
+    int64 bytes ↦ 64 ⊕ (cap ⊗ 16) ·
+    int64 ch ↦ qadav_alloc⦅bytes⦆ ·
+    pe_set_u64⦅ch ⸴ 0 ⸴ cap⦆ ·
+    pe_set_u64⦅ch ⸴ 8 ⸴ 0⦆ ·
+    pe_set_u64⦅ch ⸴ 16 ⸴ 0⦆ ·
+    pe_set_u64⦅ch ⸴ 24 ⸴ 0⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ cap ⟦
+        pe_set_u64⦅ch ⸴ 64 ⊕ (i ⊗ 16) ⸴ i⦆ ·
+        pe_set_u64⦅ch ⸴ 64 ⊕ (i ⊗ 16) ⊕ 8 ⸴ 0⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield ch ·
+⟧
+
+process chan_close⦅int64 ch⦆ → int64 ⟦
+    pe_set_u64⦅ch ⸴ 24 ⸴ 1⦆ ·
+    yield 0 ·
+⟧
+
+process chan_send⦅int64 ch ⸴ int64 val⦆ → int64 ⟦
+    int64 cap ↦ atomic_add64⦅ch ⸴ 0⦆ ·
+    int64 spins ↦ 0 ·
+    cycle spins ≺ 10000000 ⟦
+        when atomic_add64⦅ch ⊕ 24 ⸴ 0⦆ ≡ 1 ⟦ yield 0 ⊖ 1 · ⟧
+        int64 pos ↦ atomic_add64⦅ch ⊕ 8 ⸴ 0⦆ ·
+        int64 idx ↦ chan_mpmc_slot_index⦅pos ⸴ cap⦆ ·
+        int64 slot ↦ ch ⊕ 64 ⊕ (idx ⊗ 16) ·
+        int64 seq ↦ atomic_add64⦅slot ⸴ 0⦆ ·
+        int64 diff ↦ seq ⊖ pos ·
+        when diff ≡ 0 ⟦
+            int64 old_p ↦ atomic_cas64⦅ch ⊕ 8 ⸴ pos ⸴ pos ⊕ 1⦆ ·
+            when old_p ≡ pos ⟦
+                pe_set_u64⦅slot ⸴ 8 ⸴ val⦆ ·
+                pe_set_u64⦅slot ⸴ 0 ⸴ pos ⊕ 1⦆ ·
+                yield 0 ·
+            ⟧
+        ⟧ otherwise ⟦
+            when diff ≺ 0 ⟦
+                cpu_pause⦅⦆ ·
+                when (spins ⊖ (spins ⊘ 1024) ⊗ 1024) ≡ 1023 ⟦ Sleep⦅0⦆ · ⟧
+            ⟧
+        ⟧
+        spins ← spins ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 2 ·
+⟧
+
+process chan_recv⦅int64 ch ⸴ int64 out_val_ptr⦆ → int64 ⟦
+    int64 cap ↦ atomic_add64⦅ch ⸴ 0⦆ ·
+    int64 spins ↦ 0 ·
+    cycle spins ≺ 10000000 ⟦
+        int64 pos ↦ atomic_add64⦅ch ⊕ 16 ⸴ 0⦆ ·
+        int64 idx ↦ chan_mpmc_slot_index⦅pos ⸴ cap⦆ ·
+        int64 slot ↦ ch ⊕ 64 ⊕ (idx ⊗ 16) ·
+        int64 seq ↦ atomic_add64⦅slot ⸴ 0⦆ ·
+        int64 diff ↦ seq ⊖ (pos ⊕ 1) ·
+        when diff ≡ 0 ⟦
+            int64 old_p ↦ atomic_cas64⦅ch ⊕ 16 ⸴ pos ⸴ pos ⊕ 1⦆ ·
+            when old_p ≡ pos ⟦
+                int64 v ↦ atomic_add64⦅slot ⊕ 8 ⸴ 0⦆ ·
+                pe_set_u64⦅out_val_ptr ⸴ 0 ⸴ v⦆ ·
+                pe_set_u64⦅slot ⸴ 0 ⸴ pos ⊕ cap⦆ ·
+                yield 0 ·
+            ⟧
+        ⟧ otherwise ⟦
+            when diff ≺ 0 ⟦
+                when atomic_add64⦅ch ⊕ 24 ⸴ 0⦆ ≡ 1 ⟦ yield 0 ⊖ 1 · ⟧
+                cpu_pause⦅⦆ ·
+                when (spins ⊖ (spins ⊘ 1024) ⊗ 1024) ≡ 1023 ⟦ Sleep⦅0⦆ · ⟧
+            ⟧
+        ⟧
+        spins ← spins ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 2 ·
+⟧
+
+// ============================================================================
 // Verification Entry Point
 // ============================================================================
 process main⦅⦆ → int64 ⟦

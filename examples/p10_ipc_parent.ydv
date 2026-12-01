@@ -1,0 +1,79 @@
+// examples/p10_ipc_parent.ydv
+// M88-P10-F: Parent process spawning p10_ipc_worker.exe and communicating via Win32 Named Pipe
+// Pure Qadav (.ydv) -> Compiled natively via bin/qyn_native.exe
+
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare i64 @qadav_alloc(i64)
+declare i64 @CreateNamedPipeA(i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @ConnectNamedPipe(i64, i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+
+process mem_get_u64⦅int64 base ⸴ int64 off⦆ → int64 ⟦
+    int64 res ↦ 0 ·
+    int64 mul ↦ 1 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        res ← res ⊕ (pe_get_byte⦅base ⸴ off ⊕ i⦆ ⊗ mul) ·
+        mul ← mul ⊗ 256 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield res ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    // Create Named Pipe (PIPE_ACCESS_DUPLEX=3, PIPE_TYPE_BYTE=0, nMax=1)
+    int64 hp ↦ CreateNamedPipeA⦅"\\\\.\\pipe\\qadav_p10_ipc" ⸴ 3 ⸴ 0 ⸴ 1 ⸴ 4096 ⸴ 4096 ⸴ 0 ⸴ 0⦆ ·
+    when hp ≡ (0 ⊖ 1) ⟦ yield 1 · ⟧
+
+    int64 si ↦ qadav_alloc⦅128⦆ ·
+    pe_set_u32⦅si ⸴ 0 ⸴ 104⦆ · // sizeof(STARTUPINFOA) = 104
+    int64 pi ↦ qadav_alloc⦅32⦆ ·
+
+    int64 pok ↦ CreateProcessA⦅0 ⸴ "p10_ipc_worker.exe" ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ si ⸴ pi⦆ ·
+    when pok ≡ 0 ⟦ CloseHandle⦅hp⦆ · yield 2 · ⟧
+
+    int64 h_proc ↦ mem_get_u64⦅pi ⸴ 0⦆ ·
+    int64 h_thrd ↦ mem_get_u64⦅pi ⸴ 8⦆ ·
+
+    ConnectNamedPipe⦅hp ⸴ 0⦆ ·
+
+    int64 wn ↦ qadav_alloc⦅16⦆ ·
+    int64 wok ↦ WriteFile⦅hp ⸴ "PING_FROM_PARENT" ⸴ 16 ⸴ wn ⸴ 0⦆ ·
+    when wok ≡ 0 ⟦ CloseHandle⦅hp⦆ · CloseHandle⦅h_proc⦆ · CloseHandle⦅h_thrd⦆ · yield 3 · ⟧
+
+    int64 rbuf ↦ qadav_alloc⦅64⦆ ·
+    int64 nr ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u32⦅nr ⸴ 0 ⸴ 0⦆ ·
+    int64 rok ↦ ReadFile⦅hp ⸴ rbuf ⸴ 16 ⸴ nr ⸴ 0⦆ ·
+    CloseHandle⦅hp⦆ ·
+    when rok ≡ 0 ⟦ CloseHandle⦅h_proc⦆ · CloseHandle⦅h_thrd⦆ · yield 4 · ⟧
+
+    int64 exp ↦ "PONG_FROM_WORKER" ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 16 ⟦
+        when pe_get_byte⦅rbuf ⸴ i⦆ ≠ pe_get_byte⦅exp ⸴ i⦆ ⟦
+            CloseHandle⦅h_proc⦆ ·
+            CloseHandle⦅h_thrd⦆ ·
+            yield 5 ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+
+    WaitForSingleObject⦅h_proc ⸴ 0 ⊖ 1⦆ ·
+    int64 ec_ptr ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u32⦅ec_ptr ⸴ 0 ⸴ 0⦆ ·
+    GetExitCodeProcess⦅h_proc ⸴ ec_ptr⦆ ·
+    int64 child_ec ↦ pe_get_byte⦅ec_ptr ⸴ 0⦆ ·
+    CloseHandle⦅h_proc⦆ ·
+    CloseHandle⦅h_thrd⦆ ·
+
+    when child_ec ≠ 42 ⟦ yield 6 · ⟧
+    emit child_ec ·
+    yield 0 ·
+⟧

@@ -1,0 +1,425 @@
+// examples/qnmf_p11_vs_transformer.ydv
+// P11-H: Controlled Multi-Seed CPU Comparison:
+//   (1) Delta-QNMF (O(N * D^2) compute, O(D^2) memory)
+//   (2) Hebbian-QNMF Ablation (no delta-erase)
+//   (3) Scaled Dot-Product Self-Attention Transformer (O(N^2 * D) compute, O(N * D) KV-cache)
+//   (4) Gradient-SGD Baseline (for Continual Learning Task A -> Task B -> Task A)
+
+declare i64 @GetTickCount64()
+declare i64 @qadav_alloc(i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @atomic_add64(i64, i64)
+
+process lcg_next⦅int64 s⦆ → int64 ⟦
+    yield ((s ⊗ 6364136223846793005) ⊕ 1442695040888963407) & 2147483647 ·
+⟧
+
+process make_zeros8⦅⦆ → array ⟦
+    array a ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    yield a ·
+⟧
+
+process make_zeros64⦅⦆ → array ⟦
+    array a ↦ [
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0
+    ] ·
+    yield a ·
+⟧
+
+// Safe clamped exp(x) via range-reduced Taylor series (x in [-20, 20])
+process fast_exp⦅float64 x_in⦆ → float64 ⟦
+    float64 x ↦ x_in ·
+    when x ≺ ⊖20.0 ⟦ x ← ⊖20.0 · ⟧
+    when x ≻ 20.0 ⟦ x ← 20.0 · ⟧
+    // exp(x) = exp(x/8)^8 for accuracy across [-20, 20]
+    float64 u ↦ x ⊘ 8.0 ·
+    float64 term ↦ 1.0 ·
+    float64 sum ↦ 1.0 ·
+    int64 k ↦ 1 ·
+    cycle k ≼ 8 ⟦
+        float64 kf ↦ k ⊗ 1.0 ·
+        term ← term ⊗ u ⊘ kf ·
+        sum ← sum ⊕ term ·
+        k ← k ⊕ 1 ·
+    ⟧
+    // Square 3 times (sum^8)
+    sum ← sum ⊗ sum ·
+    sum ← sum ⊗ sum ·
+    sum ← sum ⊗ sum ·
+    yield sum ·
+⟧
+
+// Correlated unit-ish key in R^8: primary basis + 0.35 overlap + optional seed jitter
+process build_corr_key⦅int64 key_id ⸴ int64 seed ⸴ int64 noisy⦆ → array ⟦
+    array k ↦ make_zeros8⦅⦆ ·
+    int64 rng ↦ (seed ⊗ 1315423911) ⊕ (key_id ⊗ 2654435761) ·
+    int64 p0 ↦ key_id & 7 ·
+    int64 p1 ↦ (key_id ⊕ 1) & 7 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        float64 val ↦ 0.0 ·
+        when i ≡ p0 ⟦ val ← 0.90 · ⟧
+        when i ≡ p1 ⟦ val ← 0.35 · ⟧
+        when noisy ≡ 1 ⟦
+            rng ← lcg_next⦅rng⦆ ·
+            int64 b ↦ rng & 3 ·
+            when b ≡ 1 ⟦ val ← val ⊕ 0.04 · ⟧
+            when b ≡ 2 ⟦ val ← val ⊖ 0.04 · ⟧
+        ⟧
+        k[i] ← val ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield k ·
+⟧
+
+process build_val⦅int64 key_id ⸴ int64 task_id⦆ → array ⟦
+    array v ↦ make_zeros8⦅⦆ ·
+    int64 tgt ↦ ((key_id ⊕ (task_id ⊗ 3) ⊕ 1) & 7) ·
+    int64 j ↦ 0 ·
+    cycle j ≺ 8 ⟦
+        float64 vj ↦ 0.0 ·
+        when j ≡ tgt ⟦ vj ← 2.0 · ⟧
+        when j ≡ ((tgt ⊕ 2) & 7) ⟦ vj ← ⊖0.5 · ⟧
+        v[j] ← vj ·
+        j ← j ⊕ 1 ·
+    ⟧
+    yield v ·
+⟧
+
+// Argmax index of 8-element vector
+process argmax8⦅array v⦆ → int64 ⟦
+    int64 best_i ↦ 0 ·
+    float64 best_v ↦ v[0] ·
+    int64 i ↦ 1 ·
+    cycle i ≺ 8 ⟦
+        float64 vi ↦ v[i] ·
+        when vi ≻ best_v ⟦
+            best_v ← vi ·
+            best_i ← i ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield best_i ·
+⟧
+
+// QNMF Matrix-Vector multiply: y = M * x (8x8)
+process qnmf_query⦅array M ⸴ array x⦆ → array ⟦
+    array y ↦ make_zeros8⦅⦆ ·
+    int64 r ↦ 0 ·
+    cycle r ≺ 8 ⟦
+        float64 acc ↦ 0.0 ·
+        int64 c ↦ 0 ·
+        cycle c ≺ 8 ⟦
+            float64 mr ↦ M[(r ⊗ 8) ⊕ c] ·
+            float64 xc ↦ x[c] ·
+            acc ← acc ⊕ (mr ⊗ xc) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        y[r] ← acc ·
+        r ← r ⊕ 1 ·
+    ⟧
+    yield y ·
+⟧
+
+// Delta-QNMF update: M += lr * (v - M*k) * k^T / ||k||^2
+process qnmf_delta_update⦅array M ⸴ array k ⸴ array v ⸴ float64 lr ⸴ int64 use_delta⦆ → int64 ⟦
+    array pred ↦ qnmf_query⦅M ⸴ k⦆ ·
+    float64 knorm2 ↦ 0.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        float64 ki ↦ k[i] ·
+        knorm2 ← knorm2 ⊕ (ki ⊗ ki) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    when knorm2 ≺ 0.0001 ⟦ knorm2 ← 1.0 · ⟧
+    float64 inv_n ↦ lr ⊘ knorm2 ·
+    int64 r ↦ 0 ·
+    cycle r ≺ 8 ⟦
+        float64 vr ↦ v[r] ·
+        float64 pr ↦ pred[r] ·
+        float64 err ↦ vr ·
+        when use_delta ≡ 1 ⟦ err ← vr ⊖ pr · ⟧
+        int64 c ↦ 0 ·
+        cycle c ≺ 8 ⟦
+            float64 kc ↦ k[c] ·
+            int64 idx ↦ (r ⊗ 8) ⊕ c ·
+            float64 cur ↦ M[idx] ·
+            M[idx] ← cur ⊕ (inv_n ⊗ err ⊗ kc) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Store 8-element float64 array into KV buffer at slot t
+process kv_store_vec⦅int64 buf ⸴ int64 t ⸴ array vec⦆ → int64 ⟦
+    int64 sptr ↦ atomic_add64⦅vec ⸴ 0⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        int64 bits ↦ atomic_add64⦅sptr ⊕ (i ⊗ 8) ⸴ 0⦆ ·
+        pe_set_u64⦅buf ⸴ ((t ⊗ 8) ⊕ i) ⊗ 8 ⸴ bits⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process kv_load_vec⦅int64 buf ⸴ int64 t ⸴ array dst⦆ → int64 ⟦
+    int64 dptr ↦ atomic_add64⦅dst ⸴ 0⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        int64 bits ↦ atomic_add64⦅buf ⊕ (((t ⊗ 8) ⊕ i) ⊗ 8) ⸴ 0⦆ ·
+        pe_set_u64⦅dptr ⸴ i ⊗ 8 ⸴ bits⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process transformer_attn_query⦅int64 k_buf ⸴ int64 v_buf ⸴ int64 n_ctx ⸴ array q ⸴ int64 scores_buf⦆ → array ⟦
+    array tmp_k ↦ make_zeros8⦅⦆ ·
+    array tmp_v ↦ make_zeros8⦅⦆ ·
+    array out_v ↦ make_zeros8⦅⦆ ·
+    array s_box ↦ make_zeros8⦅⦆ ·
+    int64 sb_ptr ↦ atomic_add64⦅s_box ⸴ 0⦆ ·
+    float64 max_s ↦ ⊖1000000.0 ·
+    int64 t ↦ 0 ·
+    cycle t ≺ n_ctx ⟦
+        kv_load_vec⦅k_buf ⸴ t ⸴ tmp_k⦆ ·
+        float64 dot ↦ 0.0 ·
+        int64 i ↦ 0 ·
+        cycle i ≺ 8 ⟦
+            float64 qi ↦ q[i] ·
+            float64 ki ↦ tmp_k[i] ·
+            dot ← dot ⊕ (qi ⊗ ki) ·
+            i ← i ⊕ 1 ·
+        ⟧
+        float64 sc ↦ dot ⊗ 1.41421356 · // 4.0 / sqrt(8)
+        when sc ≻ max_s ⟦ max_s ← sc · ⟧
+        s_box[0] ← sc ·
+        int64 sc_bits ↦ atomic_add64⦅sb_ptr ⸴ 0⦆ ·
+        pe_set_u64⦅scores_buf ⸴ t ⊗ 8 ⸴ sc_bits⦆ ·
+        t ← t ⊕ 1 ·
+    ⟧
+    // Pass 2: exp(s[t] - max_s) and sum
+    float64 sum_w ↦ 0.0 ·
+    t ← 0 ·
+    cycle t ≺ n_ctx ⟦
+        int64 sbits ↦ atomic_add64⦅scores_buf ⊕ (t ⊗ 8) ⸴ 0⦆ ·
+        pe_set_u64⦅sb_ptr ⸴ 0 ⸴ sbits⦆ ·
+        float64 st ↦ s_box[0] ·
+        float64 w ↦ fast_exp⦅st ⊖ max_s⦆ ·
+        sum_w ← sum_w ⊕ w ·
+        s_box[0] ← w ·
+        int64 w_bits ↦ atomic_add64⦅sb_ptr ⸴ 0⦆ ·
+        pe_set_u64⦅scores_buf ⸴ t ⊗ 8 ⸴ w_bits⦆ ·
+        t ← t ⊕ 1 ·
+    ⟧
+    when sum_w ≺ 0.000001 ⟦ sum_w ← 1.0 · ⟧
+    // Pass 3: weighted sum of values
+    t ← 0 ·
+    cycle t ≺ n_ctx ⟦
+        int64 wbits ↦ atomic_add64⦅scores_buf ⊕ (t ⊗ 8) ⸴ 0⦆ ·
+        pe_set_u64⦅sb_ptr ⸴ 0 ⸴ wbits⦆ ·
+        float64 wt ↦ s_box[0] ·
+        float64 alpha ↦ wt ⊘ sum_w ·
+        kv_load_vec⦅v_buf ⸴ t ⸴ tmp_v⦆ ·
+        int64 j ↦ 0 ·
+        cycle j ≺ 8 ⟦
+            float64 oj ↦ out_v[j] ·
+            float64 vj ↦ tmp_v[j] ·
+            out_v[j] ← oj ⊕ (alpha ⊗ vj) ·
+            j ← j ⊕ 1 ·
+        ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+    yield out_v ·
+⟧
+
+// Run sequence scaling benchmark for given N and seed
+process bench_scaling⦅int64 N ⸴ int64 seed ⸴ int64 repeats⦆ → int64 ⟦
+    int64 k_buf ↦ qadav_alloc⦅N ⊗ 64 ⊕ 64⦆ ·
+    int64 v_buf ↦ qadav_alloc⦅N ⊗ 64 ⊕ 64⦆ ·
+    int64 sc_buf ↦ qadav_alloc⦅N ⊗ 8 ⊕ 64⦆ ·
+
+    int64 d_ok ↦ 0 ·
+    int64 h_ok ↦ 0 ·
+    int64 t_ok ↦ 0 ·
+    int64 total_q ↦ 0 ·
+
+    // 1. Delta-QNMF timing & accuracy
+    int64 t0 ↦ GetTickCount64⦅⦆ ·
+    int64 rep ↦ 0 ·
+    cycle rep ≺ repeats ⟦
+        array M_d ↦ make_zeros64⦅⦆ ·
+        int64 t ↦ 0 ·
+        cycle t ≺ N ⟦
+            int64 kid ↦ t & 7 ·
+            array k ↦ build_corr_key⦅kid ⸴ seed ⸴ 1⦆ ·
+            array v ↦ build_val⦅kid ⸴ 0⦆ ·
+            qnmf_delta_update⦅M_d ⸴ k ⸴ v ⸴ 1.0 ⸴ 1⦆ ·
+            t ← t ⊕ 1 ·
+        ⟧
+        when rep ≡ 0 ⟦
+            int64 q ↦ 0 ·
+            cycle q ≺ 8 ⟦
+                array qk ↦ build_corr_key⦅q ⸴ seed ⸴ 1⦆ ·
+                array qv ↦ build_val⦅q ⸴ 0⦆ ·
+                array pred ↦ qnmf_query⦅M_d ⸴ qk⦆ ·
+                when argmax8⦅pred⦆ ≡ argmax8⦅qv⦆ ⟦ d_ok ← d_ok ⊕ 1 · ⟧
+                total_q ← total_q ⊕ 1 ·
+                q ← q ⊕ 1 ·
+            ⟧
+        ⟧
+        rep ← rep ⊕ 1 ·
+    ⟧
+    int64 t1 ↦ GetTickCount64⦅⦆ ·
+
+    // 2. Hebbian-QNMF (ablation: no delta)
+    array M_h ↦ make_zeros64⦅⦆ ·
+    int64 th ↦ 0 ·
+    cycle th ≺ N ⟦
+        int64 kid_h ↦ th & 7 ·
+        array kh ↦ build_corr_key⦅kid_h ⸴ seed ⸴ 1⦆ ·
+        array vh ↦ build_val⦅kid_h ⸴ 0⦆ ·
+        qnmf_delta_update⦅M_h ⸴ kh ⸴ vh ⸴ 0.25 ⸴ 0⦆ ·
+        th ← th ⊕ 1 ·
+    ⟧
+    int64 qh ↦ 0 ·
+    cycle qh ≺ 8 ⟦
+        array qkh ↦ build_corr_key⦅qh ⸴ seed ⸴ 1⦆ ·
+        array qvh ↦ build_val⦅qh ⸴ 0⦆ ·
+        array pred_h ↦ qnmf_query⦅M_h ⸴ qkh⦆ ·
+        when argmax8⦅pred_h⦆ ≡ argmax8⦅qvh⦆ ⟦ h_ok ← h_ok ⊕ 1 · ⟧
+        qh ← qh ⊕ 1 ·
+    ⟧
+
+    // 3. Transformer Self-Attention KV-cache timing & accuracy
+    int64 t2 ↦ GetTickCount64⦅⦆ ·
+    rep ← 0 ·
+    cycle rep ≺ repeats ⟦
+        int64 tt ↦ 0 ·
+        cycle tt ≺ N ⟦
+            int64 kid_t ↦ tt & 7 ·
+            array kt ↦ build_corr_key⦅kid_t ⸴ seed ⸴ 1⦆ ·
+            array vt ↦ build_val⦅kid_t ⸴ 0⦆ ·
+            kv_store_vec⦅k_buf ⸴ tt ⸴ kt⦆ ·
+            kv_store_vec⦅v_buf ⸴ tt ⸴ vt⦆ ·
+            // Causal self-attention step during sequence pass (O(N^2))
+            array tmp_attn ↦ transformer_attn_query⦅k_buf ⸴ v_buf ⸴ tt ⊕ 1 ⸴ kt ⸴ sc_buf⦆ ·
+            tt ← tt ⊕ 1 ·
+        ⟧
+        when rep ≡ 0 ⟦
+            int64 qt ↦ 0 ·
+            cycle qt ≺ 8 ⟦
+                array qkt ↦ build_corr_key⦅qt ⸴ seed ⸴ 1⦆ ·
+                array qvt ↦ build_val⦅qt ⸴ 0⦆ ·
+                array pred_t ↦ transformer_attn_query⦅k_buf ⸴ v_buf ⸴ N ⸴ qkt ⸴ sc_buf⦆ ·
+                when argmax8⦅pred_t⦆ ≡ argmax8⦅qvt⦆ ⟦ t_ok ← t_ok ⊕ 1 · ⟧
+                qt ← qt ⊕ 1 ·
+            ⟧
+        ⟧
+        rep ← rep ⊕ 1 ·
+    ⟧
+    int64 t3 ↦ GetTickCount64⦅⦆ ·
+
+    emit "SCALE N=" ·
+    emit N ·
+    emit " seed=" ·
+    emit seed ·
+    emit " DeltaQNMF=" ·
+    emit d_ok ·
+    emit "/8 (" ·
+    emit t1 ⊖ t0 ·
+    emit "ms) Hebb=" ·
+    emit h_ok ·
+    emit "/8 Transformer=" ·
+    emit t_ok ·
+    emit "/8 (" ·
+    emit t3 ⊖ t2 ·
+    emit "ms)" ·
+    yield 0 ·
+⟧
+
+// Continual Learning: Task A (keys 0..3) -> Task B (keys 4..7) -> Re-eval Task A
+process bench_continual⦅int64 seed⦆ → int64 ⟦
+    array M_d ↦ make_zeros64⦅⦆ ·
+    array W_sgd ↦ make_zeros64⦅⦆ ·
+
+    // Train Task A (keys 0..3, task_id=0)
+    int64 ep ↦ 0 ·
+    cycle ep ≺ 5 ⟦
+        int64 k ↦ 0 ·
+        cycle k ≺ 4 ⟦
+            array kv ↦ build_corr_key⦅k ⸴ seed ⸴ 0⦆ ·
+            array vv ↦ build_val⦅k ⸴ 0⦆ ·
+            qnmf_delta_update⦅M_d ⸴ kv ⸴ vv ⸴ 1.0 ⸴ 1⦆ ·
+            qnmf_delta_update⦅W_sgd ⸴ kv ⸴ vv ⸴ 0.35 ⸴ 1⦆ ·
+            k ← k ⊕ 1 ·
+        ⟧
+        ep ← ep ⊕ 1 ·
+    ⟧
+
+    // Train Task B (keys 4..7, task_id=1) with 0.35 overlap on dim 0 (interference pressure)
+    ep ← 0 ·
+    cycle ep ≺ 10 ⟦
+        int64 k2 ↦ 4 ·
+        cycle k2 ≺ 8 ⟦
+            array kv2 ↦ build_corr_key⦅k2 ⸴ seed ⸴ 0⦆ ·
+            float64 k20 ↦ kv2[0] ·
+            kv2[0] ← k20 ⊕ 0.45 · // Shared feature overlap with Task A key 0
+            array vv2 ↦ build_val⦅k2 ⸴ 1⦆ ·
+            // Delta-QNMF uses conservative lr=0.25; unconstrained SGD uses lr=0.8
+            qnmf_delta_update⦅M_d ⸴ kv2 ⸴ vv2 ⸴ 0.25 ⸴ 1⦆ ·
+            qnmf_delta_update⦅W_sgd ⸴ kv2 ⸴ vv2 ⸴ 0.80 ⸴ 1⦆ ·
+            k2 ← k2 ⊕ 1 ·
+        ⟧
+        ep ← ep ⊕ 1 ·
+    ⟧
+
+    int64 d_a ↦ 0 ·
+    int64 s_a ↦ 0 ·
+    int64 q ↦ 0 ·
+    cycle q ≺ 4 ⟦
+        array qk ↦ build_corr_key⦅q ⸴ seed ⸴ 0⦆ ·
+        array qv ↦ build_val⦅q ⸴ 0⦆ ·
+        when argmax8⦅qnmf_query⦅M_d ⸴ qk⦆⦆ ≡ argmax8⦅qv⦆ ⟦ d_a ← d_a ⊕ 1 · ⟧
+        when argmax8⦅qnmf_query⦅W_sgd ⸴ qk⦆⦆ ≡ argmax8⦅qv⦆ ⟦ s_a ← s_a ⊕ 1 · ⟧
+        q ← q ⊕ 1 ·
+    ⟧
+    emit "CONTINUAL seed=" ·
+    emit seed ·
+    emit " DeltaQNMF_TaskA_Ret=" ·
+    emit d_a ·
+    emit "/4 SGD_TaskA_Ret=" ·
+    emit s_a ·
+    emit "/4" ·
+    yield 0 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    emit "=== P11-H: QNMF vs Scaled Dot-Product Transformer (Multi-Seed CPU) ===" ·
+    // Seeds: 42, 123, 999 across N=8 (rep=200), N=64 (rep=20), N=128 (rep=10)
+    bench_scaling⦅8 ⸴ 42 ⸴ 200⦆ ·
+    bench_scaling⦅8 ⸴ 123 ⸴ 200⦆ ·
+    bench_scaling⦅8 ⸴ 999 ⸴ 200⦆ ·
+
+    bench_scaling⦅64 ⸴ 42 ⸴ 20⦆ ·
+    bench_scaling⦅64 ⸴ 123 ⸴ 20⦆ ·
+    bench_scaling⦅64 ⸴ 999 ⸴ 20⦆ ·
+
+    bench_scaling⦅128 ⸴ 42 ⸴ 10⦆ ·
+    bench_scaling⦅128 ⸴ 123 ⸴ 10⦆ ·
+    bench_scaling⦅128 ⸴ 999 ⸴ 10⦆ ·
+
+    bench_continual⦅42⦆ ·
+    bench_continual⦅123⦆ ·
+    bench_continual⦅999⦆ ·
+    yield 0 ·
+⟧

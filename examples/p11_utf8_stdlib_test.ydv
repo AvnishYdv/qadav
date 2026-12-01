@@ -1,0 +1,44 @@
+// examples/p11_utf8_stdlib_test.ydv
+// P11-C: Real UTF-8 validation, codepoint counting, byte offsets, and prefix checks
+import string
+
+declare i64 @qadav_alloc(i64)
+declare void @pe_set_byte(i64, i64, i64)
+
+process main⦅⦆ → int64 ⟦
+    text ascii_s ↦ "Hello" ·
+    text utf8_s ↦ "AETHER ↦ Qadav" · // '↦' is 3 UTF-8 bytes (E2 86 A6): 16 bytes, 14 chars
+
+    int64 a_bytes ↦ str_byte_len⦅ascii_s⦆ ·
+    int64 a_chars ↦ utf8_char_count⦅ascii_s⦆ ·
+    int64 a_valid ↦ utf8_is_valid⦅ascii_s⦆ ·
+
+    int64 u_bytes ↦ str_byte_len⦅utf8_s⦆ ·
+    int64 u_chars ↦ utf8_char_count⦅utf8_s⦆ ·
+    int64 u_valid ↦ utf8_is_valid⦅utf8_s⦆ ·
+    // Char index 9 ('Q' after "AETHER ↦ ") should be at byte offset 11 (7 + 3 + 1)
+    int64 q_off ↦ utf8_char_to_byte_offset⦅utf8_s ⸴ 9⦆ ·
+    int64 pfx_ok ↦ str_starts_with⦅utf8_s ⸴ "AETHER"⦆ ·
+    int64 pfx_no ↦ str_starts_with⦅utf8_s ⸴ "OTHER"⦆ ·
+
+    // Invalid UTF-8 byte sequence: 0xFF 0xFE 0x00
+    int64 bad ↦ qadav_alloc⦅16⦆ ·
+    pe_set_byte⦅bad ⸴ 0 ⸴ 255⦆ ·
+    pe_set_byte⦅bad ⸴ 1 ⸴ 254⦆ ·
+    pe_set_byte⦅bad ⸴ 2 ⸴ 0⦆ ·
+    int64 bad_valid ↦ utf8_is_valid⦅bad⦆ ·
+
+    emit "a_bytes=" ·
+    emit a_bytes ·
+    emit "u_bytes=" ·
+    emit u_bytes ·
+    emit "u_chars=" ·
+    emit u_chars ·
+    emit "q_off=" ·
+    emit q_off ·
+
+    when a_bytes ≡ 5 ∧ a_chars ≡ 5 ∧ a_valid ≡ 1 ∧ u_bytes ≡ 16 ∧ u_chars ≡ 14 ∧ u_valid ≡ 1 ∧ q_off ≡ 11 ∧ pfx_ok ≡ 1 ∧ pfx_no ≡ 0 ∧ bad_valid ≡ 0 ⟦
+        yield 0 ·
+    ⟧
+    yield 1 ·
+⟧

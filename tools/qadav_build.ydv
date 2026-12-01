@@ -1,0 +1,259 @@
+// tools/qadav_build.ydv
+// M88-P8-A & P8-B: Qadav-Native Build System & Local Package/Dependency Integrity Engine
+// Pure Qadav (.ydv) -> Compiled natively to bin/qadav_build.exe via bin/qyn_native.exe
+
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u16(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @qadav_alloc(i64)
+declare i64 @GetCommandLineA()
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+
+process fnv1a_step⦅int64 h ⸴ int64 b⦆ → int64 ⟦
+    yield ((h ^ b) ⊗ 1099511628211) & 9223372036854775807 ·
+⟧
+
+process fnv1a_buf⦅int64 h ⸴ int64 buf ⸴ int64 len⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ len ⟦
+        h ← fnv1a_step⦅h ⸴ pe_get_byte⦅buf ⸴ i⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield h ·
+⟧
+
+// Security check: reject "..", leading "/", or ":" drive-letter escapes in relative dependency paths
+process is_safe_rel_path⦅int64 buf ⸴ int64 len⦆ → int64 ⟦
+    when len ≼ 0 ⟦ yield 0 · ⟧
+    int64 b0 ↦ pe_get_byte⦅buf ⸴ 0⦆ ·
+    when b0 ≡ 47 ∨ b0 ≡ 92 ⟦ yield 0 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ len ⟦
+        int64 c ↦ pe_get_byte⦅buf ⸴ i⦆ ·
+        when c ≡ 58 ⟦ yield 0 · ⟧ // ':' drive letter
+        when c ≡ 46 ∧ (i ⊕ 1) ≺ len ∧ pe_get_byte⦅buf ⸴ i ⊕ 1⦆ ≡ 46 ⟦
+            yield 0 · // '..' path traversal
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 1 ·
+⟧
+
+process hash_file_path⦅int64 path_cstr ⸴ int64 h_in⦆ → int64 ⟦
+    int64 gen_rd ↦ 0 ⊖ 2147483648 ·
+    int64 hf ↦ CreateFileA⦅path_cstr ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when hf ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
+    int64 fbuf ↦ qadav_alloc⦅131072⦆ ·
+    int64 nr ↦ qadav_alloc⦅16⦆ ·
+    int64 tot ↦ 0 ·
+    int64 done ↦ 0 ·
+    cycle done ≡ 0 ∧ tot ≺ 130000 ⟦
+        pe_set_u32⦅nr ⸴ 0 ⸴ 0⦆ ·
+        int64 ok ↦ ReadFile⦅hf ⸴ fbuf ⊕ tot ⸴ 130000 ⊖ tot ⸴ nr ⸴ 0⦆ ·
+        int64 ch ↦ pe_get_byte⦅nr ⸴ 0⦆ ⊕ (pe_get_byte⦅nr ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅nr ⸴ 2⦆ ⊗ 65536) ·
+        when ok ≡ 0 ∨ ch ≡ 0 ⟦ done ← 1 · ⟧ otherwise ⟦ tot ← tot ⊕ ch · ⟧
+    ⟧
+    CloseHandle⦅hf⦆ ·
+    yield fnv1a_buf⦅h_in ⸴ fbuf ⸴ tot⦆ ·
+⟧
+
+process parse_cli_manifest⦅int64 cmd ⸴ int64 man_buf⦆ → int64 ⟦
+    // Returns flags: bit0=has_clean
+    int64 i ↦ 0 ·
+    cycle pe_get_byte⦅cmd ⸴ i⦆ ≡ 32 ⟦ i ← i ⊕ 1 · ⟧
+    when pe_get_byte⦅cmd ⸴ i⦆ ≡ 34 ⟦
+        i ← i ⊕ 1 ·
+        cycle pe_get_byte⦅cmd ⸴ i⦆ ≠ 0 ∧ pe_get_byte⦅cmd ⸴ i⦆ ≠ 34 ⟦ i ← i ⊕ 1 · ⟧
+        when pe_get_byte⦅cmd ⸴ i⦆ ≡ 34 ⟦ i ← i ⊕ 1 · ⟧
+    ⟧ otherwise ⟦
+        cycle pe_get_byte⦅cmd ⸴ i⦆ ≻ 32 ⟦ i ← i ⊕ 1 · ⟧
+    ⟧
+    // Default manifest: "qadav.toml"
+    pe_set_u32⦅man_buf ⸴ 0 ⸴ 1633968497⦆ · // qada
+    pe_set_u32⦅man_buf ⸴ 4 ⸴ 1869885046⦆ · // v.to
+    pe_set_u16⦅man_buf ⸴ 8 ⸴ 27757⦆ ·      // ml
+    pe_set_byte⦅man_buf ⸴ 10 ⸴ 0⦆ ·
+
+    int64 tok ↦ qadav_alloc⦅512⦆ ·
+    int64 has_man ↦ 0 ·
+    int64 is_clean ↦ 0 ·
+    int64 done ↦ 0 ·
+    cycle done ≡ 0 ⟦
+        cycle pe_get_byte⦅cmd ⸴ i⦆ ≻ 0 ∧ pe_get_byte⦅cmd ⸴ i⦆ ≼ 32 ⟦ i ← i ⊕ 1 · ⟧
+        when pe_get_byte⦅cmd ⸴ i⦆ ≡ 0 ⟦
+            done ← 1 ·
+        ⟧ otherwise ⟦
+            int64 tl ↦ 0 ·
+            when pe_get_byte⦅cmd ⸴ i⦆ ≡ 34 ⟦
+                i ← i ⊕ 1 ·
+                cycle pe_get_byte⦅cmd ⸴ i⦆ ≠ 0 ∧ pe_get_byte⦅cmd ⸴ i⦆ ≠ 34 ⟦
+                    when tl ≺ 500 ⟦ pe_set_byte⦅tok ⸴ tl ⸴ pe_get_byte⦅cmd ⸴ i⦆⦆ · tl ← tl ⊕ 1 · ⟧
+                    i ← i ⊕ 1 ·
+                ⟧
+                when pe_get_byte⦅cmd ⸴ i⦆ ≡ 34 ⟦ i ← i ⊕ 1 · ⟧
+            ⟧ otherwise ⟦
+                cycle pe_get_byte⦅cmd ⸴ i⦆ ≻ 32 ⟦
+                    when tl ≺ 500 ⟦ pe_set_byte⦅tok ⸴ tl ⸴ pe_get_byte⦅cmd ⸴ i⦆⦆ · tl ← tl ⊕ 1 · ⟧
+                    i ← i ⊕ 1 ·
+                ⟧
+            ⟧
+            pe_set_byte⦅tok ⸴ tl ⸴ 0⦆ ·
+            when tl ≡ 7 ∧ pe_get_byte⦅tok ⸴ 0⦆ ≡ 45 ∧ pe_get_byte⦅tok ⸴ 2⦆ ≡ 99 ∧ pe_get_byte⦅tok ⸴ 6⦆ ≡ 110 ⟦
+                is_clean ← 1 ·
+            ⟧ otherwise ⟦
+                when pe_get_byte⦅tok ⸴ 0⦆ ≠ 45 ∧ has_man ≡ 0 ⟦
+                    int64 ci ↦ 0 ·
+                    cycle ci ≼ tl ⟦ pe_set_byte⦅man_buf ⸴ ci ⸴ pe_get_byte⦅tok ⸴ ci⦆⦆ · ci ← ci ⊕ 1 · ⟧
+                    has_man ← 1 ·
+                ⟧
+            ⟧
+        ⟧
+    ⟧
+    yield is_clean ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    int64 cmd ↦ GetCommandLineA⦅⦆ ·
+    int64 man_path ↦ qadav_alloc⦅512⦆ ·
+    int64 is_clean ↦ parse_cli_manifest⦅cmd ⸴ man_path⦆ ·
+
+    int64 gen_rd ↦ 0 ⊖ 2147483648 ·
+    int64 hm ↦ CreateFileA⦅man_path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when hm ≡ (0 ⊖ 1) ⟦
+        emit "[qadav_build] ERROR: Manifest not found" ·
+        yield 2 ·
+    ⟧
+    int64 mbuf ↦ qadav_alloc⦅65536⦆ ·
+    int64 nr ↦ qadav_alloc⦅16⦆ ·
+    int64 mlen ↦ 0 ·
+    int64 rd_done ↦ 0 ·
+    cycle rd_done ≡ 0 ∧ mlen ≺ 65000 ⟦
+        pe_set_u32⦅nr ⸴ 0 ⸴ 0⦆ ·
+        int64 ok ↦ ReadFile⦅hm ⸴ mbuf ⊕ mlen ⸴ 65000 ⊖ mlen ⸴ nr ⸴ 0⦆ ·
+        int64 ch ↦ pe_get_byte⦅nr ⸴ 0⦆ ⊕ (pe_get_byte⦅nr ⸴ 1⦆ ⊗ 256) ·
+        when ok ≡ 0 ∨ ch ≡ 0 ⟦ rd_done ← 1 · ⟧ otherwise ⟦ mlen ← mlen ⊕ ch · ⟧
+    ⟧
+    CloseHandle⦅hm⦆ ·
+    when mlen ≼ 0 ⟦ yield 3 · ⟧
+
+    // Parse lines: section tracking (0=none, 1=package, 2=dependencies, 3=build)
+    int64 sec ↦ 0 ·
+    int64 has_name ↦ 0 ·
+    int64 has_entry ↦ 0 ·
+    int64 dep_cnt ↦ 0 ·
+    int64 fp_hash ↦ fnv1a_buf⦅1469598103934665603 ⸴ mbuf ⸴ mlen⦆ ·
+    int64 pbuf ↦ qadav_alloc⦅512⦆ ·
+
+    int64 pos ↦ 0 ·
+    when mlen ≽ 3 ∧ pe_get_byte⦅mbuf ⸴ 0⦆ ≡ 239 ∧ pe_get_byte⦅mbuf ⸴ 1⦆ ≡ 187 ∧ pe_get_byte⦅mbuf ⸴ 2⦆ ≡ 191 ⟦
+        pos ← 3 ·
+    ⟧
+    cycle pos ≺ mlen ⟦
+        int64 ls ↦ pos ·
+        cycle pos ≺ mlen ∧ pe_get_byte⦅mbuf ⸴ pos⦆ ≠ 10 ⟦ pos ← pos ⊕ 1 · ⟧
+        int64 le ↦ pos ·
+        when le ≻ ls ∧ pe_get_byte⦅mbuf ⸴ le ⊖ 1⦆ ≡ 13 ⟦ le ← le ⊖ 1 · ⟧
+        pos ← pos ⊕ 1 ·
+        cycle ls ≺ le ∧ (pe_get_byte⦅mbuf ⸴ ls⦆ ≡ 32 ∨ pe_get_byte⦅mbuf ⸴ ls⦆ ≡ 9) ⟦ ls ← ls ⊕ 1 · ⟧
+        when ls ≺ le ∧ pe_get_byte⦅mbuf ⸴ ls⦆ ≠ 35 ⟦
+            int64 c0 ↦ pe_get_byte⦅mbuf ⸴ ls⦆ ·
+            when c0 ≡ 91 ⟦
+                // Section header
+                int64 c1 ↦ pe_get_byte⦅mbuf ⸴ ls ⊕ 1⦆ ·
+                when c1 ≡ 112 ⟦ sec ← 1 · ⟧ // [package]
+                when c1 ≡ 100 ⟦ sec ← 2 · ⟧ // [dependencies]
+                when c1 ≡ 98 ⟦ sec ← 3 · ⟧  // [build]
+            ⟧ otherwise ⟦
+                // key = "value"
+                int64 eqp ↦ ls ·
+                cycle eqp ≺ le ∧ pe_get_byte⦅mbuf ⸴ eqp⦆ ≠ 61 ⟦ eqp ← eqp ⊕ 1 · ⟧
+                when eqp ≺ le ⟦
+                    int64 vs ↦ eqp ⊕ 1 ·
+                    cycle vs ≺ le ∧ (pe_get_byte⦅mbuf ⸴ vs⦆ ≡ 32 ∨ pe_get_byte⦅mbuf ⸴ vs⦆ ≡ 34) ⟦ vs ← vs ⊕ 1 · ⟧
+                    int64 ve ↦ le ·
+                    cycle ve ≻ vs ∧ (pe_get_byte⦅mbuf ⸴ ve ⊖ 1⦆ ≡ 32 ∨ pe_get_byte⦅mbuf ⸴ ve ⊖ 1⦆ ≡ 34) ⟦ ve ← ve ⊖ 1 · ⟧
+                    int64 vlen ↦ ve ⊖ vs ·
+                    when sec ≡ 1 ∧ pe_get_byte⦅mbuf ⸴ ls⦆ ≡ 110 ⟦ has_name ← 1 · ⟧ // name
+                    when (sec ≡ 1 ∧ pe_get_byte⦅mbuf ⸴ ls⦆ ≡ 101) ∨ sec ≡ 2 ⟦
+                        // entry or dependency path -> security check + hash file
+                        when is_safe_rel_path⦅mbuf ⊕ vs ⸴ vlen⦆ ≡ 0 ⟦
+                            emit "[qadav_build] SECURITY ERROR: Unsafe path traversal or absolute escape" ·
+                            yield 4 ·
+                        ⟧
+                        int64 pi ↦ 0 ·
+                        cycle pi ≺ vlen ⟦
+                            pe_set_byte⦅pbuf ⸴ pi ⸴ pe_get_byte⦅mbuf ⸴ vs ⊕ pi⦆⦆ ·
+                            pi ← pi ⊕ 1 ·
+                        ⟧
+                        pe_set_byte⦅pbuf ⸴ vlen ⸴ 0⦆ ·
+                        int64 fh ↦ hash_file_path⦅pbuf ⸴ fp_hash⦆ ·
+                        when fh ≺ 0 ⟦
+                            emit "[qadav_build] ERROR: Missing source/dependency file" ·
+                            yield 6 ·
+                        ⟧
+                        fp_hash ← fh ·
+                        when sec ≡ 1 ⟦ has_entry ← 1 · ⟧
+                        when sec ≡ 2 ⟦ dep_cnt ← dep_cnt ⊕ 1 · ⟧
+                    ⟧
+                ⟧
+            ⟧
+        ⟧
+    ⟧
+
+    when has_name ≡ 0 ∨ has_entry ≡ 0 ⟦
+        emit "[qadav_build] ERROR: Manifest missing package name or entry" ·
+        yield 3 ·
+    ⟧
+
+    // Check incremental cache: qadav.lock (8-byte fingerprint)
+    int64 lock_name ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u32⦅lock_name ⸴ 0 ⸴ 1633968497⦆ · // qada
+    pe_set_u32⦅lock_name ⸴ 4 ⸴ 1869360758⦆ · // v.lo
+    pe_set_u16⦅lock_name ⸴ 8 ⸴ 27491⦆ ·      // ck
+    pe_set_byte⦅lock_name ⸴ 10 ⸴ 0⦆ ·
+
+    int64 cache_hit ↦ 0 ·
+    when is_clean ≡ 0 ⟦
+        int64 hl ↦ CreateFileA⦅lock_name ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+        when hl ≠ (0 ⊖ 1) ⟦
+            int64 lbuf ↦ qadav_alloc⦅16⦆ ·
+            int64 lnr ↦ qadav_alloc⦅16⦆ ·
+            pe_set_u32⦅lnr ⸴ 0 ⸴ 0⦆ ·
+            ReadFile⦅hl ⸴ lbuf ⸴ 8 ⸴ lnr ⸴ 0⦆ ·
+            CloseHandle⦅hl⦆ ·
+            int64 cached_fp ↦ 0 ·
+            int64 mul ↦ 1 ·
+            int64 bi ↦ 0 ·
+            cycle bi ≺ 8 ⟦
+                cached_fp ← cached_fp ⊕ (pe_get_byte⦅lbuf ⸴ bi⦆ ⊗ mul) ·
+                mul ← mul ⊗ 256 ·
+                bi ← bi ⊕ 1 ·
+            ⟧
+            when cached_fp ≡ fp_hash ⟦ cache_hit ← 1 · ⟧
+        ⟧
+    ⟧
+
+    when cache_hit ≡ 1 ⟦
+        emit "[qadav_build] CACHE HIT (incremental build up-to-date)" ·
+        emit dep_cnt ·
+        yield 0 ·
+    ⟧
+
+    // Update qadav.lock with new fingerprint
+    int64 hw ↦ CreateFileA⦅lock_name ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    when hw ≠ (0 ⊖ 1) ⟦
+        int64 wbuf ↦ qadav_alloc⦅16⦆ ·
+        int64 wnr ↦ qadav_alloc⦅16⦆ ·
+        pe_set_u64⦅wbuf ⸴ 0 ⸴ fp_hash⦆ ·
+        WriteFile⦅hw ⸴ wbuf ⸴ 8 ⸴ wnr ⸴ 0⦆ ·
+        CloseHandle⦅hw⦆ ·
+    ⟧
+    emit "[qadav_build] CACHE MISS (lockfile updated, build required)" ·
+    emit dep_cnt ·
+    yield 10 ·
+⟧

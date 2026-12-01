@@ -1,0 +1,242 @@
+// examples/p11_concurrency_stress.ydv
+// P11-B: 1,000,000+ Hardware Atomic Ops (2 & 4 threads) + MPMC Ring-Buffer Channel + Timeout
+declare i64 @qadav_alloc(i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @atomic_add64(i64, i64)
+declare i64 @atomic_cas64(i64, i64, i64)
+declare void @cpu_pause()
+declare void @Sleep(i64)
+declare i64 @CreateThread(i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @WaitForMultipleObjects(i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @GetTickCount64()
+
+process chan_create⦅int64 capacity⦆ → int64 ⟦
+    int64 cap ↦ capacity ·
+    when cap ≺ 2 ⟦ cap ← 2 · ⟧
+    int64 ch ↦ qadav_alloc⦅64 ⊕ (cap ⊗ 16)⦆ ·
+    pe_set_u64⦅ch ⸴ 0 ⸴ cap⦆ ·
+    pe_set_u64⦅ch ⸴ 8 ⸴ 0⦆ ·
+    pe_set_u64⦅ch ⸴ 16 ⸴ 0⦆ ·
+    pe_set_u64⦅ch ⸴ 24 ⸴ 0⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ cap ⟦
+        pe_set_u64⦅ch ⸴ 64 ⊕ (i ⊗ 16) ⸴ i⦆ ·
+        pe_set_u64⦅ch ⸴ 64 ⊕ (i ⊗ 16) ⊕ 8 ⸴ 0⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield ch ·
+⟧
+
+process chan_close⦅int64 ch⦆ → int64 ⟦
+    pe_set_u64⦅ch ⸴ 24 ⸴ 1⦆ ·
+    yield 0 ·
+⟧
+
+process chan_send⦅int64 ch ⸴ int64 val⦆ → int64 ⟦
+    int64 cap ↦ atomic_add64⦅ch ⸴ 0⦆ ·
+    int64 spins ↦ 0 ·
+    cycle spins ≺ 10000000 ⟦
+        when atomic_add64⦅ch ⊕ 24 ⸴ 0⦆ ≡ 1 ⟦ yield 0 ⊖ 1 · ⟧
+        int64 pos ↦ atomic_add64⦅ch ⊕ 8 ⸴ 0⦆ ·
+        int64 idx ↦ pos ⊖ (pos ⊘ cap) ⊗ cap ·
+        int64 slot ↦ ch ⊕ 64 ⊕ (idx ⊗ 16) ·
+        int64 seq ↦ atomic_add64⦅slot ⸴ 0⦆ ·
+        int64 diff ↦ seq ⊖ pos ·
+        when diff ≡ 0 ⟦
+            int64 old_p ↦ atomic_cas64⦅ch ⊕ 8 ⸴ pos ⸴ pos ⊕ 1⦆ ·
+            when old_p ≡ pos ⟦
+                pe_set_u64⦅slot ⸴ 8 ⸴ val⦆ ·
+                pe_set_u64⦅slot ⸴ 0 ⸴ pos ⊕ 1⦆ ·
+                yield 0 ·
+            ⟧
+        ⟧ otherwise ⟦
+            when diff ≺ 0 ⟦
+                cpu_pause⦅⦆ ·
+                when (spins ⊖ (spins ⊘ 1024) ⊗ 1024) ≡ 1023 ⟦ Sleep⦅0⦆ · ⟧
+            ⟧
+        ⟧
+        spins ← spins ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 2 ·
+⟧
+
+process chan_recv⦅int64 ch ⸴ int64 out_val_ptr⦆ → int64 ⟦
+    int64 cap ↦ atomic_add64⦅ch ⸴ 0⦆ ·
+    int64 spins ↦ 0 ·
+    cycle spins ≺ 10000000 ⟦
+        int64 pos ↦ atomic_add64⦅ch ⊕ 16 ⸴ 0⦆ ·
+        int64 idx ↦ pos ⊖ (pos ⊘ cap) ⊗ cap ·
+        int64 slot ↦ ch ⊕ 64 ⊕ (idx ⊗ 16) ·
+        int64 seq ↦ atomic_add64⦅slot ⸴ 0⦆ ·
+        int64 diff ↦ seq ⊖ (pos ⊕ 1) ·
+        when diff ≡ 0 ⟦
+            int64 old_p ↦ atomic_cas64⦅ch ⊕ 16 ⸴ pos ⸴ pos ⊕ 1⦆ ·
+            when old_p ≡ pos ⟦
+                int64 v ↦ atomic_add64⦅slot ⊕ 8 ⸴ 0⦆ ·
+                pe_set_u64⦅out_val_ptr ⸴ 0 ⸴ v⦆ ·
+                pe_set_u64⦅slot ⸴ 0 ⸴ pos ⊕ cap⦆ ·
+                yield 0 ·
+            ⟧
+        ⟧ otherwise ⟦
+            when diff ≺ 0 ⟦
+                when atomic_add64⦅ch ⊕ 24 ⸴ 0⦆ ≡ 1 ⟦ yield 0 ⊖ 1 · ⟧
+                cpu_pause⦅⦆ ·
+                when (spins ⊖ (spins ⊘ 1024) ⊗ 1024) ≡ 1023 ⟦ Sleep⦅0⦆ · ⟧
+            ⟧
+        ⟧
+        spins ← spins ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 2 ·
+⟧
+
+// Arg layout for atomic worker: [0]=counter_ptr, [8]=iters
+process atomic_worker⦅int64 arg⦆ → int64 ⟦
+    int64 ctr ↦ atomic_add64⦅arg ⸴ 0⦆ ·
+    int64 iters ↦ atomic_add64⦅arg ⊕ 8 ⸴ 0⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ iters ⟦
+        atomic_add64⦅ctr ⸴ 1⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Arg layout for MPMC producer: [0]=ch, [8]=count
+process mpmc_producer⦅int64 arg⦆ → int64 ⟦
+    int64 ch ↦ atomic_add64⦅arg ⸴ 0⦆ ·
+    int64 cnt ↦ atomic_add64⦅arg ⊕ 8 ⸴ 0⦆ ·
+    int64 i ↦ 1 ·
+    cycle i ≼ cnt ⟦
+        int64 rc ↦ chan_send⦅ch ⸴ i⦆ ·
+        when rc ≠ 0 ⟦ break · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Arg layout for MPMC consumer: [0]=ch, [8]=sum_ptr, [16]=cnt_ptr
+process mpmc_consumer⦅int64 arg⦆ → int64 ⟦
+    int64 ch ↦ atomic_add64⦅arg ⸴ 0⦆ ·
+    int64 sum_p ↦ atomic_add64⦅arg ⊕ 8 ⸴ 0⦆ ·
+    int64 cnt_p ↦ atomic_add64⦅arg ⊕ 16 ⸴ 0⦆ ·
+    int64 out_b ↦ qadav_alloc⦅16⦆ ·
+    cycle 1 ≡ 1 ⟦
+        int64 rc ↦ chan_recv⦅ch ⸴ out_b⦆ ·
+        when rc ≠ 0 ⟦ break · ⟧
+        int64 v ↦ atomic_add64⦅out_b ⸴ 0⦆ ·
+        atomic_add64⦅sum_p ⸴ v⦆ ·
+        atomic_add64⦅cnt_p ⸴ 1⦆ ·
+    ⟧
+    yield 0 ·
+⟧
+
+process slow_worker⦅int64 arg⦆ → int64 ⟦
+    Sleep⦅80⦆ ·
+    atomic_add64⦅arg ⸴ 42⦆ ·
+    yield 0 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    // 1. 2-thread 1,000,000 atomic_add64 stress test
+    int64 ctr2 ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u64⦅ctr2 ⸴ 0 ⸴ 0⦆ ·
+    int64 a2 ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u64⦅a2 ⸴ 0 ⸴ ctr2⦆ ·
+    pe_set_u64⦅a2 ⸴ 8 ⸴ 500000⦆ ·
+    int64 h2 ↦ qadav_alloc⦅32⦆ ·
+    int64 tid ↦ qadav_alloc⦅16⦆ ·
+    int64 t0 ↦ GetTickCount64⦅⦆ ·
+    int64 fn_a ↦ fn_addr⦅atomic_worker⦆ ·
+    pe_set_u64⦅h2 ⸴ 0 ⸴ CreateThread⦅0 ⸴ 0 ⸴ fn_a ⸴ a2 ⸴ 0 ⸴ tid⦆⦆ ·
+    pe_set_u64⦅h2 ⸴ 8 ⸴ CreateThread⦅0 ⸴ 0 ⸴ fn_a ⸴ a2 ⸴ 0 ⸴ tid⦆⦆ ·
+    WaitForMultipleObjects⦅2 ⸴ h2 ⸴ 1 ⸴ 0 ⊖ 1⦆ ·
+    int64 t1 ↦ GetTickCount64⦅⦆ ·
+    CloseHandle⦅atomic_add64⦅h2 ⸴ 0⦆⦆ ·
+    CloseHandle⦅atomic_add64⦅h2 ⊕ 8 ⸴ 0⦆⦆ ·
+    int64 sum2 ↦ atomic_add64⦅ctr2 ⸴ 0⦆ ·
+    emit "Atomic1M_2T_sum=" ·
+    emit sum2 ·
+    emit "Atomic1M_2T_ms=" ·
+    emit t1 ⊖ t0 ·
+
+    // 2. 4-thread 1,000,000 atomic_add64 stress test
+    int64 ctr4 ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u64⦅ctr4 ⸴ 0 ⸴ 0⦆ ·
+    int64 a4 ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u64⦅a4 ⸴ 0 ⸴ ctr4⦆ ·
+    pe_set_u64⦅a4 ⸴ 8 ⸴ 250000⦆ ·
+    int64 h4 ↦ qadav_alloc⦅64⦆ ·
+    int64 t2 ↦ GetTickCount64⦅⦆ ·
+    int64 wi ↦ 0 ·
+    cycle wi ≺ 4 ⟦
+        pe_set_u64⦅h4 ⸴ wi ⊗ 8 ⸴ CreateThread⦅0 ⸴ 0 ⸴ fn_a ⸴ a4 ⸴ 0 ⸴ tid⦆⦆ ·
+        wi ← wi ⊕ 1 ·
+    ⟧
+    WaitForMultipleObjects⦅4 ⸴ h4 ⸴ 1 ⸴ 0 ⊖ 1⦆ ·
+    int64 t3 ↦ GetTickCount64⦅⦆ ·
+    wi ← 0 ·
+    cycle wi ≺ 4 ⟦
+        CloseHandle⦅atomic_add64⦅h4 ⊕ (wi ⊗ 8) ⸴ 0⦆⦆ ·
+        wi ← wi ⊕ 1 ·
+    ⟧
+    int64 sum4 ↦ atomic_add64⦅ctr4 ⸴ 0⦆ ·
+    emit "Atomic1M_4T_sum=" ·
+    emit sum4 ·
+    emit "Atomic1M_4T_ms=" ·
+    emit t3 ⊖ t2 ·
+
+    // 3. MPMC Ring-Buffer Channel (2 producers x 5000, 2 consumers)
+    int64 ch ↦ chan_create⦅64⦆ ·
+    int64 parg ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u64⦅parg ⸴ 0 ⸴ ch⦆ ·
+    pe_set_u64⦅parg ⸴ 8 ⸴ 5000⦆ ·
+    int64 m_sum ↦ qadav_alloc⦅16⦆ ·
+    int64 m_cnt ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u64⦅m_sum ⸴ 0 ⸴ 0⦆ ·
+    pe_set_u64⦅m_cnt ⸴ 0 ⸴ 0⦆ ·
+    int64 carg ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u64⦅carg ⸴ 0 ⸴ ch⦆ ·
+    pe_set_u64⦅carg ⸴ 8 ⸴ m_sum⦆ ·
+    pe_set_u64⦅carg ⸴ 16 ⸴ m_cnt⦆ ·
+
+    int64 hp ↦ qadav_alloc⦅32⦆ ·
+    int64 hc ↦ qadav_alloc⦅32⦆ ·
+    int64 fn_p ↦ fn_addr⦅mpmc_producer⦆ ·
+    int64 fn_c ↦ fn_addr⦅mpmc_consumer⦆ ·
+    pe_set_u64⦅hp ⸴ 0 ⸴ CreateThread⦅0 ⸴ 0 ⸴ fn_p ⸴ parg ⸴ 0 ⸴ tid⦆⦆ ·
+    pe_set_u64⦅hp ⸴ 8 ⸴ CreateThread⦅0 ⸴ 0 ⸴ fn_p ⸴ parg ⸴ 0 ⸴ tid⦆⦆ ·
+    pe_set_u64⦅hc ⸴ 0 ⸴ CreateThread⦅0 ⸴ 0 ⸴ fn_c ⸴ carg ⸴ 0 ⸴ tid⦆⦆ ·
+    pe_set_u64⦅hc ⸴ 8 ⸴ CreateThread⦅0 ⸴ 0 ⸴ fn_c ⸴ carg ⸴ 0 ⸴ tid⦆⦆ ·
+    WaitForMultipleObjects⦅2 ⸴ hp ⸴ 1 ⸴ 0 ⊖ 1⦆ ·
+    chan_close⦅ch⦆ ·
+    WaitForMultipleObjects⦅2 ⸴ hc ⸴ 1 ⸴ 0 ⊖ 1⦆ ·
+    CloseHandle⦅atomic_add64⦅hp ⸴ 0⦆⦆ ·
+    CloseHandle⦅atomic_add64⦅hp ⊕ 8 ⸴ 0⦆⦆ ·
+    CloseHandle⦅atomic_add64⦅hc ⸴ 0⦆⦆ ·
+    CloseHandle⦅atomic_add64⦅hc ⊕ 8 ⸴ 0⦆⦆ ·
+
+    int64 got_cnt ↦ atomic_add64⦅m_cnt ⸴ 0⦆ ·
+    int64 got_sum ↦ atomic_add64⦅m_sum ⸴ 0⦆ ·
+    emit "MPMC_cnt=" ·
+    emit got_cnt ·
+    emit "MPMC_sum=" ·
+    emit got_sum ·
+
+    // 4. Timeout check (10ms on 80ms worker -> WAIT_TIMEOUT=258, then wait -> 0)
+    int64 sw_v ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u64⦅sw_v ⸴ 0 ⸴ 0⦆ ·
+    int64 hs ↦ CreateThread⦅0 ⸴ 0 ⸴ fn_addr⦅slow_worker⦆ ⸴ sw_v ⸴ 0 ⸴ tid⦆ ·
+    int64 w_to ↦ WaitForSingleObject⦅hs ⸴ 10⦆ ·
+    int64 w_ok ↦ WaitForSingleObject⦅hs ⸴ 0 ⊖ 1⦆ ·
+    CloseHandle⦅hs⦆ ·
+    int64 sw_res ↦ atomic_add64⦅sw_v ⸴ 0⦆ ·
+    emit "Timeout_rc=" ·
+    emit w_to ·
+
+    when sum2 ≡ 1000000 ∧ sum4 ≡ 1000000 ∧ got_cnt ≡ 10000 ∧ got_sum ≡ 25005000 ∧ w_to ≡ 258 ∧ w_ok ≡ 0 ∧ sw_res ≡ 42 ⟦
+        yield 0 ·
+    ⟧
+    yield 1 ·
+⟧

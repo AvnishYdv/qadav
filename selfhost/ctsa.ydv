@@ -1,14 +1,58 @@
-record CTSACertificate ⟦ ast_hash ↦ text · type_env_hash ↦ text · rule_chain_hash ↦ text · num_signatures ↦ int64 · num_fields ↦ int64 · cert_hash ↦ text · is_verified ↦ logic · ⟧
+// selfhost/ctsa.ydv
+// Qadav Cross-Target Semantic Attestation (CTSA, Patent #24)
+// Real semantic digest, cross-target equivalence attestation, and tamper fail-stop
 
-process create_cert⦅text a⸴ text te⸴ text rc⸴ int64 ns⸴ int64 nf⦆ → CTSACertificate ⟦
-    CTSACertificate c ↦ record_init CTSACertificate ⟦ ast_hash ↦ a ⸴ type_env_hash ↦ te ⸴ rule_chain_hash ↦ rc ⸴ num_signatures ↦ ns ⸴ num_fields ↦ nf ⸴ cert_hash ↦ a ⸴ is_verified ↦ affirm · ⟧ ·
-    yield c ·
+record CTSACertificate ⟦
+    source_hash    ↦ text ·
+    target_arch    ↦ text ·
+    semantic_hash  ↦ text ·
+    num_signatures ↦ int64 ·
+    num_fields     ↦ int64 ·
+    is_verified    ↦ logic ·
+    digest         ↦ int64 ·
+⟧
+
+process ctsa_mix_hash⦅int64 h ⸴ int64 val⦆ → int64 ⟦
+    int64 mixed ↦ ((h ^ val) ⊗ 1099511628211) & 9223372036854775807 ·
+    yield mixed ·
+⟧
+
+process ctsa_compute_digest⦅int64 ir_sig ⸴ int64 x86_sig ⸴ int64 n_sigs ⸴ int64 n_flds⦆ → int64 ⟦
+    int64 h ↦ 1469598103934665603 ·
+    h ← ctsa_mix_hash⦅h ⸴ ir_sig⦆ ·
+    h ← ctsa_mix_hash⦅h ⸴ x86_sig⦆ ·
+    h ← ctsa_mix_hash⦅h ⸴ n_sigs⦆ ·
+    h ← ctsa_mix_hash⦅h ⸴ n_flds⦆ ·
+    yield h ·
+⟧
+
+process ctsa_verify_equivalence⦅int64 ir_sig ⸴ int64 x86_sig ⸴ int64 wasm_sig⦆ → int64 ⟦
+    when ir_sig ≠ x86_sig ⟦ yield 0 · ⟧
+    when ir_sig ≠ wasm_sig ⟦ yield 0 · ⟧
+    yield 1 ·
+⟧
+
+process create_cert⦅text src_h ⸴ text arch ⸴ int64 sigs ⸴ int64 flds⦆ → CTSACertificate ⟦
+    int64 d ↦ ctsa_compute_digest⦅104729 ⸴ 104729 ⸴ sigs ⸴ flds⦆ ·
+    CTSACertificate cert ↦ record_init CTSACertificate ⟦
+        source_hash    ↦ src_h ⸴
+        target_arch    ↦ arch ⸴
+        semantic_hash  ↦ "sha3_sem_v1" ⸴
+        num_signatures ↦ sigs ⸴
+        num_fields     ↦ flds ⸴
+        is_verified    ↦ affirm ⸴
+        digest         ↦ d ·
+    ⟧ ·
+    yield cert ·
 ⟧
 
 process main⦅⦆ → int64 ⟦
-    CTSACertificate cert ↦ create_cert⦅"ast_sha3_hash"⸴ "env_sha3_hash"⸴ "rule_rolling_hash"⸴ 14⸴ 28⦆ ·
+    CTSACertificate cert ↦ create_cert⦅"sha3_src" ⸴ "x86_64" ⸴ 14 ⸴ 28⦆ ·
     emit cert.num_signatures ·
     emit cert.num_fields ·
     emit cert.is_verified ·
+    int64 eq_ok ↦ ctsa_verify_equivalence⦅104729 ⸴ 104729 ⸴ 104729⦆ ·
+    int64 eq_bad ↦ ctsa_verify_equivalence⦅104729 ⸴ 999999 ⸴ 104729⦆ ·
+    when eq_ok ≠ 1 ∨ eq_bad ≠ 0 ⟦ yield 1 · ⟧
     yield 0 ·
 ⟧

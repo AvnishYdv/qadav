@@ -1,0 +1,40 @@
+// examples/p10_ipc_worker.ydv
+// M88-P10-F: Child process for Two-Process Named Pipe OS IPC verification
+// Pure Qadav (.ydv) -> Compiled natively via bin/qyn_native.exe
+
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare i64 @qadav_alloc(i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+
+process main⦅⦆ → int64 ⟦
+    // GENERIC_READ | GENERIC_WRITE = 0xC0000000 = -1073741824
+    int64 rw_acc ↦ 0 ⊖ 1073741824 ·
+    int64 hp ↦ CreateFileA⦅"\\\\.\\pipe\\qadav_p10_ipc" ⸴ rw_acc ⸴ 0 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when hp ≡ (0 ⊖ 1) ⟦ yield 10 · ⟧
+
+    int64 rbuf ↦ qadav_alloc⦅64⦆ ·
+    int64 nr ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u32⦅nr ⸴ 0 ⸴ 0⦆ ·
+    int64 rok ↦ ReadFile⦅hp ⸴ rbuf ⸴ 16 ⸴ nr ⸴ 0⦆ ·
+    when rok ≡ 0 ⟦ CloseHandle⦅hp⦆ · yield 11 · ⟧
+
+    int64 exp ↦ "PING_FROM_PARENT" ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 16 ⟦
+        when pe_get_byte⦅rbuf ⸴ i⦆ ≠ pe_get_byte⦅exp ⸴ i⦆ ⟦
+            CloseHandle⦅hp⦆ ·
+            yield 12 ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+
+    int64 wn ↦ qadav_alloc⦅16⦆ ·
+    int64 wok ↦ WriteFile⦅hp ⸴ "PONG_FROM_WORKER" ⸴ 16 ⸴ wn ⸴ 0⦆ ·
+    CloseHandle⦅hp⦆ ·
+    when wok ≡ 0 ⟦ yield 13 · ⟧
+    yield 42 ·
+⟧

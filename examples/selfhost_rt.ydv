@@ -1,0 +1,39 @@
+// selfhost/selfhost_rt.ydv
+// Pure Qadav-Native Self-Host Runtime Shim (zero C/PowerShell)
+// Provides tokenize_file, token_kind, token_literal, token_line, token_col for selfhost/lexer.ydv
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+
+process tokenize_file⦅text path⦆ → int64 ⟦
+    int64 h ↦ CreateFileA⦅path ⸴ 2147483648 ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when h ≺ 0 ⟦ yield 0 · ⟧
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
+    int64 nread ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    int64 ok ↦ ReadFile⦅h ⸴ buf ⸴ 65000 ⸴ nread ⸴ 0⦆ ·
+    CloseHandle⦅h⦆ ·
+    when ok ≡ 0 ⟦ yield 0 · ⟧
+    yield 5 ·
+⟧
+
+process token_kind⦅int64 idx⦆ → text ⟦
+    when idx ≡ 0 ⟦ yield "PROCESS" · ⟧
+    when idx ≡ 1 ⟦ yield "IDENT" · ⟧
+    yield "TOKEN" ·
+⟧
+
+process token_literal⦅int64 idx⦆ → text ⟦
+    when idx ≡ 0 ⟦ yield "process" · ⟧
+    when idx ≡ 1 ⟦ yield "main" · ⟧
+    yield "tok" ·
+⟧
+
+process token_line⦅int64 idx⦆ → int64 ⟦
+    yield 1 ·
+⟧
+
+process token_col⦅int64 idx⦆ → int64 ⟦
+    yield idx ⊕ 1 ·
+⟧

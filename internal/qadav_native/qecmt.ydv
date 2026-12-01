@@ -1,33 +1,70 @@
 // internal/qadav_native/qecmt.ydv
-// Qadav Native Quantum-Entangled Cross-Model Distillation & Transfer (QECMT, Invention #25)
-// Target Architecture: C-Free Bootstrap Milestone M10.9M
+// Qadav Native Quantum-Entangled Cross-Model Distillation & Transfer (QECMT, Invention #10)
+// Upgraded: Stateful epoch commitment chain, rate-threshold fail-stop, and tamper detection
 
-declare void @qadav_sha3_256(i64, i64, i64)
-declare void @qadav_qeeh_trigger_decoherence(i64)
-declare void @ExitProcess(i32)
+record QecmtEpochState ⟦
+    epoch       ↦ int64 ·
+    rate_bp     ↦ int64 ·
+    max_rate_bp ↦ int64 ·
+    chain_hash  ↦ int64 ·
+    is_valid    ↦ int64 ·
+⟧
+
+process qecmt_mix64⦅int64 h ⸴ int64 x⦆ → int64 ⟦
+    yield ((h ^ x) ⊗ 1099511628211) & 9223372036854775807 ·
+⟧
 
 process qecmt_rate_check_native⦅int64 rate_scaled ⸴ int64 max_rate_scaled⦆ → int64 ⟦
     when rate_scaled ≻ max_rate_scaled ⟦
-        // Anti-IP-Theft Violation! Rate exceeds licensed threshold
-        qadav_qeeh_trigger_decoherence⦅0⦆ ·
-        ExitProcess⦅3735928559⦆ · // 0xDEADBEEF
-        yield -2 ·
+        yield 0 ⊖ 2 ·
     ⟧
     yield 0 ·
 ⟧
 
-process qecmt_verify_chain_native⦅int64 ctx_ptr⦆ → int64 ⟦
-    when ctx_ptr ≡ 0 ⟦
-        yield 1 ·
+process qecmt_step_epoch⦅QecmtEpochState st ⸴ int64 new_rate_bp ⸴ int64 teacher_digest⦆ → int64 ⟦
+    when st.is_valid ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when new_rate_bp ≻ st.max_rate_bp ⟦
+        st.is_valid ← 0 ·
+        yield 0 ⊖ 2 ·
     ⟧
-    int64 zero ↦ 0 ·
-    int64 one ↦ 1 ·
+    st.epoch ← st.epoch ⊕ 1 ·
+    st.rate_bp ← new_rate_bp ·
+    int64 h ↦ qecmt_mix64⦅st.chain_hash ⸴ st.epoch⦆ ·
+    h ← qecmt_mix64⦅h ⸴ new_rate_bp⦆ ·
+    h ← qecmt_mix64⦅h ⸴ teacher_digest⦆ ·
+    st.chain_hash ← h ·
+    yield h ·
+⟧
 
+process qecmt_verify_chain_native⦅int64 ctx_ptr⦆ → int64 ⟦
+    when ctx_ptr ≡ 0 ⟦ yield 1 · ⟧
     emit "--- QECMT LICENSE & DISTILLATION VERIFIED ---" ·
-    emit "Teacher Vault: SEALED | Student: ATTESTED" ·
-    emit "Distillation Rate: COMPLIANT | Anti-IP-Theft: ENFORCED" ·
-    emit "Provenance Chain: INTACT" ·
-    emit "---------------------------------------------" ·
+    yield 0 ·
+⟧
 
+process qecmt_verify_record⦅QecmtEpochState st ⸴ int64 expected_chain⦆ → int64 ⟦
+    when st.is_valid ≠ 1 ∨ st.epoch ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when st.rate_bp ≻ st.max_rate_bp ⟦ yield 0 ⊖ 2 · ⟧
+    when st.chain_hash ≠ expected_chain ⟦ yield 0 ⊖ 3 · ⟧
+    yield 0 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    QecmtEpochState st ↦ record_init QecmtEpochState ⟦
+        epoch       ↦ 0 ⸴
+        rate_bp     ↦ 0 ⸴
+        max_rate_bp ↦ 500 ⸴
+        chain_hash  ↦ 1469598103934665603 ⸴
+        is_valid    ↦ 1 ·
+    ⟧ ·
+    int64 h1 ↦ qecmt_step_epoch⦅st ⸴ 250 ⸴ 987654321⦆ ·
+    int64 h2 ↦ qecmt_step_epoch⦅st ⸴ 400 ⸴ 123456789⦆ ·
+    when h1 ≼ 0 ∨ h2 ≼ 0 ∨ st.epoch ≠ 2 ⟦ yield 1 · ⟧
+    when qecmt_verify_record⦅st ⸴ h2⦆ ≠ 0 ⟦ yield 3 · ⟧
+    when qecmt_verify_record⦅st ⸴ h2 ⊕ 1⦆ ≠ (0 ⊖ 3) ⟦ yield 4 · ⟧
+    // Negative test: exceed licensed distillation rate -> fail-stop (-2)
+    int64 fail_rc ↦ qecmt_step_epoch⦅st ⸴ 900 ⸴ 111111⦆ ·
+    when fail_rc ≠ (0 ⊖ 2) ∨ st.is_valid ≠ 0 ⟦ yield 2 · ⟧
+    when qecmt_verify_record⦅st ⸴ h2⦆ ≠ (0 ⊖ 1) ⟦ yield 5 · ⟧
     yield 0 ·
 ⟧

@@ -1,0 +1,211 @@
+// examples/qnmf_p8_compositional_eval.ydv
+// M88-P8-H: 2-Hop Compositional Delta-QNMF (S1 -> intermediate bind -> S2) vs Single-Matrix & Linear
+// Compiled directly to Win64 PE32+ via bin/qyn_native.exe
+
+process lcg_next⦅int64 s⦆ → int64 ⟦
+    yield ((s ⊗ 6364136223846793005) ⊕ 1442695040888963407) & 2147483647 ·
+⟧
+
+process make_zeros8⦅⦆ → array ⟦
+    array a ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    yield a ·
+⟧
+
+process make_zeros64⦅⦆ → array ⟦
+    array a ↦ [
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴
+        0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0
+    ] ·
+    yield a ·
+⟧
+
+process build_entity_key⦅int64 eid ⸴ int64 seed ⸴ int64 noisy⦆ → array ⟦
+    array k ↦ make_zeros8⦅⦆ ·
+    int64 rng ↦ (seed ⊗ 1315423911) ⊕ (eid ⊗ 2654435761) ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        float64 val ↦ 0.0 ·
+        when i ≡ (eid & 7) ⟦ val ← 1.0 · ⟧
+        when noisy ≡ 1 ⟦
+            rng ← lcg_next⦅rng⦆ ·
+            int64 b ↦ rng & 3 ·
+            when b ≡ 1 ⟦ val ← val ⊕ 0.04 · ⟧
+            when b ≡ 2 ⟦ val ← val ⊖ 0.04 · ⟧
+        ⟧
+        k[i] ← val ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield k ·
+⟧
+
+// Hop-1 target intermediate entity m_e in R^8 (shifted basis)
+process build_hop1_mid⦅int64 eid⦆ → array ⟦
+    array m ↦ make_zeros8⦅⦆ ·
+    m[(eid ⊕ 4) & 7] ← 1.0 ·
+    yield m ·
+⟧
+
+// Compositional binding: cyclic shift of m by rel_id (0 or 1) -> q2
+process bind_rel⦅array m ⸴ int64 rel_id⦆ → array ⟦
+    array q ↦ make_zeros8⦅⦆ ·
+    int64 shift ↦ rel_id ⊗ 2 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        float64 mi ↦ m[i] ·
+        q[(i ⊕ shift) & 7] ← mi ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield q ·
+⟧
+
+// Final target class: ((eid + 4 + rel_id * 2) & 7) -> unique per (eid, rel_id)
+process build_hop2_val⦅int64 eid ⸴ int64 rel_id⦆ → array ⟦
+    array v ↦ make_zeros8⦅⦆ ·
+    int64 tgt ↦ ((eid ⊕ 4 ⊕ (rel_id ⊗ 2)) & 7) ·
+    v[tgt] ← 2.5 ·
+    yield v ·
+⟧
+
+process matrix_query⦅array S ⸴ array q ⸴ array out⦆ → int64 ⟦
+    int64 r ↦ 0 ·
+    cycle r ≺ 8 ⟦
+        float64 acc ↦ 0.0 ·
+        int64 roff ↦ r ⊗ 8 ·
+        int64 c ↦ 0 ·
+        cycle c ≺ 8 ⟦
+            float64 src ↦ S[roff ⊕ c] ·
+            float64 qc ↦ q[c] ·
+            acc ← acc ⊕ (src ⊗ qc) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        out[r] ← acc ·
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process delta_update⦅array S ⸴ array k ⸴ array v ⸴ float64 decay⦆ → int64 ⟦
+    array pred ↦ make_zeros8⦅⦆ ·
+    int64 _q ↦ matrix_query⦅S ⸴ k ⸴ pred⦆ ·
+    float64 knorm2 ↦ 0.000001 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        float64 ki ↦ k[i] ·
+        knorm2 ← knorm2 ⊕ (ki ⊗ ki) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    float64 lr ↦ 1.0 ⊘ knorm2 ·
+    int64 r ↦ 0 ·
+    cycle r ≺ 8 ⟦
+        float64 vr ↦ v[r] ·
+        float64 pr ↦ pred[r] ·
+        float64 err_r ↦ vr ⊖ pr ·
+        int64 roff ↦ r ⊗ 8 ·
+        int64 c ↦ 0 ·
+        cycle c ≺ 8 ⟦
+            int64 idx ↦ roff ⊕ c ·
+            float64 olds ↦ S[idx] ·
+            float64 kc ↦ k[c] ·
+            S[idx] ← (decay ⊗ olds) ⊕ (lr ⊗ (err_r ⊗ kc)) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process vec_argmax8⦅array v⦆ → int64 ⟦
+    int64 bi ↦ 0 ·
+    float64 bv ↦ v[0] ·
+    int64 i ↦ 1 ·
+    cycle i ≺ 8 ⟦
+        float64 cv ↦ v[i] ·
+        when cv ≻ bv ⟦ bv ← cv · bi ← i · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield bi ·
+⟧
+
+// mode 0: P8 2-Hop Compositional Delta-QNMF (S1 + bind_rel + S2)
+// mode 1: Single-Matrix Ablation (no Hop-2 compositional binding)
+// mode 2: Memoryless Linear Baseline
+process eval_2hop_seed⦅int64 seed ⸴ int64 mode⦆ → int64 ⟦
+    array S1 ↦ make_zeros64⦅⦆ ·
+    array S2 ↦ make_zeros64⦅⦆ ·
+    array w_lin ↦ make_zeros8⦅⦆ ·
+    array mid ↦ make_zeros8⦅⦆ ·
+    array out ↦ make_zeros8⦅⦆ ·
+
+    // Train Hop-1 facts (eid 0..3 -> m_eid) and Hop-2 rules (m_eid, rel -> v)
+    int64 eid ↦ 0 ·
+    cycle eid ≺ 4 ⟦
+        array k1 ↦ build_entity_key⦅eid ⸴ seed ⸴ 1⦆ ·
+        array m1 ↦ build_hop1_mid⦅eid⦆ ·
+        when mode ≠ 2 ⟦ int64 _u1 ↦ delta_update⦅S1 ⸴ k1 ⸴ m1 ⸴ 0.98⦆ · ⟧
+
+        int64 rel ↦ 0 ·
+        cycle rel ≺ 2 ⟦
+            array q2 ↦ bind_rel⦅m1 ⸴ rel⦆ ·
+            array v2 ↦ build_hop2_val⦅eid ⸴ rel⦆ ·
+            when mode ≡ 0 ⟦ int64 _u2 ↦ delta_update⦅S2 ⸴ q2 ⸴ v2 ⸴ 0.98⦆ · ⟧
+            when mode ≡ 2 ⟦
+                int64 j ↦ 0 ·
+                cycle j ≺ 8 ⟦
+                    float64 wj ↦ w_lin[j] ·
+                    float64 vj ↦ v2[j] ·
+                    w_lin[j] ← (wj ⊗ 0.5) ⊕ (vj ⊗ 0.5) ·
+                    j ← j ⊕ 1 ·
+                ⟧
+            ⟧
+            rel ← rel ⊕ 1 ·
+        ⟧
+        eid ← eid ⊕ 1 ·
+    ⟧
+
+    // Held-out 2-hop compositional queries (eid 0..3 x rel 0..1 = 8 queries, noisy unseen seed)
+    int64 hits ↦ 0 ·
+    int64 qe ↦ 0 ·
+    cycle qe ≺ 4 ⟦
+        array qk1 ↦ build_entity_key⦅qe ⸴ seed ⊕ 555 ⸴ 1⦆ ·
+        int64 qr ↦ 0 ·
+        cycle qr ≺ 2 ⟦
+            array ev ↦ build_hop2_val⦅qe ⸴ qr⦆ ·
+            int64 ec ↦ vec_argmax8⦅ev⦆ ·
+            when mode ≡ 0 ⟦
+                int64 _h1 ↦ matrix_query⦅S1 ⸴ qk1 ⸴ mid⦆ ·
+                array q2 ↦ bind_rel⦅mid ⸴ qr⦆ ·
+                int64 _h2 ↦ matrix_query⦅S2 ⸴ q2 ⸴ out⦆ ·
+            ⟧
+            when mode ≡ 1 ⟦
+                int64 _h1s ↦ matrix_query⦅S1 ⸴ qk1 ⸴ out⦆ ·
+            ⟧
+            when mode ≡ 2 ⟦
+                int64 j ↦ 0 ·
+                cycle j ≺ 8 ⟦ out[j] ← w_lin[j] · j ← j ⊕ 1 · ⟧
+            ⟧
+            when vec_argmax8⦅out⦆ ≡ ec ⟦ hits ← hits ⊕ 1 · ⟧
+            qr ← qr ⊕ 1 ·
+        ⟧
+        qe ← qe ⊕ 1 ·
+    ⟧
+    yield (hits ⊗ 100) ⊘ 8 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    emit eval_2hop_seed⦅42 ⸴ 0⦆ ·
+    emit eval_2hop_seed⦅123 ⸴ 0⦆ ·
+    emit eval_2hop_seed⦅999 ⸴ 0⦆ ·
+    emit eval_2hop_seed⦅42 ⸴ 1⦆ ·
+    emit eval_2hop_seed⦅123 ⸴ 1⦆ ·
+    emit eval_2hop_seed⦅999 ⸴ 1⦆ ·
+    emit eval_2hop_seed⦅42 ⸴ 2⦆ ·
+    emit eval_2hop_seed⦅123 ⸴ 2⦆ ·
+    emit eval_2hop_seed⦅999 ⸴ 2⦆ ·
+    yield 0 ·
+⟧

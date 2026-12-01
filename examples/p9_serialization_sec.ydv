@@ -1,0 +1,115 @@
+// examples/p9_serialization_sec.ydv
+// M88-P9-D & P9-E: Versioned Binary Serialization + Bounds/Overflow/Tamper Security Verification
+// Pure Qadav (.ydv) -> Compiled natively via bin/qyn_native.exe
+
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @qadav_alloc(i64)
+
+process ser_u64_get⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    int64 res ↦ 0 ·
+    int64 mul ↦ 1 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        res ← res ⊕ (pe_get_byte⦅buf ⸴ off ⊕ i⦆ ⊗ mul) ·
+        mul ← mul ⊗ 256 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield res ·
+⟧
+
+process ser_fnv1a⦅int64 buf ⸴ int64 len⦆ → int64 ⟦
+    int64 h ↦ 1469598103934665603 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ len ⟦
+        h ← ((h ^ pe_get_byte⦅buf ⸴ i⦆) ⊗ 1099511628211) & 9223372036854775807 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield h ·
+⟧
+
+// Format: [magic:8=0x51445631][version:8=1][str_len:8][str_bytes...][arr_len:8][arr_i64...][fnv1a:8]
+process ser_encode⦅int64 out_buf ⸴ int64 str_ptr ⸴ int64 slen ⸴ array arr ⸴ int64 alen⦆ → int64 ⟦
+    pe_set_u64⦅out_buf ⸴ 0 ⸴ 1363432753⦆ · // magic
+    pe_set_u64⦅out_buf ⸴ 8 ⸴ 1⦆ ·          // version 1
+    pe_set_u64⦅out_buf ⸴ 16 ⸴ slen⦆ ·
+    int64 pos ↦ 24 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ slen ⟦
+        pe_set_byte⦅out_buf ⸴ pos ⊕ i ⸴ pe_get_byte⦅str_ptr ⸴ i⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    pos ← pos ⊕ slen ·
+    pe_set_u64⦅out_buf ⸴ pos ⸴ alen⦆ ·
+    pos ← pos ⊕ 8 ·
+    int64 j ↦ 0 ·
+    cycle j ≺ alen ⟦
+        pe_set_u64⦅out_buf ⸴ pos ⸴ arr[j]⦆ ·
+        pos ← pos ⊕ 8 ·
+        j ← j ⊕ 1 ·
+    ⟧
+    int64 csum ↦ ser_fnv1a⦅out_buf ⸴ pos⦆ ·
+    pe_set_u64⦅out_buf ⸴ pos ⸴ csum⦆ ·
+    yield pos ⊕ 8 ·
+⟧
+
+process ser_validate_and_decode⦅int64 buf ⸴ int64 buf_len ⸴ array out_arr⦆ → int64 ⟦
+    when buf_len ≺ 40 ⟦ yield 0 ⊖ 2 · ⟧ // truncated header
+    when ser_u64_get⦅buf ⸴ 0⦆ ≠ 1363432753 ⟦ yield 0 ⊖ 3 · ⟧ // bad magic
+    when ser_u64_get⦅buf ⸴ 8⦆ ≠ 1 ⟦ yield 0 ⊖ 4 · ⟧          // unsupported version
+    int64 slen ↦ ser_u64_get⦅buf ⸴ 16⦆ ·
+    when slen ≺ 0 ∨ slen ≻ 1024 ∨ (24 ⊕ slen ⊕ 16) ≻ buf_len ⟦ yield 0 ⊖ 5 · ⟧ // bounds/overflow
+    int64 apos ↦ 24 ⊕ slen ·
+    int64 alen ↦ ser_u64_get⦅buf ⸴ apos⦆ ·
+    when alen ≺ 0 ∨ alen ≻ 128 ∨ (apos ⊕ 8 ⊕ (alen ⊗ 8) ⊕ 8) ≠ buf_len ⟦ yield 0 ⊖ 5 · ⟧
+    int64 data_end ↦ apos ⊕ 8 ⊕ (alen ⊗ 8) ·
+    int64 exp_cs ↦ ser_fnv1a⦅buf ⸴ data_end⦆ ·
+    int64 got_cs ↦ ser_u64_get⦅buf ⸴ data_end⦆ ·
+    when exp_cs ≠ got_cs ⟦ yield 0 ⊖ 6 · ⟧ // tampered
+
+    int64 j ↦ 0 ·
+    cycle j ≺ alen ⟦
+        out_arr[j] ← ser_u64_get⦅buf ⸴ apos ⊕ 8 ⊕ (j ⊗ 8)⦆ ·
+        j ← j ⊕ 1 ·
+    ⟧
+    yield alen ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    int64 buf ↦ qadav_alloc⦅4096⦆ ·
+    array src_arr ↦ [10 ⸴ 20 ⸴ 30 ⸴ 42 ⸴ 99] ·
+    array dst_arr ↦ [0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0] ·
+
+    int64 tot ↦ ser_encode⦅buf ⸴ "AETHER_P9" ⸴ 9 ⸴ src_arr ⸴ 5⦆ ·
+    // 1. Valid decode
+    when ser_validate_and_decode⦅buf ⸴ tot ⸴ dst_arr⦆ ≠ 5 ⟦ yield 1 · ⟧
+    when dst_arr[3] ≠ 42 ∨ dst_arr[4] ≠ 99 ⟦ yield 2 · ⟧
+
+    // 2. Truncated input -> -2
+    when ser_validate_and_decode⦅buf ⸴ 16 ⸴ dst_arr⦆ ≠ (0 ⊖ 2) ⟦ yield 3 · ⟧
+
+    // 3. Corrupted magic -> -3
+    pe_set_byte⦅buf ⸴ 0 ⸴ 0⦆ ·
+    when ser_validate_and_decode⦅buf ⸴ tot ⸴ dst_arr⦆ ≠ (0 ⊖ 3) ⟦ yield 4 · ⟧
+    pe_set_u64⦅buf ⸴ 0 ⸴ 1363432753⦆ ·
+
+    // 4. Unsupported version 99 -> -4
+    pe_set_u64⦅buf ⸴ 8 ⸴ 99⦆ ·
+    when ser_validate_and_decode⦅buf ⸴ tot ⸴ dst_arr⦆ ≠ (0 ⊖ 4) ⟦ yield 5 · ⟧
+    pe_set_u64⦅buf ⸴ 8 ⸴ 1⦆ ·
+
+    // 5. Oversized length -> -5
+    pe_set_u64⦅buf ⸴ 16 ⸴ 1000000000⦆ ·
+    when ser_validate_and_decode⦅buf ⸴ tot ⸴ dst_arr⦆ ≠ (0 ⊖ 5) ⟦ yield 6 · ⟧
+    pe_set_u64⦅buf ⸴ 16 ⸴ 9⦆ ·
+
+    // 6. Tampered payload byte -> -6
+    int64 orig_b ↦ pe_get_byte⦅buf ⸴ 25⦆ ·
+    pe_set_byte⦅buf ⸴ 25 ⸴ orig_b ^ 1⦆ ·
+    when ser_validate_and_decode⦅buf ⸴ tot ⸴ dst_arr⦆ ≠ (0 ⊖ 6) ⟦ yield 7 · ⟧
+
+    emit tot ·
+    yield 0 ·
+⟧

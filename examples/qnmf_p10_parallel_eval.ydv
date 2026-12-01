@@ -1,0 +1,125 @@
+// examples/qnmf_p10_parallel_eval.ydv
+// M88-P10-J: Sequential vs 2-Worker vs 4-Worker Parallel QNMF Matrix-State Batch Inference
+// Pure Qadav (.ydv) -> Compiled natively via bin/qyn_native.exe
+
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @qadav_alloc(i64)
+declare i64 @GetTickCount64()
+declare i64 @CreateThread(i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForMultipleObjects(i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+
+process mem_get_u64⦅int64 base ⸴ int64 off⦆ → int64 ⟦
+    int64 res ↦ 0 ·
+    int64 mul ↦ 1 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        res ← res ⊕ (pe_get_byte⦅base ⸴ off ⊕ i⦆ ⊗ mul) ·
+        mul ← mul ⊗ 256 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield res ·
+⟧
+
+// Worker: executes (b_end - b_start) * 400 QNMF 8x8 matrix-vector rollouts on shared read-only S[64]
+// arg: +0=S_ptr, +8=b_start, +16=b_end, +24=seed, +32=out_ptr (64B padded)
+process qnmf_batch_worker⦅int64 arg_ptr⦆ → int64 ⟦
+    int64 s_ptr ↦ mem_get_u64⦅arg_ptr ⸴ 0⦆ ·
+    int64 b0 ↦ mem_get_u64⦅arg_ptr ⸴ 8⦆ ·
+    int64 b1 ↦ mem_get_u64⦅arg_ptr ⸴ 16⦆ ·
+    int64 seed ↦ mem_get_u64⦅arg_ptr ⸴ 24⦆ ·
+    int64 out_ptr ↦ mem_get_u64⦅arg_ptr ⸴ 32⦆ ·
+
+    int64 hits ↦ 0 ·
+    int64 b ↦ b0 ·
+    cycle b ≺ b1 ⟦
+        int64 tgt ↦ (b ⊕ seed) & 7 ·
+        int64 step ↦ 0 ·
+        int64 best_r ↦ 0 ·
+        cycle step ≺ 400 ⟦
+            int64 best_val ↦ 0 ⊖ 1 ·
+            int64 r ↦ 0 ·
+            cycle r ≺ 8 ⟦
+                // Read-only associative readout S[r, tgt] * 100
+                int64 acc ↦ 0 ·
+                int64 c ↦ 0 ·
+                cycle c ≺ 8 ⟦
+                    int64 w ↦ mem_get_u64⦅s_ptr ⸴ ((r ⊗ 8) ⊕ c) ⊗ 8⦆ ·
+                    when c ≡ tgt ⟦ acc ← acc ⊕ (w ⊗ 100) · ⟧
+                    c ← c ⊕ 1 ·
+                ⟧
+                when acc ≻ best_val ⟦
+                    best_val ← acc ·
+                    best_r ← r ·
+                ⟧
+                r ← r ⊕ 1 ·
+            ⟧
+            step ← step ⊕ 1 ·
+        ⟧
+        when best_r ≡ ((tgt ⊕ 3) & 7) ⟦ hits ← hits ⊕ 1 · ⟧
+        b ← b ⊕ 1 ·
+    ⟧
+    pe_set_u64⦅out_ptr ⸴ 0 ⸴ hits⦆ ·
+    yield 0 ·
+⟧
+
+process run_qnmf_workers⦅int64 s_ptr ⸴ int64 n_workers ⸴ int64 batch_sz ⸴ int64 seed⦆ → int64 ⟦
+    int64 per_w ↦ batch_sz ⊘ n_workers ·
+    int64 args ↦ qadav_alloc⦅n_workers ⊗ 40⦆ ·
+    int64 outs ↦ qadav_alloc⦅n_workers ⊗ 64⦆ ·
+    int64 handles ↦ qadav_alloc⦅n_workers ⊗ 8⦆ ·
+
+    int64 w ↦ 0 ·
+    cycle w ≺ n_workers ⟦
+        int64 ao ↦ w ⊗ 40 ·
+        pe_set_u64⦅args ⸴ ao ⸴ s_ptr⦆ ·
+        pe_set_u64⦅args ⸴ ao ⊕ 8 ⸴ w ⊗ per_w⦆ ·
+        pe_set_u64⦅args ⸴ ao ⊕ 16 ⸴ (w ⊕ 1) ⊗ per_w⦆ ·
+        pe_set_u64⦅args ⸴ ao ⊕ 24 ⸴ seed⦆ ·
+        pe_set_u64⦅args ⸴ ao ⊕ 32 ⸴ outs ⊕ (w ⊗ 64)⦆ ·
+        pe_set_u64⦅handles ⸴ w ⊗ 8 ⸴ CreateThread⦅0 ⸴ 0 ⸴ fn_addr⦅qnmf_batch_worker⦆ ⸴ args ⊕ ao ⸴ 0 ⸴ 0⦆⦆ ·
+        w ← w ⊕ 1 ·
+    ⟧
+    WaitForMultipleObjects⦅n_workers ⸴ handles ⸴ 1 ⸴ 0 ⊖ 1⦆ ·
+    int64 tot_hits ↦ 0 ·
+    w ← 0 ·
+    cycle w ≺ n_workers ⟦
+        CloseHandle⦅mem_get_u64⦅handles ⸴ w ⊗ 8⦆⦆ ·
+        tot_hits ← tot_hits ⊕ mem_get_u64⦅outs ⸴ w ⊗ 64⦆ ·
+        w ← w ⊕ 1 ·
+    ⟧
+    yield (tot_hits ⊗ 100) ⊘ batch_sz ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    // Initialize associative matrix S[8,8] mapping tgt -> (tgt + 3) & 7
+    int64 s_ptr ↦ qadav_alloc⦅512⦆ ·
+    int64 r ↦ 0 ·
+    cycle r ≺ 8 ⟦
+        int64 c ↦ 0 ·
+        cycle c ≺ 8 ⟦
+            int64 val ↦ 0 ·
+            when r ≡ ((c ⊕ 3) & 7) ⟦ val ← 10 · ⟧
+            pe_set_u64⦅s_ptr ⸴ ((r ⊗ 8) ⊕ c) ⊗ 8 ⸴ val⦆ ·
+            c ← c ⊕ 1 ·
+        ⟧
+        r ← r ⊕ 1 ·
+    ⟧
+
+    int64 t0 ↦ GetTickCount64⦅⦆ ·
+    int64 a1 ↦ run_qnmf_workers⦅s_ptr ⸴ 1 ⸴ 256 ⸴ 42⦆ ·
+    int64 t1 ↦ GetTickCount64⦅⦆ ·
+    int64 a2 ↦ run_qnmf_workers⦅s_ptr ⸴ 2 ⸴ 256 ⸴ 42⦆ ·
+    int64 t2 ↦ GetTickCount64⦅⦆ ·
+    int64 a4 ↦ run_qnmf_workers⦅s_ptr ⸴ 4 ⸴ 256 ⸴ 42⦆ ·
+    int64 t3 ↦ GetTickCount64⦅⦆ ·
+
+    when a1 ≠ 100 ∨ a2 ≠ 100 ∨ a4 ≠ 100 ⟦ yield 1 · ⟧
+
+    emit a1 ·
+    emit (t1 ⊖ t0) ·
+    emit (t2 ⊖ t1) ·
+    emit (t3 ⊖ t2) ·
+    yield 0 ·
+⟧

@@ -51,6 +51,50 @@ process scoped_id_len⦅⦆ → int64 ⟦
     yield 104 ·
 ⟧
 
+record ScopedToken ⟦
+    token_id   ↦ int64 ·
+    expiry     ↦ int64 ·
+    recip_hash ↦ int64 ·
+    bound_hash ↦ int64 ·
+    revoked    ↦ int64 ·
+    commit     ↦ int64 ·
+⟧
+
+process scoped_mix64⦅int64 h ⸴ int64 x⦆ → int64 ⟦
+    yield ((h ^ x) ⊗ 1099511628211) & 9223372036854775807 ·
+⟧
+
+process scoped_issue_token⦅int64 tid ⸴ int64 exp ⸴ int64 recip ⸴ int64 bound⦆ → ScopedToken ⟦
+    int64 h ↦ scoped_mix64⦅1469598103934665603 ⸴ tid⦆ ·
+    h ← scoped_mix64⦅h ⸴ exp⦆ ·
+    h ← scoped_mix64⦅h ⸴ recip⦆ ·
+    h ← scoped_mix64⦅h ⸴ bound⦆ ·
+    yield record_init ScopedToken ⟦ token_id ↦ tid ⸴ expiry ↦ exp ⸴ recip_hash ↦ recip ⸴ bound_hash ↦ bound ⸴ revoked ↦ 0 ⸴ commit ↦ h ⟧ ·
+⟧
+
+process scoped_verify_token⦅ScopedToken tok ⸴ int64 now ⸴ int64 req_recip ⸴ int64 req_bound⦆ → int64 ⟦
+    when tok.revoked ≡ 1 ⟦ yield 0 ⊖ 2 · ⟧
+    when now ≻ tok.expiry ⟦ yield 0 ⊖ 3 · ⟧
+    when tok.recip_hash ≠ req_recip ⟦ yield 0 ⊖ 4 · ⟧
+    when tok.bound_hash ≠ req_bound ⟦ yield 0 ⊖ 6 · ⟧
+    int64 h ↦ scoped_mix64⦅1469598103934665603 ⸴ tok.token_id⦆ ·
+    h ← scoped_mix64⦅h ⸴ tok.expiry⦆ ·
+    h ← scoped_mix64⦅h ⸴ tok.recip_hash⦆ ·
+    h ← scoped_mix64⦅h ⸴ tok.bound_hash⦆ ·
+    when h ≠ tok.commit ⟦ yield 0 ⊖ 7 · ⟧
+    yield 0 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    ScopedToken t ↦ scoped_issue_token⦅101 ⸴ 1000 ⸴ 777 ⸴ 888⦆ ·
+    when scoped_verify_token⦅t ⸴ 500 ⸴ 777 ⸴ 888⦆ ≠ 0 ⟦ yield 1 · ⟧
+    when scoped_verify_token⦅t ⸴ 1500 ⸴ 777 ⸴ 888⦆ ≠ (0 ⊖ 3) ⟦ yield 2 · ⟧
+    when scoped_verify_token⦅t ⸴ 500 ⸴ 999 ⸴ 888⦆ ≠ (0 ⊖ 4) ⟦ yield 3 · ⟧
+    t.revoked ← 1 ·
+    when scoped_verify_token⦅t ⸴ 500 ⸴ 777 ⸴ 888⦆ ≠ (0 ⊖ 2) ⟦ yield 4 · ⟧
+    yield 0 ·
+⟧
+
 process scoped_token_valid⦅int64 is_revoked ⸴ int64 is_expired ⸴ int64 is_recip_match⦆ → int64 ⟦
     int64 zero ↦ 0 ·
     int64 two ↦ 2 ·

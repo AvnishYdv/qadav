@@ -15,47 +15,16 @@ try {
     Write-Host "  M88-P4: LANGUAGE COMPLETENESS & SELF-HOSTING NATIVE VERIFICATION SUITE" -ForegroundColor Cyan
     Write-Host "================================================================================" -ForegroundColor Cyan
 
-    # Stage 0 -> Stage 1 (boot seed) -> Stage 2 -> Stage 3
-    $llPath = Join-Path $tmpDir "s1.ll"
-    $objPath = Join-Path $tmpDir "s1.o"
-    $s1 = Join-Path $tmpDir "stage1.exe"
+    # Stage 1 (bin/qyn_native.exe) -> Stage 2 -> Stage 3 (100% Qadav-native, zero bin/qyn.exe/clang/lld)
+    $s1 = Join-Path $rootDir "bin\qyn_native.exe"
     $s2 = Join-Path $tmpDir "stage2.exe"
     $s3 = Join-Path $tmpDir "stage3.exe"
-    $bootPath = Join-Path $rootDir "compiler\qyn_stage1_boot.ydv"
     $srcPath = Join-Path $rootDir "compiler\qyn_native.ydv"
 
-    & (Join-Path $rootDir "bin\qyn.exe") emit-llvm $bootPath | Out-File -FilePath $llPath -Encoding ascii
-    $lines = Get-Content $llPath; $seen = @{}; $filtered = @()
-    $decls = @(
-        "declare i64 @pe_get_byte(i64, i64)", "declare void @pe_set_byte(i64, i64, i64)",
-        "declare void @pe_set_u16(i64, i64, i64)", "declare void @pe_set_u32(i64, i64, i64)",
-        "declare void @pe_set_u64(i64, i64, i64)", "declare i64 @qadav_file_open_read(i64)",
-        "declare i64 @qadav_file_open_write(i64)", "declare i64 @qadav_file_read(i64, i64, i64)",
-        "declare i64 @qadav_file_write(i64, i64, i64)", "declare i64 @qadav_file_close(i64)",
-        "declare i64 @GetCommandLineA()", "declare i64 @GetStdHandle(i64)",
-        "declare i64 @ReadFile(i64, i64, i64, i64, i64)", "declare i64 @WriteFile(i64, i64, i64, i64, i64)",
-        "declare i64 @CloseHandle(i64)", "declare i64 @VirtualAlloc(i64, i64, i64, i64)"
-    )
-    foreach ($l in $lines) {
-        $t = $l.Trim()
-        if ($t -match '^declare\s+') { if (-not $seen.ContainsKey($t)) { $seen[$t] = $true; $filtered += $l } }
-        else { $filtered += $l; if ($t -match '^source_filename') { $filtered += $decls } }
-    }
-    Set-Content -Path $llPath -Value $filtered -Encoding ascii
-    & clang -c -O2 $llPath -o $objPath -Wno-override-module
-    $rtObjs = @(
-        (Join-Path $rootDir "TMP\runtime_objs\io.o"),
-        (Join-Path $rootDir "TMP\runtime_objs\rt.o"),
-        (Join-Path $rootDir "TMP\runtime_objs\pe.o"),
-        (Join-Path $rootDir "TMP\runtime_objs\alloc.o")
-    ) -join " "
-    $kernelLib = Join-Path $rootDir "TMP\runtime_objs\kernel32.lib"
-    cmd.exe /c "clang -O2 `"$objPath`" $rtObjs -nostdlib -fuse-ld=lld -Wl,-entry:main -Wl,-subsystem:console `"$kernelLib`" -o `"$s1`""
-    if (-not (Test-Path $s1)) { throw "Stage 1 link failed" }
-
-    cmd.exe /c "`"$s1`" --stdin < `"$srcPath`" > `"$s2`""
+    if (-not (Test-Path $s1)) { throw "Missing bin\qyn_native.exe" }
+    & $s1 $srcPath -o $s2
     if ($LASTEXITCODE -ne 0) { throw "Stage 1 -> Stage 2 failed rc=$LASTEXITCODE" }
-    cmd.exe /c "`"$s2`" --stdin < `"$srcPath`" > `"$s3`""
+    & $s2 $srcPath -o $s3
     if ($LASTEXITCODE -ne 0) { throw "Stage 2 -> Stage 3 failed rc=$LASTEXITCODE" }
 
     Set-Location $tmpDir

@@ -26,15 +26,20 @@ if ($args.Count -gt 0) {
         $arg = $args[$i]
         if ($arg -eq "compile" -or $arg -eq "build") {
             $Command = "compile"
-        } elseif ($arg -eq "-o" -and ($i + 1) -lt $args.Count) {
+        }
+        elseif ($arg -eq "-o" -and ($i + 1) -lt $args.Count) {
             $OutputFile = $args[++$i]
-        } elseif ($arg -eq "--target" -and ($i + 1) -lt $args.Count) {
+        }
+        elseif ($arg -eq "--target" -and ($i + 1) -lt $args.Count) {
             $Target = $args[++$i]
-        } elseif ($arg -eq "--backend" -and ($i + 1) -lt $args.Count) {
+        }
+        elseif ($arg -eq "--backend" -and ($i + 1) -lt $args.Count) {
             $Backend = $args[++$i]
-        } elseif ($arg -eq "-I" -or $arg -eq "--include" -and ($i + 1) -lt $args.Count) {
+        }
+        elseif ($arg -eq "-I" -or $arg -eq "--include" -and ($i + 1) -lt $args.Count) {
             $IncludeDirs += $args[++$i]
-        } elseif ($arg.EndsWith(".ydv")) {
+        }
+        elseif ($arg.EndsWith(".ydv")) {
             $SourceFile = $arg
         }
     }
@@ -54,10 +59,46 @@ Write-Host "Qadav Native Backend: Compiling '$SourceFile' -> '$OutputFile' (Targ
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 
 try {
-    $srcDir = [System.IO.Path]::GetDirectoryName((Resolve-Path $SourceFile))
+    $srcAbs = (Resolve-Path $SourceFile).Path
+    $srcDir = [System.IO.Path]::GetDirectoryName($srcAbs)
     $allSearchDirs = @($srcDir) + $IncludeDirs
 
-    $sourceContent = [System.IO.File]::ReadAllText((Resolve-Path $SourceFile), [System.Text.Encoding]::UTF8)
+    $sourceContent = [System.IO.File]::ReadAllText($srcAbs, [System.Text.Encoding]::UTF8)
+
+    # M88-P5/P11: Route directly through Qadav-native self-hosted compiler binary (bin/qyn_native.exe) including -I module paths
+    # Legacy 'import X as Y' / 'Y::sym' syntax falls back to qyn_module_resolver.psm1
+    $nativeBin = Join-Path (Join-Path $PSScriptRoot "..") "bin\qyn_native.exe"
+    $usesLegacyAliasOrNs = ($sourceContent -match '(?m)^\s*import\s+\S+\s+as\s+') -or ($sourceContent -match '::')
+    if ((Test-Path $nativeBin) -and -not $usesLegacyAliasOrNs) {
+        $outDir = [System.IO.Path]::GetDirectoryName($OutputFile)
+        if ($outDir -and -not (Test-Path $outDir)) { New-Item -ItemType Directory -Path $outDir -Force | Out-Null }
+        $errTmp = [System.IO.Path]::GetTempFileName()
+        $argList = @("`"$srcAbs`"", "-o", "`"$OutputFile`"")
+        foreach ($inc in $IncludeDirs) {
+            $argList += @("-I", "`"$inc`"")
+        }
+        $p = Start-Process -FilePath $nativeBin -ArgumentList $argList -RedirectStandardError $errTmp -NoNewWindow -PassThru -Wait
+        $nrc = $p.ExitCode
+        $errTxt = ""
+        if (Test-Path $errTmp) { $errTxt = ([System.IO.File]::ReadAllText($errTmp)).Trim(); Remove-Item $errTmp -Force -ErrorAction SilentlyContinue }
+        $sw.Stop()
+        if ($nrc -eq 0 -and (Test-Path $OutputFile)) {
+            $fileInfo = Get-Item $OutputFile
+            Write-Host "  [SUCCESS] Native Standalone Binary Generated (qyn_native.exe): $($fileInfo.FullName)" -ForegroundColor Green
+            Write-Host "  File Size: $($fileInfo.Length) bytes | Compilation Latency: $($sw.ElapsedMilliseconds) ms"
+            exit 0
+        }
+        else {
+            if (Test-Path $OutputFile) { Remove-Item $OutputFile -Force -ErrorAction SilentlyContinue }
+            if ($errTxt) {
+                Write-Output "  [COMPILER ERROR] $errTxt (rc=$nrc)"
+            }
+            else {
+                Write-Output "  [COMPILER ERROR] qyn_native.exe failed with rc=$nrc"
+            }
+            exit $nrc
+        }
+    }
     
     # Check if file has module imports
     if ($sourceContent -match '(?m)^\s*import\s+') {
@@ -96,7 +137,8 @@ try {
     Write-Host "  [SUCCESS] Native Standalone Binary Generated: $($fileInfo.FullName)" -ForegroundColor Green
     Write-Host "  File Size: $($fileInfo.Length) bytes | Compilation Latency: $($sw.ElapsedMilliseconds) ms"
     exit 0
-} catch {
+}
+catch {
     $sw.Stop()
     Write-Host "  [COMPILER ERROR] Compilation failed: $($_.Exception.Message)" -ForegroundColor Red
     exit 2

@@ -1,0 +1,179 @@
+// examples/p8_kvstore_app.ydv
+// M88-P8-E & P8-F: Persistent Structured-Storage KV Database (.qdb) + Integrity Checksum + 4x4 Matrix App
+// Pure Qadav (.ydv) -> Compiled natively via bin/qyn_native.exe
+
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u16(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @qadav_alloc(i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+
+record KvStore ⟦
+    keys   ↦ int64 ·
+    vals   ↦ int64 ·
+    states ↦ int64 ·
+    count  ↦ int64 ·
+⟧
+
+process kv_u64_get⦅int64 base ⸴ int64 idx⦆ → int64 ⟦
+    int64 off ↦ idx ⊗ 8 ·
+    int64 res ↦ 0 ·
+    int64 mul ↦ 1 ·
+    int64 b ↦ 0 ·
+    cycle b ≺ 8 ⟦
+        res ← res ⊕ (pe_get_byte⦅base ⸴ off ⊕ b⦆ ⊗ mul) ·
+        mul ← mul ⊗ 256 ·
+        b ← b ⊕ 1 ·
+    ⟧
+    yield res ·
+⟧
+
+process kv_create⦅⦆ → KvStore ⟦
+    int64 km ↦ qadav_alloc⦅1024⦆ ·
+    int64 vm ↦ qadav_alloc⦅1024⦆ ·
+    int64 sm ↦ qadav_alloc⦅1024⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 128 ⟦
+        pe_set_u64⦅sm ⸴ i ⊗ 8 ⸴ 0⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    KvStore kv ↦ record_init KvStore ⟦ keys ↦ km ⸴ vals ↦ vm ⸴ states ↦ sm ⸴ count ↦ 0 ⟧ ·
+    yield kv ·
+⟧
+
+process kv_hash⦅int64 k⦆ → int64 ⟦
+    int64 h ↦ (1469598103934665603 ^ k) ⊗ 1099511628211 ·
+    yield ((h ^ (h >> 32)) & 127) ·
+⟧
+
+process kv_put⦅KvStore kv ⸴ int64 k ⸴ int64 v⦆ → int64 ⟦
+    int64 idx ↦ kv_hash⦅k⦆ ·
+    int64 p ↦ 0 ·
+    cycle p ≺ 128 ⟦
+        int64 c ↦ (idx ⊕ p) & 127 ·
+        int64 st ↦ kv_u64_get⦅kv.states ⸴ c⦆ ·
+        when st ≡ 0 ⟦
+            pe_set_u64⦅kv.keys ⸴ c ⊗ 8 ⸴ k⦆ ·
+            pe_set_u64⦅kv.vals ⸴ c ⊗ 8 ⸴ v⦆ ·
+            pe_set_u64⦅kv.states ⸴ c ⊗ 8 ⸴ 1⦆ ·
+            kv.count ← kv.count ⊕ 1 ·
+            yield 0 ·
+        ⟧
+        when st ≡ 1 ∧ kv_u64_get⦅kv.keys ⸴ c⦆ ≡ k ⟦
+            pe_set_u64⦅kv.vals ⸴ c ⊗ 8 ⸴ v⦆ ·
+            yield 0 ·
+        ⟧
+        p ← p ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process kv_get⦅KvStore kv ⸴ int64 k⦆ → int64 ⟦
+    int64 idx ↦ kv_hash⦅k⦆ ·
+    int64 p ↦ 0 ·
+    cycle p ≺ 128 ⟦
+        int64 c ↦ (idx ⊕ p) & 127 ·
+        int64 st ↦ kv_u64_get⦅kv.states ⸴ c⦆ ·
+        when st ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        when st ≡ 1 ∧ kv_u64_get⦅kv.keys ⸴ c⦆ ≡ k ⟦ yield kv_u64_get⦅kv.vals ⸴ c⦆ · ⟧
+        p ← p ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process fnv1a_bytes⦅int64 buf ⸴ int64 len⦆ → int64 ⟦
+    int64 h ↦ 1469598103934665603 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ len ⟦
+        h ← ((h ^ pe_get_byte⦅buf ⸴ i⦆) ⊗ 1099511628211) & 9223372036854775807 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield h ·
+⟧
+
+// Serialize KvStore to "kv.qdb": [magic:8][count:8][k0,v0,...][checksum:8]
+process kv_save_qdb⦅KvStore kv ⸴ int64 path_cstr⦆ → int64 ⟦
+    int64 buf ↦ qadav_alloc⦅4096⦆ ·
+    pe_set_u64⦅buf ⸴ 0 ⸴ 1363567441⦆ · // magic
+    pe_set_u64⦅buf ⸴ 8 ⸴ kv.count⦆ ·
+    int64 pos ↦ 16 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 128 ⟦
+        when kv_u64_get⦅kv.states ⸴ i⦆ ≡ 1 ⟦
+            pe_set_u64⦅buf ⸴ pos ⸴ kv_u64_get⦅kv.keys ⸴ i⦆⦆ ·
+            pe_set_u64⦅buf ⸴ pos ⊕ 8 ⸴ kv_u64_get⦅kv.vals ⸴ i⦆⦆ ·
+            pos ← pos ⊕ 16 ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    int64 csum ↦ fnv1a_bytes⦅buf ⸴ pos⦆ ·
+    pe_set_u64⦅buf ⸴ pos ⸴ csum⦆ ·
+    int64 tot_sz ↦ pos ⊕ 8 ·
+
+    int64 hf ↦ CreateFileA⦅path_cstr ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    when hf ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
+    int64 wn ↦ qadav_alloc⦅16⦆ ·
+    WriteFile⦅hf ⸴ buf ⸴ tot_sz ⸴ wn ⸴ 0⦆ ·
+    CloseHandle⦅hf⦆ ·
+    yield 0 ·
+⟧
+
+process kv_load_qdb⦅KvStore kv ⸴ int64 path_cstr⦆ → int64 ⟦
+    int64 gen_rd ↦ 0 ⊖ 2147483648 ·
+    int64 hf ↦ CreateFileA⦅path_cstr ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when hf ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
+    int64 buf ↦ qadav_alloc⦅4096⦆ ·
+    int64 nr ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u32⦅nr ⸴ 0 ⸴ 0⦆ ·
+    ReadFile⦅hf ⸴ buf ⸴ 4096 ⸴ nr ⸴ 0⦆ ·
+    CloseHandle⦅hf⦆ ·
+
+    when kv_u64_get⦅buf ⸴ 0⦆ ≠ 1363567441 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 cnt ↦ kv_u64_get⦅buf ⸴ 1⦆ ·
+    int64 data_end ↦ 16 ⊕ (cnt ⊗ 16) ·
+    int64 exp_csum ↦ fnv1a_bytes⦅buf ⸴ data_end⦆ ·
+    int64 got_csum ↦ kv_u64_get⦅buf ⸴ data_end ⊘ 8⦆ ·
+    when exp_csum ≠ got_csum ⟦ yield 0 ⊖ 3 · ⟧
+
+    int64 i ↦ 0 ·
+    cycle i ≺ cnt ⟦
+        int64 base_idx ↦ 2 ⊕ (i ⊗ 2) ·
+        kv_put⦅kv ⸴ kv_u64_get⦅buf ⸴ base_idx⦆ ⸴ kv_u64_get⦅buf ⸴ base_idx ⊕ 1⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    // Build path "kv.qdb"
+    int64 pbuf ↦ qadav_alloc⦅16⦆ ·
+    pe_set_u32⦅pbuf ⸴ 0 ⸴ 1898870379⦆ · // "kv.q"
+    pe_set_u16⦅pbuf ⸴ 4 ⸴ 25188⦆ ·      // "db"
+    pe_set_byte⦅pbuf ⸴ 6 ⸴ 0⦆ ·
+
+    KvStore db1 ↦ kv_create⦅⦆ ·
+    int64 k ↦ 0 ·
+    cycle k ≺ 64 ⟦
+        when kv_put⦅db1 ⸴ 1000 ⊕ k ⸴ k ⊗ 17 ⊕ 5⦆ ≠ 0 ⟦ yield 1 · ⟧
+        k ← k ⊕ 1 ·
+    ⟧
+    when kv_save_qdb⦅db1 ⸴ pbuf⦆ ≠ 0 ⟦ yield 2 · ⟧
+
+    KvStore db2 ↦ kv_create⦅⦆ ·
+    when kv_load_qdb⦅db2 ⸴ pbuf⦆ ≠ 0 ⟦ yield 3 · ⟧
+    when db2.count ≠ 64 ⟦ yield 4 · ⟧
+
+    k ← 0 ·
+    cycle k ≺ 64 ⟦
+        when kv_get⦅db2 ⸴ 1000 ⊕ k⦆ ≠ (k ⊗ 17 ⊕ 5) ⟦ yield 5 · ⟧
+        k ← k ⊕ 1 ·
+    ⟧
+
+    emit db2.count ·
+    yield 0 ·
+⟧
