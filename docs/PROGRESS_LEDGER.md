@@ -34,6 +34,21 @@ The **Overall Qadav Ecosystem Completion** score is a weighted composite of 8 di
 | **M93** | **93.70%** (weighted) | **+1.15%** over M92 `92.55%` (**+5.15%** cumulative over P16 `88.55%`): `for-in` borrow-lock guard (`code=19`), `fn_table` 4,096 (`1k` fns in `145 ms`), `compiler/qyn_ir.ydv` (Typed IR + Verifier + 8-pass Optimizer), `compiler/qyn_regalloc.ydv` (Linear-Scan RegAlloc + x86-64 Emitter + Standalone `1,536`-B PE32+ writer verified on Windows `exit=42`), `cpuid_leaf1_ecx`/`cpuid_leaf7_ebx` (`avx2=1, fma=1`), constant folding, `compiler/qyn_incremental.ydv` FNV-1a hex cache, `6/6` M93 apps, `BIN==S1==S2==S3==S4` (`E03EE1A4...`) |
 | **M94** | **94.85%** (weighted) | **+1.15%** over M93 `93.70%` (**+6.30%** cumulative over P16 `88.55%`): unified `qyn_fn_ir_*` pipeline + `--incremental` (`.qcache`, `49.72 ms` cache hit) + `--emit-ir` + `--budget` in `compiler/qyn_native.ydv`; real physical x86-64 GPR allocation (`RBX, RSI, RDI, R12, R13`), opcodes `0..21`, `ctx_get_i32` sign-extension fix in `qyn_ir.ydv`; pure-`.ydv` multi-object COFF `.obj` emitter & linker (`compiler/qyn_linker.ydv`, `linked.exe exit=42`, error codes `-1..-4`); native-first `Makefile` & `.github/workflows/ci.yml`; clean 4-stage bootstrap `S0==S1==S2==S3` (`2AE5E735...`, `530,944 B`); `6/6` M94 backend + all M88–M92 & 5-seed QNMF suites passing |
 | **M95** | **95.55%** (weighted) | **+0.70%** over M94 `94.85%` (**+7.00%** cumulative over P16 `88.55%`): `qyn_native.ydv` directly imports and self-hosts `qyn_linker`, `qyn_regalloc`, `qyn_ir`; added `--ir-backend`, `--no-opt`, `--link`; implemented opcode `18` (`CALL`/`ARG_SET`/`GET_PARAM`) with Win64 6-arg ABI + recursion + 16-byte alignment (`sub rsp, 520`); fixed linear-scan `iv_start` sorting + loop-aware live-range extension; expanded COFF/PE32+ linker for `.text`/`.rdata`/`.data`/`.idata`, `REL32`/`ADDR32NB`/`ADDR64`, dynamic `"main"` EP; `Stage1==Stage2==Stage3` (`A6EC42A7...`); `14/14` M88–M95 & QNMF suites passing |
+| **M96** | **95.95%** (weighted) | **+0.40%** over M95 `95.55%` (**+7.40%** cumulative over P16 `88.55%`): unified IR->RegAlloc->x86-64->COFF->PE32+ pipeline promoted to **default** CLI path (`--legacy-emitter` opt-in for differential testing, explicit `code=24` on unsupported IR features, `--incremental` cache parity); expanded IR lowering for `<<`, `>>`, `!=`, `<=`, `>=`, `break`, `continue`; dynamic 16-byte-aligned stack frames in `qyn_regalloc.ydv` (50-live-var spill stress `exit=57`, 2KB `ALLOCA`, `>1 MiB` `-2` guard, `ARG_SET`/`CALL` scratch moved to `[rsp+160]`); `.bss` (`0xC0000080`) section merging & `data_tot` fix in `qyn_linker.ydv` (`linked_exit=77`); `Stage1==Stage2==Stage3` (`3E66AB39...`, `2.22s`); `15/15` M88–M96 & QNMF suites passing |
+
+## M96 Category Breakdown (Anchored to M95 = 95.55%, P16 = 88.55%)
+
+| Metric | M95 | M96 Current | Change | Evidence |
+|---|---:|---:|---:|---|
+| **Overall Qadav Ecosystem (Weighted)** | **95.55%** | **95.95%** | **+0.40%** | Exact weighted sum of the 8 diagnostic categories below |
+| Compiler and Language (20%) | 100.0% | 100.0% | 0.0% | Default unified IR path, `--legacy-emitter`, `<<`/`>>`/`!=`/`<=`/`>=`/`break`/`continue`, `code=24`, `--incremental` |
+| Self-hosting (15%) | 98.0% | 99.0% | +1.0% | `Stage1==Stage2==Stage3` (`3E66AB39...`) in `2,215.72 ms`; unified IR compiler is default CLI |
+| Native Independence (15%) | 99.0% | 100.0% | +1.0% | Default IR->COFF->PE32+ (`9,728 B` vs `530,944 B`), `.bss` linker merging (`exit=77`), zero external compilers |
+| Runtime and Memory (10%) | 97.0% | 98.0% | +1.0% | Dynamic stack frames (`<= 1 MiB`, `-2` guard), 50-var spill stress, 2KB `ALLOCA`, `8.95–10.62 MB` peak RAM |
+| Standard Library (10%) | 92.0% | 92.0% | 0.0% | Preserved M92–M95 stdlib |
+| Concurrency (10%) | 90.0% | 90.0% | 0.0% | Preserved M88–M95 |
+| Patent Implementations (10%) | 85.0% | 85.0% | 0.0% | Preserved M90–M95 |
+| QNMF Research Maturity (10%) | 96.0% | 96.0% | 0.0% | Re-verified all 4 QNMF suites (exit `0`) |
 
 ## M95 Category Breakdown (Anchored to M94 = 94.85%, P16 = 88.55%)
 

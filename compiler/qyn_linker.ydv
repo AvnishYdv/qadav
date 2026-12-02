@@ -26,6 +26,12 @@ process _lnk_cstr_eq⦅int64 a ⸴ int64 b⦆ → int64 ⟦
     yield 1 ·
 ⟧
 
+process _lnk_memcpy⦅int64 dst ⸴ int64 src ⸴ int64 len⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ len ⟦ pe_set_byte⦅dst ⸴ i ⸴ pe_get_byte⦅src ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    yield 0 ·
+⟧
+
 process _lnk_align_up⦅int64 v ⸴ int64 a⦆ → int64 ⟦
     when v ≼ 0 ⟦ yield 0 · ⟧
     yield ((v ⊕ a ⊖ 1) ⊘ a) ⊗ a ·
@@ -83,21 +89,9 @@ process coff_write_obj_ex⦅int64 sec_desc ⸴ int64 syms ⸴ int64 sym_cnt ⸴ 
         pe_set_u32⦅buf ⸴ 136 ⸴ 1073741888⦆ ·
     ⟧
 
-    int64 ci ↦ 0 ·
-    cycle ci ≺ t_len ⟦
-        pe_set_byte⦅buf ⸴ t_raw ⊕ ci ⸴ pe_get_byte⦅t_buf ⸴ ci⦆⦆ ·
-        ci ← ci ⊕ 1 ·
-    ⟧
-    ci ← 0 ·
-    cycle ci ≺ d_len ⟦
-        pe_set_byte⦅buf ⸴ d_raw ⊕ ci ⸴ pe_get_byte⦅d_buf ⸴ ci⦆⦆ ·
-        ci ← ci ⊕ 1 ·
-    ⟧
-    ci ← 0 ·
-    cycle ci ≺ r_len ⟦
-        pe_set_byte⦅buf ⸴ r_raw ⊕ ci ⸴ pe_get_byte⦅r_buf ⸴ ci⦆⦆ ·
-        ci ← ci ⊕ 1 ·
-    ⟧
+    _lnk_memcpy⦅buf ⊕ t_raw ⸴ t_buf ⸴ t_len⦆ ·
+    _lnk_memcpy⦅buf ⊕ d_raw ⸴ d_buf ⸴ d_len⦆ ·
+    _lnk_memcpy⦅buf ⊕ r_raw ⸴ r_buf ⸴ r_len⦆ ·
 
     int64 ri ↦ 0 ·
     cycle ri ≺ rel_cnt ⟦
@@ -163,6 +157,7 @@ process coff_link_objects_raw⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out_e
     int64 text_cur ↦ 0 ·
     int64 data_cur ↦ 0 ·
     int64 rdata_cur ↦ 0 ·
+    int64 bss_cur ↦ 0 ·
 
     // Global symbol table: 512 * 24B (+0=name_ptr, +8=sec_kind(1=text,2=data,3=rdata), +12=sec_off, +16=rva)
     int64 g_syms ↦ VirtualAlloc⦅0 ⸴ 12288 ⸴ 12288 ⸴ 4⦆ ·
@@ -208,35 +203,31 @@ process coff_link_objects_raw⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out_e
             int64 srel ↦ ir_get_u32⦅obuf ⸴ sh ⊕ 24⦆ ·
             int64 srelc ↦ _lnk_get_u16⦅obuf ⸴ sh ⊕ 32⦆ ·
             when sraw ⊕ ssz ≻ fsz ⟦ yield 0 ⊖ 1 · ⟧
-            int64 ch1 ↦ pe_get_byte⦅obuf ⸴ sh ⊕ 1⦆ · // 't'=116, 'd'=100, 'r'=114
+            int64 ch1 ↦ pe_get_byte⦅obuf ⸴ sh ⊕ 1⦆ · // 't'=116, 'd'=100, 'r'=114, 'b'=98
+            when ch1 ≡ 98 ⟦
+                pe_set_u32⦅sec_kinds ⸴ (sc ⊕ 1) ⊗ 4 ⸴ 4⦆ ·
+                pe_set_u32⦅sec_bases ⸴ (sc ⊕ 1) ⊗ 4 ⸴ bss_cur⦆ ·
+                bss_cur ← bss_cur ⊕ ssz ·
+            ⟧
             when ch1 ≡ 116 ⟦
                 pe_set_u32⦅sec_kinds ⸴ (sc ⊕ 1) ⊗ 4 ⸴ 1⦆ ·
                 pe_set_u32⦅sec_bases ⸴ (sc ⊕ 1) ⊗ 4 ⸴ text_cur⦆ ·
                 pe_set_u32⦅obj_meta ⸴ om ⊕ 12 ⸴ srel⦆ ·
                 pe_set_u32⦅obj_meta ⸴ om ⊕ 16 ⸴ srelc⦆ ·
-                int64 k1 ↦ 0 ·
-                cycle k1 ≺ ssz ⟦
-                    pe_set_byte⦅merged_text ⸴ text_cur ⸴ pe_get_byte⦅obuf ⸴ sraw ⊕ k1⦆⦆ ·
-                    text_cur ← text_cur ⊕ 1 · k1 ← k1 ⊕ 1 ·
-                ⟧
+                _lnk_memcpy⦅merged_text ⊕ text_cur ⸴ obuf ⊕ sraw ⸴ ssz⦆ ·
+                text_cur ← text_cur ⊕ ssz ·
             ⟧
             when ch1 ≡ 100 ⟦
                 pe_set_u32⦅sec_kinds ⸴ (sc ⊕ 1) ⊗ 4 ⸴ 2⦆ ·
                 pe_set_u32⦅sec_bases ⸴ (sc ⊕ 1) ⊗ 4 ⸴ data_cur⦆ ·
-                int64 k2 ↦ 0 ·
-                cycle k2 ≺ ssz ⟦
-                    pe_set_byte⦅merged_data ⸴ data_cur ⸴ pe_get_byte⦅obuf ⸴ sraw ⊕ k2⦆⦆ ·
-                    data_cur ← data_cur ⊕ 1 · k2 ← k2 ⊕ 1 ·
-                ⟧
+                _lnk_memcpy⦅merged_data ⊕ data_cur ⸴ obuf ⊕ sraw ⸴ ssz⦆ ·
+                data_cur ← data_cur ⊕ ssz ·
             ⟧
             when ch1 ≡ 114 ⟦
                 pe_set_u32⦅sec_kinds ⸴ (sc ⊕ 1) ⊗ 4 ⸴ 3⦆ ·
                 pe_set_u32⦅sec_bases ⸴ (sc ⊕ 1) ⊗ 4 ⸴ rdata_cur⦆ ·
-                int64 k3 ↦ 0 ·
-                cycle k3 ≺ ssz ⟦
-                    pe_set_byte⦅merged_rdata ⸴ rdata_cur ⸴ pe_get_byte⦅obuf ⸴ sraw ⊕ k3⦆⦆ ·
-                    rdata_cur ← rdata_cur ⊕ 1 · k3 ← k3 ⊕ 1 ·
-                ⟧
+                _lnk_memcpy⦅merged_rdata ⊕ rdata_cur ⸴ obuf ⊕ sraw ⸴ ssz⦆ ·
+                rdata_cur ← rdata_cur ⊕ ssz ·
             ⟧
             sc ← sc ⊕ 1 ·
         ⟧
@@ -278,7 +269,7 @@ process coff_link_objects_raw⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out_e
     int64 text_vsz ↦ _lnk_align_up⦅text_fsz ⸴ 4096⦆ ·
 
     int64 has_extra ↦ 0 ·
-    when data_cur ≻ 0 ∨ rdata_cur ≻ 0 ⟦ has_extra ← 1 · ⟧
+    when data_cur ≻ 0 ∨ rdata_cur ≻ 0 ∨ bss_cur ≻ 0 ⟦ has_extra ← 1 · ⟧
 
     int64 rdata_rva ↦ 4096 ⊕ text_vsz ·
     int64 rdata_fsz ↦ _lnk_align_up⦅rdata_cur ⸴ 512⦆ ·
@@ -286,7 +277,8 @@ process coff_link_objects_raw⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out_e
     int64 rdata_vsz ↦ _lnk_align_up⦅rdata_fsz ⸴ 4096⦆ ·
 
     int64 data_rva ↦ rdata_rva ⊕ rdata_vsz ·
-    int64 data_fsz ↦ _lnk_align_up⦅data_cur ⸴ 512⦆ ·
+    int64 data_tot ↦ data_cur ⊕ bss_cur ·
+    int64 data_fsz ↦ _lnk_align_up⦅data_tot ⸴ 512⦆ ·
     when has_extra ≡ 1 ∧ data_fsz ≺ 512 ⟦ data_fsz ← 512 · ⟧
     int64 data_vsz ↦ _lnk_align_up⦅data_fsz ⸴ 4096⦆ ·
 
@@ -304,6 +296,7 @@ process coff_link_objects_raw⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out_e
         int64 srva ↦ 4096 ⊕ so ·
         when sk ≡ 2 ⟦ srva ← data_rva ⊕ so · ⟧
         when sk ≡ 3 ⟦ srva ← rdata_rva ⊕ so · ⟧
+        when sk ≡ 4 ⟦ srva ← data_rva ⊕ data_cur ⊕ so · ⟧
         pe_set_u32⦅g_syms ⸴ goff2 ⊕ 16 ⸴ srva⦆ ·
         when _lnk_cstr_eq⦅ir_get_u64⦅g_syms ⸴ goff2⦆ ⸴ "main"⦆ ≡ 1 ⟦
             entry_rva ← srva ·
@@ -370,7 +363,7 @@ process coff_link_objects_raw⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out_e
     when has_extra ≡ 1 ⟦
         sec_ex ← VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
         pe_set_u64⦅sec_ex ⸴ 0 ⸴ merged_rdata⦆ · pe_set_u64⦅sec_ex ⸴ 8 ⸴ rdata_cur⦆ ·
-        pe_set_u64⦅sec_ex ⸴ 16 ⸴ merged_data⦆ · pe_set_u64⦅sec_ex ⸴ 24 ⸴ data_cur⦆ ·
+        pe_set_u64⦅sec_ex ⸴ 16 ⸴ merged_data⦆ · pe_set_u64⦅sec_ex ⸴ 24 ⸴ data_tot⦆ ·
     ⟧
     yield pe_write_exe_ex⦅merged_text ⸴ text_cur ⸴ entry_rva ⸴ sec_ex ⸴ out_exe_ptr⦆ ·
 ⟧
