@@ -16,36 +16,10 @@ GOFLAGS           =
 
 all: build
 
-build:
-	if (-not (Test-Path 'bin')) { New-Item -ItemType Directory -Path 'bin' | Out-Null }
-	if (-not (Test-Path '$(NATIVE_BIN)')) { Write-Error "Missing seed compiler $(NATIVE_BIN)"; exit 1 }
-	& .\$(NATIVE_BIN) $(NATIVE_SRC) -o bin/qyn_native_stage1.exe
-	if ($$LASTEXITCODE -ne 0) { exit $$LASTEXITCODE }
-	& .\bin\qyn_native_stage1.exe $(NATIVE_SRC) -o bin/qyn_native_stage2.exe
-	if ($$LASTEXITCODE -ne 0) { exit $$LASTEXITCODE }
-	$$h1 = (Get-FileHash 'bin/qyn_native_stage1.exe' -Algorithm SHA256).Hash
-	$$h2 = (Get-FileHash 'bin/qyn_native_stage2.exe' -Algorithm SHA256).Hash
-	if ($$h1 -ne $$h2) { Write-Error "Bootstrap mismatch: Stage1=$$h1 Stage2=$$h2"; exit 1 }
-	Copy-Item 'bin/qyn_native_stage2.exe' '$(NATIVE_BIN)' -Force
-	Remove-Item 'bin/qyn_native_stage1.exe','bin/qyn_native_stage2.exe' -Force -ErrorAction SilentlyContinue
-	Write-Host "Native build complete: $(NATIVE_BIN) (SHA256=$$h2)"
+build: bootstrap
 
 bootstrap:
-	& .\$(NATIVE_BIN) $(NATIVE_SRC) -o bin/qyn_native_stage1.exe
-	if ($$LASTEXITCODE -ne 0) { exit $$LASTEXITCODE }
-	& .\bin\qyn_native_stage1.exe $(NATIVE_SRC) -o bin/qyn_native_stage2.exe
-	if ($$LASTEXITCODE -ne 0) { exit $$LASTEXITCODE }
-	& .\bin\qyn_native_stage2.exe $(NATIVE_SRC) -o bin/qyn_native_stage3.exe
-	if ($$LASTEXITCODE -ne 0) { exit $$LASTEXITCODE }
-	$$h1 = (Get-FileHash 'bin/qyn_native_stage1.exe' -Algorithm SHA256).Hash
-	$$h2 = (Get-FileHash 'bin/qyn_native_stage2.exe' -Algorithm SHA256).Hash
-	$$h3 = (Get-FileHash 'bin/qyn_native_stage3.exe' -Algorithm SHA256).Hash
-	Write-Host "Stage1=$$h1"
-	Write-Host "Stage2=$$h2"
-	Write-Host "Stage3=$$h3"
-	if (($$h1 -ne $$h2) -or ($$h2 -ne $$h3)) { Write-Error "Bootstrap fixed-point failed"; exit 1 }
-	Remove-Item 'bin/qyn_native_stage1.exe','bin/qyn_native_stage2.exe','bin/qyn_native_stage3.exe' -Force -ErrorAction SilentlyContinue
-	Write-Host "Bootstrap fixed-point VERIFIED (Stage1 == Stage2 == Stage3)."
+	powershell -ExecutionPolicy Bypass -File scripts/bootstrap.ps1
 
 test-m96:
 	powershell -ExecutionPolicy Bypass -File scripts/test_m96_unified_compiler.ps1

@@ -18,37 +18,10 @@ jobs:
           git fetch --depth 1 origin "${{ github.sha }}"
           git checkout FETCH_HEAD
 
-      - name: Verify native compiler seed binary
+      - name: Reproducible 3-Stage Self-Hosting Bootstrap (from verified Stage 0 seed)
         shell: pwsh
         run: |
-          if (-not (Test-Path 'bin/qyn_native.exe')) {
-            Write-Error "Missing bin/qyn_native.exe"
-            exit 1
-          }
-          $h0 = (Get-FileHash 'bin/qyn_native.exe' -Algorithm SHA256).Hash
-          Write-Host "Stage0 bin/qyn_native.exe SHA256=$h0"
-
-      - name: Reproducible 3-Stage Self-Hosting Bootstrap
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Path 'tmp_ci_boot' -Force | Out-Null
-          & .\bin\qyn_native.exe compiler/qyn_native.ydv -o tmp_ci_boot/stage1.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & .\tmp_ci_boot\stage1.exe compiler/qyn_native.ydv -o tmp_ci_boot/stage2.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & .\tmp_ci_boot\stage2.exe compiler/qyn_native.ydv -o tmp_ci_boot/stage3.exe
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $h1 = (Get-FileHash 'tmp_ci_boot/stage1.exe' -Algorithm SHA256).Hash
-          $h2 = (Get-FileHash 'tmp_ci_boot/stage2.exe' -Algorithm SHA256).Hash
-          $h3 = (Get-FileHash 'tmp_ci_boot/stage3.exe' -Algorithm SHA256).Hash
-          Write-Host "Stage1=$h1"
-          Write-Host "Stage2=$h2"
-          Write-Host "Stage3=$h3"
-          if (($h1 -ne $h2) -or ($h2 -ne $h3)) {
-            Write-Error "Bootstrap fixed-point mismatch"
-            exit 1
-          }
-          Remove-Item -Recurse -Force 'tmp_ci_boot'
+          powershell -ExecutionPolicy Bypass -File scripts/bootstrap.ps1
 
       - name: Run M96 Unified Native Compiler & Parity Tests
         shell: pwsh
@@ -69,3 +42,15 @@ jobs:
         shell: pwsh
         run: |
           powershell -ExecutionPolicy Bypass -File scripts/test_m92_language.ps1
+
+      - name: Run QNMF Scientific & Multi-Seed Verification
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/verify_qnmf_finite_difference.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -ExecutionPolicy Bypass -File scripts/test_p13_qnmf_dynamic_slots.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -ExecutionPolicy Bypass -File scripts/test_p14_qnmf_advanced.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          powershell -ExecutionPolicy Bypass -File scripts/benchmark_qnmf_fair_controlled.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
