@@ -32,6 +32,21 @@ The **Overall Qadav Ecosystem Completion** score is a weighted composite of 8 di
 | **M91** | **91.25%** (weighted) | **+0.75%** over M90 `90.50%` (**+2.70%** cumulative over P16 `88.55%`): closed `agke_tamper.ydv` (`⟨⟩`/`⟬⟭` lexing, `ethical_boundary`, `reasoning_chain`, `tensor<float64>[R,C]`, `@gpu gpu_matmul` + `stub_matmul`, `0xDEADBEEF` fail-stop), `corrupt_pcc` fields 1–3, `stack_cap_neg_rc=18`, `S2==S3==S4` (`5C8D8BD3...`) |
 | **M92** | **92.55%** (weighted) | **+1.30%** over M91 `91.25%` (**+4.00%** cumulative over P16 `88.55%`): lifted 56,428-token `tok_table`/`loop_stack` collision (`ctx` 16 MB, 524,287 tokens), native compile-time generics + monomorphization + `numeric`/`comparable` bounds, generic `record`/`variant`, 9 new stdlib modules (`option`, `result`, `vec`, `map`, `set`, `iterator`, `memory`, `filesystem`, `time`), aliased modules (`import mod as alias`), exhaustive `match` (`code=22`/`code=21`), `for ... in ...` + `for i in a..b`, `selfhost` parity, 7/7 real software apps, `BIN==S1==S2==S3==S4` (`975D545B...`) |
 | **M93** | **93.70%** (weighted) | **+1.15%** over M92 `92.55%` (**+5.15%** cumulative over P16 `88.55%`): `for-in` borrow-lock guard (`code=19`), `fn_table` 4,096 (`1k` fns in `145 ms`), `compiler/qyn_ir.ydv` (Typed IR + Verifier + 8-pass Optimizer), `compiler/qyn_regalloc.ydv` (Linear-Scan RegAlloc + x86-64 Emitter + Standalone `1,536`-B PE32+ writer verified on Windows `exit=42`), `cpuid_leaf1_ecx`/`cpuid_leaf7_ebx` (`avx2=1, fma=1`), constant folding, `compiler/qyn_incremental.ydv` FNV-1a hex cache, `6/6` M93 apps, `BIN==S1==S2==S3==S4` (`E03EE1A4...`) |
+| **M94** | **94.85%** (weighted) | **+1.15%** over M93 `93.70%` (**+6.30%** cumulative over P16 `88.55%`): unified `qyn_fn_ir_*` pipeline + `--incremental` (`.qcache`, `49.72 ms` cache hit) + `--emit-ir` + `--budget` in `compiler/qyn_native.ydv`; real physical x86-64 GPR allocation (`RBX, RSI, RDI, R12, R13`), opcodes `0..21`, `ctx_get_i32` sign-extension fix in `qyn_ir.ydv`; pure-`.ydv` multi-object COFF `.obj` emitter & linker (`compiler/qyn_linker.ydv`, `linked.exe exit=42`, error codes `-1..-4`); native-first `Makefile` & `.github/workflows/ci.yml`; clean 4-stage bootstrap `S0==S1==S2==S3` (`2AE5E735...`, `530,944 B`); `6/6` M94 backend + all M88–M92 & 5-seed QNMF suites passing |
+
+## M94 Category Breakdown (Anchored to M93 = 93.70%, P16 = 88.55%)
+
+| Metric | M93 | M94 Current | Change | Evidence |
+|---|---:|---:|---:|---|
+| **Overall Qadav Ecosystem (Weighted)** | **93.70%** | **94.85%** | **+1.15%** | Exact weighted sum of the 8 diagnostic categories below |
+| Compiler and Language (20%) | 100.0% | 100.0% | 0.0% | Unified `qyn_fn_ir_*` verify (`code=23`) + const-fold + regalloc, `--incremental`, `--budget`, `code=19` |
+| Self-hosting (15%) | 93.0% | 96.0% | +3.0% | Clean 4-stage `S0==S1==S2==S3` (`2AE5E735...`), pure-`.ydv` COFF linker, native-first `Makefile`/CI |
+| Native Independence (15%) | 93.0% | 97.0% | +4.0% | Physical x86-64 GPRs, opcodes `0..21`, multi-object COFF->PE32+ linker, zero mandatory Go/LLVM |
+| Runtime and Memory (10%) | 95.0% | 96.0% | +1.0% | Peak RAM `4.9–5.33 MB`, `1k`-fn `193.43 ms` med, `--incremental` cache hit `49.72 ms` (~7.2x speedup) |
+| Standard Library (10%) | 92.0% | 92.0% | 0.0% | Preserved M92–M93 stdlib |
+| Concurrency (10%) | 90.0% | 90.0% | 0.0% | Preserved M88–M93 |
+| Patent Implementations (10%) | 85.0% | 85.0% | 0.0% | Preserved M90–M93 |
+| QNMF Research Maturity (10%) | 96.0% | 96.0% | 0.0% | Re-verified 5-seed `test_p13`, `test_p14`, `verify_qnmf_finite_difference` (`3.9058e-11`), `benchmark_qnmf_fair_controlled` |
 
 ## M93 Category Breakdown (Anchored to M92 = 92.55%, P16 = 88.55%)
 

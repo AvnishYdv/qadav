@@ -1,5 +1,5 @@
 // compiler/qyn_ir.ydv
-// M93: Qadav Native Typed Intermediate Representation, Verifier & Optimizer
+// M94: Qadav Native Typed Intermediate Representation, Verifier & Optimizer
 // Pure Qadav Source — Zero LLVM Dependency
 
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
@@ -21,18 +21,14 @@ process ctx_get_u64⦅int64 p ⸴ int64 off⦆ → int64 ⟦
     yield lo ⊕ (hi ⊗ 4294967296) ·
 ⟧
 
-// Type IDs
-// 0=VOID, 1=I64, 2=F64, 3=PTR, 4=BOOL
-// Opcodes
-// 0=NOP, 1=CONST, 2=MOV, 3=ADD, 4=SUB, 5=MUL, 6=DIV, 7=SHL
-// 8=CMP_LT, 9=CMP_EQ, 10=LOAD, 11=STORE, 12=ALLOCA, 13=CALL
-// 14=JMP, 15=BR_COND, 16=RET
+// Type IDs: 0=VOID, 1=I64, 2=F64, 3=PTR, 4=BOOL
+// Opcodes:
+//  0=NOP, 1=CONST, 2=MOV, 3=ADD, 4=SUB, 5=MUL, 6=DIV, 7=MOD
+//  8=AND, 9=OR, 10=XOR, 11=SHL, 12=SHR, 13=CMP_LT, 14=CMP_EQ
+//  15=LOAD, 16=STORE, 17=ALLOCA, 18=CALL, 19=JMP, 20=BR_COND, 21=RET
 
 // IRInst layout (48 bytes):
-// +0: op (u32), +4: ty (u32), +8: dst (u32), +12: src1 (u32), +16: src2 (u32), +20: block_id (u32), +24: imm (i64), +32: flags (u32), +36: live (u32)
-// IRModule layout:
-// +0: insts_ptr (u64), +8: inst_cnt (u64), +16: block_cnt (u64), +24: vreg_cnt (u64)
-// +32: block_preds_ptr (u64, 64*4), +40: block_reach_ptr (u64, 64*4)
+// +0: op, +4: ty, +8: dst, +12: s1, +16: s2, +20: block_id, +24: imm(i64), +32: flags, +36: live
 
 record IRModule ⟦
     insts     ↦ int64 ·
@@ -44,7 +40,7 @@ record IRModule ⟦
 ⟧
 
 process ir_mod_new⦅int64 n_blocks ⸴ int64 n_vregs⦆ → IRModule ⟦
-    int64 inst_buf ↦ VirtualAlloc⦅0 ⸴ 16384 ⸴ 12288 ⸴ 4⦆ ·
+    int64 inst_buf ↦ VirtualAlloc⦅0 ⸴ 32768 ⸴ 12288 ⸴ 4⦆ ·
     int64 vty_buf ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
     int64 rch_buf ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
     yield record_init IRModule ⟦
@@ -66,7 +62,7 @@ process ir_set_vreg_ty⦅IRModule m ⸴ int64 v ⸴ int64 ty⦆ → int64 ⟦
 
 process ir_emit⦅IRModule m ⸴ int64 op ⸴ int64 ty ⸴ int64 dst ⸴ int64 s1 ⸴ int64 s2 ⸴ int64 blk ⸴ int64 imm⦆ → int64 ⟦
     int64 idx ↦ m.inst_cnt ·
-    when idx ≽ 340 ⟦ yield 0 ⊖ 1 · ⟧
+    when idx ≽ 680 ⟦ yield 0 ⊖ 1 · ⟧
     int64 off ↦ idx ⊗ 48 ·
     pe_set_u32⦅m.insts ⸴ off ⸴ op⦆ ·
     pe_set_u32⦅m.insts ⸴ off ⊕ 4 ⸴ ty⦆ ·
@@ -95,11 +91,8 @@ process ir_count_active⦅IRModule m⦆ → int64 ⟦
     yield c ·
 ⟧
 
-// ============================================================================
-// IR Verifier: returns 0 if valid; else 1..6 diagnostic error code
-// 1=invalid opcode, 2=type mismatch, 3=invalid branch target,
-// 4=unreachable block, 5=missing terminator, 6=invalid operand/vreg
-// ============================================================================
+// IR Verifier: 0=valid, 1=invalid opcode, 2=type mismatch, 3=invalid branch target,
+//              4=unreachable block, 5=missing terminator, 6=invalid operand/vreg
 process ir_verify⦅IRModule m⦆ → int64 ⟦
     when m.block_cnt ≼ 0 ⟦ yield 3 · ⟧
     int64 bi ↦ 0 ·
@@ -114,7 +107,7 @@ process ir_verify⦅IRModule m⦆ → int64 ⟦
     cycle i ≺ m.inst_cnt ⟦
         int64 off ↦ i ⊗ 48 ·
         int64 op ↦ ctx_get_u32⦅m.insts ⸴ off⦆ ·
-        when op ≺ 0 ∨ op ≻ 16 ⟦ yield 1 · ⟧
+        when op ≺ 0 ∨ op ≻ 21 ⟦ yield 1 · ⟧
         when op ≠ 0 ⟦
             int64 ty ↦ ctx_get_u32⦅m.insts ⸴ off ⊕ 4⦆ ·
             int64 dst ↦ ctx_get_u32⦅m.insts ⸴ off ⊕ 8⦆ ·
@@ -124,8 +117,8 @@ process ir_verify⦅IRModule m⦆ → int64 ⟦
             int64 imm ↦ ctx_get_u64⦅m.insts ⸴ off ⊕ 24⦆ ·
             when blk ≺ 0 ∨ blk ≽ m.block_cnt ⟦ yield 3 · ⟧
 
-            // Arithmetic / shift / cmp ops require valid vregs and matching non-void types
-            when op ≽ 3 ∧ op ≼ 9 ⟦
+            // Binary ops 3..14 require valid vregs and matching non-void types
+            when op ≽ 3 ∧ op ≼ 14 ⟦
                 when dst ≺ 0 ∨ dst ≽ m.vreg_cnt ∨ s1 ≺ 0 ∨ s1 ≽ m.vreg_cnt ∨ s2 ≺ 0 ∨ s2 ≽ m.vreg_cnt ⟦
                     yield 6 ·
                 ⟧
@@ -134,37 +127,46 @@ process ir_verify⦅IRModule m⦆ → int64 ⟦
                 when t1 ≡ 0 ∨ t2 ≡ 0 ∨ t1 ≠ t2 ⟦ yield 2 · ⟧
             ⟧
 
-            // MOV requires valid vregs and matching types
+            // MOV (2)
             when op ≡ 2 ⟦
                 when dst ≺ 0 ∨ dst ≽ m.vreg_cnt ∨ s1 ≺ 0 ∨ s1 ≽ m.vreg_cnt ⟦ yield 6 · ⟧
                 int64 tm ↦ ctx_get_u32⦅m.vreg_tys ⸴ s1 ⊗ 4⦆ ·
                 when tm ≡ 0 ∨ (ty ≠ 0 ∧ tm ≠ ty) ⟦ yield 2 · ⟧
             ⟧
 
-            // LOAD(10): s1 must be PTR(3), dst valid; STORE(11): s1 must be PTR(3), s2 valid
-            when op ≡ 10 ⟦
+            // LOAD (15): s1=PTR(3), dst valid; STORE (16): s1=PTR(3), s2 valid
+            when op ≡ 15 ⟦
                 when dst ≺ 0 ∨ dst ≽ m.vreg_cnt ∨ s1 ≺ 0 ∨ s1 ≽ m.vreg_cnt ⟦ yield 6 · ⟧
                 when ctx_get_u32⦅m.vreg_tys ⸴ s1 ⊗ 4⦆ ≠ 3 ⟦ yield 2 · ⟧
             ⟧
-            when op ≡ 11 ⟦
+            when op ≡ 16 ⟦
                 when s1 ≺ 0 ∨ s1 ≽ m.vreg_cnt ∨ s2 ≺ 0 ∨ s2 ≽ m.vreg_cnt ⟦ yield 6 · ⟧
                 when ctx_get_u32⦅m.vreg_tys ⸴ s1 ⊗ 4⦆ ≠ 3 ⟦ yield 2 · ⟧
             ⟧
 
-            // JMP(14): imm = target block; BR_COND(15): s1=cond, s2=true_blk, imm=false_blk
-            when op ≡ 14 ⟦
+            // ALLOCA (17): dst=PTR(3), imm>0
+            when op ≡ 17 ⟦
+                when dst ≺ 0 ∨ dst ≽ m.vreg_cnt ∨ imm ≼ 0 ⟦ yield 6 · ⟧
+                when ctx_get_u32⦅m.vreg_tys ⸴ dst ⊗ 4⦆ ≠ 3 ⟦ yield 2 · ⟧
+            ⟧
+
+            // JMP (19): imm=target block
+            when op ≡ 19 ⟦
                 when imm ≺ 0 ∨ imm ≽ m.block_cnt ⟦ yield 3 · ⟧
                 pe_set_u32⦅m.reach ⸴ imm ⊗ 4 ⸴ 1⦆ ·
                 pe_set_u32⦅term_seen ⸴ blk ⊗ 4 ⸴ 1⦆ ·
             ⟧
-            when op ≡ 15 ⟦
+            // BR_COND (20): s1=cond, s2=true_blk, imm=false_blk
+            when op ≡ 20 ⟦
                 when s1 ≺ 0 ∨ s1 ≽ m.vreg_cnt ⟦ yield 6 · ⟧
                 when s2 ≺ 0 ∨ s2 ≽ m.block_cnt ∨ imm ≺ 0 ∨ imm ≽ m.block_cnt ⟦ yield 3 · ⟧
                 pe_set_u32⦅m.reach ⸴ s2 ⊗ 4 ⸴ 1⦆ ·
                 pe_set_u32⦅m.reach ⸴ imm ⊗ 4 ⸴ 1⦆ ·
                 pe_set_u32⦅term_seen ⸴ blk ⊗ 4 ⸴ 1⦆ ·
             ⟧
-            when op ≡ 16 ⟦
+            // RET (21)
+            when op ≡ 21 ⟦
+                when s1 ≺ 0 ∨ s1 ≽ m.vreg_cnt ⟦ yield 6 · ⟧
                 pe_set_u32⦅term_seen ⸴ blk ⊗ 4 ⸴ 1⦆ ·
             ⟧
         ⟧
@@ -180,9 +182,7 @@ process ir_verify⦅IRModule m⦆ → int64 ⟦
     yield 0 ·
 ⟧
 
-// ============================================================================
 // Optimizer Passes: ConstFold, ConstProp, CopyProp, StrengthRed, CSE, CFG-Simp, DCE
-// ============================================================================
 process ir_optimize⦅IRModule m⦆ → int64 ⟦
     int64 is_const ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
     int64 const_val ↦ VirtualAlloc⦅0 ⸴ 8192 ⸴ 12288 ⸴ 4⦆ ·
@@ -190,12 +190,10 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
     int64 v_used ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
     int64 changes ↦ 0 ·
 
-    // Pass 1: Constant Propagation + Copy Propagation + Constant Folding + Strength Reduction
     int64 i ↦ 0 ·
     cycle i ≺ m.inst_cnt ⟦
         int64 off ↦ i ⊗ 48 ·
         int64 op ↦ ctx_get_u32⦅m.insts ⸴ off⦆ ·
-        int64 ty ↦ ctx_get_u32⦅m.insts ⸴ off ⊕ 4⦆ ·
         int64 dst ↦ ctx_get_u32⦅m.insts ⸴ off ⊕ 8⦆ ·
         int64 s1 ↦ ctx_get_u32⦅m.insts ⸴ off ⊕ 12⦆ ·
         int64 s2 ↦ ctx_get_u32⦅m.insts ⸴ off ⊕ 16⦆ ·
@@ -206,8 +204,7 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
             pe_set_u64⦅const_val ⸴ dst ⊗ 8 ⸴ imm⦆ ·
         ⟧
 
-        // Copy propagation on operands (copy_of stores 1-based vreg+1; 0 = none)
-        when op ≽ 2 ∧ op ≼ 11 ∧ s1 ≽ 0 ⟦
+        when op ≽ 2 ∧ op ≼ 16 ∧ s1 ≽ 0 ⟦
             int64 c1 ↦ ctx_get_u32⦅copy_of ⸴ s1 ⊗ 4⦆ ·
             when c1 ≻ 0 ⟦
                 pe_set_u32⦅m.insts ⸴ off ⊕ 12 ⸴ c1 ⊖ 1⦆ ·
@@ -215,7 +212,7 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                 changes ← changes ⊕ 1 ·
             ⟧
         ⟧
-        when op ≽ 3 ∧ op ≼ 11 ∧ s2 ≽ 0 ⟦
+        when op ≽ 3 ∧ op ≼ 16 ∧ s2 ≽ 0 ⟦
             int64 c2 ↦ ctx_get_u32⦅copy_of ⸴ s2 ⊗ 4⦆ ·
             when c2 ≻ 0 ⟦
                 pe_set_u32⦅m.insts ⸴ off ⊕ 16 ⸴ c2 ⊖ 1⦆ ·
@@ -237,7 +234,7 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
             ⟧
         ⟧
 
-        when op ≽ 3 ∧ op ≼ 9 ∧ dst ≽ 0 ⟦
+        when op ≽ 3 ∧ op ≼ 14 ∧ dst ≽ 0 ⟦
             int64 ic1 ↦ ctx_get_u32⦅is_const ⸴ s1 ⊗ 4⦆ ·
             int64 ic2 ↦ ctx_get_u32⦅is_const ⸴ s2 ⊗ 4⦆ ·
             when ic1 ≡ 1 ∧ ic2 ≡ 1 ⟦
@@ -251,9 +248,16 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                 when op ≡ 6 ⟦
                     when v2 ≡ 0 ⟦ can_fold ← 0 · ⟧ otherwise ⟦ folded ← v1 ⊘ v2 · ⟧
                 ⟧
-                when op ≡ 7 ⟦ folded ← v1 << v2 · ⟧
-                when op ≡ 8 ⟦ when v1 ≺ v2 ⟦ folded ← 1 · ⟧ otherwise ⟦ folded ← 0 · ⟧ ⟧
-                when op ≡ 9 ⟦ when v1 ≡ v2 ⟦ folded ← 1 · ⟧ otherwise ⟦ folded ← 0 · ⟧ ⟧
+                when op ≡ 7 ⟦
+                    when v2 ≡ 0 ⟦ can_fold ← 0 · ⟧ otherwise ⟦ folded ← v1 ⊖ ((v1 ⊘ v2) ⊗ v2) · ⟧
+                ⟧
+                when op ≡ 8 ⟦ folded ← v1 & v2 · ⟧
+                when op ≡ 9 ⟦ folded ← v1 | v2 · ⟧
+                when op ≡ 10 ⟦ folded ← v1 ^ v2 · ⟧
+                when op ≡ 11 ⟦ folded ← v1 << v2 · ⟧
+                when op ≡ 12 ⟦ folded ← v1 >> v2 · ⟧
+                when op ≡ 13 ⟦ when v1 ≺ v2 ⟦ folded ← 1 · ⟧ otherwise ⟦ folded ← 0 · ⟧ ⟧
+                when op ≡ 14 ⟦ when v1 ≡ v2 ⟦ folded ← 1 · ⟧ otherwise ⟦ folded ← 0 · ⟧ ⟧
                 when can_fold ≡ 1 ⟦
                     pe_set_u32⦅m.insts ⸴ off ⸴ 1⦆ ·
                     pe_set_u64⦅m.insts ⸴ off ⊕ 24 ⸴ folded⦆ ·
@@ -262,7 +266,7 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                     changes ← changes ⊕ 1 ·
                 ⟧
             ⟧ otherwise ⟦
-                // Strength reduction: x * 8 -> x << 3, x * 4 -> x << 2, x * 2 -> x << 1
+                // Strength reduction: x * 2^k -> x << k
                 when op ≡ 5 ∧ ic2 ≡ 1 ⟦
                     int64 rv ↦ ctx_get_u64⦅const_val ⸴ s2 ⊗ 8⦆ ·
                     int64 sh ↦ 0 ⊖ 1 ·
@@ -271,7 +275,7 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                     when rv ≡ 8 ⟦ sh ← 3 · ⟧
                     when rv ≡ 16 ⟦ sh ← 4 · ⟧
                     when sh ≻ 0 ⟦
-                        pe_set_u32⦅m.insts ⸴ off ⸴ 7⦆ ·
+                        pe_set_u32⦅m.insts ⸴ off ⸴ 11⦆ ·
                         pe_set_u64⦅m.insts ⸴ off ⊕ 24 ⸴ sh⦆ ·
                         changes ← changes ⊕ 1 ·
                     ⟧
@@ -280,12 +284,12 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
         ⟧
 
         // CFG simplification: BR_COND on known constant -> JMP
-        when op ≡ 15 ∧ s1 ≽ 0 ⟦
+        when op ≡ 20 ∧ s1 ≽ 0 ⟦
             when ctx_get_u32⦅is_const ⸴ s1 ⊗ 4⦆ ≡ 1 ⟦
                 int64 cond_v ↦ ctx_get_u64⦅const_val ⸴ s1 ⊗ 8⦆ ·
                 int64 tgt ↦ imm ·
                 when cond_v ≠ 0 ⟦ tgt ← s2 · ⟧
-                pe_set_u32⦅m.insts ⸴ off ⸴ 14⦆ ·
+                pe_set_u32⦅m.insts ⸴ off ⸴ 19⦆ ·
                 pe_set_u64⦅m.insts ⸴ off ⊕ 24 ⸴ tgt⦆ ·
                 changes ← changes ⊕ 1 ·
             ⟧
@@ -293,12 +297,12 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
         i ← i ⊕ 1 ·
     ⟧
 
-    // Pass 2: Local Common Subexpression Elimination (CSE) on pure binary ops (3..9)
+    // Pass 2: Local CSE on pure binary ops (3..14)
     int64 j ↦ 0 ·
     cycle j ≺ m.inst_cnt ⟦
         int64 joff ↦ j ⊗ 48 ·
         int64 jop ↦ ctx_get_u32⦅m.insts ⸴ joff⦆ ·
-        when jop ≽ 3 ∧ jop ≼ 9 ⟦
+        when jop ≽ 3 ∧ jop ≼ 14 ⟦
             int64 jblk ↦ ctx_get_u32⦅m.insts ⸴ joff ⊕ 20⦆ ·
             int64 js1 ↦ ctx_get_u32⦅m.insts ⸴ joff ⊕ 12⦆ ·
             int64 js2 ↦ ctx_get_u32⦅m.insts ⸴ joff ⊕ 16⦆ ·
@@ -327,20 +331,20 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
         int64 ds1 ↦ ctx_get_u32⦅m.insts ⸴ doff ⊕ 12⦆ ·
         int64 ds2 ↦ ctx_get_u32⦅m.insts ⸴ doff ⊕ 16⦆ ·
         int64 side_fx ↦ 0 ·
-        when dop ≽ 11 ⟦ side_fx ← 1 · ⟧
+        when dop ≽ 16 ⟦ side_fx ← 1 · ⟧
         int64 is_live ↦ side_fx ·
         when ddst ≽ 0 ∧ ctx_get_u32⦅v_used ⸴ ddst ⊗ 4⦆ ≡ 1 ⟦ is_live ← 1 · ⟧
         when dop ≠ 0 ∧ is_live ≡ 0 ⟦
             pe_set_u32⦅m.insts ⸴ doff ⸴ 0⦆ ·
             changes ← changes ⊕ 1 ·
         ⟧ otherwise ⟦
-            when dop ≽ 2 ∧ dop ≼ 16 ∧ ds1 ≽ 0 ∧ ds1 ≺ m.vreg_cnt ⟦
+            when dop ≽ 2 ∧ dop ≼ 21 ∧ ds1 ≽ 0 ∧ ds1 ≺ m.vreg_cnt ⟦
                 pe_set_u32⦅v_used ⸴ ds1 ⊗ 4 ⸴ 1⦆ ·
             ⟧
-            when dop ≽ 3 ∧ dop ≼ 11 ∧ ds2 ≽ 0 ∧ ds2 ≺ m.vreg_cnt ⟦
+            when dop ≽ 3 ∧ dop ≼ 16 ∧ ds2 ≽ 0 ∧ ds2 ≺ m.vreg_cnt ⟦
                 pe_set_u32⦅v_used ⸴ ds2 ⊗ 4 ⸴ 1⦆ ·
             ⟧
-            when dop ≡ 16 ∧ ddst ≽ 0 ∧ ddst ≺ m.vreg_cnt ⟦
+            when dop ≡ 21 ∧ ddst ≽ 0 ∧ ddst ≺ m.vreg_cnt ⟦
                 pe_set_u32⦅v_used ⸴ ddst ⊗ 4 ⸴ 1⦆ ·
             ⟧
         ⟧

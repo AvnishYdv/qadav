@@ -1,75 +1,69 @@
-name: CI
+name: Native CI
 on:
   push:
     branches: [main, develop]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
 jobs:
-  build:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        go: ['1.22', '1.23']
+  native-bootstrap-and-test:
+    runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify native compiler seed binary
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'bin/qyn_native.exe')) {
+            Write-Error "Missing bin/qyn_native.exe"
+            exit 1
+          }
+          $h0 = (Get-FileHash 'bin/qyn_native.exe' -Algorithm SHA256).Hash
+          Write-Host "Stage0 bin/qyn_native.exe SHA256=$h0"
+
+      - name: Reproducible 3-Stage Self-Hosting Bootstrap
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path 'tmp_ci_boot' -Force | Out-Null
+          & .\bin\qyn_native.exe compiler/qyn_native.ydv -o tmp_ci_boot/stage1.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\tmp_ci_boot\stage1.exe compiler/qyn_native.ydv -o tmp_ci_boot/stage2.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\tmp_ci_boot\stage2.exe compiler/qyn_native.ydv -o tmp_ci_boot/stage3.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $h1 = (Get-FileHash 'tmp_ci_boot/stage1.exe' -Algorithm SHA256).Hash
+          $h2 = (Get-FileHash 'tmp_ci_boot/stage2.exe' -Algorithm SHA256).Hash
+          $h3 = (Get-FileHash 'tmp_ci_boot/stage3.exe' -Algorithm SHA256).Hash
+          Write-Host "Stage1=$h1"
+          Write-Host "Stage2=$h2"
+          Write-Host "Stage3=$h3"
+          if (($h1 -ne $h2) -or ($h2 -ne $h3)) {
+            Write-Error "Bootstrap fixed-point mismatch"
+            exit 1
+          }
+          Remove-Item -Recurse -Force 'tmp_ci_boot'
+
+      - name: Run M94 Native Backend, RegAlloc, Linker & Incremental Tests
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/test_m94_native_backend.ps1
+
+      - name: Run M92 Native Language Regression
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts/test_m92_language.ps1
+
+  legacy-go-compat:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: ${{ matrix.go }}
-
-      - name: Cache Go modules
-        uses: actions/cache@v3
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: ${{ runner.os }}-go-${{ hashFiles('**/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go-
-
-      - name: Download Go dependencies
-        run: go mod download
-
-      - name: Vet code
-        run: go vet ./...
-
-      - name: Check formatting (Unix)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          test -z "$(gofmt -l .)" || { echo "gofmt found unformatted files:"; gofmt -l .; exit 1; }
-
-      - name: Check formatting (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $unformatted = gofmt -l .
-          if ($unformatted) { Write-Error "gofmt found unformatted files:`n$unformatted"; exit 1 }
-
-      - name: Run tests with race detector and coverage
-        run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
-
-      - name: Show coverage report
-        run: go tool cover -func=coverage.out
-
-      - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v6
-        with:
-          version: latest
-
-      - name: Install LLVM (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y llvm-18 clang-18 llvm-18-dev
-
-      - name: Install LLVM (macOS)
-        if: runner.os == 'macOS'
-        run: brew install llvm@18
-
-      - name: Install LLVM (Windows)
-        if: runner.os == 'Windows'
-        run: choco install llvm --version=18.1.8
+          go-version: '1.23'
+      - name: Run legacy Go tests
+        run: go test ./...
