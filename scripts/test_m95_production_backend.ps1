@@ -55,7 +55,7 @@ process main() -> int64 {
 '@
     $p1Path = Join-Path $workDir 'p1.ydv'
     [IO.File]::WriteAllText($p1Path, $prog1, $utf8NoBom)
-    $emitIrOut = (& $compiler --emit-ir $p1Path -o (Join-Path $workDir 'p1_old.exe') 2>&1) -join "`n"
+    & $compiler --emit-ir $p1Path -o (Join-Path $workDir 'p1_old.exe') | Out-Null
     $bOld = $LASTEXITCODE
     & (Join-Path $workDir 'p1_old.exe'); $eOld = $LASTEXITCODE
 
@@ -100,7 +100,7 @@ process main() -> int64 {
     & $compiler --ir-backend --no-opt $p2Path -o (Join-Path $workDir 'p2_unopt.exe') | Out-Null
     & (Join-Path $workDir 'p2_unopt.exe'); $e2Unopt = $LASTEXITCODE
 
-    Assert-Cond ($e2Old -eq 125 -and $e2Opt -eq 125 -and $e2Unopt -eq 125) `
+    Assert-Cond ($e2Old -eq 125 -and $e2Opt -eq 125 -and $e2Unopt -eq 125 -and $p2IrOut -match '\[IR-BACKEND\]') `
         "Differential 10-live-var spill pressure + nested calls + bitwise + negative" "exit=($e2Old,$e2Opt,$e2Unopt)"
 
     # -------------------------------------------------------------------------
