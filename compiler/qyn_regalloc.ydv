@@ -88,8 +88,9 @@ process regalloc_run⦅IRModule m ⸴ int64 max_regs⦆ → RegAllocResult ⟦
     int64 bi ↦ 0 ·
     cycle bi ≺ m.inst_cnt ⟦
         int64 boff ↦ bi ⊗ 48 · int64 bop ↦ ir_get_u32⦅m.insts ⸴ boff⦆ ·
-        when bop ≡ 19 ⟦
+        when bop ≡ 19 ∨ bop ≡ 20 ⟦
             int64 t_blk ↦ ir_get_u64⦅m.insts ⸴ boff ⊕ 24⦆ ·
+            when bop ≡ 20 ⟦ t_blk ← ir_get_i32⦅m.insts ⸴ boff ⊕ 16⦆ · ⟧
             int64 min_t ↦ bi · int64 ti2 ↦ 0 ·
             cycle ti2 ≺ bi ⟦
                 when ir_get_i32⦅m.insts ⸴ (ti2 ⊗ 48) ⊕ 20⦆ ≡ t_blk ⟦ min_t ← ti2 · break · ⟧
@@ -294,7 +295,7 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
         int64 imm ↦ ir_get_u64⦅m.insts ⸴ off ⊕ 24⦆ ·
         int64 flg ↦ ir_get_u32⦅m.insts ⸴ off ⊕ 32⦆ ·
 
-        when op ≺ 0 ∨ op ≻ 21 ⟦ yield 0 ⊖ 1 · ⟧
+        when op ≺ 0 ∨ op ≻ 22 ⟦ yield 0 ⊖ 1 · ⟧
         when blk ≠ cur_blk ⟦
             cur_blk ← blk ·
             pe_set_u32⦅blk_pc ⸴ blk ⊗ 4 ⸴ p⦆ ·
@@ -422,7 +423,7 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                     p ← _emit_store_vreg⦅code_buf ⸴ p ⊕ 7 ⸴ ra ⸴ dst⦆ ·
                 ⟧
             ⟧
-            when flg ≡ 0 ⟦
+            when flg ≡ 0 ∨ flg ≡ 3 ⟦
                 // Load args 0..3 from [rsp+160+k*8] -> RCX, RDX, R8, R9
                 when s2 ≻ 0 ⟦
                     pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 139⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 140⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 36⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 4 ⸴ 160⦆ · p ← p ⊕ 8 ·
@@ -444,21 +445,51 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                     p ← p ⊕ 16 ·
                     ak ← ak ⊕ 1 ·
                 ⟧
-                // Emit E8 rel32 call and record patch
-                pe_set_byte⦅code_buf ⸴ p ⸴ 232⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 1 ⸴ 0⦆ ·
-                when call_patches ≠ 0 ∧ call_cnt_ptr ≠ 0 ⟦
-                    int64 cc ↦ ir_get_u32⦅call_cnt_ptr ⸴ 0⦆ ·
-                    int64 coff ↦ cc ⊗ 16 ·
-                    pe_set_u32⦅call_patches ⸴ coff ⸴ p ⊕ 1⦆ ·
-                    pe_set_u32⦅call_patches ⸴ coff ⊕ 4 ⸴ s1⦆ ·
-                    pe_set_u64⦅call_patches ⸴ coff ⊕ 8 ⸴ imm⦆ ·
-                    pe_set_u32⦅call_cnt_ptr ⸴ 0 ⸴ cc ⊕ 1⦆ ·
+                when flg ≡ 0 ⟦
+                    // Emit E8 rel32 call and record patch
+                    pe_set_byte⦅code_buf ⸴ p ⸴ 232⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 1 ⸴ 0⦆ ·
+                    when call_patches ≠ 0 ∧ call_cnt_ptr ≠ 0 ⟦
+                        int64 cc ↦ ir_get_u32⦅call_cnt_ptr ⸴ 0⦆ ·
+                        int64 coff ↦ cc ⊗ 16 ·
+                        pe_set_u32⦅call_patches ⸴ coff ⸴ p ⊕ 1⦆ ·
+                        pe_set_u32⦅call_patches ⸴ coff ⊕ 4 ⸴ s1⦆ ·
+                        pe_set_u64⦅call_patches ⸴ coff ⊕ 8 ⸴ imm⦆ ·
+                        pe_set_u32⦅call_cnt_ptr ⸴ 0 ⸴ cc ⊕ 1⦆ ·
+                    ⟧
+                    p ← p ⊕ 5 ·
+                ⟧ otherwise ⟦
+                    // Emit FF 15 disp32 IAT call + COFF REL32 reloc (sym 2+imm)
+                    pe_set_byte⦅code_buf ⸴ p ⸴ 255⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 21⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 2 ⸴ 0⦆ ·
+                    when m.rel_buf ≠ 0 ⟦
+                        int64 r_off ↦ m.rel_cnt ⊗ 16 ·
+                        pe_set_u32⦅m.rel_buf ⸴ r_off ⸴ p ⊕ 2⦆ ·
+                        pe_set_u32⦅m.rel_buf ⸴ r_off ⊕ 4 ⸴ 2 ⊕ imm⦆ ·
+                        pe_set_u32⦅m.rel_buf ⸴ r_off ⊕ 8 ⸴ 4⦆ ·
+                        m.rel_cnt ← m.rel_cnt ⊕ 1 ·
+                    ⟧
+                    p ← p ⊕ 6 ·
                 ⟧
-                p ← p ⊕ 5 ·
                 when dst ≽ 0 ⟦
                     p ← _emit_store_vreg⦅code_buf ⸴ p ⸴ ra ⸴ dst⦆ ·
                 ⟧
             ⟧
+        ⟧
+        // 22=LEA_RDATA: lea rax, [rip+0] (48 8D 05 disp32) + optional add rax, imm
+        when op ≡ 22 ⟦
+            pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 141⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 5⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 3 ⸴ 0⦆ ·
+            when m.rel_buf ≠ 0 ⟦
+                int64 r_off2 ↦ m.rel_cnt ⊗ 16 ·
+                pe_set_u32⦅m.rel_buf ⸴ r_off2 ⸴ p ⊕ 3⦆ ·
+                pe_set_u32⦅m.rel_buf ⸴ r_off2 ⊕ 4 ⸴ 1⦆ ·
+                pe_set_u32⦅m.rel_buf ⸴ r_off2 ⊕ 8 ⸴ 4⦆ ·
+                m.rel_cnt ← m.rel_cnt ⊕ 1 ·
+            ⟧
+            p ← p ⊕ 7 ·
+            when imm ≠ 0 ⟦
+                pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 5⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 2 ⸴ imm⦆ ·
+                p ← p ⊕ 6 ·
+            ⟧
+            p ← _emit_store_vreg⦅code_buf ⸴ p ⸴ ra ⸴ dst⦆ ·
         ⟧
         // 19=JMP: E9 disp32
         when op ≡ 19 ⟦
@@ -603,7 +634,7 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
     pe_set_u64⦅pe ⸴ 176 ⸴ 1048576⦆ · pe_set_u64⦅pe ⸴ 184 ⸴ 4096⦆ ·
     pe_set_u32⦅pe ⸴ 196 ⸴ 16⦆ ·
     pe_set_u32⦅pe ⸴ 208 ⸴ idata_rva⦆ · pe_set_u32⦅pe ⸴ 212 ⸴ 40⦆ ·
-    pe_set_u32⦅pe ⸴ 296 ⸴ idata_rva ⊕ 64⦆ · pe_set_u32⦅pe ⸴ 300 ⸴ 16⦆ ·
+    pe_set_u32⦅pe ⸴ 296 ⸴ idata_rva ⊕ 64⦆ · pe_set_u32⦅pe ⸴ 300 ⸴ 40⦆ ·
     // Section 1: .text
     pe_set_u32⦅pe ⸴ 328 ⸴ 2019914798⦆ · pe_set_byte⦅pe ⸴ 332 ⸴ 116⦆ ·
     pe_set_u32⦅pe ⸴ 336 ⸴ text_file_sz⦆ · pe_set_u32⦅pe ⸴ 340 ⸴ 4096⦆ ·
@@ -630,18 +661,36 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
     cycle ci ≺ code_len ⟦ pe_set_byte⦅pe ⸴ 512 ⊕ ci ⸴ pe_get_byte⦅code_buf ⸴ ci⦆⦆ · ci ← ci ⊕ 1 · ⟧
     ci ← 0 · cycle ci ≺ r_len ⟦ pe_set_byte⦅pe ⸴ rdata_foff ⊕ ci ⸴ pe_get_byte⦅r_buf ⸴ ci⦆⦆ · ci ← ci ⊕ 1 · ⟧
     ci ← 0 · cycle ci ≺ d_len ⟦ pe_set_byte⦅pe ⸴ data_foff ⊕ ci ⸴ pe_get_byte⦅d_buf ⸴ ci⦆⦆ · ci ← ci ⊕ 1 · ⟧
-    pe_set_u32⦅pe ⸴ idata_foff ⸴ idata_rva ⊕ 48⦆ ·
-    pe_set_u32⦅pe ⸴ idata_foff ⊕ 12 ⸴ idata_rva ⊕ 80⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⸴ idata_rva ⊕ 128⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 12 ⸴ idata_rva ⊕ 112⦆ ·
     pe_set_u32⦅pe ⸴ idata_foff ⊕ 16 ⸴ idata_rva ⊕ 64⦆ ·
-    pe_set_u64⦅pe ⸴ idata_foff ⊕ 48 ⸴ idata_rva ⊕ 96⦆ ·
-    pe_set_u64⦅pe ⸴ idata_foff ⊕ 64 ⸴ idata_rva ⊕ 96⦆ ·
-    pe_set_u32⦅pe ⸴ idata_foff ⊕ 80 ⸴ 1314014539⦆ ·
-    pe_set_u32⦅pe ⸴ idata_foff ⊕ 84 ⸴ 842222661⦆ ·
-    pe_set_u32⦅pe ⸴ idata_foff ⊕ 88 ⸴ 1819042862⦆ ·
-    pe_set_u16⦅pe ⸴ idata_foff ⊕ 96 ⸴ 0⦆ ·
-    pe_set_u32⦅pe ⸴ idata_foff ⊕ 98 ⸴ 1953069125⦆ ·
-    pe_set_u32⦅pe ⸴ idata_foff ⊕ 102 ⸴ 1668248144⦆ ·
-    pe_set_u32⦅pe ⸴ idata_foff ⊕ 106 ⸴ 7566181⦆ ·
+    pe_set_u64⦅pe ⸴ idata_foff ⊕ 128 ⸴ idata_rva ⊕ 176⦆ ·
+    pe_set_u64⦅pe ⸴ idata_foff ⊕ 136 ⸴ idata_rva ⊕ 192⦆ ·
+    pe_set_u64⦅pe ⸴ idata_foff ⊕ 144 ⸴ idata_rva ⊕ 208⦆ ·
+    pe_set_u64⦅pe ⸴ idata_foff ⊕ 152 ⸴ idata_rva ⊕ 224⦆ ·
+    pe_set_u64⦅pe ⸴ idata_foff ⊕ 64 ⸴ idata_rva ⊕ 176⦆ ·
+    pe_set_u64⦅pe ⸴ idata_foff ⊕ 72 ⸴ idata_rva ⊕ 192⦆ ·
+    pe_set_u64⦅pe ⸴ idata_foff ⊕ 80 ⸴ idata_rva ⊕ 208⦆ ·
+    pe_set_u64⦅pe ⸴ idata_foff ⊕ 88 ⸴ idata_rva ⊕ 224⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 112 ⸴ 1314014539⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 116 ⸴ 842222661⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 120 ⸴ 1819042862⦆ ·
+    pe_set_u16⦅pe ⸴ idata_foff ⊕ 176 ⸴ 0⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 178 ⸴ 1953069125⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 182 ⸴ 1668248144⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 186 ⸴ 7566181⦆ ·
+    pe_set_u16⦅pe ⸴ idata_foff ⊕ 192 ⸴ 0⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 194 ⸴ 1400137031⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 198 ⸴ 1632134260⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 202 ⸴ 1701602414⦆ ·
+    pe_set_u16⦅pe ⸴ idata_foff ⊕ 208 ⸴ 0⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 210 ⸴ 1953067607⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 214 ⸴ 1818838629⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 218 ⸴ 101⦆ ·
+    pe_set_u16⦅pe ⸴ idata_foff ⊕ 224 ⸴ 0⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 226 ⸴ 1953655126⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 230 ⸴ 1097621877⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 234 ⸴ 1668246636⦆ ·
 
     int64 h ↦ CreateFileA⦅out_path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧

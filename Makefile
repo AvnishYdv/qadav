@@ -11,7 +11,7 @@ LEGACY_BINARY     = bin/qyn.exe
 LEGACY_LSP_BINARY = bin/qyn-lsp.exe
 GOFLAGS           =
 
-.PHONY: all build bootstrap test test-m96 test-m95 test-m94 test-m92 test-qnmf ci clean clean-all \
+.PHONY: all build bootstrap test test-m97 test-m96 test-m95 test-m94 test-m92 test-qnmf ci clean clean-all \
         legacy-go-build legacy-go-lsp legacy-go-test legacy-go-fmt legacy-go-lint
 
 all: build
@@ -20,6 +20,9 @@ build: bootstrap
 
 bootstrap:
 	powershell -ExecutionPolicy Bypass -File scripts/bootstrap.ps1
+
+test-m97:
+	powershell -ExecutionPolicy Bypass -File scripts/test_m97_unified_parity.ps1
 
 test-m96:
 	powershell -ExecutionPolicy Bypass -File scripts/test_m96_unified_compiler.ps1
@@ -39,7 +42,7 @@ test-qnmf:
 	powershell -ExecutionPolicy Bypass -File scripts/test_p14_qnmf_advanced.ps1
 	powershell -ExecutionPolicy Bypass -File scripts/benchmark_qnmf_fair_controlled.ps1
 
-test: test-m96 test-m95 test-m94 test-m92
+test: test-m97 test-m96 test-m95 test-m94 test-m92
 
 ci: bootstrap test
 

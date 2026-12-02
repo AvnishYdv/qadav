@@ -71,10 +71,9 @@ process main() -> int64 {
     # TEST 2: Explicit code=24 Diagnostic (No Silent Fallback)
     # -------------------------------------------------------------------------
     $recSrc = @'
-record Pair { a = int64 . b = int64 . }
+variant Box { Val(int64) . }
 process main() -> int64 {
-    Pair p = record_init Pair { a = 1 . b = 2 . } .
-    yield p.a + p.b .
+    yield 0 .
 }
 '@
     $recPath = Join-Path $workDir 'rec_unsup.ydv'
