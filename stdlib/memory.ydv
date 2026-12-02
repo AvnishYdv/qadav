@@ -1,0 +1,31 @@
+// stdlib/memory.ydv
+// Qadav Standard Library: Safe Memory & Buffer Utilities (M92)
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+
+process mem_alloc_bytes⦅int64 size_bytes⦆ → int64 ⟦
+    when size_bytes ≼ 0 ⟦ yield 0 · ⟧
+    yield VirtualAlloc⦅0 ⸴ size_bytes ⸴ 12288 ⸴ 4⦆ ·
+⟧
+
+process mem_zero⦅int64 ptr ⸴ int64 len⦆ → int64 ⟦
+    when ptr ≡ 0 ∨ len ≼ 0 ⟦ yield 0 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ len ⟦
+        pe_set_byte⦅ptr ⸴ i ⸴ 0⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield len ·
+⟧
+
+process mem_copy⦅int64 dst ⸴ int64 src ⸴ int64 len⦆ → int64 ⟦
+    when dst ≡ 0 ∨ src ≡ 0 ∨ len ≼ 0 ⟦ yield 0 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ len ⟦
+        pe_set_byte⦅dst ⸴ i ⸴ pe_get_byte⦅src ⸴ i⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield len ·
+⟧

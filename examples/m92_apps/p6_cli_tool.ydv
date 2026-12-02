@@ -1,0 +1,31 @@
+// examples/m92_apps/p6_cli_tool.ydv
+// Program 6: Native Win64 CLI Utility (inspects command line, writes & verifies file)
+import filesystem ·
+import time ·
+
+declare i64 @GetCommandLineA()
+declare i64 @pe_get_byte(i64, i64)
+
+process cli_len⦅text cmd⦆ → int64 ⟦
+    int64 n ↦ 0 ·
+    cycle pe_get_byte⦅cmd ⸴ n⦆ ≠ 0 ∧ n ≺ 4096 ⟦ n ← n ⊕ 1 · ⟧
+    yield n ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    int64 t0 ↦ time_now_ms⦅⦆ ·
+    text cmd ↦ GetCommandLineA⦅⦆ ·
+    int64 clen ↦ cli_len⦅cmd⦆ ·
+    text tmp_out ↦ "tmp_m92_cli_out.txt" ·
+    fs_write_text⦅tmp_out ⸴ "CLI_OK"⦆ ·
+    int64 ex ↦ fs_exists⦅tmp_out⦆ ·
+    text rd ↦ fs_read_text⦅tmp_out⦆ ·
+    fs_delete⦅tmp_out⦆ ·
+    int64 elapsed ↦ time_elapsed_ms⦅t0⦆ ·
+
+    emit "P6: cmd_len=" · emit clen · emit " exists=" · emit ex · emit " read=" · emit rd · emit " ms=" · emit elapsed · emit "\n" ·
+    when clen ≻ 0 ∧ ex ≡ 1 ∧ elapsed ≽ 0 ⟦
+        yield 0 ·
+    ⟧
+    yield 1 ·
+⟧

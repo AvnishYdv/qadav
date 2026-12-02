@@ -1,0 +1,40 @@
+// examples/m92_apps/p5_result_option_app.ydv
+// Program 5: Result<T, E> & Option<T> Error-Safe Calculator with Exhaustive Match
+import option ·
+import result ·
+import map ·
+
+process safe_div⦅int64 a ⸴ int64 b⦆ → Result<int64 ⸴ text> ⟦
+    when b ≡ 0 ⟦
+        yield variant_init Result<int64 ⸴ text> ⦅ Err ↦ "division by zero" ⦆ ·
+    ⟧
+    yield variant_init Result<int64 ⸴ text> ⦅ Ok ↦ a ⊘ b ⦆ ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    Result<int64 ⸴ text> r_ok ↦ safe_div⦅144 ⸴ 12⦆ ·
+    Result<int64 ⸴ text> r_err ↦ safe_div⦅10 ⸴ 0⦆ ·
+    int64 v_ok ↦ 0 ·
+    int64 err_caught ↦ 0 ·
+    match r_ok ⟦
+        | Ok(v) ⟹ v_ok ← v ·
+        | Err(msg) ⟹ err_caught ← 1 ·
+    ⟧
+    match r_err ⟦
+        | Ok(v) ⟹ v_ok ← 0 ·
+        | Err(msg) ⟹ err_caught ← err_caught ⊕ 1 ·
+    ⟧
+
+    Map<int64 ⸴ int64> cfg ↦ map_new<int64 ⸴ int64>⦅⦆ ·
+    map_put<int64 ⸴ int64>⦅cfg ⸴ 1 ⸴ 8080⦆ ·
+    Option<int64> port_opt ↦ map_get<int64 ⸴ int64>⦅cfg ⸴ 1⦆ ·
+    Option<int64> miss_opt ↦ map_get<int64 ⸴ int64>⦅cfg ⸴ 99⦆ ·
+    int64 port ↦ opt_unwrap_or<int64>⦅port_opt ⸴ 3000⦆ ·
+    int64 fallback ↦ opt_unwrap_or<int64>⦅miss_opt ⸴ 3000⦆ ·
+
+    emit "P5: v_ok=" · emit v_ok · emit " err_caught=" · emit err_caught · emit " port=" · emit port · emit " fallback=" · emit fallback · emit "\n" ·
+    when v_ok ≡ 12 ∧ err_caught ≡ 1 ∧ port ≡ 8080 ∧ fallback ≡ 3000 ⟦
+        yield 0 ·
+    ⟧
+    yield 1 ·
+⟧

@@ -1,0 +1,64 @@
+// stdlib/vec.ydv
+// Qadav Standard Library: Generic Dynamic Vector Vec<T> (M92)
+// Pure Qadav Source — uses native array<T> + Option<T>
+
+import option ·
+
+declare void @pe_set_u64(i64, i64, i64)
+
+record Vec<T> ⟦
+    data ↦ array<T> ·
+⟧
+
+process vec_new<T>⦅⦆ → Vec<T> ⟦
+    array<T> a ↦ [] ·
+    Vec<T> v ↦ record_init Vec<T> ⟦ data ↦ a ⟧ ·
+    yield v ·
+⟧
+
+process vec_len<T>⦅Vec<T> v⦆ → int64 ⟦
+    yield arr_len⦅v.data⦆ ·
+⟧
+
+process vec_push<T>⦅Vec<T> v ⸴ T item⦆ → int64 ⟦
+    yield arr_push⦅v.data ⸴ item⦆ ·
+⟧
+
+process vec_get<T>⦅Vec<T> v ⸴ int64 idx⦆ → T ⟦
+    array<T> d ↦ v.data ·
+    yield d[idx] ·
+⟧
+
+process vec_get_opt<T>⦅Vec<T> v ⸴ int64 idx⦆ → Option<T> ⟦
+    int64 n ↦ arr_len⦅v.data⦆ ·
+    when idx ≺ 0 ∨ idx ≽ n ⟦
+        yield variant_init Option<T> ⦅ None ⦆ ·
+    ⟧
+    array<T> d ↦ v.data ·
+    yield variant_init Option<T> ⦅ Some ↦ d[idx] ⦆ ·
+⟧
+
+process vec_set<T>⦅Vec<T> v ⸴ int64 idx ⸴ T item⦆ → int64 ⟦
+    int64 n ↦ arr_len⦅v.data⦆ ·
+    when idx ≺ 0 ∨ idx ≽ n ⟦ yield 0 ⊖ 1 · ⟧
+    array<T> d ↦ v.data ·
+    d[idx] ← item ·
+    yield 0 ·
+⟧
+
+process vec_pop<T>⦅Vec<T> v⦆ → Option<T> ⟦
+    int64 n ↦ arr_len⦅v.data⦆ ·
+    when n ≼ 0 ⟦
+        yield variant_init Option<T> ⦅ None ⦆ ·
+    ⟧
+    array<T> d ↦ v.data ·
+    T last ↦ d[n ⊖ 1] ·
+    pe_set_u64⦅d ⸴ 8 ⸴ n ⊖ 1⦆ ·
+    yield variant_init Option<T> ⦅ Some ↦ last ⦆ ·
+⟧
+
+process vec_clear<T>⦅Vec<T> v⦆ → int64 ⟦
+    array<T> d ↦ v.data ·
+    pe_set_u64⦅d ⸴ 8 ⸴ 0⦆ ·
+    yield 0 ·
+⟧

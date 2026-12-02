@@ -1,0 +1,83 @@
+// compiler/qyn_incremental.ydv
+// M93: Incremental Compilation Dependency Hasher & Cache Invalidation Engine
+// Pure Qadav Source
+
+import filesystem ·
+import time ·
+
+process inc_fnv1a_step⦅int64 h ⸴ int64 b⦆ → int64 ⟦
+    int64 x ↦ (h ^ b) ⊗ 1099511628211 ·
+    when x ≺ 0 ⟦ x ← 0 ⊖ x · ⟧
+    yield x & 9223372036854775807 ·
+⟧
+
+process inc_hash_text⦅int64 seed ⸴ text s⦆ → int64 ⟦
+    int64 h ↦ seed ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 1048576 ⟦
+        int64 b ↦ pe_get_byte⦅s ⸴ i⦆ ·
+        when b ≡ 0 ⟦ break · ⟧
+        h ← inc_fnv1a_step⦅h ⸴ b⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield h ·
+⟧
+
+process inc_compute_build_key⦅text entry_path ⸴ array<text> dep_paths ⸴ text compiler_ver ⸴ text config_flags⦆ → int64 ⟦
+    int64 h ↦ 2166136261 ·
+    h ← inc_hash_text⦅h ⸴ compiler_ver⦆ ·
+    h ← inc_hash_text⦅h ⸴ "|"⦆ ·
+    h ← inc_hash_text⦅h ⸴ config_flags⦆ ·
+    h ← inc_hash_text⦅h ⸴ "|"⦆ ·
+    text entry_src ↦ fs_read_text⦅entry_path⦆ ·
+    h ← inc_hash_text⦅h ⸴ entry_src⦆ ·
+    int64 n ↦ arr_len⦅dep_paths⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        h ← inc_hash_text⦅h ⸴ "|"⦆ ·
+        text dep_src ↦ fs_read_text⦅dep_paths[i]⦆ ·
+        h ← inc_hash_text⦅h ⸴ dep_src⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield h ·
+⟧
+
+process inc_write_cache_entry⦅text cache_file ⸴ int64 key_hash⦆ → int64 ⟦
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    // Magic "QINC:" + 16 hex digits
+    pe_set_byte⦅buf ⸴ 0 ⸴ 81⦆ · pe_set_byte⦅buf ⸴ 1 ⸴ 73⦆ · pe_set_byte⦅buf ⸴ 2 ⸴ 78⦆ · pe_set_byte⦅buf ⸴ 3 ⸴ 67⦆ ·
+    pe_set_byte⦅buf ⸴ 4 ⸴ 58⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 16 ⟦
+        int64 shift ↦ (15 ⊖ i) ⊗ 4 ·
+        int64 nib ↦ (key_hash >> shift) & 15 ·
+        int64 ch ↦ 48 ⊕ nib ·
+        when nib ≽ 10 ⟦ ch ← 55 ⊕ nib · ⟧
+        pe_set_byte⦅buf ⸴ 5 ⊕ i ⸴ ch⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    pe_set_byte⦅buf ⸴ 21 ⸴ 0⦆ ·
+    yield fs_write_text⦅cache_file ⸴ buf⦆ ·
+⟧
+
+// Returns 1 if cache valid & matches key_hash; 0 if miss or corrupted
+process inc_check_cache_hit⦅text cache_file ⸴ text out_exe ⸴ int64 expected_hash⦆ → int64 ⟦
+    when fs_exists⦅cache_file⦆ ≡ 0 ∨ fs_exists⦅out_exe⦆ ≡ 0 ⟦ yield 0 · ⟧
+    text raw ↦ fs_read_text⦅cache_file⦆ ·
+    when pe_get_byte⦅raw ⸴ 0⦆ ≠ 81 ∨ pe_get_byte⦅raw ⸴ 1⦆ ≠ 73 ∨ pe_get_byte⦅raw ⸴ 2⦆ ≠ 78 ∨ pe_get_byte⦅raw ⸴ 3⦆ ≠ 67 ∨ pe_get_byte⦅raw ⸴ 4⦆ ≠ 58 ⟦
+        yield 0 ·
+    ⟧
+    int64 parsed ↦ 0 ·
+    int64 i ↦ 5 ·
+    cycle i ≺ 21 ⟦
+        int64 c ↦ pe_get_byte⦅raw ⸴ i⦆ ·
+        int64 v ↦ 0 ⊖ 1 ·
+        when c ≽ 48 ∧ c ≼ 57 ⟦ v ← c ⊖ 48 · ⟧
+        when c ≽ 65 ∧ c ≼ 70 ⟦ v ← c ⊖ 55 · ⟧
+        when v ≺ 0 ⟦ yield 0 · ⟧
+        parsed ← (parsed ⊗ 16) ⊕ v ·
+        i ← i ⊕ 1 ·
+    ⟧
+    when parsed ≡ expected_hash ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧

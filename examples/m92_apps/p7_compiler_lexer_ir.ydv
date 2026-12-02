@@ -1,0 +1,49 @@
+// examples/m92_apps/p7_compiler_lexer_ir.ydv
+// Program 7: Qadav Compiler/Runtime Component (Native Expression Bytecode VM + AST Variant)
+import vec ·
+import option ·
+
+variant IROp ⟦
+    | PushConst(v ↦ int64) ·
+    | AddOp ·
+    | MulOp ·
+    | SubOp ·
+⟧
+
+process vm_exec_step⦅Vec<int64> stack ⸴ IROp op⦆ → int64 ⟦
+    match op ⟦
+        | PushConst(v) ⟹ vec_push<int64>⦅stack ⸴ v⦆ ·
+        | AddOp ⟹ ⟦
+            int64 b ↦ opt_unwrap_or<int64>⦅vec_pop<int64>⦅stack⦆ ⸴ 0⦆ ·
+            int64 a ↦ opt_unwrap_or<int64>⦅vec_pop<int64>⦅stack⦆ ⸴ 0⦆ ·
+            vec_push<int64>⦅stack ⸴ a ⊕ b⦆ ·
+        ⟧
+        | MulOp ⟹ ⟦
+            int64 b ↦ opt_unwrap_or<int64>⦅vec_pop<int64>⦅stack⦆ ⸴ 0⦆ ·
+            int64 a ↦ opt_unwrap_or<int64>⦅vec_pop<int64>⦅stack⦆ ⸴ 0⦆ ·
+            vec_push<int64>⦅stack ⸴ a ⊗ b⦆ ·
+        ⟧
+        | SubOp ⟹ ⟦
+            int64 b ↦ opt_unwrap_or<int64>⦅vec_pop<int64>⦅stack⦆ ⸴ 0⦆ ·
+            int64 a ↦ opt_unwrap_or<int64>⦅vec_pop<int64>⦅stack⦆ ⸴ 0⦆ ·
+            vec_push<int64>⦅stack ⸴ a ⊖ b⦆ ·
+        ⟧
+    ⟧
+    yield 0 ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    // Evaluate (6 + 7) * 4 - 10 = 42
+    Vec<int64> st ↦ vec_new<int64>⦅⦆ ·
+    vm_exec_step⦅st ⸴ variant_init IROp ⦅ PushConst ↦ 6 ⦆⦆ ·
+    vm_exec_step⦅st ⸴ variant_init IROp ⦅ PushConst ↦ 7 ⦆⦆ ·
+    vm_exec_step⦅st ⸴ variant_init IROp ⦅ AddOp ⦆⦆ ·
+    vm_exec_step⦅st ⸴ variant_init IROp ⦅ PushConst ↦ 4 ⦆⦆ ·
+    vm_exec_step⦅st ⸴ variant_init IROp ⦅ MulOp ⦆⦆ ·
+    vm_exec_step⦅st ⸴ variant_init IROp ⦅ PushConst ↦ 10 ⦆⦆ ·
+    vm_exec_step⦅st ⸴ variant_init IROp ⦅ SubOp ⦆⦆ ·
+    int64 res ↦ opt_unwrap_or<int64>⦅vec_pop<int64>⦅st⦆ ⸴ 0⦆ ·
+    emit "P7: vm_result=" · emit res · emit "\n" ·
+    when res ≡ 42 ⟦ yield 0 · ⟧
+    yield 1 ·
+⟧

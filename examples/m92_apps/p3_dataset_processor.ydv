@@ -1,0 +1,52 @@
+// examples/m92_apps/p3_dataset_processor.ydv
+// Program 3: Native Dataset & File Processor (write, read, parse, aggregate)
+import vec ·
+import iterator ·
+import filesystem ·
+import time ·
+
+process parse_csv_ints⦅text data⦆ → Vec<int64> ⟦
+    Vec<int64> out ↦ vec_new<int64>⦅⦆ ·
+    int64 i ↦ 0 ·
+    int64 cur ↦ 0 ·
+    int64 has_d ↦ 0 ·
+    cycle i ≺ 65536 ⟦
+        int64 b ↦ pe_get_byte⦅data ⸴ i⦆ ·
+        when b ≡ 0 ⟦
+            when has_d ≡ 1 ⟦ vec_push<int64>⦅out ⸴ cur⦆ · ⟧
+            break ·
+        ⟧
+        when b ≽ 48 ∧ b ≼ 57 ⟦
+            cur ← (cur ⊗ 10) ⊕ (b ⊖ 48) ·
+            has_d ← 1 ·
+        ⟧ otherwise ⟦
+            when has_d ≡ 1 ⟦
+                vec_push<int64>⦅out ⸴ cur⦆ ·
+                cur ← 0 ·
+                has_d ← 0 ·
+            ⟧
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield out ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    text path ↦ "tmp_m92_dataset.csv" ·
+    fs_write_text⦅path ⸴ "12,45,7,89,23,64"⦆ ·
+    text raw ↦ fs_read_text⦅path⦆ ·
+    fs_delete⦅path⦆ ·
+
+    Vec<int64> nums ↦ parse_csv_ints⦅raw⦆ ·
+    int64 n ↦ vec_len<int64>⦅nums⦆ ·
+    int64 s ↦ iter_sum_i64⦅nums.data⦆ ·
+    int64 mx ↦ iter_max_i64⦅nums.data⦆ ·
+    int64 mn ↦ iter_min_i64⦅nums.data⦆ ·
+    int64 mean ↦ s ⊘ n ·
+
+    emit "P3: count=" · emit n · emit " sum=" · emit s · emit " min=" · emit mn · emit " max=" · emit mx · emit " mean=" · emit mean · emit "\n" ·
+    when n ≡ 6 ∧ s ≡ 240 ∧ mn ≡ 7 ∧ mx ≡ 89 ∧ mean ≡ 40 ⟦
+        yield 0 ·
+    ⟧
+    yield 1 ·
+⟧

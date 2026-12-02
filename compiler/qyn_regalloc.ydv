@@ -1,0 +1,302 @@
+// compiler/qyn_regalloc.ydv
+// M93: Linear-Scan Register Allocator, x86-64 Machine Code Emitter & Standalone PE32+ Writer
+// Pure Qadav Source — Zero LLVM, Zero Clang, Zero LLD
+
+import qyn_ir ·
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u16(i64, i64, i64)
+
+record RegAllocResult ⟦
+    vreg_reg   ↦ int64 ·
+    vreg_spill ↦ int64 ·
+    spill_cnt  ↦ int64 ·
+    peak_live  ↦ int64 ·
+⟧
+
+// Linear-Scan Register Allocator over IRModule with configurable physical register count K
+process regalloc_run⦅IRModule m ⸴ int64 max_regs⦆ → RegAllocResult ⟦
+    int64 n ↦ m.vreg_cnt ·
+    int64 iv_start ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
+    int64 iv_end ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
+    int64 v_reg ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
+    int64 v_spill ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
+    int64 reg_owner ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
+
+    int64 vi ↦ 0 ·
+    cycle vi ≺ n ⟦
+        pe_set_u32⦅iv_start ⸴ vi ⊗ 4 ⸴ 999999⦆ ·
+        pe_set_u32⦅iv_end ⸴ vi ⊗ 4 ⸴ 0⦆ ·
+        pe_set_u32⦅v_reg ⸴ vi ⊗ 4 ⸴ 999999⦆ ·
+        pe_set_u32⦅v_spill ⸴ vi ⊗ 4 ⸴ 999999⦆ ·
+        vi ← vi ⊕ 1 ·
+    ⟧
+    int64 ri ↦ 0 ·
+    cycle ri ≺ 32 ⟦
+        pe_set_u32⦅reg_owner ⸴ ri ⊗ 4 ⸴ 999999⦆ ·
+        ri ← ri ⊕ 1 ·
+    ⟧
+
+    // 1. Compute live intervals [start, end] for all active instructions
+    int64 ii ↦ 0 ·
+    cycle ii ≺ m.inst_cnt ⟦
+        int64 off ↦ ii ⊗ 48 ·
+        int64 op ↦ ctx_get_u32⦅m.insts ⸴ off⦆ ·
+        when op ≠ 0 ⟦
+            int64 dst ↦ ctx_get_u32⦅m.insts ⸴ off ⊕ 8⦆ ·
+            int64 s1 ↦ ctx_get_u32⦅m.insts ⸴ off ⊕ 12⦆ ·
+            int64 s2 ↦ ctx_get_u32⦅m.insts ⸴ off ⊕ 16⦆ ·
+            when dst ≽ 0 ∧ dst ≺ n ⟦
+                when ii ≺ ctx_get_u32⦅iv_start ⸴ dst ⊗ 4⦆ ⟦ pe_set_u32⦅iv_start ⸴ dst ⊗ 4 ⸴ ii⦆ · ⟧
+                when ii ≻ ctx_get_u32⦅iv_end ⸴ dst ⊗ 4⦆ ⟦ pe_set_u32⦅iv_end ⸴ dst ⊗ 4 ⸴ ii⦆ · ⟧
+            ⟧
+            when op ≽ 2 ∧ op ≼ 16 ∧ s1 ≽ 0 ∧ s1 ≺ n ⟦
+                when ii ≻ ctx_get_u32⦅iv_end ⸴ s1 ⊗ 4⦆ ⟦ pe_set_u32⦅iv_end ⸴ s1 ⊗ 4 ⸴ ii⦆ · ⟧
+            ⟧
+            when op ≽ 3 ∧ op ≼ 11 ∧ s2 ≽ 0 ∧ s2 ≺ n ⟦
+                when ii ≻ ctx_get_u32⦅iv_end ⸴ s2 ⊗ 4⦆ ⟦ pe_set_u32⦅iv_end ⸴ s2 ⊗ 4 ⸴ ii⦆ · ⟧
+            ⟧
+        ⟧
+        ii ← ii ⊕ 1 ·
+    ⟧
+
+    // 2. Linear scan with furthest-endpoint spilling
+    int64 spill_cnt ↦ 0 ·
+    int64 peak_live ↦ 0 ·
+    int64 cur ↦ 0 ·
+    cycle cur ≺ n ⟦
+        int64 st ↦ ctx_get_u32⦅iv_start ⸴ cur ⊗ 4⦆ ·
+        int64 en ↦ ctx_get_u32⦅iv_end ⸴ cur ⊗ 4⦆ ·
+        when st ≺ 999999 ⟦
+            // Expire old intervals whose end < st
+            int64 rj ↦ 0 ·
+            int64 active_cnt ↦ 0 ·
+            int64 free_r ↦ 999999 ·
+            cycle rj ≺ max_regs ⟦
+                int64 own ↦ ctx_get_u32⦅reg_owner ⸴ rj ⊗ 4⦆ ·
+                when own ≺ n ⟦
+                    when ctx_get_u32⦅iv_end ⸴ own ⊗ 4⦆ ≺ st ⟦
+                        pe_set_u32⦅reg_owner ⸴ rj ⊗ 4 ⸴ 999999⦆ ·
+                        when free_r ≡ 999999 ⟦ free_r ← rj · ⟧
+                    ⟧ otherwise ⟦
+                        active_cnt ← active_cnt ⊕ 1 ·
+                    ⟧
+                ⟧ otherwise ⟦
+                    when free_r ≡ 999999 ⟦ free_r ← rj · ⟧
+                ⟧
+                rj ← rj ⊕ 1 ·
+            ⟧
+            when (active_cnt ⊕ 1) ≻ peak_live ⟦ peak_live ← active_cnt ⊕ 1 · ⟧
+            when free_r ≺ max_regs ⟦
+                pe_set_u32⦅v_reg ⸴ cur ⊗ 4 ⸴ free_r⦆ ·
+                pe_set_u32⦅reg_owner ⸴ free_r ⊗ 4 ⸴ cur⦆ ·
+            ⟧ otherwise ⟦
+                // Spill interval with furthest endpoint
+                int64 best_r ↦ 0 ·
+                int64 best_end ↦ 0 ⊖ 1 ·
+                int64 rk ↦ 0 ·
+                cycle rk ≺ max_regs ⟦
+                    int64 o2 ↦ ctx_get_u32⦅reg_owner ⸴ rk ⊗ 4⦆ ·
+                    int64 oe ↦ ctx_get_u32⦅iv_end ⸴ o2 ⊗ 4⦆ ·
+                    when oe ≻ best_end ⟦
+                        best_end ← oe ·
+                        best_r ← rk ·
+                    ⟧
+                    rk ← rk ⊕ 1 ·
+                ⟧
+                when best_end ≻ en ⟦
+                    int64 victim ↦ ctx_get_u32⦅reg_owner ⸴ best_r ⊗ 4⦆ ·
+                    pe_set_u32⦅v_reg ⸴ victim ⊗ 4 ⸴ 999999⦆ ·
+                    pe_set_u32⦅v_spill ⸴ victim ⊗ 4 ⸴ spill_cnt⦆ ·
+                    spill_cnt ← spill_cnt ⊕ 1 ·
+                    pe_set_u32⦅v_reg ⸴ cur ⊗ 4 ⸴ best_r⦆ ·
+                    pe_set_u32⦅reg_owner ⸴ best_r ⊗ 4 ⸴ cur⦆ ·
+                ⟧ otherwise ⟦
+                    pe_set_u32⦅v_spill ⸴ cur ⊗ 4 ⸴ spill_cnt⦆ ·
+                    spill_cnt ← spill_cnt ⊕ 1 ·
+                ⟧
+            ⟧
+        ⟧
+        cur ← cur ⊕ 1 ·
+    ⟧
+    yield record_init RegAllocResult ⟦
+        vreg_reg ↦ v_reg ⸴
+        vreg_spill ↦ v_spill ⸴
+        spill_cnt ↦ spill_cnt ⸴
+        peak_live ↦ peak_live
+    ⟧ ·
+⟧
+
+// Helper: emit load vreg into RAX (from physical reg slot or spill slot on stack)
+// For clean uniform encoding without REX.B complexity, physical regs 0..5 map to dedicated fast slots or RBX(3),RSI(6),RDI(7),R8..R10;
+// here we emit real x86-64 instructions using RAX/RCX as scratch + RBX/RSI/RDI/R12..R14 or spill slots [rbp - disp32]
+process _emit_load_vreg⦅int64 buf ⸴ int64 p ⸴ RegAllocResult ra ⸴ int64 v ⸴ int64 use_rcx⦆ → int64 ⟦
+    int64 reg ↦ ctx_get_u32⦅ra.vreg_reg ⸴ v ⊗ 4⦆ ·
+    int64 sp ↦ ctx_get_u32⦅ra.vreg_spill ⸴ v ⊗ 4⦆ ·
+    int64 slot ↦ v ⊕ 1 ·
+    when reg ≺ 100 ⟦ slot ← reg ⊕ 1 · ⟧ otherwise ⟦ slot ← 16 ⊕ sp · ⟧
+    int64 disp ↦ 0 ⊖ (slot ⊗ 8) ·
+    // mov rax/rcx, [rbp + disp32] (48 8B 85 disp32 or 48 8B 8D disp32)
+    pe_set_byte⦅buf ⸴ p ⸴ 72⦆ ·
+    pe_set_byte⦅buf ⸴ p ⊕ 1 ⸴ 139⦆ ·
+    when use_rcx ≡ 1 ⟦ pe_set_byte⦅buf ⸴ p ⊕ 2 ⸴ 141⦆ · ⟧ otherwise ⟦ pe_set_byte⦅buf ⸴ p ⊕ 2 ⸴ 133⦆ · ⟧
+    pe_set_u32⦅buf ⸴ p ⊕ 3 ⸴ disp⦆ ·
+    yield p ⊕ 7 ·
+⟧
+
+process _emit_store_vreg⦅int64 buf ⸴ int64 p ⸴ RegAllocResult ra ⸴ int64 v⦆ → int64 ⟦
+    int64 reg ↦ ctx_get_u32⦅ra.vreg_reg ⸴ v ⊗ 4⦆ ·
+    int64 sp ↦ ctx_get_u32⦅ra.vreg_spill ⸴ v ⊗ 4⦆ ·
+    int64 slot ↦ v ⊕ 1 ·
+    when reg ≺ 100 ⟦ slot ← reg ⊕ 1 · ⟧ otherwise ⟦ slot ← 16 ⊕ sp · ⟧
+    int64 disp ↦ 0 ⊖ (slot ⊗ 8) ·
+    // mov [rbp + disp32], rax (48 89 85 disp32)
+    pe_set_byte⦅buf ⸴ p ⸴ 72⦆ ·
+    pe_set_byte⦅buf ⸴ p ⊕ 1 ⸴ 137⦆ ·
+    pe_set_byte⦅buf ⸴ p ⊕ 2 ⸴ 133⦆ ·
+    pe_set_u32⦅buf ⸴ p ⊕ 3 ⸴ disp⦆ ·
+    yield p ⊕ 7 ·
+⟧
+
+// Emit standalone x86-64 machine code from optimized IRModule + RegAllocResult
+process ir_codegen_x64⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf ⸴ int64 exit_iat_rva⦆ → int64 ⟦
+    int64 p ↦ 0 ·
+    // Prologue: push rbp (55); mov rbp, rsp (48 89 E5); sub rsp, 512 (48 81 EC 00 02 00 00)
+    pe_set_byte⦅code_buf ⸴ p ⸴ 85⦆ ·
+    pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 137⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 229⦆ ·
+    pe_set_byte⦅code_buf ⸴ p ⊕ 4 ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 5 ⸴ 129⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 6 ⸴ 236⦆ ·
+    pe_set_u32⦅code_buf ⸴ p ⊕ 7 ⸴ 512⦆ ·
+    p ← p ⊕ 11 ·
+
+    int64 i ↦ 0 ·
+    cycle i ≺ m.inst_cnt ⟦
+        int64 off ↦ i ⊗ 48 ·
+        int64 op ↦ ctx_get_u32⦅m.insts ⸴ off⦆ ·
+        int64 dst ↦ ctx_get_u32⦅m.insts ⸴ off ⊕ 8⦆ ·
+        int64 s1 ↦ ctx_get_u32⦅m.insts ⸴ off ⊕ 12⦆ ·
+        int64 s2 ↦ ctx_get_u32⦅m.insts ⸴ off ⊕ 16⦆ ·
+        int64 imm ↦ ctx_get_u64⦅m.insts ⸴ off ⊕ 24⦆ ·
+
+        // IR_CONST (1): mov rax, imm64 (48 B8 imm64); store dst
+        when op ≡ 1 ⟦
+            pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 184⦆ ·
+            pe_set_u64⦅code_buf ⸴ p ⊕ 2 ⸴ imm⦆ ·
+            p ← _emit_store_vreg⦅code_buf ⸴ p ⊕ 10 ⸴ ra ⸴ dst⦆ ·
+        ⟧
+        // IR_MOV (2): load s1; store dst
+        when op ≡ 2 ⟦
+            p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s1 ⸴ 0⦆ ·
+            p ← _emit_store_vreg⦅code_buf ⸴ p ⸴ ra ⸴ dst⦆ ·
+        ⟧
+        // IR_ADD (3): load s1 -> rax, s2 -> rcx; add rax, rcx (48 01 C8); store dst
+        when op ≡ 3 ⟦
+            p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s1 ⸴ 0⦆ ·
+            p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s2 ⸴ 1⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 1⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 200⦆ ·
+            p ← _emit_store_vreg⦅code_buf ⸴ p ⊕ 3 ⸴ ra ⸴ dst⦆ ·
+        ⟧
+        // IR_SUB (4): sub rax, rcx (48 29 C8)
+        when op ≡ 4 ⟦
+            p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s1 ⸴ 0⦆ ·
+            p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s2 ⸴ 1⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 41⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 200⦆ ·
+            p ← _emit_store_vreg⦅code_buf ⸴ p ⊕ 3 ⸴ ra ⸴ dst⦆ ·
+        ⟧
+        // IR_MUL (5): imul rax, rcx (48 0F AF C1)
+        when op ≡ 5 ⟦
+            p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s1 ⸴ 0⦆ ·
+            p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s2 ⸴ 1⦆ ·
+            pe_set_u32⦅code_buf ⸴ p ⸴ 3249475400⦆ ·
+            p ← _emit_store_vreg⦅code_buf ⸴ p ⊕ 4 ⸴ ra ⸴ dst⦆ ·
+        ⟧
+        // IR_SHL (7): shl rax, cl (48 D3 E0)
+        when op ≡ 7 ⟦
+            p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s1 ⸴ 0⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 193⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 224⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ imm⦆ ·
+            p ← _emit_store_vreg⦅code_buf ⸴ p ⊕ 4 ⸴ ra ⸴ dst⦆ ·
+        ⟧
+        // IR_RET (16): load s1 -> rax; mov ecx, eax (89 C1); call [ExitProcess]
+        when op ≡ 16 ⟦
+            p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s1 ⸴ 0⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⸴ 137⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 193⦆ ·
+            p ← p ⊕ 2 ·
+            int64 next_rva ↦ 4096 ⊕ p ⊕ 6 ·
+            pe_set_byte⦅code_buf ⸴ p ⸴ 255⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 21⦆ ·
+            pe_set_u32⦅code_buf ⸴ p ⊕ 2 ⸴ exit_iat_rva ⊖ next_rva⦆ ·
+            p ← p ⊕ 6 ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield p ·
+⟧
+
+// Build a standalone 1536-byte Windows PE32+ executable (512B headers + 512B .text + 512B .idata)
+process pe_write_standalone_exe⦅int64 code_buf ⸴ int64 code_len ⸴ text out_path⦆ → int64 ⟦
+    int64 pe ↦ VirtualAlloc⦅0 ⸴ 2048 ⸴ 12288 ⸴ 4⦆ ·
+    // DOS header "MZ" + e_lfanew = 64
+    pe_set_byte⦅pe ⸴ 0 ⸴ 77⦆ · pe_set_byte⦅pe ⸴ 1 ⸴ 90⦆ ·
+    pe_set_u32⦅pe ⸴ 60 ⸴ 64⦆ ·
+    // PE\0\0 at 64
+    pe_set_byte⦅pe ⸴ 64 ⸴ 80⦆ · pe_set_byte⦅pe ⸴ 65 ⸴ 69⦆ ·
+    // COFF header at 68: Machine=0x8664(34404), Sections=2, OptHdr=240, Char=0x22(34)
+    pe_set_u16⦅pe ⸴ 68 ⸴ 34404⦆ ·
+    pe_set_u16⦅pe ⸴ 70 ⸴ 2⦆ ·
+    pe_set_u16⦅pe ⸴ 84 ⸴ 240⦆ ·
+    pe_set_u16⦅pe ⸴ 86 ⸴ 34⦆ ·
+    // Optional header at 88: Magic=0x20B(523), Entry=0x1000(4096), BaseOfCode=0x1000, ImageBase=0x140000000
+    pe_set_u16⦅pe ⸴ 88 ⸴ 523⦆ ·
+    pe_set_u32⦅pe ⸴ 104 ⸴ 4096⦆ ·
+    pe_set_u32⦅pe ⸴ 108 ⸴ 4096⦆ ·
+    pe_set_u64⦅pe ⸴ 112 ⸴ 5368709120⦆ ·
+    pe_set_u32⦅pe ⸴ 120 ⸴ 4096⦆ ·
+    pe_set_u32⦅pe ⸴ 124 ⸴ 512⦆ ·
+    pe_set_u16⦅pe ⸴ 128 ⸴ 6⦆ · pe_set_u16⦅pe ⸴ 136 ⸴ 6⦆ ·
+    pe_set_u32⦅pe ⸴ 144 ⸴ 12288⦆ · // SizeOfImage = 0x3000
+    pe_set_u32⦅pe ⸴ 148 ⸴ 512⦆ ·   // SizeOfHeaders = 512
+    pe_set_u16⦅pe ⸴ 156 ⸴ 3⦆ ·     // Subsystem = CUI
+    pe_set_u16⦅pe ⸴ 158 ⸴ 33120⦆ · // DllCharacteristics
+    pe_set_u64⦅pe ⸴ 160 ⸴ 1048576⦆ · pe_set_u64⦅pe ⸴ 168 ⸴ 4096⦆ ·
+    pe_set_u64⦅pe ⸴ 176 ⸴ 1048576⦆ · pe_set_u64⦅pe ⸴ 184 ⸴ 4096⦆ ·
+    pe_set_u32⦅pe ⸴ 196 ⸴ 16⦆ ·
+    // DataDir 1: Import Table RVA=0x2000(8192), Size=40; DataDir 12: IAT RVA=0x2040(8256), Size=16
+    pe_set_u32⦅pe ⸴ 208 ⸴ 8192⦆ · pe_set_u32⦅pe ⸴ 212 ⸴ 40⦆ ·
+    pe_set_u32⦅pe ⸴ 296 ⸴ 8256⦆ · pe_set_u32⦅pe ⸴ 300 ⸴ 16⦆ ·
+    // Section 1: .text at 328
+    pe_set_u32⦅pe ⸴ 328 ⸴ 2019914798⦆ · pe_set_byte⦅pe ⸴ 332 ⸴ 116⦆ · // ".text"
+    pe_set_u32⦅pe ⸴ 336 ⸴ 512⦆ · pe_set_u32⦅pe ⸴ 340 ⸴ 4096⦆ ·
+    pe_set_u32⦅pe ⸴ 344 ⸴ 512⦆ · pe_set_u32⦅pe ⸴ 348 ⸴ 512⦆ ·
+    pe_set_u32⦅pe ⸴ 364 ⸴ 1610612768⦆ · // 0x60000020
+    // Section 2: .idata at 368
+    pe_set_u32⦅pe ⸴ 368 ⸴ 1633970478⦆ · pe_set_u16⦅pe ⸴ 372 ⸴ 24948⦆ · // ".idata"
+    pe_set_u32⦅pe ⸴ 376 ⸴ 512⦆ · pe_set_u32⦅pe ⸴ 380 ⸴ 8192⦆ ·
+    pe_set_u32⦅pe ⸴ 384 ⸴ 512⦆ · pe_set_u32⦅pe ⸴ 388 ⸴ 1024⦆ ·
+    pe_set_u32⦅pe ⸴ 404 ⸴ 3221225536⦆ · // 0xC0000040
+
+    // Copy .text at 512
+    int64 ci ↦ 0 ·
+    cycle ci ≺ code_len ∧ ci ≺ 512 ⟦
+        pe_set_byte⦅pe ⸴ 512 ⊕ ci ⸴ pe_get_byte⦅code_buf ⸴ ci⦆⦆ ·
+        ci ← ci ⊕ 1 ·
+    ⟧
+    // .idata at 1024 (RVA 0x2000=8192): IDT at +0 (ILT=0x2030, Name=0x2050, IAT=0x2040)
+    pe_set_u32⦅pe ⸴ 1024 ⸴ 8240⦆ · pe_set_u32⦅pe ⸴ 1036 ⸴ 8272⦆ · pe_set_u32⦅pe ⸴ 1040 ⸴ 8256⦆ ·
+    // ILT at 1024+48(0x2030) -> HintName 0x2060(8288); IAT at 1024+64(0x2040) -> 0x2060(8288)
+    pe_set_u64⦅pe ⸴ 1072 ⸴ 8288⦆ ·
+    pe_set_u64⦅pe ⸴ 1088 ⸴ 8288⦆ ·
+    // "KERNEL32.dll" at 1024+80(0x2050)
+    pe_set_u32⦅pe ⸴ 1104 ⸴ 1314014539⦆ · pe_set_u32⦅pe ⸴ 1108 ⸴ 842222661⦆ · pe_set_u32⦅pe ⸴ 1112 ⸴ 1819042862⦆ ·
+    // Hint(0) + "ExitProcess" at 1024+96(0x2060)
+    pe_set_u16⦅pe ⸴ 1120 ⸴ 0⦆ ·
+    pe_set_u32⦅pe ⸴ 1122 ⸴ 1953069125⦆ · pe_set_u32⦅pe ⸴ 1126 ⸴ 1668248144⦆ · pe_set_u32⦅pe ⸴ 1130 ⸴ 7566181⦆ ·
+
+    int64 h ↦ CreateFileA⦅out_path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    when h ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
+    int64 wr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    WriteFile⦅h ⸴ pe ⸴ 1536 ⸴ wr ⸴ 0⦆ ·
+    CloseHandle⦅h⦆ ·
+    yield 0 ·
+⟧

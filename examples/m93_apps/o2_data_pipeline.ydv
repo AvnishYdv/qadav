@@ -1,0 +1,35 @@
+// examples/m93_apps/o2_data_pipeline.ydv
+// Phase O App 2: Data Processing Pipeline with File I/O, Map & Iterator
+import vec ·
+import map ·
+import iterator ·
+import filesystem ·
+
+process main⦅⦆ → int64 ⟦
+    text f ↦ "tmp_o2_data.txt" ·
+    fs_write_text⦅f ⸴ "100,200,300,400,500"⦆ ·
+    text raw ↦ fs_read_text⦅f⦆ ·
+    fs_delete⦅f⦆ ·
+    Vec<int64> v ↦ vec_new<int64>⦅⦆ ·
+    int64 i ↦ 0 ·
+    int64 cur ↦ 0 ·
+    int64 has_d ↦ 0 ·
+    cycle i ≺ 4096 ⟦
+        int64 b ↦ pe_get_byte⦅raw ⸴ i⦆ ·
+        when b ≡ 0 ⟦ when has_d ≡ 1 ⟦ vec_push<int64>⦅v ⸴ cur⦆ · ⟧ break · ⟧
+        when b ≽ 48 ∧ b ≼ 57 ⟦ cur ← (cur ⊗ 10) ⊕ (b ⊖ 48) · has_d ← 1 · ⟧ otherwise ⟦
+            when has_d ≡ 1 ⟦ vec_push<int64>⦅v ⸴ cur⦆ · cur ← 0 · has_d ← 0 · ⟧
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    int64 s ↦ iter_sum_i64⦅v.data⦆ ·
+    int64 mx ↦ iter_max_i64⦅v.data⦆ ·
+    Map<int64 ⸴ int64> hist ↦ map_new<int64 ⸴ int64>⦅⦆ ·
+    for x in v.data ⟦
+        map_put<int64 ⸴ int64>⦅hist ⸴ x ⸴ x ⊘ 100⦆ ·
+    ⟧
+    int64 hlen ↦ map_len<int64 ⸴ int64>⦅hist⦆ ·
+    emit "O2: sum=" · emit s · emit " max=" · emit mx · emit " map_len=" · emit hlen · emit "\n" ·
+    when s ≡ 1500 ∧ mx ≡ 500 ∧ hlen ≡ 5 ⟦ yield 0 · ⟧
+    yield 1 ·
+⟧

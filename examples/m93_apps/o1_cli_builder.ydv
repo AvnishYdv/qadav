@@ -1,0 +1,26 @@
+// examples/m93_apps/o1_cli_builder.ydv
+// Phase O App 1: Native CLI Incremental Build Cache Utility
+import qyn_incremental ·
+
+declare i64 @GetCommandLineA()
+
+process main⦅⦆ → int64 ⟦
+    int64 t0 ↦ time_now_ms⦅⦆ ·
+    text cmd ↦ GetCommandLineA⦅⦆ ·
+    text src_f ↦ "tmp_o1_src.ydv" ·
+    text dep_f ↦ "tmp_o1_dep.ydv" ·
+    text cache_f ↦ "tmp_o1.qcache" ·
+    text exe_f ↦ "tmp_o1_dummy.exe" ·
+    fs_write_text⦅src_f ⸴ "import tmp_o1_dep . process main() -> int64 { yield 0 . }"⦆ ·
+    fs_write_text⦅dep_f ⸴ "process f() -> int64 { yield 42 . }"⦆ ·
+    fs_write_text⦅exe_f ⸴ "MZ"⦆ ·
+    array<text> deps ↦ [dep_f] ·
+    int64 key ↦ inc_compute_build_key⦅src_f ⸴ deps ⸴ "qyn_m93" ⸴ "-O2"⦆ ·
+    inc_write_cache_entry⦅cache_f ⸴ key⦆ ·
+    int64 hit ↦ inc_check_cache_hit⦅cache_f ⸴ exe_f ⸴ key⦆ ·
+    int64 dt ↦ time_elapsed_ms⦅t0⦆ ·
+    fs_delete⦅src_f⦆ · fs_delete⦅dep_f⦆ · fs_delete⦅cache_f⦆ · fs_delete⦅exe_f⦆ ·
+    emit "O1: hit=" · emit hit · emit " ms=" · emit dt · emit "\n" ·
+    when hit ≡ 1 ∧ dt ≽ 0 ⟦ yield 0 · ⟧
+    yield 1 ·
+⟧

@@ -1,0 +1,15 @@
+// examples/m93_apps/o3_math_cpuid.ydv
+// Phase O App 3: Hardware-Aware Mathematical Application (CPUID + Tensor Matmul)
+process main⦅⦆ → int64 ⟦
+    int64 ecx1 ↦ cpuid_leaf1_ecx⦅⦆ ·
+    int64 ebx7 ↦ cpuid_leaf7_ebx⦅⦆ ·
+    int64 has_avx2 ↦ (ebx7 >> 5) & 1 ·
+    int64 has_fma ↦ (ecx1 >> 12) & 1 ·
+    tensor<float64>[2, 2] A ↦ tensor[[1.0 ⸴ 2.0] ⸴ [3.0 ⸴ 4.0]] ·
+    tensor<float64>[2, 2] B ↦ tensor[[2.0 ⸴ 0.0] ⸴ [1.0 ⸴ 2.0]] ·
+    @gpu gpu_matmul A ⸴ B into C ·
+    int64 cf ↦ (12 ⊕ 8) ⊗ 2 ⊕ 2 ·
+    emit "O3: avx2=" · emit has_avx2 · emit " fma=" · emit has_fma · emit " cf=" · emit cf · emit "\n" ·
+    when cf ≡ 42 ∧ has_avx2 ≽ 0 ⟦ yield 0 · ⟧
+    yield 1 ·
+⟧

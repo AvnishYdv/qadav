@@ -1,0 +1,51 @@
+// examples/m92_apps/p4_generic_algos.ydv
+// Program 4: Generic Algorithm Library (constrained numeric & comparable generics)
+record Box<T> ⟦
+    val ↦ T ·
+⟧
+
+process max_num<T: numeric>⦅T a ⸴ T b⦆ → T ⟦
+    when a ≻ b ⟦ yield a · ⟧
+    yield b ·
+⟧
+
+process min_num<T: numeric>⦅T a ⸴ T b⦆ → T ⟦
+    when a ≺ b ⟦ yield a · ⟧
+    yield b ·
+⟧
+
+process clamp_num<T: numeric>⦅T x ⸴ T lo ⸴ T hi⦆ → T ⟦
+    when x ≺ lo ⟦ yield lo · ⟧
+    when x ≻ hi ⟦ yield hi · ⟧
+    yield x ·
+⟧
+
+process find_index<T: comparable>⦅array<T> arr ⸴ T target⦆ → int64 ⟦
+    int64 n ↦ arr_len⦅arr⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        when arr[i] ≡ target ⟦ yield i · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process box_map_add<T: numeric>⦅Box<T> b ⸴ T delta⦆ → Box<T> ⟦
+    yield record_init Box<T> ⟦ val ↦ b.val ⊕ delta ⟧ ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    int64 c1 ↦ clamp_num<int64>⦅150 ⸴ 0 ⸴ 100⦆ ·
+    int64 m1 ↦ max_num⦅42 ⸴ 19⦆ ·
+    float64 mf ↦ max_num<float64>⦅2.25 ⸴ 3.75⦆ ·
+    Box<int64> b1 ↦ record_init Box<int64> ⟦ val ↦ 10 ⟧ ·
+    Box<int64> b2 ↦ box_map_add<int64>⦅b1 ⸴ 32⦆ ·
+    array<int64> xs ↦ [11 ⸴ 22 ⸴ 33 ⸴ 44] ·
+    int64 idx ↦ find_index<int64>⦅xs ⸴ 33⦆ ·
+
+    emit "P4: clamp=" · emit c1 · emit " max=" · emit m1 · emit " box=" · emit b2.val · emit " idx=" · emit idx · emit "\n" ·
+    when c1 ≡ 100 ∧ m1 ≡ 42 ∧ b2.val ≡ 42 ∧ idx ≡ 2 ⟦
+        yield 0 ·
+    ⟧
+    yield 1 ·
+⟧
