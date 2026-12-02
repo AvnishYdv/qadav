@@ -1,4 +1,4 @@
-﻿# scripts/build_qadav_sdk.ps1
+# scripts/build_qadav_sdk.ps1
 # Qadav Sovereign SDK Bundle Packaging Script
 # Pure PowerShell, Zero C, Zero Go, Zero Python
 
@@ -97,7 +97,7 @@ Target Platform:  Windows x86_64 (AVX2 Required)
 Build Date:       $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')
 License:          Proprietary / Patent-Enforced Core Architecture
 Patents:          25 Core Sovereign Inventions (IPO / USPTO Format)
-Invariants:       C = 0, Go = 0, Py = 0, ExternalTools = 0
+Invariants:       C = 0, Go = 0, Py = 0 (Runtime/Core; PowerShell build orchestration + Stage 0 seed)
 
 Directory Layout:
   bin/            Compiler (qyn.exe), Package Manager (qpk.exe), CLI (qadav-new.bat)

@@ -106,8 +106,8 @@ try {
     $match123 = ($h1 -eq $h2 -and $h2 -eq $h3)
     Write-Host "Fixed-Point Check: Stage2==Stage3=$match23 | Stage1==Stage2==Stage3=$match123"
 
-    if (-not $match23) {
-        Write-Error "BOOTSTRAP_ERROR(14): Non-deterministic bootstrap! Stage2=$h2 != Stage3=$h3"
+    if (-not $match123) {
+        Write-Error "BOOTSTRAP_ERROR(14): Non-deterministic bootstrap! Stage1=$h1 Stage2=$h2 Stage3=$h3"
         exit 14
     }
 

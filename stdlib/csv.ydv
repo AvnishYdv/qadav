@@ -1,0 +1,45 @@
+// stdlib/csv.ydv
+// Qadav Standard Library: Pure-Qadav CSV & Delimited Record Utilities (M99)
+
+declare i64 @pe_get_byte(i64, i64)
+
+process csv_count_fields⦅text line⦆ → int64 ⟦
+    int64 cnt ↦ 1 ·
+    int64 i ↦ 0 ·
+    int64 ch ↦ pe_get_byte⦅line ⸴ i⦆ ·
+    when ch ≡ 0 ⟦ yield 0 · ⟧
+    cycle ch ≠ 0 ⟦
+        when ch ≡ 44 ⟦ cnt ← cnt ⊕ 1 · ⟧
+        i ← i ⊕ 1 ·
+        ch ← pe_get_byte⦅line ⸴ i⦆ ·
+    ⟧
+    yield cnt ·
+⟧
+
+process csv_parse_int_field⦅text line ⸴ int64 target_col⦆ → int64 ⟦
+    int64 col ↦ 0 ·
+    int64 i ↦ 0 ·
+    int64 val ↦ 0 ·
+    int64 neg ↦ 0 ·
+    int64 ch ↦ pe_get_byte⦅line ⸴ i⦆ ·
+    cycle ch ≠ 0 ⟦
+        when ch ≡ 44 ⟦
+            when col ≡ target_col ⟦ break · ⟧
+            col ← col ⊕ 1 ·
+        ⟧ otherwise ⟦
+            when col ≡ target_col ⟦
+                when ch ≡ 45 ⟦
+                    neg ← 1 ·
+                ⟧ otherwise ⟦
+                    when ch ≽ 48 ∧ ch ≼ 57 ⟦
+                        val ← (val ⊗ 10) ⊕ (ch ⊖ 48) ·
+                    ⟧
+                ⟧
+            ⟧
+        ⟧
+        i ← i ⊕ 1 ·
+        ch ← pe_get_byte⦅line ⸴ i⦆ ·
+    ⟧
+    when neg ≡ 1 ⟦ yield 0 ⊖ val · ⟧
+    yield val ·
+⟧

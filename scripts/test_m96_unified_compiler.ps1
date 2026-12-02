@@ -71,7 +71,7 @@ process main() -> int64 {
     # TEST 2: Explicit code=24 Diagnostic (No Silent Fallback)
     # -------------------------------------------------------------------------
     $recSrc = @'
-variant Box { Val(int64) . }
+declare i64 @GetTickCount64()
 process main() -> int64 {
     yield 0 .
 }
