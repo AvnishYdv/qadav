@@ -375,6 +375,14 @@ process qyn_emit_idiv_rcx⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
     yield p ·
 ⟧
 
+process qyn_emit_imod_rcx⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    int64 p ↦ qyn_emit_idiv_rcx⦅buf ⸴ off⦆ ·
+    pe_set_byte⦅buf ⸴ p ⸴ 72⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 137⦆ · p ← p ⊕ 1 ·
+    pe_set_byte⦅buf ⸴ p ⸴ 208⦆ · p ← p ⊕ 1 ·
+    yield p ·
+⟧
+
 // Emit: cmp rax, rcx (48 39 C8); setcc al (0F <cc> C0); movzx rax, al (48 0F B6 C0)
 // cmp_op: 0=eq(148), 1=ne(149), 2=lt(156), 3=gt(159), 4=le(158), 5=ge(157)
 process qyn_emit_cmp_setcc⦅int64 buf ⸴ int64 off ⸴ int64 cmp_op⦆ → int64 ⟦
@@ -530,6 +538,7 @@ process qyn_lower_expr⦅int64 buf ⸴ int64 off ⸴ int64 kind ⸴ int64 val1�
         when val1 ≡ 1 ⟦ p ← qyn_emit_sub_rax_rcx⦅buf ⸴ p⦆ · ⟧
         when val1 ≡ 2 ⟦ p ← qyn_emit_imul_rax_rcx⦅buf ⸴ p⦆ · ⟧
         when val1 ≡ 3 ⟦ p ← qyn_emit_idiv_rcx⦅buf ⸴ p⦆ · ⟧
+        when val1 ≡ 4 ⟦ p ← qyn_emit_imod_rcx⦅buf ⸴ p⦆ · ⟧
     ⟧
     when kind ≡ 4 ⟦
         p ← qyn_emit_pop_rcx⦅buf ⸴ p⦆ ·
@@ -1546,6 +1555,7 @@ process qyn_lex⦅int64 ctx⦆ → int64 ⟦
             when b ≡ 45 ⟦ akind ← 31 · ⟧  // '-'
             when b ≡ 42 ⟦ akind ← 32 · ⟧  // '*'
             when b ≡ 47 ⟦ akind ← 33 · ⟧  // '/'
+            when b ≡ 37 ⟦ akind ← 48 · ⟧  // '%'
             when b ≡ 60 ⟦ akind ← 36 · ⟧  // '<'
             when b ≡ 62 ⟦ akind ← 37 · ⟧  // '>'
             when b ≡ 38 ⟦ akind ← 42 · ⟧  // '&'
@@ -3985,7 +3995,7 @@ process qyn_parse_mul⦅int64 ctx⦆ → int64 ⟦
     int64 loop_on ↦ 1 ·
     cycle loop_on ≡ 1 ⟦
         int64 opk ↦ qyn_cur_kind⦅ctx⦆ ·
-        when opk ≡ 32 ∨ opk ≡ 33 ⟦
+        when opk ≡ 32 ∨ opk ≡ 33 ∨ opk ≡ 48 ⟦
             int64 lty ↦ ctx_get_u64⦅ctx ⸴ 136⦆ ·
             int64 t_op ↦ qyn_advance⦅ctx⦆ ·
             int64 p_lhs_end ↦ ctx_get_u64⦅ctx ⸴ 56⦆ ·
@@ -4014,12 +4024,18 @@ process qyn_parse_mul⦅int64 ctx⦆ → int64 ⟦
                         int64 _ty_fm1 ↦ ctx_set_u64⦅ctx ⸴ 136 ⸴ 1⦆ ·
                         did_fold ← 1 ·
                     ⟧
+                    when opk ≡ 48 ∧ c2 ≠ 0 ⟦
+                        p ← qyn_emit_mov_rax_imm64⦅pe_buf ⸴ p_lhs ⸴ c1 ⊖ ((c1 ⊘ c2) ⊗ c2)⦆ ·
+                        int64 _cr_fm2 ↦ ctx_set_pc⦅ctx ⸴ p⦆ ·
+                        int64 _ty_fm2 ↦ ctx_set_u64⦅ctx ⸴ 136 ⸴ 1⦆ ·
+                        did_fold ← 1 ·
+                    ⟧
                 ⟧
             ⟧
             when did_fold ≡ 0 ∧ lty ≺ 2 ∧ rty ≺ 2 ∧ (p_rhs_end ⊖ p_rhs_start) ≡ 10 ⟦
                 when ctx_get_u16⦅pe_buf ⸴ p_rhs_start⦆ ≡ 47176 ⟦
                     int64 c2_sr ↦ ctx_get_u64⦅pe_buf ⸴ p_rhs_start ⊕ 2⦆ ·
-                    when c2_sr ≡ 1 ⟦
+                    when c2_sr ≡ 1 ∧ opk ≠ 48 ⟦
                         // Algebraic strength reduction: x * 1 == x, x / 1 == x
                         int64 _cr_srm ↦ ctx_set_pc⦅ctx ⸴ p_lhs_end⦆ ·
                         int64 _ty_srm ↦ ctx_set_u64⦅ctx ⸴ 136 ⸴ 1⦆ ·
@@ -4068,6 +4084,7 @@ process qyn_parse_mul⦅int64 ctx⦆ → int64 ⟦
                 ⟧ otherwise ⟦
                     int64 bin_code ↦ 2 ·
                     when opk ≡ 33 ⟦ bin_code ← 3 · ⟧
+                    when opk ≡ 48 ⟦ bin_code ← 4 · ⟧
                     p ← qyn_lower_expr⦅pe_buf ⸴ p ⸴ 3 ⸴ bin_code⦆ ·
                     int64 _cr_18 ↦ ctx_set_pc⦅ctx ⸴ p⦆ ·
                     int64 _ty_im ↦ ctx_set_u64⦅ctx ⸴ 136 ⸴ 1⦆ ·
@@ -7596,6 +7613,11 @@ process _ir_be_expr_p⦅int64 st ⸴ IRModule m ⸴ int64 min_p⦆ → int64 ⟦
                     when fn_l ≡ 5 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 5 ⸴ "Sleep" ⸴ 5⦆ ≡ 1 ⟦ iat_slot ← 10 · ⟧
                     when fn_l ≡ 15 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 15 ⸴ "GetCommandLineA" ⸴ 15⦆ ≡ 1 ⟦ iat_slot ← 11 · ⟧
                     when fn_l ≡ 11 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 11 ⸴ "VirtualFree" ⸴ 11⦆ ≡ 1 ⟦ iat_slot ← 12 · ⟧
+                    when fn_l ≡ 14 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 14 ⸴ "CreateProcessA" ⸴ 14⦆ ≡ 1 ⟦ iat_slot ← 13 · ⟧
+                    when fn_l ≡ 19 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 19 ⸴ "WaitForSingleObject" ⸴ 19⦆ ≡ 1 ⟦ iat_slot ← 14 · ⟧
+                    when fn_l ≡ 18 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 18 ⸴ "GetExitCodeProcess" ⸴ 18⦆ ≡ 1 ⟦ iat_slot ← 15 · ⟧
+                    when fn_l ≡ 16 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 16 ⸴ "CreateDirectoryA" ⸴ 16⦆ ≡ 1 ⟦ iat_slot ← 16 · ⟧
+                    when fn_l ≡ 12 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 12 ⸴ "CreateThread" ⸴ 12⦆ ≡ 1 ⟦ iat_slot ← 17 · ⟧
                 ⟧
                 when iat_slot ≡ 99 ⟦
                     lhs ← _ir_be_alloc_heap⦅st ⸴ m ⸴ ctx_get_u32⦅avs ⸴ 0⦆⦆ ·
@@ -7738,6 +7760,7 @@ process _ir_be_expr_p⦅int64 st ⸴ IRModule m ⸴ int64 min_p⦆ → int64 ⟦
         when opk ≡ 32 ⟦ irop ← 5 · prec ← 5 · ⟧ when opk ≡ 33 ⟦ irop ← 6 · prec ← 5 · ⟧
         when opk ≡ 42 ⟦ irop ← 8 · prec ← 3 · ⟧ when opk ≡ 43 ⟦ irop ← 9 · prec ← 3 · ⟧ when opk ≡ 44 ⟦ irop ← 10 · prec ← 3 · ⟧
         when opk ≡ 46 ⟦ irop ← 11 · prec ← 3 · ⟧ when opk ≡ 47 ⟦ irop ← 12 · prec ← 3 · ⟧
+        when opk ≡ 48 ⟦ irop ← 7 · prec ← 5 · ⟧
         when opk ≡ 36 ⟦ irop ← 13 · prec ← 2 · ⟧ when opk ≡ 37 ⟦ irop ← 13 · sw ← 1 · prec ← 2 · ⟧
         when opk ≡ 34 ⟦ irop ← 14 · prec ← 2 · ⟧ when opk ≡ 35 ⟦ irop ← 14 · inv ← 1 · prec ← 2 · ⟧
         when opk ≡ 38 ⟦ irop ← 13 · sw ← 1 · inv ← 1 · prec ← 2 · ⟧ when opk ≡ 39 ⟦ irop ← 13 · inv ← 1 · prec ← 2 · ⟧
@@ -8123,6 +8146,8 @@ process _qyn_is_ir_compatible⦅int64 ctx⦆ → int64 ⟦
             when (at_l ≡ 11 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 11 ⸴ "DeleteFileA" ⸴ 11⦆ ≡ 1) ∨ (at_l ≡ 14 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 14 ⸴ "GetTickCount64" ⸴ 14⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
             when (at_l ≡ 5 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 5 ⸴ "Sleep" ⸴ 5⦆ ≡ 1) ∨ (at_l ≡ 15 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 15 ⸴ "GetCommandLineA" ⸴ 15⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
             when at_l ≡ 11 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 11 ⸴ "VirtualFree" ⸴ 11⦆ ≡ 1 ⟦ at_ok ← 1 · has_vfree ← 1 · ⟧
+            when (at_l ≡ 14 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 14 ⸴ "CreateProcessA" ⸴ 14⦆ ≡ 1) ∨ (at_l ≡ 19 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 19 ⸴ "WaitForSingleObject" ⸴ 19⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
+            when (at_l ≡ 18 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 18 ⸴ "GetExitCodeProcess" ⸴ 18⦆ ≡ 1) ∨ (at_l ≡ 16 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 16 ⸴ "CreateDirectoryA" ⸴ 16⦆ ≡ 1) ∨ (at_l ≡ 12 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 12 ⸴ "CreateThread" ⸴ 12⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
             when at_ok ≡ 0 ⟦ yield 0 · ⟧
         ⟧
         when k ≡ 1 ⟦
@@ -8136,7 +8161,6 @@ process _qyn_is_ir_compatible⦅int64 ctx⦆ → int64 ⟦
         ⟧
         ti ← ti ⊕ 1 ·
     ⟧
-    when has_pset ≡ 1 ∧ has_vfree ≡ 0 ⟦ yield 0 · ⟧
     yield has_proc ·
 ⟧
 
@@ -8638,7 +8662,12 @@ process qyn_ir_backend_compile_to_pe⦅int64 ctx ⸴ int64 out_exe_ptr ⸴ int64
     pe_set_u64⦅syms ⸴ 384 ⸴ "Sleep"⦆ · pe_set_u32⦅syms ⸴ 392 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 396 ⸴ 0⦆ ·
     pe_set_u64⦅syms ⸴ 416 ⸴ "GetCommandLineA"⦆ · pe_set_u32⦅syms ⸴ 424 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 428 ⸴ 0⦆ ·
     pe_set_u64⦅syms ⸴ 448 ⸴ "VirtualFree"⦆ · pe_set_u32⦅syms ⸴ 456 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 460 ⸴ 0⦆ ·
-    when coff_write_obj_ex⦅sd ⸴ syms ⸴ 15 ⸴ rel_buf ⸴ ctx_get_u64⦅st ⸴ 144⦆ ⸴ obj_path⦆ ≠ 0 ⟦ yield 31 · ⟧
+    pe_set_u64⦅syms ⸴ 480 ⸴ "CreateProcessA"⦆ · pe_set_u32⦅syms ⸴ 488 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 492 ⸴ 0⦆ ·
+    pe_set_u64⦅syms ⸴ 512 ⸴ "WaitForSingleObject"⦆ · pe_set_u32⦅syms ⸴ 520 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 524 ⸴ 0⦆ ·
+    pe_set_u64⦅syms ⸴ 544 ⸴ "GetExitCodeProcess"⦆ · pe_set_u32⦅syms ⸴ 552 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 556 ⸴ 0⦆ ·
+    pe_set_u64⦅syms ⸴ 576 ⸴ "CreateDirectoryA"⦆ · pe_set_u32⦅syms ⸴ 584 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 588 ⸴ 0⦆ ·
+    pe_set_u64⦅syms ⸴ 608 ⸴ "CreateThread"⦆ · pe_set_u32⦅syms ⸴ 616 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 620 ⸴ 0⦆ ·
+    when coff_write_obj_ex⦅sd ⸴ syms ⸴ 20 ⸴ rel_buf ⸴ ctx_get_u64⦅st ⸴ 144⦆ ⸴ obj_path⦆ ≠ 0 ⟦ yield 31 · ⟧
     when is_dll_be ≡ 1 ⟦
         when coff_link_objects_dll⦅obj_path ⸴ 1 ⸴ out_exe_ptr ⸴ exp_tbl_be ⸴ exp_cnt_be⦆ ≠ 0 ⟦ yield 32 · ⟧
     ⟧ otherwise ⟦
