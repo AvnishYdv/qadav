@@ -10,7 +10,7 @@
 | 4 | Adaptive IR Architecture | A: Compiler | `stdlib/ai_ir.ydv` | Implemented and verified |
 | 5 | Unified Scalar-Tensor Execution | A: Compiler | — | Research only |
 | 6 | Predictive Memory Planning | B: Memory | `stdlib/memory_ai.ydv` (`mem_plan_arena_bytes`, `mem_arena_*`) | Implemented and verified |
-| 7 | Associative Persistent Memory | B: Memory | `stdlib/qnmf_v4.ydv`, `stdlib/nn_native.ydv` | Implemented, partially verified |
+| 7 | Associative Persistent Memory | B: Memory | `stdlib/qnmf_lowcost.ydv` (`qnmf_q8_save_persistent`, `qnmf_q8_load_persistent`), `stdlib/qnmf_v4.ydv` | Implemented and verified |
 | 8 | Adaptive Compression Memory | B: Memory | `stdlib/memory_ai.ydv` (`mem_select_compression`) | Implemented and verified |
 | 9 | Lifetime-Aware Computation | B: Memory | — | Research only |
 | 10 | Memory-Compute Co-Optimization | B: Memory | `stdlib/memory_ai.ydv` (`ai_tiled_matmul_into`) | Implemented and verified |

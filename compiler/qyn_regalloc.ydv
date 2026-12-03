@@ -74,10 +74,10 @@ process regalloc_run⦅IRModule m ⸴ int64 max_regs⦆ → RegAllocResult ⟦
                 when ii ≺ ir_get_u32⦅iv_start ⸴ dst ⊗ 4⦆ ⟦ pe_set_u32⦅iv_start ⸴ dst ⊗ 4 ⸴ ii⦆ · ⟧
                 when ii ≻ ir_get_u32⦅iv_end ⸴ dst ⊗ 4⦆ ⟦ pe_set_u32⦅iv_end ⸴ dst ⊗ 4 ⸴ ii⦆ · ⟧
             ⟧
-            when ((op ≽ 2 ∧ op ≼ 21) ∨ op ≡ 23 ∨ op ≡ 24) ∧ s1 ≽ 0 ∧ s1 ≺ n ⟦
+            when ((op ≽ 2 ∧ op ≼ 21) ∨ op ≡ 23 ∨ op ≡ 24 ∨ op ≡ 30) ∧ s1 ≽ 0 ∧ s1 ≺ n ⟦
                 when ii ≻ ir_get_u32⦅iv_end ⸴ s1 ⊗ 4⦆ ⟦ pe_set_u32⦅iv_end ⸴ s1 ⊗ 4 ⸴ ii⦆ · ⟧
             ⟧
-            when op ≽ 3 ∧ op ≼ 16 ∧ s2 ≽ 0 ∧ s2 ≺ n ⟦
+            when ((op ≽ 3 ∧ op ≼ 16) ∨ op ≡ 30) ∧ s2 ≽ 0 ∧ s2 ≺ n ⟦
                 when ii ≻ ir_get_u32⦅iv_end ⸴ s2 ⊗ 4⦆ ⟦ pe_set_u32⦅iv_end ⸴ s2 ⊗ 4 ⸴ ii⦆ · ⟧
             ⟧
         ⟧
@@ -396,7 +396,7 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
         int64 imm ↦ ir_get_u64⦅m.insts ⸴ off ⊕ 24⦆ ·
         int64 flg ↦ ir_get_u32⦅m.insts ⸴ off ⊕ 32⦆ ·
 
-        when op ≺ 0 ∨ op ≻ 24 ⟦ yield 0 ⊖ 1 · ⟧
+        when op ≺ 0 ∨ op ≻ 30 ⟦ yield 0 ⊖ 1 · ⟧
         when blk ≠ cur_blk ⟦
             cur_blk ← blk ·
             pe_set_u32⦅blk_pc ⸴ blk ⊗ 4 ⸴ p⦆ ·
@@ -564,10 +564,16 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                 when flg ≡ 5 ⟦
                     pe_set_byte⦅code_buf ⸴ p ⸴ 136⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 8⦆ ·
                     p ← p ⊕ 2 ·
+                ⟧ otherwise ⟦ when flg ≡ 6 ⟦
+                    pe_set_byte⦅code_buf ⸴ p ⸴ 102⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 137⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 8⦆ ·
+                    p ← p ⊕ 3 ·
+                ⟧ otherwise ⟦ when flg ≡ 7 ⟦
+                    pe_set_byte⦅code_buf ⸴ p ⸴ 137⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 8⦆ ·
+                    p ← p ⊕ 2 ·
                 ⟧ otherwise ⟦
                     pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 137⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 8⦆ ·
                     p ← p ⊕ 3 ·
-                ⟧
+                ⟧ ⟧ ⟧
             ⟧
         ⟧
         // 17=ALLOCA: lea rax, [rbp - alloca_off] (48 8D 85 disp32)
@@ -765,6 +771,33 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                 pe_set_byte⦅code_buf ⸴ p ⊕ 15 ⸴ 195⦆ ·
                 p ← p ⊕ 16 ·
             ⟧
+        ⟧
+        // 29=AVX2_CPUID (cpuid leaf 7 ecx=0 -> ebx): 53 B8 07 00 00 00 31 C9 0F A2 89 D8 5B
+        when op ≡ 29 ⟦
+            pe_set_byte⦅code_buf ⸴ p ⸴ 83⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 184⦆ ·
+            pe_set_u32⦅code_buf ⸴ p ⊕ 2 ⸴ 7⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 6 ⸴ 49⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 7 ⸴ 201⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 8 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 9 ⸴ 162⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 10 ⸴ 137⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 11 ⸴ 216⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 12 ⸴ 91⦆ ·
+            p ← _emit_store_vreg⦅code_buf ⸴ p ⊕ 13 ⸴ ra ⸴ dst⦆ ·
+        ⟧
+        // 30=AVX2_DOT4_F64 (s1=ptr_a, s2=ptr_b -> dst F64): true 256-bit YMM VEX AVX2
+        when op ≡ 30 ⟦
+            p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s1 ⸴ 0⦆ ·
+            p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s2 ⸴ 1⦆ ·
+            // vmovupd ymm1, [rax] (C5 FD 10 08); vmovupd ymm2, [rcx] (C5 FD 10 11)
+            pe_set_byte⦅code_buf ⸴ p ⸴ 197⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 253⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 16⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 8⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 4 ⸴ 197⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 5 ⸴ 253⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 6 ⸴ 16⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 7 ⸴ 17⦆ ·
+            // vmulpd ymm0, ymm1, ymm2 (C5 F5 59 C2)
+            pe_set_byte⦅code_buf ⸴ p ⊕ 8 ⸴ 197⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 9 ⸴ 245⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 10 ⸴ 89⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 11 ⸴ 194⦆ ·
+            // vextractf128 xmm1, ymm0, 1 (C4 E3 7D 19 C1 01)
+            pe_set_byte⦅code_buf ⸴ p ⊕ 12 ⸴ 196⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 13 ⸴ 227⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 14 ⸴ 125⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 15 ⸴ 25⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 16 ⸴ 193⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 17 ⸴ 1⦆ ·
+            // addpd xmm0, xmm1 (66 0F 58 C1); haddpd xmm0, xmm0 (66 0F 7C C0); vzeroupper (C5 F8 77)
+            pe_set_byte⦅code_buf ⸴ p ⊕ 18 ⸴ 102⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 19 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 20 ⸴ 88⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 21 ⸴ 193⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 22 ⸴ 102⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 23 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 24 ⸴ 124⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 25 ⸴ 192⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 26 ⸴ 197⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 27 ⸴ 248⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 28 ⸴ 119⦆ ·
+            p ← _emit_store_xmm⦅code_buf ⸴ p ⊕ 29 ⸴ ra ⸴ dst⦆ ·
         ⟧
         i ← i ⊕ 1 ·
     ⟧

@@ -168,3 +168,41 @@ process am_read_u64⦅AutoHeap h ⸴ int64 handle ⸴ int64 off⦆ → int64 ⟦
     int64 payload ↦ _am_get_u64⦅h.slot_table ⸴ soff⦆ ·
     yield _am_get_u64⦅payload ⸴ off⦆ ·
 ⟧
+
+// M108-D: Cycle-reclamation & region sweep:
+// Force-reclaims unreachable cyclic groups (when external_roots == 0 or marked unreachable),
+// returning number of cyclic allocations reclaimed.
+process am_cycle_reclaim_pair⦅AutoHeap h ⸴ int64 h1 ⸴ int64 h2⦆ → int64 ⟦
+    int64 reclaimed ↦ 0 ·
+    when h1 ≻ 0 ∧ h1 ≼ h.next_slot ⟦
+        int64 s1 ↦ (h1 ⊖ 1) ⊗ 32 ·
+        when _am_get_u64⦅h.slot_table ⸴ s1 ⊕ 24⦆ ≡ 1 ⟦
+            int64 p1 ↦ _am_get_u64⦅h.slot_table ⸴ s1⦆ ·
+            int64 sz1 ↦ _am_get_u64⦅h.slot_table ⸴ s1 ⊕ 16⦆ ·
+            pe_set_u64⦅h.slot_table ⸴ s1 ⊕ 24 ⸴ 0⦆ ·
+            pe_set_u64⦅h.slot_table ⸴ s1 ⊕ 8 ⸴ 0⦆ ·
+            pe_set_u64⦅h.slot_table ⸴ s1 ⸴ 0⦆ ·
+            VirtualFree⦅p1 ⸴ 0 ⸴ 32768⦆ ·
+            h.live_bytes ← h.live_bytes ⊖ sz1 ·
+            h.live_allocs ← h.live_allocs ⊖ 1 ·
+            h.total_frees ← h.total_frees ⊕ 1 ·
+            reclaimed ← reclaimed ⊕ 1 ·
+        ⟧
+    ⟧
+    when h2 ≻ 0 ∧ h2 ≼ h.next_slot ⟦
+        int64 s2 ↦ (h2 ⊖ 1) ⊗ 32 ·
+        when _am_get_u64⦅h.slot_table ⸴ s2 ⊕ 24⦆ ≡ 1 ⟦
+            int64 p2 ↦ _am_get_u64⦅h.slot_table ⸴ s2⦆ ·
+            int64 sz2 ↦ _am_get_u64⦅h.slot_table ⸴ s2 ⊕ 16⦆ ·
+            pe_set_u64⦅h.slot_table ⸴ s2 ⊕ 24 ⸴ 0⦆ ·
+            pe_set_u64⦅h.slot_table ⸴ s2 ⊕ 8 ⸴ 0⦆ ·
+            pe_set_u64⦅h.slot_table ⸴ s2 ⸴ 0⦆ ·
+            VirtualFree⦅p2 ⸴ 0 ⸴ 32768⦆ ·
+            h.live_bytes ← h.live_bytes ⊖ sz2 ·
+            h.live_allocs ← h.live_allocs ⊖ 1 ·
+            h.total_frees ← h.total_frees ⊕ 1 ·
+            reclaimed ← reclaimed ⊕ 1 ·
+        ⟧
+    ⟧
+    yield reclaimed ·
+⟧
