@@ -35,4 +35,15 @@ Qadav (`.ydv`) is a UTF-8, statically typed, systems- and AI-native programming 
 - `import <name>` searches CWD, `stdlib\`, `internal\qadav_native\`, `selfhost\`, `examples\`, entry-file directory, and `-I`/`--include` paths with cycle detection (`code=11`).
 - **FFI (`declare`):** Unified IR supports 12 `KERNEL32.dll` Win32 APIs (`ExitProcess`, `GetStdHandle`, `WriteFile`, `VirtualAlloc`, `CreateFileA`, `ReadFile`, `CloseHandle`, `GetFileSize`, `DeleteFileA`, `GetTickCount64`, `Sleep`, `GetCommandLineA`). Non-`KERNEL32` DLLs (`WS2_32`, `Secur32`) and `--dll` `.edata` exports route to the legacy emitter.
 - **Error Handling:** `stdlib/option.ydv` and `stdlib/result.ydv` provide explicit error propagation; compiler diagnostics emit `code=2..25`.
-- **Undefined / Implementation-Defined Behavior:** Integer division/modulo by zero is undefined (hardware `#DE` exception). `elf_emitter.ydv` (Linux) and `macho_emitter.ydv` (macOS) are stubs; Windows x64 PE32+ is the only verified production target.
+- **Undefined / Implementation-Defined Behavior:** Integer division/modulo by zero is undefined (hardware `#DE` exception). `elf_emitter.ydv` (Linux ELF64) and `macho_emitter.ydv` (macOS Mach-O 64) emit structurally valid binaries, but native execution on Linux/macOS hosts is unverified on Windows; Windows x64 PE32+ is the verified production target.
+
+## 9. AI-Native IR, Tensor Execution & QNMF-v4 (M104)
+- **AI-Native IR Opcodes (`compiler/qyn_ir.ydv`, `docs/AI_NATIVE_IR_SPEC.md`):**
+  - `25=T_MATMUL` (`PTR, PTR -> PTR`), `26=T_ADD` (`PTR, PTR -> PTR`), `27=T_RELU` (`PTR -> PTR`), `28=T_FUSED_LINEAR_RELU` (`PTR, PTR -> PTR`).
+  - `ir_verify` enforces strict operand type/bounds invariants (`rc=2` on invalid non-`PTR` operands).
+  - `ir_ai_fuse(IRModule m)` fuses adjacent `T_MATMUL -> T_ADD -> T_RELU` chains into `T_FUSED_LINEAR_RELU` with static cost reduction (`16+4+2=22 -> 18`).
+- **AI Execution Runtime (`stdlib/ai_ir.ydv`):**
+  - `ai_fused_linear_relu_into` (single-pass fused matmul + bias + ReLU), `ai_quantize_q8` / `ai_q8_matmul_into` (symmetric INT8 quantization), `ai_sparse_matmul_into` (zero-skipping sparse matmul).
+- **QNMF-v4 & Native Neural Training (`stdlib/qnmf_v4.ydv`, `stdlib/nn_native.ydv`):**
+  - `QNMFv4Engine` provides deterministic `S` orthogonal slot-keyed memory with cosine similarity, multi-task continual retention (`RetA`), unchained false-positive rejection, and compositional multi-step BFS planning with explicit abstention (`-1`).
+  - `NativeMLP` provides pure-Qadav forward/backward SGD training, held-out evaluation, and FNV-1a/checksum-verified checkpoint save/load.

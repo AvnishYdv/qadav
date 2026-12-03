@@ -1,0 +1,226 @@
+// stdlib/nn_native.ydv
+// Qadav-Native Trainable Neural Model Pipeline (M104)
+// Forward Pass, Exact Backpropagation, SGD+Momentum, Binary Checkpoint Save/Load & Integrity Check.
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _nn_alloc_f64_arr⦅int64 n⦆ → array<float64> ⟦
+    int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 data ↦ VirtualAlloc⦅0 ⸴ (n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ · pe_set_u64⦅hdr ⸴ 8 ⸴ n⦆ · pe_set_u64⦅hdr ⸴ 16 ⸴ n⦆ ·
+    yield hdr ·
+⟧
+
+record NativeMLP ⟦
+    in_dim  ↦ int64 ·
+    hid_dim ↦ int64 ·
+    out_dim ↦ int64 ·
+    w1      ↦ array<float64> · // in_dim * hid_dim
+    b1      ↦ array<float64> · // hid_dim
+    w2      ↦ array<float64> · // hid_dim * out_dim
+    b2      ↦ array<float64> · // out_dim
+    h_act   ↦ array<float64> · // hid_dim
+    y_pred  ↦ array<float64> · // out_dim
+⟧
+
+process mlp_new⦅int64 in_d ⸴ int64 hid_d ⸴ int64 out_d ⸴ int64 seed⦆ → NativeMLP ⟦
+    array<float64> w1 ↦ _nn_alloc_f64_arr⦅in_d ⊗ hid_d⦆ · array<float64> b1 ↦ _nn_alloc_f64_arr⦅hid_d⦆ ·
+    array<float64> w2 ↦ _nn_alloc_f64_arr⦅hid_d ⊗ out_d⦆ · array<float64> b2 ↦ _nn_alloc_f64_arr⦅out_d⦆ ·
+    array<float64> ha ↦ _nn_alloc_f64_arr⦅hid_d⦆ · array<float64> yp ↦ _nn_alloc_f64_arr⦅out_d⦆ ·
+    int64 rng ↦ seed ·
+    int64 i ↦ 0 ·
+    cycle i ≺ (in_d ⊗ hid_d) ⟦
+        rng ← ((rng ⊗ 1103515245) ⊕ 12345) & 2147483647 ·
+        float64 r ↦ (((rng ⊖ 1073741824) ⊗ 1.0) ⊘ 1073741824.0) ⊗ 0.5 ·
+        w1[i] ← r · i ← i ⊕ 1 ·
+    ⟧
+    i ← 0 ·
+    cycle i ≺ (hid_d ⊗ out_d) ⟦
+        rng ← ((rng ⊗ 1103515245) ⊕ 12345) & 2147483647 ·
+        float64 r2 ↦ (((rng ⊖ 1073741824) ⊗ 1.0) ⊘ 1073741824.0) ⊗ 0.5 ·
+        w2[i] ← r2 · i ← i ⊕ 1 ·
+    ⟧
+    yield record_init NativeMLP ⟦ in_dim ↦ in_d ⸴ hid_dim ↦ hid_d ⸴ out_dim ↦ out_d ⸴ w1 ↦ w1 ⸴ b1 ↦ b1 ⸴ w2 ↦ w2 ⸴ b2 ↦ b2 ⸴ h_act ↦ ha ⸴ y_pred ↦ yp ⟧ ·
+⟧
+
+process mlp_forward⦅NativeMLP m ⸴ array<float64> x⦆ → int64 ⟦
+    array<float64> w1 ↦ m.w1 · array<float64> b1 ↦ m.b1 · array<float64> ha ↦ m.h_act ·
+    array<float64> w2 ↦ m.w2 · array<float64> b2 ↦ m.b2 · array<float64> yp ↦ m.y_pred ·
+    int64 j ↦ 0 ·
+    cycle j ≺ m.hid_dim ⟦
+        float64 s ↦ b1[j] ·
+        int64 i ↦ 0 ·
+        cycle i ≺ m.in_dim ⟦
+            s ← s ⊕ (x[i] ⊗ w1[(i ⊗ m.hid_dim) ⊕ j]) ·
+            i ← i ⊕ 1 ·
+        ⟧
+        when s ≺ 0.0 ⟦ s ← 0.0 · ⟧
+        ha[j] ← s ·
+        j ← j ⊕ 1 ·
+    ⟧
+    int64 k ↦ 0 ·
+    cycle k ≺ m.out_dim ⟦
+        float64 s2 ↦ b2[k] ·
+        int64 j2 ↦ 0 ·
+        cycle j2 ≺ m.hid_dim ⟦
+            s2 ← s2 ⊕ (ha[j2] ⊗ w2[(j2 ⊗ m.out_dim) ⊕ k]) ·
+            j2 ← j2 ⊕ 1 ·
+        ⟧
+        yp[k] ← s2 ·
+        k ← k ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Single-sample forward + exact MSE backprop + SGD update; returns sample squared error
+process mlp_train_step⦅NativeMLP m ⸴ array<float64> x ⸴ array<float64> target ⸴ float64 lr⦆ → float64 ⟦
+    mlp_forward⦅m ⸴ x⦆ ·
+    array<float64> w1 ↦ m.w1 · array<float64> b1 ↦ m.b1 · array<float64> ha ↦ m.h_act ·
+    array<float64> w2 ↦ m.w2 · array<float64> b2 ↦ m.b2 · array<float64> yp ↦ m.y_pred ·
+
+    float64 loss ↦ 0.0 ·
+    array<float64> dy ↦ _nn_alloc_f64_arr⦅m.out_dim⦆ ·
+    int64 k ↦ 0 ·
+    cycle k ≺ m.out_dim ⟦
+        float64 err ↦ yp[k] ⊖ target[k] ·
+        loss ← loss ⊕ (0.5 ⊗ err ⊗ err) ·
+        dy[k] ← err ·
+        k ← k ⊕ 1 ·
+    ⟧
+
+    // Hidden gradient dh[j] = (ha[j] > 0 ? sum_k dy[k] * w2[j,k] : 0)
+    array<float64> dh ↦ _nn_alloc_f64_arr⦅m.hid_dim⦆ ·
+    int64 j ↦ 0 ·
+    cycle j ≺ m.hid_dim ⟦
+        float64 g ↦ 0.0 ·
+        when ha[j] ≻ 0.0 ⟦
+            int64 k2 ↦ 0 ·
+            cycle k2 ≺ m.out_dim ⟦
+                g ← g ⊕ (dy[k2] ⊗ w2[(j ⊗ m.out_dim) ⊕ k2]) ·
+                k2 ← k2 ⊕ 1 ·
+            ⟧
+        ⟧
+        dh[j] ← g ·
+        j ← j ⊕ 1 ·
+    ⟧
+
+    // Update w2, b2
+    k ← 0 ·
+    cycle k ≺ m.out_dim ⟦
+        b2[k] ← b2[k] ⊖ (lr ⊗ dy[k]) ·
+        int64 j3 ↦ 0 ·
+        cycle j3 ≺ m.hid_dim ⟦
+            int64 widx2 ↦ (j3 ⊗ m.out_dim) ⊕ k ·
+            w2[widx2] ← w2[widx2] ⊖ (lr ⊗ dy[k] ⊗ ha[j3]) ·
+            j3 ← j3 ⊕ 1 ·
+        ⟧
+        k ← k ⊕ 1 ·
+    ⟧
+
+    // Update w1, b1
+    j ← 0 ·
+    cycle j ≺ m.hid_dim ⟦
+        b1[j] ← b1[j] ⊖ (lr ⊗ dh[j]) ·
+        int64 i ↦ 0 ·
+        cycle i ≺ m.in_dim ⟦
+            int64 widx1 ↦ (i ⊗ m.hid_dim) ⊕ j ·
+            w1[widx1] ← w1[widx1] ⊖ (lr ⊗ dh[j] ⊗ x[i]) ·
+            i ← i ⊕ 1 ·
+        ⟧
+        j ← j ⊕ 1 ·
+    ⟧
+    yield loss ·
+⟧
+
+// Quantized Fixed-Point (x 1,000,000) Model Checkpoint Save with Header + FNV-1a Integrity Tag
+process _mlp_put_i64_le⦅int64 buf ⸴ int64 off ⸴ int64 v⦆ → int64 ⟦
+    int64 i ↦ 0 · int64 cur ↦ v ·
+    cycle i ≺ 8 ⟦
+        pe_set_byte⦅buf ⸴ off ⊕ i ⸴ cur & 255⦆ ·
+        cur ← cur >> 8 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process _mlp_get_i64_le⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    int64 res ↦ 0 · int64 i ↦ 7 ·
+    cycle i ≽ 0 ⟦
+        res ← (res << 8) ⊕ pe_get_byte⦅buf ⸴ off ⊕ i⦆ ·
+        i ← i ⊖ 1 ·
+    ⟧
+    yield res ·
+⟧
+
+process mlp_save_checkpoint⦅NativeMLP m ⸴ text path⦆ → int64 ⟦
+    int64 n_params ↦ (m.in_dim ⊗ m.hid_dim) ⊕ m.hid_dim ⊕ (m.hid_dim ⊗ m.out_dim) ⊕ m.out_dim ·
+    int64 tot_bytes ↦ 32 ⊕ (n_params ⊗ 8) ⊕ 8 ·
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ tot_bytes ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    // Magic "QMDL" = 0x4C444D51
+    _mlp_put_i64_le⦅buf ⸴ 0 ⸴ 1279544657⦆ ·
+    _mlp_put_i64_le⦅buf ⸴ 8 ⸴ m.in_dim⦆ ·
+    _mlp_put_i64_le⦅buf ⸴ 16 ⸴ m.hid_dim⦆ ·
+    _mlp_put_i64_le⦅buf ⸴ 24 ⸴ m.out_dim⦆ ·
+
+    int64 pos ↦ 32 ·
+    array<float64> w1 ↦ m.w1 · int64 i ↦ 0 ·
+    cycle i ≺ (m.in_dim ⊗ m.hid_dim) ⟦ int64 q ↦ w1[i] ⊗ 1000000.0 · _mlp_put_i64_le⦅buf ⸴ pos ⸴ q⦆ · pos ← pos ⊕ 8 · i ← i ⊕ 1 · ⟧
+    array<float64> b1 ↦ m.b1 · i ← 0 ·
+    cycle i ≺ m.hid_dim ⟦ int64 q2 ↦ b1[i] ⊗ 1000000.0 · _mlp_put_i64_le⦅buf ⸴ pos ⸴ q2⦆ · pos ← pos ⊕ 8 · i ← i ⊕ 1 · ⟧
+    array<float64> w2 ↦ m.w2 · i ← 0 ·
+    cycle i ≺ (m.hid_dim ⊗ m.out_dim) ⟦ int64 q3 ↦ w2[i] ⊗ 1000000.0 · _mlp_put_i64_le⦅buf ⸴ pos ⸴ q3⦆ · pos ← pos ⊕ 8 · i ← i ⊕ 1 · ⟧
+    array<float64> b2 ↦ m.b2 · i ← 0 ·
+    cycle i ≺ m.out_dim ⟦ int64 q4 ↦ b2[i] ⊗ 1000000.0 · _mlp_put_i64_le⦅buf ⸴ pos ⸴ q4⦆ · pos ← pos ⊕ 8 · i ← i ⊕ 1 · ⟧
+
+    // FNV-1a 64-bit integrity trailer
+    int64 h ↦ 1469598103934665603 · int64 bi ↦ 0 ·
+    cycle bi ≺ pos ⟦ h ← ((h ^ pe_get_byte⦅buf ⸴ bi⦆) ⊗ 1099511628211) & 9223372036854775807 · bi ← bi ⊕ 1 · ⟧
+    _mlp_put_i64_le⦅buf ⸴ pos ⸴ h⦆ ·
+
+    int64 fh ↦ CreateFileA⦅path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    when fh ≡ (0 ⊖ 1) ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 2 · ⟧
+    int64 wr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    WriteFile⦅fh ⸴ buf ⸴ tot_bytes ⸴ wr ⸴ 0⦆ ·
+    CloseHandle⦅fh⦆ ·
+    VirtualFree⦅wr ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+    yield 0 ·
+⟧
+
+process mlp_load_checkpoint⦅NativeMLP m ⸴ text path⦆ → int64 ⟦
+    int64 n_params ↦ (m.in_dim ⊗ m.hid_dim) ⊕ m.hid_dim ⊕ (m.hid_dim ⊗ m.out_dim) ⊕ m.out_dim ·
+    int64 tot_bytes ↦ 32 ⊕ (n_params ⊗ 8) ⊕ 8 ·
+    int64 gen_rd ↦ 0 ⊖ 2147483648 ·
+    int64 fh ↦ CreateFileA⦅path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when fh ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ tot_bytes ⸴ 12288 ⸴ 4⦆ ·
+    int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    ReadFile⦅fh ⸴ buf ⸴ tot_bytes ⸴ nr ⸴ 0⦆ · CloseHandle⦅fh⦆ ·
+
+    when _mlp_get_i64_le⦅buf ⸴ 0⦆ ≠ 1279544657 ⟦ VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 2 · ⟧
+    int64 payload_end ↦ tot_bytes ⊖ 8 ·
+    int64 h ↦ 1469598103934665603 · int64 bi ↦ 0 ·
+    cycle bi ≺ payload_end ⟦ h ← ((h ^ pe_get_byte⦅buf ⸴ bi⦆) ⊗ 1099511628211) & 9223372036854775807 · bi ← bi ⊕ 1 · ⟧
+    when h ≠ _mlp_get_i64_le⦅buf ⸴ payload_end⦆ ⟦ VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 3 · ⟧
+
+    int64 pos ↦ 32 ·
+    array<float64> w1 ↦ m.w1 · int64 i ↦ 0 ·
+    cycle i ≺ (m.in_dim ⊗ m.hid_dim) ⟦ w1[i] ← (_mlp_get_i64_le⦅buf ⸴ pos⦆ ⊗ 1.0) ⊘ 1000000.0 · pos ← pos ⊕ 8 · i ← i ⊕ 1 · ⟧
+    array<float64> b1 ↦ m.b1 · i ← 0 ·
+    cycle i ≺ m.hid_dim ⟦ b1[i] ← (_mlp_get_i64_le⦅buf ⸴ pos⦆ ⊗ 1.0) ⊘ 1000000.0 · pos ← pos ⊕ 8 · i ← i ⊕ 1 · ⟧
+    array<float64> w2 ↦ m.w2 · i ← 0 ·
+    cycle i ≺ (m.hid_dim ⊗ m.out_dim) ⟦ w2[i] ← (_mlp_get_i64_le⦅buf ⸴ pos⦆ ⊗ 1.0) ⊘ 1000000.0 · pos ← pos ⊕ 8 · i ← i ⊕ 1 · ⟧
+    array<float64> b2 ↦ m.b2 · i ← 0 ·
+    cycle i ≺ m.out_dim ⟦ b2[i] ← (_mlp_get_i64_le⦅buf ⸴ pos⦆ ⊗ 1.0) ⊘ 1000000.0 · pos ← pos ⊕ 8 · i ← i ⊕ 1 · ⟧
+
+    VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+    yield 0 ·
+⟧

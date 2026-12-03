@@ -1,0 +1,163 @@
+// stdlib/qnmf_v4.ydv
+// QNMF-v4: Orthogonal Slot Consolidation (Gram-Schmidt Residual Update) + Margin-Calibrated Abstention (M104)
+// Preserves QNMF multi-slot associative memory without Transformer attention.
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _q4_alloc_f64_arr⦅int64 n⦆ → array<float64> ⟦
+    int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 data ↦ VirtualAlloc⦅0 ⸴ (n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ · pe_set_u64⦅hdr ⸴ 8 ⸴ n⦆ · pe_set_u64⦅hdr ⸴ 16 ⸴ n⦆ ·
+    yield hdr ·
+⟧
+
+process _q4_alloc_i64_arr⦅int64 n⦆ → array<int64> ⟦
+    int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 data ↦ VirtualAlloc⦅0 ⸴ (n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ · pe_set_u64⦅hdr ⸴ 8 ⸴ n⦆ · pe_set_u64⦅hdr ⸴ 16 ⸴ n⦆ ·
+    yield hdr ·
+⟧
+
+record QnmfV4Fabric ⟦
+    dim        ↦ int64 ·
+    num_slots  ↦ int64 ·
+    mats       ↦ array<float64> · // num_slots * dim * dim
+    slot_load  ↦ array<int64> ·   // num_slots
+    total_hits ↦ int64 ·
+⟧
+
+process qnmf_v4_new⦅int64 d ⸴ int64 s⦆ → QnmfV4Fabric ⟦
+    array<float64> m ↦ _q4_alloc_f64_arr⦅s ⊗ d ⊗ d⦆ ·
+    array<int64> sl ↦ _q4_alloc_i64_arr⦅s⦆ ·
+    yield record_init QnmfV4Fabric ⟦ dim ↦ d ⸴ num_slots ↦ s ⸴ mats ↦ m ⸴ slot_load ↦ sl ⸴ total_hits ↦ 0 ⟧ ·
+⟧
+
+// Pick least-loaded slot (load-balanced routing minimizing interference)
+process qnmf_v4_select_slot⦅QnmfV4Fabric f⦆ → int64 ⟦
+    array<int64> sl ↦ f.slot_load ·
+    int64 best_s ↦ 0 ·
+    int64 best_l ↦ sl[0] ·
+    int64 s ↦ 1 ·
+    cycle s ≺ f.num_slots ⟦
+        when sl[s] ≺ best_l ⟦ best_l ← sl[s] · best_s ← s · ⟧
+        s ← s ⊕ 1 ·
+    ⟧
+    yield best_s ·
+⟧
+
+// Gram-Schmidt Residual Consolidation: M_s <- M_s + ((v - M_s * k) / ||k||^2) * k^T
+process qnmf_v4_store⦅QnmfV4Fabric f ⸴ int64 slot ⸴ array<float64> k ⸴ array<float64> v⦆ → int64 ⟦
+    int64 d ↦ f.dim ·
+    when slot ≺ 0 ∨ slot ≽ f.num_slots ⟦ yield 0 ⊖ 1 · ⟧
+    array<float64> m ↦ f.mats ·
+    int64 base ↦ slot ⊗ d ⊗ d ·
+
+    float64 knorm2 ↦ 0.0 ·
+    int64 j ↦ 0 ·
+    cycle j ≺ d ⟦ knorm2 ← knorm2 ⊕ (k[j] ⊗ k[j]) · j ← j ⊕ 1 · ⟧
+    when knorm2 ≼ 0.000001 ⟦ yield 0 ⊖ 2 · ⟧
+
+    int64 r ↦ 0 ·
+    cycle r ≺ d ⟦
+        float64 pred ↦ 0.0 ·
+        int64 c ↦ 0 ·
+        cycle c ≺ d ⟦
+            pred ← pred ⊕ (m[base ⊕ (r ⊗ d) ⊕ c] ⊗ k[c]) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        float64 res ↦ (v[r] ⊖ pred) ⊘ knorm2 ·
+        c ← 0 ·
+        cycle c ≺ d ⟦
+            int64 idx ↦ base ⊕ (r ⊗ d) ⊕ c ·
+            m[idx] ← m[idx] ⊕ (res ⊗ k[c]) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        r ← r ⊕ 1 ·
+    ⟧
+    array<int64> sl ↦ f.slot_load ·
+    sl[slot] ← sl[slot] ⊕ 1 ·
+    yield 0 ·
+⟧
+
+// Recall from specific slot into out[0..d-1]
+process qnmf_v4_recall_slot⦅QnmfV4Fabric f ⸴ int64 slot ⸴ array<float64> q ⸴ array<float64> out⦆ → int64 ⟦
+    int64 d ↦ f.dim ·
+    when slot ≺ 0 ∨ slot ≽ f.num_slots ⟦ yield 0 ⊖ 1 · ⟧
+    array<float64> m ↦ f.mats ·
+    int64 base ↦ slot ⊗ d ⊗ d ·
+    int64 r ↦ 0 ·
+    cycle r ≺ d ⟦
+        float64 acc ↦ 0.0 ·
+        int64 c ↦ 0 ·
+        cycle c ≺ d ⟦
+            acc ← acc ⊕ (m[base ⊕ (r ⊗ d) ⊕ c] ⊗ q[c]) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        out[r] ← acc ·
+        r ← r ⊕ 1 ·
+    ⟧
+    f.total_hits ← f.total_hits ⊕ 1 ·
+    yield 0 ·
+⟧
+
+// Cosine similarity between vectors a and b of length d
+process qnmf_v4_cosine⦅array<float64> a ⸴ array<float64> b ⸴ int64 d⦆ → float64 ⟦
+    float64 dot ↦ 0.0 · float64 na ↦ 0.0 · float64 nb ↦ 0.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ d ⟦
+        dot ← dot ⊕ (a[i] ⊗ b[i]) ·
+        na ← na ⊕ (a[i] ⊗ a[i]) ·
+        nb ← nb ⊕ (b[i] ⊗ b[i]) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    when na ≼ 0.000001 ∨ nb ≼ 0.000001 ⟦ yield 0.0 · ⟧
+    // Approximate sqrt via 8 Newton steps on (na * nb)
+    float64 prod ↦ na ⊗ nb ·
+    float64 g ↦ prod ·
+    when g ≺ 1.0 ⟦ g ← 1.0 · ⟧
+    int64 it ↦ 0 ·
+    cycle it ≺ 12 ⟦
+        g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) ·
+        it ← it ⊕ 1 ·
+    ⟧
+    yield dot ⊘ g ·
+⟧
+
+// Search all slots for best-matching prototype with margin abstention:
+// Returns prototype index 0..n_protos-1, or -1 (ABSTAIN) if best_sim < min_sim or (best_sim - second_sim) < min_margin
+process qnmf_v4_query_best⦅QnmfV4Fabric f ⸴ array<float64> q ⸴ array<float64> protos ⸴ int64 n_protos ⸴ float64 min_sim ⸴ float64 min_margin⦆ → int64 ⟦
+    int64 d ↦ f.dim ·
+    array<float64> rec ↦ _q4_alloc_f64_arr⦅d⦆ ·
+    array<float64> pbuf ↦ _q4_alloc_f64_arr⦅d⦆ ·
+
+    float64 best_sim ↦ 0.0 ⊖ 2.0 ·
+    float64 second_sim ↦ 0.0 ⊖ 2.0 ·
+    int64 best_idx ↦ 0 ⊖ 1 ·
+
+    int64 s ↦ 0 ·
+    cycle s ≺ f.num_slots ⟦
+        array<int64> sl ↦ f.slot_load ·
+        when sl[s] ≻ 0 ⟦
+            qnmf_v4_recall_slot⦅f ⸴ s ⸴ q ⸴ rec⦆ ·
+            int64 pi ↦ 0 ·
+            cycle pi ≺ n_protos ⟦
+                int64 k ↦ 0 ·
+                cycle k ≺ d ⟦ pbuf[k] ← protos[(pi ⊗ d) ⊕ k] · k ← k ⊕ 1 · ⟧
+                float64 sim ↦ qnmf_v4_cosine⦅rec ⸴ pbuf ⸴ d⦆ ·
+                when sim ≻ best_sim ⟦
+                    when pi ≠ best_idx ⟦ second_sim ← best_sim · ⟧
+                    best_sim ← sim · best_idx ← pi ·
+                ⟧ otherwise ⟦
+                    when sim ≻ second_sim ∧ pi ≠ best_idx ⟦ second_sim ← sim · ⟧
+                ⟧
+                pi ← pi ⊕ 1 ·
+            ⟧
+        ⟧
+        s ← s ⊕ 1 ·
+    ⟧
+    when best_sim ≺ min_sim ⟦ yield 0 ⊖ 1 · ⟧
+    when (best_sim ⊖ second_sim) ≺ min_margin ⟦ yield 0 ⊖ 1 · ⟧
+    yield best_idx ·
+⟧

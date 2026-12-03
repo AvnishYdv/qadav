@@ -126,7 +126,7 @@ process ir_verify⦅IRModule m⦆ → int64 ⟦
     cycle i ≺ m.inst_cnt ⟦
         int64 off ↦ i ⊗ 48 ·
         int64 op ↦ ir_get_u32⦅m.insts ⸴ off⦆ ·
-        when op ≺ 0 ∨ op ≻ 24 ⟦ yield 1 · ⟧
+        when op ≺ 0 ∨ op ≻ 28 ⟦ yield 1 · ⟧
         when op ≠ 0 ⟦
             int64 ty ↦ ir_get_u32⦅m.insts ⸴ off ⊕ 4⦆ ·
             int64 dst ↦ ir_get_i32⦅m.insts ⸴ off ⊕ 8⦆ ·
@@ -196,6 +196,13 @@ process ir_verify⦅IRModule m⦆ → int64 ⟦
                 when op ≡ 23 ∧ tc ≠ 1 ⟦ yield 2 · ⟧
                 when op ≡ 24 ∧ tc ≠ 2 ⟦ yield 2 · ⟧
             ⟧
+            // AI-Native Tensor Opcodes: 25=T_MATMUL, 26=T_ADD, 27=T_RELU, 28=T_FUSED_LINEAR_RELU
+            when op ≽ 25 ∧ op ≼ 28 ⟦
+                when dst ≺ 0 ∨ dst ≽ m.vreg_cnt ∨ s1 ≺ 0 ∨ s1 ≽ m.vreg_cnt ⟦ yield 6 · ⟧
+                when ir_get_u32⦅m.vreg_tys ⸴ s1 ⊗ 4⦆ ≠ 3 ⟦ yield 2 · ⟧
+                when op ≠ 27 ∧ (s2 ≺ 0 ∨ s2 ≽ m.vreg_cnt ∨ ir_get_u32⦅m.vreg_tys ⸴ s2 ⊗ 4⦆ ≠ 3) ⟦ yield 2 · ⟧
+                when op ≡ 28 ∧ (imm ≺ 0 ∨ imm ≽ m.vreg_cnt) ⟦ yield 6 · ⟧
+            ⟧
 
             // JMP (19): imm=target block
             when op ≡ 19 ⟦
@@ -237,8 +244,43 @@ process ir_op_cost⦅int64 op ⸴ int64 ty⦆ → int64 ⟦
     when op ≡ 6 ∨ op ≡ 7 ⟦ when ty ≡ 2 ⟦ yield 14 · ⟧ yield 12 · ⟧
     when op ≡ 15 ∨ op ≡ 16 ∨ op ≡ 23 ∨ op ≡ 24 ⟦ yield 4 · ⟧
     when op ≡ 18 ⟦ yield 20 · ⟧
+    when op ≡ 25 ⟦ yield 16 · ⟧
+    when op ≡ 26 ⟦ yield 4 · ⟧
+    when op ≡ 27 ⟦ yield 2 · ⟧
+    when op ≡ 28 ⟦ yield 18 · ⟧
     when ty ≡ 2 ⟦ yield 3 · ⟧
     yield 1 ·
+⟧
+
+process ir_ai_fuse⦅IRModule m⦆ → int64 ⟦
+    // Operator Fusion: T_MATMUL(d1, A, B) + T_ADD(d2, d1, bias) + T_RELU(d3, d2) -> T_FUSED_LINEAR_RELU(d3, A, B, bias)
+    int64 fused ↦ 0 ·
+    int64 i ↦ 0 ·
+    cycle i ⊕ 2 ≺ m.inst_cnt ⟦
+        int64 o0 ↦ i ⊗ 48 · int64 o1 ↦ (i ⊕ 1) ⊗ 48 · int64 o2 ↦ (i ⊕ 2) ⊗ 48 ·
+        when ir_get_u32⦅m.insts ⸴ o0⦆ ≡ 25 ∧ ir_get_u32⦅m.insts ⸴ o1⦆ ≡ 26 ∧ ir_get_u32⦅m.insts ⸴ o2⦆ ≡ 27 ⟦
+            int64 b0 ↦ ir_get_i32⦅m.insts ⸴ o0 ⊕ 20⦆ ·
+            int64 b1 ↦ ir_get_i32⦅m.insts ⸴ o1 ⊕ 20⦆ ·
+            int64 b2 ↦ ir_get_i32⦅m.insts ⸴ o2 ⊕ 20⦆ ·
+            int64 d1 ↦ ir_get_i32⦅m.insts ⸴ o0 ⊕ 8⦆ ·
+            int64 d2 ↦ ir_get_i32⦅m.insts ⸴ o1 ⊕ 8⦆ ·
+            when b0 ≡ b1 ∧ b1 ≡ b2 ∧ ir_get_i32⦅m.insts ⸴ o1 ⊕ 12⦆ ≡ d1 ∧ ir_get_i32⦅m.insts ⸴ o2 ⊕ 12⦆ ≡ d2 ⟦
+                int64 a_v ↦ ir_get_i32⦅m.insts ⸴ o0 ⊕ 12⦆ ·
+                int64 b_v ↦ ir_get_i32⦅m.insts ⸴ o0 ⊕ 16⦆ ·
+                int64 bias_v ↦ ir_get_i32⦅m.insts ⸴ o1 ⊕ 16⦆ ·
+                pe_set_u32⦅m.insts ⸴ o0 ⸴ 0⦆ ·
+                pe_set_u32⦅m.insts ⸴ o1 ⸴ 0⦆ ·
+                pe_set_u32⦅m.insts ⸴ o2 ⸴ 28⦆ ·
+                pe_set_u32⦅m.insts ⸴ o2 ⊕ 4 ⸴ 3⦆ ·
+                pe_set_u32⦅m.insts ⸴ o2 ⊕ 12 ⸴ a_v⦆ ·
+                pe_set_u32⦅m.insts ⸴ o2 ⊕ 16 ⸴ b_v⦆ ·
+                pe_set_u64⦅m.insts ⸴ o2 ⊕ 24 ⸴ bias_v⦆ ·
+                fused ← fused ⊕ 1 ·
+                i ← i ⊕ 3 ·
+            ⟧ otherwise ⟦ i ← i ⊕ 1 · ⟧
+        ⟧ otherwise ⟦ i ← i ⊕ 1 · ⟧
+    ⟧
+    yield fused ·
 ⟧
 
 process ir_static_cost⦅IRModule m⦆ → int64 ⟦
