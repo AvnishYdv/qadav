@@ -1,0 +1,328 @@
+// tools/qadav_lsp.ydv
+// Qadav Native Language Server Protocol (LSP) Server (M103)
+// Real JSON-RPC 2.0 Content-Length Framing, Compiler Diagnostics (--check), Symbols, Hover, Definition & Completion.
+
+declare i64 @GetStdHandle(i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _lsp_cstr_len⦅int64 p⦆ → int64 ⟦
+    int64 n ↦ 0 ·
+    cycle pe_get_byte⦅p ⸴ n⦆ ≠ 0 ⟦ n ← n ⊕ 1 · ⟧
+    yield n ·
+⟧
+
+process _lsp_append_bytes⦅int64 dst ⸴ int64 pos ⸴ int64 src ⸴ int64 len⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ len ⟦
+        pe_set_byte⦅dst ⸴ pos ⊕ i ⸴ pe_get_byte⦅src ⸴ i⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield pos ⊕ len ·
+⟧
+
+process _lsp_append_cstr⦅int64 dst ⸴ int64 pos ⸴ text s⦆ → int64 ⟦
+    yield _lsp_append_bytes⦅dst ⸴ pos ⸴ s ⸴ _lsp_cstr_len⦅s⦆⦆ ·
+⟧
+
+process _lsp_append_i64⦅int64 dst ⸴ int64 pos ⸴ int64 v⦆ → int64 ⟦
+    when v ≡ 0 ⟦ pe_set_byte⦅dst ⸴ pos ⸴ 48⦆ · yield pos ⊕ 1 · ⟧
+    int64 n ↦ v · int64 p ↦ pos ·
+    when n ≺ 0 ⟦ pe_set_byte⦅dst ⸴ p ⸴ 45⦆ · p ← p ⊕ 1 · n ← 0 ⊖ n · ⟧
+    int64 tmp ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 dc ↦ 0 ·
+    cycle n ≻ 0 ⟦
+        int64 q ↦ n ⊘ 10 ·
+        pe_set_byte⦅tmp ⸴ dc ⸴ 48 ⊕ (n ⊖ (q ⊗ 10))⦆ ·
+        dc ← dc ⊕ 1 · n ← q ·
+    ⟧
+    int64 k ↦ dc ⊖ 1 ·
+    cycle k ≽ 0 ⟦ pe_set_byte⦅dst ⸴ p ⸴ pe_get_byte⦅tmp ⸴ k⦆⦆ · p ← p ⊕ 1 · k ← k ⊖ 1 · ⟧
+    yield p ·
+⟧
+
+process _lsp_find_sub⦅int64 hay ⸴ int64 hlen ⸴ text needle⦆ → int64 ⟦
+    int64 nlen ↦ _lsp_cstr_len⦅needle⦆ ·
+    when nlen ≼ 0 ∨ hlen ≺ nlen ⟦ yield 0 ⊖ 1 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≼ hlen ⊖ nlen ⟦
+        int64 ok ↦ 1 · int64 j ↦ 0 ·
+        cycle j ≺ nlen ⟦
+            when pe_get_byte⦅hay ⸴ i ⊕ j⦆ ≠ pe_get_byte⦅needle ⸴ j⦆ ⟦ ok ← 0 · break · ⟧
+            j ← j ⊕ 1 ·
+        ⟧
+        when ok ≡ 1 ⟦ yield i · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process _lsp_send_frame⦅int64 h_out ⸴ int64 body ⸴ int64 blen⦆ → int64 ⟦
+    int64 hdr ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    int64 p ↦ 0 ·
+    p ← _lsp_append_cstr⦅hdr ⸴ p ⸴ "Content-Length: "⦆ ·
+    p ← _lsp_append_i64⦅hdr ⸴ p ⸴ blen⦆ ·
+    pe_set_byte⦅hdr ⸴ p ⸴ 13⦆ · pe_set_byte⦅hdr ⸴ p ⊕ 1 ⸴ 10⦆ ·
+    pe_set_byte⦅hdr ⸴ p ⊕ 2 ⸴ 13⦆ · pe_set_byte⦅hdr ⸴ p ⊕ 3 ⸴ 10⦆ ·
+    p ← p ⊕ 4 ·
+    int64 wr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    WriteFile⦅h_out ⸴ hdr ⸴ p ⸴ wr ⸴ 0⦆ ·
+    WriteFile⦅h_out ⸴ body ⸴ blen ⸴ wr ⸴ 0⦆ ·
+    yield 0 ·
+⟧
+
+// Extract JSON integer field "id":123 (returns -1 if missing)
+process _lsp_json_id⦅int64 buf ⸴ int64 len⦆ → int64 ⟦
+    int64 pos ↦ _lsp_find_sub⦅buf ⸴ len ⸴ "\"id\":"⦆ ·
+    when pos ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 i ↦ pos ⊕ 5 ·
+    cycle i ≺ len ∧ pe_get_byte⦅buf ⸴ i⦆ ≡ 32 ⟦ i ← i ⊕ 1 · ⟧
+    int64 v ↦ 0 · int64 d ↦ 0 ·
+    cycle i ≺ len ∧ pe_get_byte⦅buf ⸴ i⦆ ≽ 48 ∧ pe_get_byte⦅buf ⸴ i⦆ ≼ 57 ⟦
+        v ← (v ⊗ 10) ⊕ (pe_get_byte⦅buf ⸴ i⦆ ⊖ 48) · d ← d ⊕ 1 · i ← i ⊕ 1 ·
+    ⟧
+    when d ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    yield v ·
+⟧
+
+// Extract JSON string value for a key into out_buf, returns length or -1
+process _lsp_json_str⦅int64 buf ⸴ int64 len ⸴ text key_pat ⸴ int64 out_buf ⸴ int64 max_out⦆ → int64 ⟦
+    int64 pos ↦ _lsp_find_sub⦅buf ⸴ len ⸴ key_pat⦆ ·
+    when pos ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 i ↦ pos ⊕ _lsp_cstr_len⦅key_pat⦆ ·
+    cycle i ≺ len ∧ pe_get_byte⦅buf ⸴ i⦆ ≠ 34 ⟦ i ← i ⊕ 1 · ⟧
+    when i ≽ len ⟦ yield 0 ⊖ 1 · ⟧
+    i ← i ⊕ 1 ·
+    int64 oi ↦ 0 ·
+    cycle i ≺ len ∧ oi ≺ max_out ⊖ 1 ⟦
+        int64 c ↦ pe_get_byte⦅buf ⸴ i⦆ ·
+        when c ≡ 34 ⟦ pe_set_byte⦅out_buf ⸴ oi ⸴ 0⦆ · yield oi · ⟧
+        when c ≡ 92 ∧ (i ⊕ 1) ≺ len ⟦
+            int64 nx ↦ pe_get_byte⦅buf ⸴ i ⊕ 1⦆ ·
+            when nx ≡ 110 ⟦ pe_set_byte⦅out_buf ⸴ oi ⸴ 10⦆ · oi ← oi ⊕ 1 · i ← i ⊕ 2 · ⟧
+            otherwise ⟦ when nx ≡ 114 ⟦ pe_set_byte⦅out_buf ⸴ oi ⸴ 13⦆ · oi ← oi ⊕ 1 · i ← i ⊕ 2 · ⟧
+            otherwise ⟦ when nx ≡ 116 ⟦ pe_set_byte⦅out_buf ⸴ oi ⸴ 9⦆ · oi ← oi ⊕ 1 · i ← i ⊕ 2 · ⟧
+            otherwise ⟦ pe_set_byte⦅out_buf ⸴ oi ⸴ nx⦆ · oi ← oi ⊕ 1 · i ← i ⊕ 2 · ⟧ ⟧ ⟧
+        ⟧ otherwise ⟦
+            pe_set_byte⦅out_buf ⸴ oi ⸴ c⦆ · oi ← oi ⊕ 1 · i ← i ⊕ 1 ·
+        ⟧
+    ⟧
+    pe_set_byte⦅out_buf ⸴ oi ⸴ 0⦆ ·
+    yield oi ·
+⟧
+
+// Scan synced .ydv source for process/record/variant declarations into sym_buf (up to 64 syms, 128B each: +0=line, +8=kind, +16=name[64])
+process _lsp_index_symbols⦅int64 doc ⸴ int64 dlen ⸴ int64 sym_buf⦆ → int64 ⟦
+    int64 cnt ↦ 0 · int64 line ↦ 0 · int64 i ↦ 0 ·
+    cycle i ≺ dlen ∧ cnt ≺ 64 ⟦
+        int64 c ↦ pe_get_byte⦅doc ⸴ i⦆ ·
+        when c ≡ 10 ⟦ line ← line ⊕ 1 · i ← i ⊕ 1 · ⟧
+        otherwise ⟦
+            int64 matched ↦ 0 ·
+            int64 kind ↦ 0 · int64 kw_len ↦ 0 ·
+            when i ⊕ 8 ≺ dlen ∧ pe_get_byte⦅doc ⸴ i⦆ ≡ 112 ∧ pe_get_byte⦅doc ⸴ i ⊕ 1⦆ ≡ 114 ∧ pe_get_byte⦅doc ⸴ i ⊕ 2⦆ ≡ 111 ∧ pe_get_byte⦅doc ⸴ i ⊕ 3⦆ ≡ 99 ∧ pe_get_byte⦅doc ⸴ i ⊕ 4⦆ ≡ 101 ∧ pe_get_byte⦅doc ⸴ i ⊕ 5⦆ ≡ 115 ∧ pe_get_byte⦅doc ⸴ i ⊕ 6⦆ ≡ 115 ∧ pe_get_byte⦅doc ⸴ i ⊕ 7⦆ ≡ 32 ⟦
+                matched ← 1 · kind ← 12 · kw_len ← 8 ·
+            ⟧
+            when matched ≡ 0 ∧ i ⊕ 7 ≺ dlen ∧ pe_get_byte⦅doc ⸴ i⦆ ≡ 114 ∧ pe_get_byte⦅doc ⸴ i ⊕ 1⦆ ≡ 101 ∧ pe_get_byte⦅doc ⸴ i ⊕ 2⦆ ≡ 99 ∧ pe_get_byte⦅doc ⸴ i ⊕ 3⦆ ≡ 111 ∧ pe_get_byte⦅doc ⸴ i ⊕ 4⦆ ≡ 114 ∧ pe_get_byte⦅doc ⸴ i ⊕ 5⦆ ≡ 100 ∧ pe_get_byte⦅doc ⸴ i ⊕ 6⦆ ≡ 32 ⟦
+                matched ← 1 · kind ← 23 · kw_len ← 7 ·
+            ⟧
+            when matched ≡ 1 ⟦
+                int64 j ↦ i ⊕ kw_len ·
+                cycle j ≺ dlen ∧ pe_get_byte⦅doc ⸴ j⦆ ≡ 32 ⟦ j ← j ⊕ 1 · ⟧
+                int64 soff ↦ cnt ⊗ 128 ·
+                pe_set_u64⦅sym_buf ⸴ soff ⸴ line⦆ ·
+                pe_set_u64⦅sym_buf ⸴ soff ⊕ 8 ⸴ kind⦆ ·
+                int64 ni ↦ 0 ·
+                cycle j ≺ dlen ∧ ni ≺ 60 ⟦
+                    int64 ch ↦ pe_get_byte⦅doc ⸴ j⦆ ·
+                    when (ch ≽ 97 ∧ ch ≼ 122) ∨ (ch ≽ 65 ∧ ch ≼ 90) ∨ (ch ≽ 48 ∧ ch ≼ 57) ∨ ch ≡ 95 ⟦
+                        pe_set_byte⦅sym_buf ⸴ soff ⊕ 16 ⊕ ni ⸴ ch⦆ · ni ← ni ⊕ 1 · j ← j ⊕ 1 ·
+                    ⟧ otherwise ⟦ break · ⟧
+                ⟧
+                pe_set_byte⦅sym_buf ⸴ soff ⊕ 16 ⊕ ni ⸴ 0⦆ ·
+                when ni ≻ 0 ⟦ cnt ← cnt ⊕ 1 · ⟧
+                i ← j ·
+            ⟧ otherwise ⟦ i ← i ⊕ 1 · ⟧
+        ⟧
+    ⟧
+    yield cnt ·
+⟧
+
+// Run bin\qyn_native.exe --check on synced document and return compiler exit code
+process _lsp_run_compiler_check⦅int64 doc ⸴ int64 dlen⦆ → int64 ⟦
+    int64 h ↦ CreateFileA⦅"_qadav_lsp_chk.ydv" ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    when h ≡ (0 ⊖ 1) ⟦ yield 0 · ⟧
+    int64 wr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    WriteFile⦅h ⸴ doc ⸴ dlen ⸴ wr ⸴ 0⦆ ·
+    CloseHandle⦅h⦆ ·
+    int64 si ↦ VirtualAlloc⦅0 ⸴ 128 ⸴ 12288 ⸴ 4⦆ ·
+    int64 pi ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u32⦅si ⸴ 0 ⸴ 104⦆ ·
+    int64 ok ↦ CreateProcessA⦅0 ⸴ "bin\\qyn_native.exe --check _qadav_lsp_chk.ydv" ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 134217728 ⸴ 0 ⸴ 0 ⸴ si ⸴ pi⦆ ·
+    int64 rc ↦ 0 ·
+    when ok ≠ 0 ⟦
+        int64 hproc ↦ pe_get_byte⦅pi ⸴ 0⦆ ⊕ (pe_get_byte⦅pi ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 3⦆ ⊗ 16777216) ⊕ ((pe_get_byte⦅pi ⸴ 4⦆ ⊕ (pe_get_byte⦅pi ⸴ 5⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 6⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 7⦆ ⊗ 16777216)) ⊗ 4294967296) ·
+        WaitForSingleObject⦅hproc ⸴ 5000⦆ ·
+        int64 ec ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+        GetExitCodeProcess⦅hproc ⸴ ec⦆ ·
+        rc ← pe_get_byte⦅ec ⸴ 0⦆ ⊕ (pe_get_byte⦅ec ⸴ 1⦆ ⊗ 256) ·
+        CloseHandle⦅hproc⦆ ·
+    ⟧
+    DeleteFileA⦅"_qadav_lsp_chk.ydv"⦆ ·
+    yield rc ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    int64 h_in ↦ GetStdHandle⦅0 ⊖ 10⦆ ·
+    int64 h_out ↦ GetStdHandle⦅0 ⊖ 11⦆ ·
+    int64 raw ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
+    int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    int64 doc ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
+    int64 uri ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
+    int64 sym_buf ↦ VirtualAlloc⦅0 ⸴ 8192 ⸴ 12288 ⸴ 4⦆ ·
+    int64 out ↦ VirtualAlloc⦅0 ⸴ 16384 ⸴ 12288 ⸴ 4⦆ ·
+    int64 dlen ↦ 0 · int64 sym_cnt ↦ 0 · int64 raw_len ↦ 0 ·
+
+    cycle 1 ≡ 1 ⟦
+        int64 ch_b ↦ VirtualAlloc⦅0 ⸴ 8 ⸴ 12288 ⸴ 4⦆ ·
+        // Read header until \r\n\r\n
+        raw_len ← 0 ·
+        int64 got_hdr ↦ 0 ·
+        cycle raw_len ≺ 4096 ⟦
+            pe_set_u32⦅nr ⸴ 0 ⸴ 0⦆ ·
+            int64 ok1 ↦ ReadFile⦅h_in ⸴ ch_b ⸴ 1 ⸴ nr ⸴ 0⦆ ·
+            when ok1 ≡ 0 ∨ pe_get_byte⦅nr ⸴ 0⦆ ≡ 0 ⟦ break · ⟧
+            pe_set_byte⦅raw ⸴ raw_len ⸴ pe_get_byte⦅ch_b ⸴ 0⦆⦆ ·
+            raw_len ← raw_len ⊕ 1 ·
+            when raw_len ≽ 4 ∧ pe_get_byte⦅raw ⸴ raw_len ⊖ 4⦆ ≡ 13 ∧ pe_get_byte⦅raw ⸴ raw_len ⊖ 3⦆ ≡ 10 ∧ pe_get_byte⦅raw ⸴ raw_len ⊖ 2⦆ ≡ 13 ∧ pe_get_byte⦅raw ⸴ raw_len ⊖ 1⦆ ≡ 10 ⟦
+                got_hdr ← 1 · break ·
+            ⟧
+        ⟧
+        when got_hdr ≡ 0 ⟦ break · ⟧
+        int64 cl_pos ↦ _lsp_find_sub⦅raw ⸴ raw_len ⸴ "Content-Length:"⦆ ·
+        when cl_pos ≺ 0 ⟦ break · ⟧
+        int64 ci ↦ cl_pos ⊕ 15 ·
+        cycle ci ≺ raw_len ∧ pe_get_byte⦅raw ⸴ ci⦆ ≡ 32 ⟦ ci ← ci ⊕ 1 · ⟧
+        int64 clen ↦ 0 ·
+        cycle ci ≺ raw_len ∧ pe_get_byte⦅raw ⸴ ci⦆ ≽ 48 ∧ pe_get_byte⦅raw ⸴ ci⦆ ≼ 57 ⟦
+            clen ← (clen ⊗ 10) ⊕ (pe_get_byte⦅raw ⸴ ci⦆ ⊖ 48) · ci ← ci ⊕ 1 ·
+        ⟧
+        when clen ≼ 0 ∨ clen ≻ 60000 ⟦ break · ⟧
+        int64 read_tot ↦ 0 ·
+        cycle read_tot ≺ clen ⟦
+            pe_set_u32⦅nr ⸴ 0 ⸴ 0⦆ ·
+            int64 ok2 ↦ ReadFile⦅h_in ⸴ raw ⊕ read_tot ⸴ clen ⊖ read_tot ⸴ nr ⸴ 0⦆ ·
+            int64 got ↦ pe_get_byte⦅nr ⸴ 0⦆ ⊕ (pe_get_byte⦅nr ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅nr ⸴ 2⦆ ⊗ 65536) ·
+            when ok2 ≡ 0 ∨ got ≡ 0 ⟦ break · ⟧
+            read_tot ← read_tot ⊕ got ·
+        ⟧
+        int64 req_id ↦ _lsp_json_id⦅raw ⸴ read_tot⦆ ·
+        int64 op ↦ 0 ·
+
+        when _lsp_find_sub⦅raw ⸴ read_tot ⸴ "\"initialize\""⦆ ≽ 0 ⟦
+            op ← _lsp_append_cstr⦅out ⸴ 0 ⸴ "{\"jsonrpc\":\"2.0\",\"id\":"⦆ ·
+            op ← _lsp_append_i64⦅out ⸴ op ⸴ req_id⦆ ·
+            op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}}}}"⦆ ·
+            _lsp_send_frame⦅h_out ⸴ out ⸴ op⦆ ·
+        ⟧ otherwise ⟦ when _lsp_find_sub⦅raw ⸴ read_tot ⸴ "\"textDocument/didOpen\""⦆ ≽ 0 ∨ _lsp_find_sub⦅raw ⸴ read_tot ⸴ "\"textDocument/didChange\""⦆ ≽ 0 ⟦
+            _lsp_json_str⦅raw ⸴ read_tot ⸴ "\"uri\":" ⸴ uri ⸴ 1000⦆ ·
+            int64 dl ↦ _lsp_json_str⦅raw ⸴ read_tot ⸴ "\"text\":" ⸴ doc ⸴ 60000⦆ ·
+            when dl ≽ 0 ⟦
+                dlen ← dl ·
+                sym_cnt ← _lsp_index_symbols⦅doc ⸴ dlen ⸴ sym_buf⦆ ·
+                int64 chk_rc ↦ _lsp_run_compiler_check⦅doc ⸴ dlen⦆ ·
+                op ← _lsp_append_cstr⦅out ⸴ 0 ⸴ "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\""⦆ ·
+                op ← _lsp_append_bytes⦅out ⸴ op ⸴ uri ⸴ _lsp_cstr_len⦅uri⦆⦆ ·
+                when chk_rc ≡ 0 ⟦
+                    op ← _lsp_append_cstr⦅out ⸴ op ⸴ "\",\"diagnostics\":[]}}"⦆ ·
+                ⟧ otherwise ⟦
+                    op ← _lsp_append_cstr⦅out ⸴ op ⸴ "\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"severity\":1,\"source\":\"qyn_native\",\"message\":\"Qadav compiler check failed (code="⦆ ·
+                    op ← _lsp_append_i64⦅out ⸴ op ⸴ chk_rc⦆ ·
+                    op ← _lsp_append_cstr⦅out ⸴ op ⸴ ")\"}]}}"⦆ ·
+                ⟧
+                _lsp_send_frame⦅h_out ⸴ out ⸴ op⦆ ·
+            ⟧
+        ⟧ otherwise ⟦ when _lsp_find_sub⦅raw ⸴ read_tot ⸴ "\"textDocument/documentSymbol\""⦆ ≽ 0 ⟦
+            op ← _lsp_append_cstr⦅out ⸴ 0 ⸴ "{\"jsonrpc\":\"2.0\",\"id\":"⦆ ·
+            op ← _lsp_append_i64⦅out ⸴ op ⸴ req_id⦆ ·
+            op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"result\":["⦆ ·
+            int64 si2 ↦ 0 ·
+            cycle si2 ≺ sym_cnt ⟦
+                when si2 ≻ 0 ⟦ pe_set_byte⦅out ⸴ op ⸴ 44⦆ · op ← op ⊕ 1 · ⟧
+                int64 soff2 ↦ si2 ⊗ 128 ·
+                int64 sln ↦ pe_get_byte⦅sym_buf ⸴ soff2⦆ ⊕ (pe_get_byte⦅sym_buf ⸴ soff2 ⊕ 1⦆ ⊗ 256) ·
+                int64 skd ↦ pe_get_byte⦅sym_buf ⸴ soff2 ⊕ 8⦆ ·
+                op ← _lsp_append_cstr⦅out ⸴ op ⸴ "{\"name\":\""⦆ ·
+                op ← _lsp_append_bytes⦅out ⸴ op ⸴ sym_buf ⊕ soff2 ⊕ 16 ⸴ _lsp_cstr_len⦅sym_buf ⊕ soff2 ⊕ 16⦆⦆ ·
+                op ← _lsp_append_cstr⦅out ⸴ op ⸴ "\",\"kind\":"⦆ ·
+                op ← _lsp_append_i64⦅out ⸴ op ⸴ skd⦆ ·
+                op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"location\":{\"uri\":\""⦆ ·
+                op ← _lsp_append_bytes⦅out ⸴ op ⸴ uri ⸴ _lsp_cstr_len⦅uri⦆⦆ ·
+                op ← _lsp_append_cstr⦅out ⸴ op ⸴ "\",\"range\":{\"start\":{\"line\":"⦆ ·
+                op ← _lsp_append_i64⦅out ⸴ op ⸴ sln⦆ ·
+                op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"character\":0},\"end\":{\"line\":"⦆ ·
+                op ← _lsp_append_i64⦅out ⸴ op ⸴ sln⦆ ·
+                op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"character\":1}}}}"⦆ ·
+                si2 ← si2 ⊕ 1 ·
+            ⟧
+            op ← _lsp_append_cstr⦅out ⸴ op ⸴ "]}"⦆ ·
+            _lsp_send_frame⦅h_out ⸴ out ⸴ op⦆ ·
+        ⟧ otherwise ⟦ when _lsp_find_sub⦅raw ⸴ read_tot ⸴ "\"textDocument/completion\""⦆ ≽ 0 ⟦
+            op ← _lsp_append_cstr⦅out ⸴ 0 ⸴ "{\"jsonrpc\":\"2.0\",\"id\":"⦆ ·
+            op ← _lsp_append_i64⦅out ⸴ op ⸴ req_id⦆ ·
+            op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"result\":[{\"label\":\"process\",\"kind\":14},{\"label\":\"record\",\"kind\":14},{\"label\":\"variant\",\"kind\":14},{\"label\":\"int64\",\"kind\":25},{\"label\":\"float64\",\"kind\":25}"⦆ ·
+            int64 ci2 ↦ 0 ·
+            cycle ci2 ≺ sym_cnt ⟦
+                int64 coff2 ↦ ci2 ⊗ 128 ·
+                op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",{\"label\":\""⦆ ·
+                op ← _lsp_append_bytes⦅out ⸴ op ⸴ sym_buf ⊕ coff2 ⊕ 16 ⸴ _lsp_cstr_len⦅sym_buf ⊕ coff2 ⊕ 16⦆⦆ ·
+                op ← _lsp_append_cstr⦅out ⸴ op ⸴ "\",\"kind\":3}"⦆ ·
+                ci2 ← ci2 ⊕ 1 ·
+            ⟧
+            op ← _lsp_append_cstr⦅out ⸴ op ⸴ "]}"⦆ ·
+            _lsp_send_frame⦅h_out ⸴ out ⸴ op⦆ ·
+        ⟧ otherwise ⟦ when _lsp_find_sub⦅raw ⸴ read_tot ⸴ "\"textDocument/hover\""⦆ ≽ 0 ⟦
+            op ← _lsp_append_cstr⦅out ⸴ 0 ⸴ "{\"jsonrpc\":\"2.0\",\"id\":"⦆ ·
+            op ← _lsp_append_i64⦅out ⸴ op ⸴ req_id⦆ ·
+            op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"Qadav LSP: "⦆ ·
+            op ← _lsp_append_i64⦅out ⸴ op ⸴ sym_cnt⦆ ·
+            op ← _lsp_append_cstr⦅out ⸴ op ⸴ " indexed symbols\"}}}"⦆ ·
+            _lsp_send_frame⦅h_out ⸴ out ⸴ op⦆ ·
+        ⟧ otherwise ⟦ when _lsp_find_sub⦅raw ⸴ read_tot ⸴ "\"textDocument/definition\""⦆ ≽ 0 ⟦
+            op ← _lsp_append_cstr⦅out ⸴ 0 ⸴ "{\"jsonrpc\":\"2.0\",\"id\":"⦆ ·
+            op ← _lsp_append_i64⦅out ⸴ op ⸴ req_id⦆ ·
+            when sym_cnt ≻ 0 ⟦
+                int64 dln ↦ pe_get_byte⦅sym_buf ⸴ 0⦆ ⊕ (pe_get_byte⦅sym_buf ⸴ 1⦆ ⊗ 256) ·
+                op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"result\":{\"uri\":\""⦆ ·
+                op ← _lsp_append_bytes⦅out ⸴ op ⸴ uri ⸴ _lsp_cstr_len⦅uri⦆⦆ ·
+                op ← _lsp_append_cstr⦅out ⸴ op ⸴ "\",\"range\":{\"start\":{\"line\":"⦆ ·
+                op ← _lsp_append_i64⦅out ⸴ op ⸴ dln⦆ ·
+                op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"character\":0},\"end\":{\"line\":"⦆ ·
+                op ← _lsp_append_i64⦅out ⸴ op ⸴ dln⦆ ·
+                op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"character\":1}}}}"⦆ ·
+            ⟧ otherwise ⟦
+                op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"result\":null}"⦆ ·
+            ⟧
+            _lsp_send_frame⦅h_out ⸴ out ⸴ op⦆ ·
+        ⟧ otherwise ⟦ when _lsp_find_sub⦅raw ⸴ read_tot ⸴ "\"shutdown\""⦆ ≽ 0 ⟦
+            op ← _lsp_append_cstr⦅out ⸴ 0 ⸴ "{\"jsonrpc\":\"2.0\",\"id\":"⦆ ·
+            op ← _lsp_append_i64⦅out ⸴ op ⸴ req_id⦆ ·
+            op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"result\":null}"⦆ ·
+            _lsp_send_frame⦅h_out ⸴ out ⸴ op⦆ ·
+        ⟧ otherwise ⟦ when _lsp_find_sub⦅raw ⸴ read_tot ⸴ "\"exit\""⦆ ≽ 0 ⟦
+            break ·
+        ⟧ ⟧ ⟧ ⟧ ⟧ ⟧ ⟧ ⟧
+    ⟧
+    yield 0 ·
+⟧

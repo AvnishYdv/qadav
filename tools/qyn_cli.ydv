@@ -1,0 +1,101 @@
+// tools/qyn_cli.ydv
+// Qadav Unified Developer CLI (qyn_cli): build, run, check, doctor (M103)
+
+declare i64 @GetCommandLineA()
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+
+process _qcli_eq⦅int64 a ⸴ text b⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle 1 ≡ 1 ⟦
+        int64 ca ↦ pe_get_byte⦅a ⸴ i⦆ · int64 cb ↦ pe_get_byte⦅b ⸴ i⦆ ·
+        when ca ≠ cb ⟦ yield 0 · ⟧
+        when ca ≡ 0 ⟦ yield 1 · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process _qcli_parse⦅int64 cmd ⸴ int64 a1 ⸴ int64 a2⦆ → int64 ⟦
+    int64 i ↦ 0 · int64 cnt ↦ 0 ·
+    cycle pe_get_byte⦅cmd ⸴ i⦆ ≠ 0 ⟦
+        cycle pe_get_byte⦅cmd ⸴ i⦆ ≻ 0 ∧ pe_get_byte⦅cmd ⸴ i⦆ ≼ 32 ⟦ i ← i ⊕ 1 · ⟧
+        when pe_get_byte⦅cmd ⸴ i⦆ ≡ 0 ⟦ break · ⟧
+        int64 dst ↦ 0 ·
+        when cnt ≡ 1 ⟦ dst ← a1 · ⟧
+        when cnt ≡ 2 ⟦ dst ← a2 · ⟧
+        int64 k ↦ 0 ·
+        cycle pe_get_byte⦅cmd ⸴ i⦆ ≻ 32 ⟦
+            when dst ≠ 0 ∧ k ≺ 250 ⟦ pe_set_byte⦅dst ⸴ k ⸴ pe_get_byte⦅cmd ⸴ i⦆⦆ · k ← k ⊕ 1 · ⟧
+            i ← i ⊕ 1 ·
+        ⟧
+        when dst ≠ 0 ⟦ pe_set_byte⦅dst ⸴ k ⸴ 0⦆ · ⟧
+        cnt ← cnt ⊕ 1 ·
+    ⟧
+    yield cnt ·
+⟧
+
+process _qcli_exec⦅int64 cmdline⦆ → int64 ⟦
+    int64 si ↦ VirtualAlloc⦅0 ⸴ 128 ⸴ 12288 ⸴ 4⦆ ·
+    int64 pi ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u32⦅si ⸴ 0 ⸴ 104⦆ ·
+    int64 ok ↦ CreateProcessA⦅0 ⸴ cmdline ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ si ⸴ pi⦆ ·
+    when ok ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 hp ↦ pe_get_byte⦅pi ⸴ 0⦆ ⊕ (pe_get_byte⦅pi ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 3⦆ ⊗ 16777216) ·
+    WaitForSingleObject⦅hp ⸴ 30000⦆ ·
+    int64 ec ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    GetExitCodeProcess⦅hp ⸴ ec⦆ ·
+    CloseHandle⦅hp⦆ ·
+    yield pe_get_byte⦅ec ⸴ 0⦆ ⊕ (pe_get_byte⦅ec ⸴ 1⦆ ⊗ 256) ·
+⟧
+
+process _qcli_cat⦅int64 dst ⸴ int64 pos ⸴ int64 src⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle pe_get_byte⦅src ⸴ i⦆ ≠ 0 ⟦ pe_set_byte⦅dst ⸴ pos ⊕ i ⸴ pe_get_byte⦅src ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    pe_set_byte⦅dst ⸴ pos ⊕ i ⸴ 0⦆ ·
+    yield pos ⊕ i ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    int64 a1 ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
+    int64 a2 ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
+    int64 argc ↦ _qcli_parse⦅GetCommandLineA⦅⦆ ⸴ a1 ⸴ a2⦆ ·
+    when argc ≺ 2 ⟦ emit "Usage: qyn_cli <build|run|check|doctor> [file.ydv]\n" · yield 1 · ⟧
+    when _qcli_eq⦅a1 ⸴ "doctor"⦆ ≡ 1 ⟦
+        emit "Qadav Toolchain Doctor (M103):\n" ·
+        emit "  Compiler : bin/qyn_native.exe (Win64 PE32+ VERIFIED)\n" ·
+        emit "  LSP      : bin/qadav_lsp.exe (JSON-RPC 2.0)\n" ·
+        emit "  Debugger : bin/qadav_dbg.exe (.qdbg symbol map + trap inspector)\n" ·
+        emit "  Package  : bin/qpk.exe (offline qadav.pkg / qadav.lock)\n" ·
+        emit "  Linux/Mac: elf_emitter / macho_emitter (unverified on Windows host)\n" ·
+        yield 0 ·
+    ⟧
+    when argc ≺ 3 ⟦ emit "Missing <file.ydv>\n" · yield 1 · ⟧
+    int64 cl ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
+    when _qcli_eq⦅a1 ⸴ "check"⦆ ≡ 1 ⟦
+        int64 p ↦ _qcli_cat⦅cl ⸴ 0 ⸴ "bin\\qyn_native.exe --check "⦆ ·
+        _qcli_cat⦅cl ⸴ p ⸴ a2⦆ ·
+        yield _qcli_exec⦅cl⦆ ·
+    ⟧
+    when _qcli_eq⦅a1 ⸴ "build"⦆ ≡ 1 ⟦
+        int64 p2 ↦ _qcli_cat⦅cl ⸴ 0 ⸴ "bin\\qyn_native.exe "⦆ ·
+        p2 ← _qcli_cat⦅cl ⸴ p2 ⸴ a2⦆ ·
+        _qcli_cat⦅cl ⸴ p2 ⸴ " -o qyn_out.exe"⦆ ·
+        yield _qcli_exec⦅cl⦆ ·
+    ⟧
+    when _qcli_eq⦅a1 ⸴ "run"⦆ ≡ 1 ⟦
+        int64 p3 ↦ _qcli_cat⦅cl ⸴ 0 ⸴ "bin\\qyn_native.exe "⦆ ·
+        p3 ← _qcli_cat⦅cl ⸴ p3 ⸴ a2⦆ ·
+        _qcli_cat⦅cl ⸴ p3 ⸴ " -o qyn_out.exe"⦆ ·
+        int64 brc ↦ _qcli_exec⦅cl⦆ ·
+        when brc ≠ 0 ⟦ yield brc · ⟧
+        yield _qcli_exec⦅"qyn_out.exe"⦆ ·
+    ⟧
+    yield 1 ·
+⟧

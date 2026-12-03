@@ -1,0 +1,122 @@
+// tools/qadav_dbg.ydv
+// Qadav Native Debug Symbol Mapper (.qdbg) & Runtime Trap Inspector (M103)
+
+declare i64 @GetCommandLineA()
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @GetFileSize(i64, i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+
+process _dbg_cstr_len⦅int64 p⦆ → int64 ⟦
+    int64 n ↦ 0 · cycle pe_get_byte⦅p ⸴ n⦆ ≠ 0 ⟦ n ← n ⊕ 1 · ⟧ yield n ·
+⟧
+
+process _dbg_parse_args⦅int64 cmd ⸴ int64 a1 ⸴ int64 a2⦆ → int64 ⟦
+    int64 i ↦ 0 · int64 cnt ↦ 0 ·
+    cycle pe_get_byte⦅cmd ⸴ i⦆ ≠ 0 ⟦
+        cycle pe_get_byte⦅cmd ⸴ i⦆ ≻ 0 ∧ pe_get_byte⦅cmd ⸴ i⦆ ≼ 32 ⟦ i ← i ⊕ 1 · ⟧
+        when pe_get_byte⦅cmd ⸴ i⦆ ≡ 0 ⟦ break · ⟧
+        int64 dst ↦ 0 ·
+        when cnt ≡ 1 ⟦ dst ← a1 · ⟧
+        when cnt ≡ 2 ⟦ dst ← a2 · ⟧
+        int64 k ↦ 0 ·
+        when pe_get_byte⦅cmd ⸴ i⦆ ≡ 34 ⟦
+            i ← i ⊕ 1 ·
+            cycle pe_get_byte⦅cmd ⸴ i⦆ ≠ 0 ∧ pe_get_byte⦅cmd ⸴ i⦆ ≠ 34 ⟦
+                when dst ≠ 0 ∧ k ≺ 500 ⟦ pe_set_byte⦅dst ⸴ k ⸴ pe_get_byte⦅cmd ⸴ i⦆⦆ · k ← k ⊕ 1 · ⟧
+                i ← i ⊕ 1 ·
+            ⟧
+            when pe_get_byte⦅cmd ⸴ i⦆ ≡ 34 ⟦ i ← i ⊕ 1 · ⟧
+        ⟧ otherwise ⟦
+            cycle pe_get_byte⦅cmd ⸴ i⦆ ≻ 32 ⟦
+                when dst ≠ 0 ∧ k ≺ 500 ⟦ pe_set_byte⦅dst ⸴ k ⸴ pe_get_byte⦅cmd ⸴ i⦆⦆ · k ← k ⊕ 1 · ⟧
+                i ← i ⊕ 1 ·
+            ⟧
+        ⟧
+        when dst ≠ 0 ⟦ pe_set_byte⦅dst ⸴ k ⸴ 0⦆ · ⟧
+        cnt ← cnt ⊕ 1 ·
+    ⟧
+    yield cnt ·
+⟧
+
+process _dbg_append_cstr⦅int64 dst ⸴ int64 pos ⸴ text s⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle pe_get_byte⦅s ⸴ i⦆ ≠ 0 ⟦ pe_set_byte⦅dst ⸴ pos ⊕ i ⸴ pe_get_byte⦅s ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    yield pos ⊕ i ·
+⟧
+
+process _dbg_append_i64⦅int64 dst ⸴ int64 pos ⸴ int64 v⦆ → int64 ⟦
+    when v ≡ 0 ⟦ pe_set_byte⦅dst ⸴ pos ⸴ 48⦆ · yield pos ⊕ 1 · ⟧
+    int64 tmp ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ · int64 dc ↦ 0 · int64 n ↦ v ·
+    cycle n ≻ 0 ⟦ int64 q ↦ n ⊘ 10 · pe_set_byte⦅tmp ⸴ dc ⸴ 48 ⊕ (n ⊖ (q ⊗ 10))⦆ · dc ← dc ⊕ 1 · n ← q · ⟧
+    int64 p ↦ pos · int64 k ↦ dc ⊖ 1 ·
+    cycle k ≽ 0 ⟦ pe_set_byte⦅dst ⸴ p ⸴ pe_get_byte⦅tmp ⸴ k⦆⦆ · p ← p ⊕ 1 · k ← k ⊖ 1 · ⟧
+    yield p ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    int64 src_path ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    int64 exe_path ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    int64 argc ↦ _dbg_parse_args⦅GetCommandLineA⦅⦆ ⸴ src_path ⸴ exe_path⦆ ·
+    when argc ≺ 3 ⟦
+        emit "Usage: qadav_dbg <src.ydv> <target.exe>\n" ·
+        yield 1 ·
+    ⟧
+    // Read src.ydv and write .qdbg symbol map
+    int64 gen_rd ↦ 0 ⊖ 2147483648 ·
+    int64 h ↦ CreateFileA⦅src_path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when h ≡ (0 ⊖ 1) ⟦ emit "[QDBG] Cannot open source file\n" · yield 2 · ⟧
+    int64 sz ↦ GetFileSize⦅h ⸴ 0⦆ ·
+    int64 sbuf ↦ VirtualAlloc⦅0 ⸴ sz ⊕ 16 ⸴ 12288 ⸴ 4⦆ ·
+    int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    ReadFile⦅h ⸴ sbuf ⸴ sz ⸴ nr ⸴ 0⦆ · CloseHandle⦅h⦆ ·
+
+    int64 qdbg ↦ VirtualAlloc⦅0 ⸴ 16384 ⸴ 12288 ⸴ 4⦆ ·
+    int64 qp ↦ _dbg_append_cstr⦅qdbg ⸴ 0 ⸴ "# QADAV_QDBG_V1\n"⦆ ·
+    int64 line ↦ 1 · int64 i ↦ 0 · int64 sym_cnt ↦ 0 ·
+    cycle i ≺ sz ⟦
+        when pe_get_byte⦅sbuf ⸴ i⦆ ≡ 10 ⟦ line ← line ⊕ 1 · i ← i ⊕ 1 · ⟧
+        otherwise ⟦
+            when i ⊕ 8 ≺ sz ∧ pe_get_byte⦅sbuf ⸴ i⦆ ≡ 112 ∧ pe_get_byte⦅sbuf ⸴ i ⊕ 1⦆ ≡ 114 ∧ pe_get_byte⦅sbuf ⸴ i ⊕ 2⦆ ≡ 111 ∧ pe_get_byte⦅sbuf ⸴ i ⊕ 3⦆ ≡ 99 ∧ pe_get_byte⦅sbuf ⸴ i ⊕ 4⦆ ≡ 101 ∧ pe_get_byte⦅sbuf ⸴ i ⊕ 5⦆ ≡ 115 ∧ pe_get_byte⦅sbuf ⸴ i ⊕ 6⦆ ≡ 115 ∧ pe_get_byte⦅sbuf ⸴ i ⊕ 7⦆ ≡ 32 ⟦
+                qp ← _dbg_append_cstr⦅qdbg ⸴ qp ⸴ "PROC line="⦆ ·
+                qp ← _dbg_append_i64⦅qdbg ⸴ qp ⸴ line⦆ ·
+                qp ← _dbg_append_cstr⦅qdbg ⸴ qp ⸴ " name="⦆ ·
+                int64 j ↦ i ⊕ 8 ·
+                cycle j ≺ sz ∧ pe_get_byte⦅sbuf ⸴ j⦆ ≠ 40 ∧ pe_get_byte⦅sbuf ⸴ j⦆ ≠ 10 ⟦
+                    pe_set_byte⦅qdbg ⸴ qp ⸴ pe_get_byte⦅sbuf ⸴ j⦆⦆ · qp ← qp ⊕ 1 · j ← j ⊕ 1 ·
+                ⟧
+                pe_set_byte⦅qdbg ⸴ qp ⸴ 10⦆ · qp ← qp ⊕ 1 ·
+                sym_cnt ← sym_cnt ⊕ 1 ·
+                i ← j ·
+            ⟧ otherwise ⟦ i ← i ⊕ 1 · ⟧
+        ⟧
+    ⟧
+    int64 hmap ↦ CreateFileA⦅"qadav_debug.qdbg" ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    when hmap ≠ (0 ⊖ 1) ⟦ WriteFile⦅hmap ⸴ qdbg ⸴ qp ⸴ nr ⸴ 0⦆ · CloseHandle⦅hmap⦆ · ⟧
+
+    // Launch target executable and inspect exit/trap status
+    int64 si ↦ VirtualAlloc⦅0 ⸴ 128 ⸴ 12288 ⸴ 4⦆ ·
+    int64 pi ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u32⦅si ⸴ 0 ⸴ 104⦆ ·
+    int64 ok ↦ CreateProcessA⦅0 ⸴ exe_path ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ si ⸴ pi⦆ ·
+    when ok ≡ 0 ⟦ emit "[QDBG] Failed to launch target\n" · yield 3 · ⟧
+    int64 hproc ↦ pe_get_byte⦅pi ⸴ 0⦆ ⊕ (pe_get_byte⦅pi ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 3⦆ ⊗ 16777216) ·
+    WaitForSingleObject⦅hproc ⸴ 10000⦆ ·
+    int64 ec ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    GetExitCodeProcess⦅hproc ⸴ ec⦆ ·
+    int64 rc ↦ pe_get_byte⦅ec ⸴ 0⦆ ⊕ (pe_get_byte⦅ec ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅ec ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅ec ⸴ 3⦆ ⊗ 16777216) ·
+    CloseHandle⦅hproc⦆ ·
+
+    emit "[QDBG] symbols=" · emit sym_cnt · emit " exit_code=" · emit rc ·
+    when rc ≡ 99 ⟦ emit " trap=ARRAY_BOUNDS_OOB\n" · ⟧
+    otherwise ⟦ when rc ≡ 0 ⟦ emit " status=OK\n" · ⟧ otherwise ⟦ emit " status=NONZERO\n" · ⟧ ⟧
+    yield 0 ·
+⟧

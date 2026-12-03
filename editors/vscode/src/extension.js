@@ -34,7 +34,7 @@ function activate(context) {
 
 function getCompilerPath() {
     const config = vscode.workspace.getConfiguration('qadav');
-    const configuredPath = config.get('compilerPath', 'bin/qyn.exe');
+    const configuredPath = config.get('compilerPath', 'bin/qyn_native.exe');
     if (path.isAbsolute(configuredPath)) {
         return configuredPath;
     }
@@ -49,25 +49,62 @@ function getCompilerPath() {
     return configuredPath;
 }
 
+function sendLspMessage(msgObj) {
+    if (!lspProcess || !lspProcess.stdin.writable) return;
+    const body = JSON.stringify(msgObj);
+    const frame = `Content-Length: ${Buffer.byteLength(body, 'utf8')}\r\n\r\n${body}`;
+    lspProcess.stdin.write(frame, 'utf8');
+}
+
 function startLspServer(context) {
     const compiler = getCompilerPath();
-    outputChannel.appendLine(`[Qadav LSP] Starting Language Server via: ${compiler} lsp`);
+    const lspBin = path.join(path.dirname(compiler), 'qadav_lsp.exe');
+    const serverExe = fs.existsSync(lspBin) ? lspBin : compiler;
+    const serverArgs = fs.existsSync(lspBin) ? [] : ['lsp'];
+    outputChannel.appendLine(`[Qadav LSP] Starting Language Server via: ${serverExe}`);
     try {
-        lspProcess = spawn(compiler, ['lsp'], {
-            stdio: ['pipe', 'pipe', 'pipe']
-        });
-
+        lspProcess = spawn(serverExe, serverArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
+        let rxBuf = '';
         lspProcess.stdout.on('data', (data) => {
-            outputChannel.appendLine(`[Qadav LSP RX] ${data.toString()}`);
+            rxBuf += data.toString('utf8');
+            while (true) {
+                const hdrEnd = rxBuf.indexOf('\r\n\r\n');
+                if (hdrEnd < 0) break;
+                const m = /Content-Length:\s*(\d+)/i.exec(rxBuf.slice(0, hdrEnd));
+                if (!m) break;
+                const len = parseInt(m[1], 10);
+                const start = hdrEnd + 4;
+                if (rxBuf.length < start + len) break;
+                const jsonStr = rxBuf.slice(start, start + len);
+                rxBuf = rxBuf.slice(start + len);
+                try {
+                    const msg = JSON.parse(jsonStr);
+                    if (msg.method === 'textDocument/publishDiagnostics' && msg.params) {
+                        const uri = vscode.Uri.parse(msg.params.uri || '');
+                        const diags = (msg.params.diagnostics || []).map(d => new vscode.Diagnostic(
+                            new vscode.Range(d.range.start.line, d.range.start.character, d.range.end.line, d.range.end.character),
+                            d.message, vscode.DiagnosticSeverity.Error
+                        ));
+                        diagnosticCollection.set(uri, diags);
+                    }
+                } catch (_) {}
+            }
         });
-
-        lspProcess.stderr.on('data', (data) => {
-            outputChannel.appendLine(`[Qadav LSP ERR] ${data.toString()}`);
-        });
-
-        lspProcess.on('exit', (code) => {
-            outputChannel.appendLine(`[Qadav LSP] Server exited with code: ${code}`);
-        });
+        sendLspMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { processId: process.pid, rootUri: null, capabilities: {} } });
+        context.subscriptions.push(
+            vscode.workspace.onDidOpenTextDocument(doc => {
+                if (doc.languageId === 'qadav') {
+                    sendLspMessage({ jsonrpc: '2.0', method: 'textDocument/didOpen', params: { textDocument: { uri: doc.uri.toString(), languageId: 'qadav', version: doc.version, text: doc.getText() } } });
+                }
+            }),
+            vscode.workspace.onDidChangeTextDocument(e => {
+                if (e.document.languageId === 'qadav') {
+                    sendLspMessage({ jsonrpc: '2.0', method: 'textDocument/didChange', params: { textDocument: { uri: e.document.uri.toString(), version: e.document.version }, contentChanges: [{ text: e.document.getText() }] } });
+                }
+            })
+        );
+        lspProcess.stderr.on('data', (data) => outputChannel.appendLine(`[Qadav LSP ERR] ${data.toString()}`));
+        lspProcess.on('exit', (code) => outputChannel.appendLine(`[Qadav LSP] Server exited with code: ${code}`));
     } catch (err) {
         outputChannel.appendLine(`[Qadav LSP] Failed to launch server: ${err.message}`);
     }
