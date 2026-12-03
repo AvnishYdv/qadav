@@ -183,3 +183,283 @@ process ie_grad_accum_step⦅NativeMLP m ⸴ array<float64> x ⸴ array<float64>
     float64 eff_lr ↦ lr ⊘ (accum_steps ⊗ 1.0) ·
     yield mlp_train_step⦅m ⸴ x ⸴ target ⸴ eff_lr⦆ ·
 ⟧
+
+// ============================================================================
+// M107-G: Full Versioned Q8 Checkpoint Serialization & Integrity Verification
+// Format (little-endian):
+//   +0:  magic (u64 = 0x38513730314D = 61921600385357 "M107Q8")
+//   +8:  version (u64 = 1)
+//   +16: in_dim (u64)
+//   +24: hid_dim (u64)
+//   +32: out_dim (u64)
+//   +40: scale1 (f64 raw 8B)
+//   +48: scale2 (f64 raw 8B)
+//   +56: fnv1a_checksum (u64 over bytes [0..55] and [64..tot-1])
+//   +64: q_w1 (n1 bytes), q_w2 (n2 bytes), b1 (hid*8 bytes), b2 (out*8 bytes)
+// ============================================================================
+
+process _ie_get_u64_le⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    int64 res ↦ 0 · int64 mul ↦ 1 · int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        res ← res ⊕ (pe_get_byte⦅buf ⸴ off ⊕ i⦆ ⊗ mul) ·
+        mul ← mul ⊗ 256 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield res ·
+⟧
+
+process _ie_write_f64_at⦅int64 buf ⸴ int64 off ⸴ float64 val⦆ → int64 ⟦
+    array<float64> tmp ↦ _mem_alloc_f64_arr⦅1⦆ ·
+    tmp[0] ← val ·
+    int64 dp ↦ _ie_get_u64_le⦅tmp ⸴ 0⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        pe_set_byte⦅buf ⸴ off ⊕ i ⸴ pe_get_byte⦅dp ⸴ i⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process _ie_read_f64_at⦅int64 buf ⸴ int64 off⦆ → float64 ⟦
+    array<float64> tmp ↦ _mem_alloc_f64_arr⦅1⦆ ·
+    int64 dp ↦ _ie_get_u64_le⦅tmp ⸴ 0⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        pe_set_byte⦅dp ⸴ i ⸴ pe_get_byte⦅buf ⸴ off ⊕ i⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield tmp[0] ·
+⟧
+
+process _ie_fnv1a_ckpt⦅int64 buf ⸴ int64 tot⦆ → int64 ⟦
+    int64 h ↦ 1469598103934665603 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ tot ⟦
+        when i ≺ 56 ∨ i ≽ 64 ⟦
+            int64 b ↦ pe_get_byte⦅buf ⸴ i⦆ ·
+            h ← (h ^ b) ⊗ 1099511628211 ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield h ·
+⟧
+
+process ie_save_q8_full_ckpt⦅LowCostQ8MLP qm ⸴ text path⦆ → int64 ⟦
+    int64 n1 ↦ qm.in_dim ⊗ qm.hid_dim ·
+    int64 n2 ↦ qm.hid_dim ⊗ qm.out_dim ·
+    int64 b1_b ↦ qm.hid_dim ⊗ 8 ·
+    int64 b2_b ↦ qm.out_dim ⊗ 8 ·
+    int64 tot ↦ 64 ⊕ n1 ⊕ n2 ⊕ b1_b ⊕ b2_b ·
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ tot ⊕ 64 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅buf ⸴ 0 ⸴ 61921600385357⦆ ·
+    pe_set_u64⦅buf ⸴ 8 ⸴ 1⦆ ·
+    pe_set_u64⦅buf ⸴ 16 ⸴ qm.in_dim⦆ ·
+    pe_set_u64⦅buf ⸴ 24 ⸴ qm.hid_dim⦆ ·
+    pe_set_u64⦅buf ⸴ 32 ⸴ qm.out_dim⦆ ·
+    _ie_write_f64_at⦅buf ⸴ 40 ⸴ qm.scale1⦆ ·
+    _ie_write_f64_at⦅buf ⸴ 48 ⸴ qm.scale2⦆ ·
+
+    int64 pos ↦ 64 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n1 ⟦ pe_set_byte⦅buf ⸴ pos ⊕ i ⸴ pe_get_byte⦅qm.q_w1 ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    pos ← pos ⊕ n1 ·
+    i ← 0 ·
+    cycle i ≺ n2 ⟦ pe_set_byte⦅buf ⸴ pos ⊕ i ⸴ pe_get_byte⦅qm.q_w2 ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    pos ← pos ⊕ n2 ·
+    array<float64> mb1 ↦ qm.b1 ·
+    i ← 0 ·
+    cycle i ≺ qm.hid_dim ⟦ _ie_write_f64_at⦅buf ⸴ pos ⊕ (i ⊗ 8) ⸴ mb1[i]⦆ · i ← i ⊕ 1 · ⟧
+    pos ← pos ⊕ b1_b ·
+    array<float64> mb2 ↦ qm.b2 ·
+    i ← 0 ·
+    cycle i ≺ qm.out_dim ⟦ _ie_write_f64_at⦅buf ⸴ pos ⊕ (i ⊗ 8) ⸴ mb2[i]⦆ · i ← i ⊕ 1 · ⟧
+
+    int64 csum ↦ _ie_fnv1a_ckpt⦅buf ⸴ tot⦆ ·
+    pe_set_u64⦅buf ⸴ 56 ⸴ csum⦆ ·
+
+    int64 h ↦ CreateFileA⦅path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    when h ≡ 0 ⊖ 1 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 1 · ⟧
+    int64 bw ↦ VirtualAlloc⦅0 ⸴ 8 ⸴ 12288 ⸴ 4⦆ ·
+    int64 ok ↦ WriteFile⦅h ⸴ buf ⸴ tot ⸴ bw ⸴ 0⦆ ·
+    CloseHandle⦅h⦆ ·
+    VirtualFree⦅bw ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+    when ok ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    yield tot ·
+⟧
+
+// Returns valid LowCostQ8MLP on success, or LowCostQ8MLP with in_dim <= 0 (error code: -1 IO, -2 magic/ver, -3 trunc, -4 checksum)
+process ie_load_q8_full_ckpt⦅text path⦆ → LowCostQ8MLP ⟦
+    ArenaPlan empty_ap ↦ mem_arena_new⦅64⦆ ·
+    array<float64> eb ↦ mem_arena_alloc_f64⦅empty_ap ⸴ 1⦆ ·
+    int64 h ↦ CreateFileA⦅path ⸴ 2147483648 ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when h ≡ 0 ⊖ 1 ⟦
+        yield record_init LowCostQ8MLP ⟦ in_dim ↦ 0 ⊖ 1 ⸴ hid_dim ↦ 0 ⸴ out_dim ↦ 0 ⸴ q_w1 ↦ 0 ⸴ scale1 ↦ 0.0 ⸴ b1 ↦ eb ⸴ q_w2 ↦ 0 ⸴ scale2 ↦ 0.0 ⸴ b2 ↦ eb ⸴ h_buf ↦ eb ⸴ arena ↦ empty_ap ⟧ ·
+    ⟧
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ 1048576 ⸴ 12288 ⸴ 4⦆ ·
+    int64 br ↦ VirtualAlloc⦅0 ⸴ 8 ⸴ 12288 ⸴ 4⦆ ·
+    int64 ok ↦ ReadFile⦅h ⸴ buf ⸴ 1048576 ⸴ br ⸴ 0⦆ ·
+    CloseHandle⦅h⦆ ·
+    int64 got ↦ _ie_get_u64_le⦅br ⸴ 0⦆ ·
+    VirtualFree⦅br ⸴ 0 ⸴ 32768⦆ ·
+    when ok ≡ 0 ∨ got ≺ 64 ⟦
+        VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+        yield record_init LowCostQ8MLP ⟦ in_dim ↦ 0 ⊖ 3 ⸴ hid_dim ↦ 0 ⸴ out_dim ↦ 0 ⸴ q_w1 ↦ 0 ⸴ scale1 ↦ 0.0 ⸴ b1 ↦ eb ⸴ q_w2 ↦ 0 ⸴ scale2 ↦ 0.0 ⸴ b2 ↦ eb ⸴ h_buf ↦ eb ⸴ arena ↦ empty_ap ⟧ ·
+    ⟧
+    when _ie_get_u64_le⦅buf ⸴ 0⦆ ≠ 61921600385357 ∨ _ie_get_u64_le⦅buf ⸴ 8⦆ ≠ 1 ⟦
+        VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+        yield record_init LowCostQ8MLP ⟦ in_dim ↦ 0 ⊖ 2 ⸴ hid_dim ↦ 0 ⸴ out_dim ↦ 0 ⸴ q_w1 ↦ 0 ⸴ scale1 ↦ 0.0 ⸴ b1 ↦ eb ⸴ q_w2 ↦ 0 ⸴ scale2 ↦ 0.0 ⸴ b2 ↦ eb ⸴ h_buf ↦ eb ⸴ arena ↦ empty_ap ⟧ ·
+    ⟧
+    int64 in_d ↦ _ie_get_u64_le⦅buf ⸴ 16⦆ ·
+    int64 hid_d ↦ _ie_get_u64_le⦅buf ⸴ 24⦆ ·
+    int64 out_d ↦ _ie_get_u64_le⦅buf ⸴ 32⦆ ·
+    int64 n1 ↦ in_d ⊗ hid_d ·
+    int64 n2 ↦ hid_d ⊗ out_d ·
+    int64 need ↦ 64 ⊕ n1 ⊕ n2 ⊕ (hid_d ⊗ 8) ⊕ (out_d ⊗ 8) ·
+    when in_d ≼ 0 ∨ hid_d ≼ 0 ∨ out_d ≼ 0 ∨ got ≠ need ⟦
+        VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+        yield record_init LowCostQ8MLP ⟦ in_dim ↦ 0 ⊖ 3 ⸴ hid_dim ↦ 0 ⸴ out_dim ↦ 0 ⸴ q_w1 ↦ 0 ⸴ scale1 ↦ 0.0 ⸴ b1 ↦ eb ⸴ q_w2 ↦ 0 ⸴ scale2 ↦ 0.0 ⸴ b2 ↦ eb ⸴ h_buf ↦ eb ⸴ arena ↦ empty_ap ⟧ ·
+    ⟧
+    int64 stored_csum ↦ _ie_get_u64_le⦅buf ⸴ 56⦆ ·
+    int64 calc_csum ↦ _ie_fnv1a_ckpt⦅buf ⸴ need⦆ ·
+    when stored_csum ≠ calc_csum ⟦
+        VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+        yield record_init LowCostQ8MLP ⟦ in_dim ↦ 0 ⊖ 4 ⸴ hid_dim ↦ 0 ⸴ out_dim ↦ 0 ⸴ q_w1 ↦ 0 ⸴ scale1 ↦ 0.0 ⸴ b1 ↦ eb ⸴ q_w2 ↦ 0 ⸴ scale2 ↦ 0.0 ⸴ b2 ↦ eb ⸴ h_buf ↦ eb ⸴ arena ↦ empty_ap ⟧ ·
+    ⟧
+
+    float64 sc1 ↦ _ie_read_f64_at⦅buf ⸴ 40⦆ ·
+    float64 sc2 ↦ _ie_read_f64_at⦅buf ⸴ 48⦆ ·
+    int64 slab_bytes ↦ mem_plan_arena_bytes⦅3 ⸴ hid_d ⊕ out_d⦆ ⊕ mem_align16⦅n1 ⊕ n2 ⊕ 64⦆ ·
+    ArenaPlan ap ↦ mem_arena_new⦅slab_bytes⦆ ·
+    int64 qw1 ↦ ap.base_ptr ⊕ ap.offset · ap.offset ← ap.offset ⊕ mem_align16⦅n1 ⊕ 16⦆ ·
+    int64 qw2 ↦ ap.base_ptr ⊕ ap.offset · ap.offset ← ap.offset ⊕ mem_align16⦅n2 ⊕ 16⦆ ·
+    array<float64> qb1 ↦ mem_arena_alloc_f64⦅ap ⸴ hid_d⦆ ·
+    array<float64> qb2 ↦ mem_arena_alloc_f64⦅ap ⸴ out_d⦆ ·
+    array<float64> hb ↦ mem_arena_alloc_f64⦅ap ⸴ hid_d⦆ ·
+
+    int64 pos ↦ 64 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n1 ⟦ pe_set_byte⦅qw1 ⸴ i ⸴ pe_get_byte⦅buf ⸴ pos ⊕ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    pos ← pos ⊕ n1 ·
+    i ← 0 ·
+    cycle i ≺ n2 ⟦ pe_set_byte⦅qw2 ⸴ i ⸴ pe_get_byte⦅buf ⸴ pos ⊕ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    pos ← pos ⊕ n2 ·
+    i ← 0 ·
+    cycle i ≺ hid_d ⟦ qb1[i] ← _ie_read_f64_at⦅buf ⸴ pos ⊕ (i ⊗ 8)⦆ · i ← i ⊕ 1 · ⟧
+    pos ← pos ⊕ (hid_d ⊗ 8) ·
+    i ← 0 ·
+    cycle i ≺ out_d ⟦ qb2[i] ← _ie_read_f64_at⦅buf ⸴ pos ⊕ (i ⊗ 8)⦆ · i ← i ⊕ 1 · ⟧
+
+    VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+    mem_arena_free⦅empty_ap⦆ ·
+    yield record_init LowCostQ8MLP ⟦
+        in_dim ↦ in_d ⸴ hid_dim ↦ hid_d ⸴ out_dim ↦ out_d ⸴
+        q_w1 ↦ qw1 ⸴ scale1 ↦ sc1 ⸴ b1 ↦ qb1 ⸴
+        q_w2 ↦ qw2 ⸴ scale2 ↦ sc2 ⸴ b2 ↦ qb2 ⸴
+        h_buf ↦ hb ⸴ arena ↦ ap
+    ⟧ ·
+⟧
+
+// ============================================================================
+// M107-H: Real Multi-Microbatch Gradient Accumulation
+// Accumulates exact backprop gradients across K microbatches in dw1/db1/dw2/db2
+// WITHOUT mutating weights until ie_accum_step is called.
+// ============================================================================
+
+record GradAccumState ⟦
+    dw1       ↦ array<float64> ·
+    db1       ↦ array<float64> ·
+    dw2       ↦ array<float64> ·
+    db2       ↦ array<float64> ·
+    accum_cnt ↦ int64 ·
+    update_cnt ↦ int64 ·
+⟧
+
+process ie_accum_zero⦅NativeMLP m ⸴ GradAccumState ga⦆ → int64 ⟦
+    array<float64> dw1 ↦ ga.dw1 · array<float64> db1 ↦ ga.db1 ·
+    array<float64> dw2 ↦ ga.dw2 · array<float64> db2 ↦ ga.db2 ·
+    int64 n1 ↦ m.in_dim ⊗ m.hid_dim ·
+    int64 n2 ↦ m.hid_dim ⊗ m.out_dim ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n1 ⟦ dw1[i] ← 0.0 · i ← i ⊕ 1 · ⟧
+    i ← 0 · cycle i ≺ m.hid_dim ⟦ db1[i] ← 0.0 · i ← i ⊕ 1 · ⟧
+    i ← 0 · cycle i ≺ n2 ⟦ dw2[i] ← 0.0 · i ← i ⊕ 1 · ⟧
+    i ← 0 · cycle i ≺ m.out_dim ⟦ db2[i] ← 0.0 · i ← i ⊕ 1 · ⟧
+    ga.accum_cnt ← 0 ·
+    yield 0 ·
+⟧
+
+process ie_accum_new⦅NativeMLP m⦆ → GradAccumState ⟦
+    GradAccumState ga ↦ record_init GradAccumState ⟦
+        dw1 ↦ _mem_alloc_f64_arr⦅m.in_dim ⊗ m.hid_dim⦆ ⸴
+        db1 ↦ _mem_alloc_f64_arr⦅m.hid_dim⦆ ⸴
+        dw2 ↦ _mem_alloc_f64_arr⦅m.hid_dim ⊗ m.out_dim⦆ ⸴
+        db2 ↦ _mem_alloc_f64_arr⦅m.out_dim⦆ ⸴
+        accum_cnt ↦ 0 ⸴
+        update_cnt ↦ 0
+    ⟧ ·
+    ie_accum_zero⦅m ⸴ ga⦆ ·
+    yield ga ·
+⟧
+
+process ie_accum_microbatch⦅NativeMLP m ⸴ GradAccumState ga ⸴ array<float64> x ⸴ array<float64> target⦆ → float64 ⟦
+    mlp_forward⦅m ⸴ x⦆ ·
+    array<float64> w1 ↦ m.w1 · array<float64> w2 ↦ m.w2 ·
+    array<float64> h ↦ m.h_act · array<float64> yp ↦ m.y_pred ·
+    array<float64> dw1 ↦ ga.dw1 · array<float64> db1 ↦ ga.db1 ·
+    array<float64> dw2 ↦ ga.dw2 · array<float64> db2 ↦ ga.db2 ·
+    array<float64> d_out ↦ _mem_alloc_f64_arr⦅m.out_dim⦆ ·
+    float64 loss ↦ 0.0 ·
+    int64 k ↦ 0 ·
+    cycle k ≺ m.out_dim ⟦
+        float64 err ↦ yp[k] ⊖ target[k] ·
+        loss ← loss ⊕ (err ⊗ err) ·
+        d_out[k] ← 2.0 ⊗ err ·
+        k ← k ⊕ 1 ·
+    ⟧
+    // Accumulate layer 2 gradients (do NOT touch m.w2 or m.b2)
+    int64 j ↦ 0 ·
+    cycle j ≺ m.hid_dim ⟦
+        float64 dh ↦ 0.0 ·
+        k ← 0 ·
+        cycle k ≺ m.out_dim ⟦
+            int64 w2i ↦ (j ⊗ m.out_dim) ⊕ k ·
+            dh ← dh ⊕ (d_out[k] ⊗ w2[w2i]) ·
+            dw2[w2i] ← dw2[w2i] ⊕ (d_out[k] ⊗ h[j]) ·
+            k ← k ⊕ 1 ·
+        ⟧
+        when h[j] ≻ 0.0 ⟦
+            db1[j] ← db1[j] ⊕ dh ·
+            int64 i ↦ 0 ·
+            cycle i ≺ m.in_dim ⟦
+                int64 w1i ↦ (i ⊗ m.hid_dim) ⊕ j ·
+                dw1[w1i] ← dw1[w1i] ⊕ (dh ⊗ x[i]) ·
+                i ← i ⊕ 1 ·
+            ⟧
+        ⟧
+        j ← j ⊕ 1 ·
+    ⟧
+    k ← 0 ·
+    cycle k ≺ m.out_dim ⟦ db2[k] ← db2[k] ⊕ d_out[k] · k ← k ⊕ 1 · ⟧
+    ga.accum_cnt ← ga.accum_cnt ⊕ 1 ·
+    yield loss ·
+⟧
+
+process ie_accum_step⦅NativeMLP m ⸴ GradAccumState ga ⸴ float64 lr⦆ → int64 ⟦
+    when ga.accum_cnt ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    float64 inv_k ↦ lr ⊘ (ga.accum_cnt ⊗ 1.0) ·
+    array<float64> w1 ↦ m.w1 · array<float64> b1 ↦ m.b1 ·
+    array<float64> w2 ↦ m.w2 · array<float64> b2 ↦ m.b2 ·
+    array<float64> dw1 ↦ ga.dw1 · array<float64> db1 ↦ ga.db1 ·
+    array<float64> dw2 ↦ ga.dw2 · array<float64> db2 ↦ ga.db2 ·
+    int64 n1 ↦ m.in_dim ⊗ m.hid_dim ·
+    int64 n2 ↦ m.hid_dim ⊗ m.out_dim ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n1 ⟦ w1[i] ← w1[i] ⊖ (inv_k ⊗ dw1[i]) · i ← i ⊕ 1 · ⟧
+    i ← 0 · cycle i ≺ m.hid_dim ⟦ b1[i] ← b1[i] ⊖ (inv_k ⊗ db1[i]) · i ← i ⊕ 1 · ⟧
+    i ← 0 · cycle i ≺ n2 ⟦ w2[i] ← w2[i] ⊖ (inv_k ⊗ dw2[i]) · i ← i ⊕ 1 · ⟧
+    i ← 0 · cycle i ≺ m.out_dim ⟦ b2[i] ← b2[i] ⊖ (inv_k ⊗ db2[i]) · i ← i ⊕ 1 · ⟧
+    ga.update_cnt ← ga.update_cnt ⊕ 1 ·
+    ie_accum_zero⦅m ⸴ ga⦆ ·
+    yield ga.update_cnt ·
+⟧

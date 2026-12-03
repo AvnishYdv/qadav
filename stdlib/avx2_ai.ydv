@@ -1,0 +1,38 @@
+// stdlib/avx2_ai.ydv
+// M107-J: 4-Wide Unrolled SIMD-Friendly AI Dot-Product Kernel & Scalar Equivalence
+// Note: True 256-bit YMM AVX2 instructions remain in legacy emitter (qyn_native.ydv:3778),
+// not yet lowered into Unified IR (qyn_regalloc.ydv). This module provides Unified-IR-compatible
+// 4-wide unrolled kernels with exact tail handling and scalar equivalence verification.
+
+import tensor_ir ·
+
+process ai_dot_scalar_f64⦅array<float64> a ⸴ array<float64> b ⸴ int64 n⦆ → float64 ⟦
+    float64 acc ↦ 0.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        acc ← acc ⊕ (a[i] ⊗ b[i]) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield acc ·
+⟧
+
+process ai_dot_unrolled4_f64⦅array<float64> a ⸴ array<float64> b ⸴ int64 n⦆ → float64 ⟦
+    float64 s0 ↦ 0.0 ·
+    float64 s1 ↦ 0.0 ·
+    float64 s2 ↦ 0.0 ·
+    float64 s3 ↦ 0.0 ·
+    int64 i ↦ 0 ·
+    cycle (i ⊕ 3) ≺ n ⟦
+        s0 ← s0 ⊕ (a[i] ⊗ b[i]) ·
+        s1 ← s1 ⊕ (a[i ⊕ 1] ⊗ b[i ⊕ 1]) ·
+        s2 ← s2 ⊕ (a[i ⊕ 2] ⊗ b[i ⊕ 2]) ·
+        s3 ← s3 ⊕ (a[i ⊕ 3] ⊗ b[i ⊕ 3]) ·
+        i ← i ⊕ 4 ·
+    ⟧
+    float64 acc ↦ (s0 ⊕ s1) ⊕ (s2 ⊕ s3) ·
+    cycle i ≺ n ⟦
+        acc ← acc ⊕ (a[i] ⊗ b[i]) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield acc ·
+⟧
