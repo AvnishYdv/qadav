@@ -14,6 +14,7 @@ declare i64 @WriteFile(i64, i64, i64, i64, i64)
 declare i64 @CloseHandle(i64)
 declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
 
 record QnmfCompactQ8 ⟦
@@ -103,20 +104,39 @@ process _q8_fnv1a⦅int64 buf ⸴ int64 tot⦆ → int64 ⟦
     yield h ·
 ⟧
 
+// M109-E: Persistent Q8 Checkpoint with strict structural + FNV-1a corruption-detection checksum.
+// NOTE: FNV-1a is a non-cryptographic corruption-detection checksum, NOT cryptographic authentication.
+// Header (32 bytes):
+//   +0..3:  magic ("Q8PM" = 1364085841)
+//   +4..7:  format version (= 1)
+//   +8..15: dim (1..4096)
+//   +16..23: num_slots (1..1024)
+//   +24..31: FNV-1a 64-bit corruption-detection checksum over header+payload (with +24..31 zeroed)
 process qnmf_q8_save_persistent⦅QnmfCompactQ8 qf ⸴ text path⦆ → int64 ⟦
+    when qf.dim ≼ 0 ∨ qf.dim ≻ 4096 ∨ qf.num_slots ≼ 0 ∨ qf.num_slots ≻ 1024 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 expect_b ↦ qf.num_slots ⊗ qf.dim ⊗ qf.dim ·
+    when qf.bytes_used ≠ expect_b ∨ qf.q_mats ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
     int64 sc_b ↦ qf.num_slots ⊗ 8 ·
     int64 tot ↦ 32 ⊕ sc_b ⊕ qf.bytes_used ·
+    when tot ≻ 1048576 ⟦ yield 0 ⊖ 2 · ⟧
     int64 buf ↦ VirtualAlloc⦅0 ⸴ tot ⊕ 32 ⸴ 12288 ⸴ 4⦆ ·
-    pe_set_u64⦅buf ⸴ 0 ⸴ 1364085841⦆ · // "Q8PM"
+    when buf ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
+    pe_set_u32⦅buf ⸴ 0 ⸴ 1364085841⦆ · // "Q8PM"
+    pe_set_u32⦅buf ⸴ 4 ⸴ 1⦆ ·          // version = 1
     pe_set_u64⦅buf ⸴ 8 ⸴ qf.dim⦆ ·
     pe_set_u64⦅buf ⸴ 16 ⸴ qf.num_slots⦆ ·
+    pe_set_u64⦅buf ⸴ 24 ⸴ 0⦆ ·
     array<float64> tmp ↦ _q4_alloc_f64_arr⦅1⦆ ·
     int64 dp ↦ 0 · int64 mul ↦ 1 · int64 bi ↦ 0 ·
     cycle bi ≺ 8 ⟦ dp ← dp ⊕ (pe_get_byte⦅tmp ⸴ bi⦆ ⊗ mul) · mul ← mul ⊗ 256 · bi ← bi ⊕ 1 · ⟧
     array<float64> sc ↦ qf.scales ·
     int64 s ↦ 0 ·
     cycle s ≺ qf.num_slots ⟦
-        tmp[0] ← sc[s] ·
+        float64 sv ↦ sc[s] ·
+        int64 ok_sv ↦ 0 ·
+        when sv ≻ 0.0 ∧ sv ≺ 1000000000000.0 ⟦ ok_sv ← 1 · ⟧
+        when ok_sv ≡ 0 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 4 · ⟧
+        tmp[0] ← sv ·
         int64 k ↦ 0 ·
         cycle k ≺ 8 ⟦ pe_set_byte⦅buf ⸴ 32 ⊕ (s ⊗ 8) ⊕ k ⸴ pe_get_byte⦅dp ⸴ k⦆⦆ · k ← k ⊕ 1 · ⟧
         s ← s ⊕ 1 ·
@@ -129,33 +149,57 @@ process qnmf_q8_save_persistent⦅QnmfCompactQ8 qf ⸴ text path⦆ → int64 �
     int64 h ↦ CreateFileA⦅path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ 0 ⊖ 1 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 1 · ⟧
     int64 bw ↦ VirtualAlloc⦅0 ⸴ 8 ⸴ 12288 ⸴ 4⦆ ·
-    WriteFile⦅h ⸴ buf ⸴ tot ⸴ bw ⸴ 0⦆ ·
+    int64 wok ↦ WriteFile⦅h ⸴ buf ⸴ tot ⸴ bw ⸴ 0⦆ ·
+    int64 wrote ↦ 0 ·
+    mul ← 1 · bi ← 0 · cycle bi ≺ 8 ⟦ wrote ← wrote ⊕ (pe_get_byte⦅bw ⸴ bi⦆ ⊗ mul) · mul ← mul ⊗ 256 · bi ← bi ⊕ 1 · ⟧
     CloseHandle⦅h⦆ ·
     VirtualFree⦅bw ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+    when wok ≡ 0 ∨ wrote ≠ tot ⟦ yield 0 ⊖ 5 · ⟧
     yield tot ·
 ⟧
 
+process _q8_err_ckpt⦅int64 err_code ⸴ array<float64> esc ⸴ array<int64> esu⦆ → QnmfCompactQ8 ⟦
+    yield record_init QnmfCompactQ8 ⟦ dim ↦ err_code ⸴ num_slots ↦ 0 ⸴ q_mats ↦ 0 ⸴ scales ↦ esc ⸴ slot_used ↦ esu ⸴ bytes_used ↦ 0 ⟧ ·
+⟧
+
+// Error codes returned in QnmfCompactQ8.dim (< 0):
+//  -1 = missing/unreadable file, -2 = bad magic, -3 = truncated/size mismatch/trailing bytes,
+//  -4 = FNV-1a corruption checksum mismatch, -5 = unsupported version,
+//  -6 = invalid dims/slots bounds, -7 = invalid/non-positive/non-finite scale, -8 = ReadFile error
 process qnmf_q8_load_persistent⦅text path⦆ → QnmfCompactQ8 ⟦
     array<float64> esc ↦ _q4_alloc_f64_arr⦅1⦆ ·
     array<int64> esu ↦ _q4_alloc_i64_arr⦅1⦆ ·
     int64 h ↦ CreateFileA⦅path ⸴ 2147483648 ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
-    when h ≡ 0 ⊖ 1 ⟦ yield record_init QnmfCompactQ8 ⟦ dim ↦ 0 ⊖ 1 ⸴ num_slots ↦ 0 ⸴ q_mats ↦ 0 ⸴ scales ↦ esc ⸴ slot_used ↦ esu ⸴ bytes_used ↦ 0 ⟧ · ⟧
-    int64 buf ↦ VirtualAlloc⦅0 ⸴ 1048576 ⸴ 12288 ⸴ 4⦆ ·
+    when h ≡ 0 ⊖ 1 ⟦ yield _q8_err_ckpt⦅0 ⊖ 1 ⸴ esc ⸴ esu⦆ · ⟧
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ 1048584 ⸴ 12288 ⸴ 4⦆ ·
     int64 br ↦ VirtualAlloc⦅0 ⸴ 8 ⸴ 12288 ⸴ 4⦆ ·
-    ReadFile⦅h ⸴ buf ⸴ 1048576 ⸴ br ⸴ 0⦆ ·
+    int64 rok ↦ ReadFile⦅h ⸴ buf ⸴ 1048580 ⸴ br ⸴ 0⦆ ·
     CloseHandle⦅h⦆ ·
     int64 got ↦ 0 · int64 mul ↦ 1 · int64 bi ↦ 0 ·
     cycle bi ≺ 8 ⟦ got ← got ⊕ (pe_get_byte⦅br ⸴ bi⦆ ⊗ mul) · mul ← mul ⊗ 256 · bi ← bi ⊕ 1 · ⟧
     VirtualFree⦅br ⸴ 0 ⸴ 32768⦆ ·
+    when rok ≡ 0 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield _q8_err_ckpt⦅0 ⊖ 8 ⸴ esc ⸴ esu⦆ · ⟧
+    when got ≺ 32 ∨ got ≻ 1048576 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield _q8_err_ckpt⦅0 ⊖ 3 ⸴ esc ⸴ esu⦆ · ⟧
+    int64 magic ↦ 0 · int64 ver ↦ 0 ·
+    mul ← 1 · bi ← 0 · cycle bi ≺ 4 ⟦ magic ← magic ⊕ (pe_get_byte⦅buf ⸴ bi⦆ ⊗ mul) · mul ← mul ⊗ 256 · bi ← bi ⊕ 1 · ⟧
+    mul ← 1 · bi ← 0 · cycle bi ≺ 4 ⟦ ver ← ver ⊕ (pe_get_byte⦅buf ⸴ 4 ⊕ bi⦆ ⊗ mul) · mul ← mul ⊗ 256 · bi ← bi ⊕ 1 · ⟧
+    when magic ≠ 1364085841 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield _q8_err_ckpt⦅0 ⊖ 2 ⸴ esc ⸴ esu⦆ · ⟧
+    when ver ≠ 1 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield _q8_err_ckpt⦅0 ⊖ 5 ⸴ esc ⸴ esu⦆ · ⟧
     int64 d ↦ 0 · int64 ns ↦ 0 · int64 csum ↦ 0 ·
     mul ← 1 · bi ← 0 · cycle bi ≺ 8 ⟦ d ← d ⊕ (pe_get_byte⦅buf ⸴ 8 ⊕ bi⦆ ⊗ mul) · mul ← mul ⊗ 256 · bi ← bi ⊕ 1 · ⟧
     mul ← 1 · bi ← 0 · cycle bi ≺ 8 ⟦ ns ← ns ⊕ (pe_get_byte⦅buf ⸴ 16 ⊕ bi⦆ ⊗ mul) · mul ← mul ⊗ 256 · bi ← bi ⊕ 1 · ⟧
     mul ← 1 · bi ← 0 · cycle bi ≺ 8 ⟦ csum ← csum ⊕ (pe_get_byte⦅buf ⸴ 24 ⊕ bi⦆ ⊗ mul) · mul ← mul ⊗ 256 · bi ← bi ⊕ 1 · ⟧
+    when d ≼ 0 ∨ d ≻ 4096 ∨ ns ≼ 0 ∨ ns ≻ 1024 ⟦
+        VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+        yield _q8_err_ckpt⦅0 ⊖ 6 ⸴ esc ⸴ esu⦆ ·
+    ⟧
     int64 tot_b ↦ ns ⊗ d ⊗ d ·
     int64 need ↦ 32 ⊕ (ns ⊗ 8) ⊕ tot_b ·
-    when got ≠ need ∨ csum ≠ _q8_fnv1a⦅buf ⸴ need⦆ ⟦
+    when need ≻ 1048576 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield _q8_err_ckpt⦅0 ⊖ 6 ⸴ esc ⸴ esu⦆ · ⟧
+    when got ≠ need ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield _q8_err_ckpt⦅0 ⊖ 3 ⸴ esc ⸴ esu⦆ · ⟧
+    when csum ≠ _q8_fnv1a⦅buf ⸴ need⦆ ⟦
         VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
-        yield record_init QnmfCompactQ8 ⟦ dim ↦ 0 ⊖ 4 ⸴ num_slots ↦ 0 ⸴ q_mats ↦ 0 ⸴ scales ↦ esc ⸴ slot_used ↦ esu ⸴ bytes_used ↦ 0 ⟧ ·
+        yield _q8_err_ckpt⦅0 ⊖ 4 ⸴ esc ⸴ esu⦆ ·
     ⟧
     array<float64> sc ↦ _q4_alloc_f64_arr⦅ns⦆ ·
     array<int64> su ↦ _q4_alloc_i64_arr⦅ns⦆ ·
@@ -167,7 +211,14 @@ process qnmf_q8_load_persistent⦅text path⦆ → QnmfCompactQ8 ⟦
         su[s] ← 1 ·
         int64 k ↦ 0 ·
         cycle k ≺ 8 ⟦ pe_set_byte⦅dp ⸴ k ⸴ pe_get_byte⦅buf ⸴ 32 ⊕ (s ⊗ 8) ⊕ k⦆⦆ · k ← k ⊕ 1 · ⟧
-        sc[s] ← tmp[0] ·
+        float64 sv ↦ tmp[0] ·
+        int64 ok_sv ↦ 0 ·
+        when sv ≻ 0.0 ∧ sv ≺ 1000000000000.0 ⟦ ok_sv ← 1 · ⟧
+        when ok_sv ≡ 0 ⟦
+            VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+            yield _q8_err_ckpt⦅0 ⊖ 7 ⸴ esc ⸴ esu⦆ ·
+        ⟧
+        sc[s] ← sv ·
         s ← s ⊕ 1 ·
     ⟧
     int64 qm ↦ VirtualAlloc⦅0 ⸴ tot_b ⊕ 64 ⸴ 12288 ⸴ 4⦆ ·

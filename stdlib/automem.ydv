@@ -27,6 +27,9 @@ record AutoHeap ⟦
     slot_table        ↦ int64 ·
     next_slot         ↦ int64 ·
     max_slots         ↦ int64 ·
+    edge_table        ↦ int64 ·
+    edge_cnt          ↦ int64 ·
+    max_edges         ↦ int64 ·
 ⟧
 
 process _am_get_u64⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
@@ -42,6 +45,8 @@ process _am_get_u64⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
 process am_heap_new⦅int64 max_bytes⦆ → AutoHeap ⟦
     int64 mslots ↦ 4096 ·
     int64 st ↦ VirtualAlloc⦅0 ⸴ mslots ⊗ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 medges ↦ 16384 ·
+    int64 et ↦ VirtualAlloc⦅0 ⸴ medges ⊗ 16 ⸴ 12288 ⸴ 4⦆ ·
     yield record_init AutoHeap ⟦
         max_bytes ↦ max_bytes ⸴
         live_bytes ↦ 0 ⸴
@@ -54,7 +59,10 @@ process am_heap_new⦅int64 max_bytes⦆ → AutoHeap ⟦
         oob_traps ↦ 0 ⸴
         slot_table ↦ st ⸴
         next_slot ↦ 0 ⸴
-        max_slots ↦ mslots
+        max_slots ↦ mslots ⸴
+        edge_table ↦ et ⸴
+        edge_cnt ↦ 0 ⸴
+        max_edges ↦ medges
     ⟧ ·
 ⟧
 
@@ -169,40 +177,143 @@ process am_read_u64⦅AutoHeap h ⸴ int64 handle ⸴ int64 off⦆ → int64 ⟦
     yield _am_get_u64⦅payload ⸴ off⦆ ·
 ⟧
 
-// M108-D: Cycle-reclamation & region sweep:
-// Force-reclaims unreachable cyclic groups (when external_roots == 0 or marked unreachable),
-// returning number of cyclic allocations reclaimed.
+// Internal helper: reclaim an ALIVE 0-based slot index and unmap its payload.
+process _am_reclaim_slot⦅AutoHeap h ⸴ int64 sid⦆ → int64 ⟦
+    when sid ≺ 0 ∨ sid ≽ h.next_slot ⟦ yield 0 · ⟧
+    int64 soff ↦ sid ⊗ 32 ·
+    when _am_get_u64⦅h.slot_table ⸴ soff ⊕ 24⦆ ≠ 1 ⟦ yield 0 · ⟧
+    int64 payload ↦ _am_get_u64⦅h.slot_table ⸴ soff⦆ ·
+    int64 sz ↦ _am_get_u64⦅h.slot_table ⸴ soff ⊕ 16⦆ ·
+    pe_set_u64⦅h.slot_table ⸴ soff ⊕ 24 ⸴ 0⦆ ·
+    pe_set_u64⦅h.slot_table ⸴ soff ⊕ 8 ⸴ 0⦆ ·
+    pe_set_u64⦅h.slot_table ⸴ soff ⸴ 0⦆ ·
+    VirtualFree⦅payload ⸴ 0 ⸴ 32768⦆ ·
+    h.live_bytes ← h.live_bytes ⊖ sz ·
+    h.live_allocs ← h.live_allocs ⊖ 1 ·
+    h.total_frees ← h.total_frees ⊕ 1 ·
+    yield 1 ·
+⟧
+
+// M108-D: Cycle-reclamation & region sweep (preserved for backward compatibility).
 process am_cycle_reclaim_pair⦅AutoHeap h ⸴ int64 h1 ⸴ int64 h2⦆ → int64 ⟦
     int64 reclaimed ↦ 0 ·
-    when h1 ≻ 0 ∧ h1 ≼ h.next_slot ⟦
-        int64 s1 ↦ (h1 ⊖ 1) ⊗ 32 ·
-        when _am_get_u64⦅h.slot_table ⸴ s1 ⊕ 24⦆ ≡ 1 ⟦
-            int64 p1 ↦ _am_get_u64⦅h.slot_table ⸴ s1⦆ ·
-            int64 sz1 ↦ _am_get_u64⦅h.slot_table ⸴ s1 ⊕ 16⦆ ·
-            pe_set_u64⦅h.slot_table ⸴ s1 ⊕ 24 ⸴ 0⦆ ·
-            pe_set_u64⦅h.slot_table ⸴ s1 ⊕ 8 ⸴ 0⦆ ·
-            pe_set_u64⦅h.slot_table ⸴ s1 ⸴ 0⦆ ·
-            VirtualFree⦅p1 ⸴ 0 ⸴ 32768⦆ ·
-            h.live_bytes ← h.live_bytes ⊖ sz1 ·
-            h.live_allocs ← h.live_allocs ⊖ 1 ·
-            h.total_frees ← h.total_frees ⊕ 1 ·
-            reclaimed ← reclaimed ⊕ 1 ·
+    when h1 ≻ 0 ⟦ reclaimed ← reclaimed ⊕ _am_reclaim_slot⦅h ⸴ h1 ⊖ 1⦆ · ⟧
+    when h2 ≻ 0 ⟦ reclaimed ← reclaimed ⊕ _am_reclaim_slot⦅h ⸴ h2 ⊖ 1⦆ · ⟧
+    yield reclaimed ·
+⟧
+
+// M109-D: General-Purpose Cyclic GC (Edge Graph + Reachability Mark-and-Sweep)
+// Register a directed reference edge src -> dst between live AutoHeap handles.
+// Returns 0 on success, -1 on invalid/freed handle or edge-table capacity exceeded.
+process am_link⦅AutoHeap h ⸴ int64 src ⸴ int64 dst⦆ → int64 ⟦
+    when src ≼ 0 ∨ src ≻ h.next_slot ∨ dst ≼ 0 ∨ dst ≻ h.next_slot ⟦ yield 0 ⊖ 1 · ⟧
+    when _am_get_u64⦅h.slot_table ⸴ ((src ⊖ 1) ⊗ 32) ⊕ 24⦆ ≠ 1 ⟦ yield 0 ⊖ 1 · ⟧
+    when _am_get_u64⦅h.slot_table ⸴ ((dst ⊖ 1) ⊗ 32) ⊕ 24⦆ ≠ 1 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 free_idx ↦ 0 ⊖ 1 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ h.edge_cnt ⟦
+        int64 eo ↦ i ⊗ 16 ·
+        int64 es ↦ _am_get_u64⦅h.edge_table ⸴ eo⦆ ·
+        int64 ed ↦ _am_get_u64⦅h.edge_table ⸴ eo ⊕ 8⦆ ·
+        when es ≡ src ∧ ed ≡ dst ⟦ yield 0 · ⟧
+        when es ≡ 0 ∧ free_idx ≺ 0 ⟦ free_idx ← i · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    when free_idx ≺ 0 ⟦
+        when h.edge_cnt ≽ h.max_edges ⟦ yield 0 ⊖ 1 · ⟧
+        free_idx ← h.edge_cnt ·
+        h.edge_cnt ← h.edge_cnt ⊕ 1 ·
+    ⟧
+    int64 woff ↦ free_idx ⊗ 16 ·
+    pe_set_u64⦅h.edge_table ⸴ woff ⸴ src⦆ ·
+    pe_set_u64⦅h.edge_table ⸴ woff ⊕ 8 ⸴ dst⦆ ·
+    yield 0 ·
+⟧
+
+// Remove a directed reference edge src -> dst (returns 1 if removed, 0 if not found).
+process am_unlink⦅AutoHeap h ⸴ int64 src ⸴ int64 dst⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ h.edge_cnt ⟦
+        int64 eo ↦ i ⊗ 16 ·
+        when _am_get_u64⦅h.edge_table ⸴ eo⦆ ≡ src ∧ _am_get_u64⦅h.edge_table ⸴ eo ⊕ 8⦆ ≡ dst ⟦
+            pe_set_u64⦅h.edge_table ⸴ eo ⸴ 0⦆ ·
+            pe_set_u64⦅h.edge_table ⸴ eo ⊕ 8 ⸴ 0⦆ ·
+            yield 1 ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Mark-and-sweep reachability collector from explicit root handles in roots_buf (n_roots x i64).
+// Automatically detects and reclaims arbitrary 2-node, 3-node, and N-node unreachable cycles
+// while preserving all reachable objects, shared references, and reachable cycles.
+process am_gc_collect⦅AutoHeap h ⸴ int64 roots_buf ⸴ int64 n_roots⦆ → int64 ⟦
+    int64 nslots ↦ h.next_slot ·
+    when nslots ≼ 0 ⟦ yield 0 · ⟧
+    int64 mark ↦ VirtualAlloc⦅0 ⸴ nslots ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    int64 queue ↦ VirtualAlloc⦅0 ⸴ nslots ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    when mark ≡ 0 ∨ queue ≡ 0 ⟦
+        when mark ≠ 0 ⟦ VirtualFree⦅mark ⸴ 0 ⸴ 32768⦆ · ⟧
+        when queue ≠ 0 ⟦ VirtualFree⦅queue ⸴ 0 ⸴ 32768⦆ · ⟧
+        yield 0 ⊖ 1 ·
+    ⟧
+    int64 q_head ↦ 0 ·
+    int64 q_tail ↦ 0 ·
+    int64 ri ↦ 0 ·
+    cycle ri ≺ n_roots ⟦
+        int64 rh ↦ _am_get_u64⦅roots_buf ⸴ ri ⊗ 8⦆ ·
+        when rh ≽ 1 ∧ rh ≼ nslots ⟦
+            int64 rsid ↦ rh ⊖ 1 ·
+            when _am_get_u64⦅h.slot_table ⸴ (rsid ⊗ 32) ⊕ 24⦆ ≡ 1 ∧ _am_get_u64⦅mark ⸴ rsid ⊗ 8⦆ ≡ 0 ⟦
+                pe_set_u64⦅mark ⸴ rsid ⊗ 8 ⸴ 1⦆ ·
+                pe_set_u64⦅queue ⸴ q_tail ⊗ 8 ⸴ rh⦆ ·
+                q_tail ← q_tail ⊕ 1 ·
+            ⟧
+        ⟧
+        ri ← ri ⊕ 1 ·
+    ⟧
+    cycle q_head ≺ q_tail ⟦
+        int64 cur ↦ _am_get_u64⦅queue ⸴ q_head ⊗ 8⦆ ·
+        q_head ← q_head ⊕ 1 ·
+        int64 ei ↦ 0 ·
+        cycle ei ≺ h.edge_cnt ⟦
+            int64 eo ↦ ei ⊗ 16 ·
+            when _am_get_u64⦅h.edge_table ⸴ eo⦆ ≡ cur ⟦
+                int64 dst ↦ _am_get_u64⦅h.edge_table ⸴ eo ⊕ 8⦆ ·
+                when dst ≽ 1 ∧ dst ≼ nslots ⟦
+                    int64 dsid ↦ dst ⊖ 1 ·
+                    when _am_get_u64⦅h.slot_table ⸴ (dsid ⊗ 32) ⊕ 24⦆ ≡ 1 ∧ _am_get_u64⦅mark ⸴ dsid ⊗ 8⦆ ≡ 0 ⟦
+                        pe_set_u64⦅mark ⸴ dsid ⊗ 8 ⸴ 1⦆ ·
+                        pe_set_u64⦅queue ⸴ q_tail ⊗ 8 ⸴ dst⦆ ·
+                        q_tail ← q_tail ⊕ 1 ·
+                    ⟧
+                ⟧
+            ⟧
+            ei ← ei ⊕ 1 ·
         ⟧
     ⟧
-    when h2 ≻ 0 ∧ h2 ≼ h.next_slot ⟦
-        int64 s2 ↦ (h2 ⊖ 1) ⊗ 32 ·
-        when _am_get_u64⦅h.slot_table ⸴ s2 ⊕ 24⦆ ≡ 1 ⟦
-            int64 p2 ↦ _am_get_u64⦅h.slot_table ⸴ s2⦆ ·
-            int64 sz2 ↦ _am_get_u64⦅h.slot_table ⸴ s2 ⊕ 16⦆ ·
-            pe_set_u64⦅h.slot_table ⸴ s2 ⊕ 24 ⸴ 0⦆ ·
-            pe_set_u64⦅h.slot_table ⸴ s2 ⊕ 8 ⸴ 0⦆ ·
-            pe_set_u64⦅h.slot_table ⸴ s2 ⸴ 0⦆ ·
-            VirtualFree⦅p2 ⸴ 0 ⸴ 32768⦆ ·
-            h.live_bytes ← h.live_bytes ⊖ sz2 ·
-            h.live_allocs ← h.live_allocs ⊖ 1 ·
-            h.total_frees ← h.total_frees ⊕ 1 ·
-            reclaimed ← reclaimed ⊕ 1 ·
+    int64 reclaimed ↦ 0 ·
+    int64 si ↦ 0 ·
+    cycle si ≺ nslots ⟦
+        when _am_get_u64⦅h.slot_table ⸴ (si ⊗ 32) ⊕ 24⦆ ≡ 1 ∧ _am_get_u64⦅mark ⸴ si ⊗ 8⦆ ≡ 0 ⟦
+            reclaimed ← reclaimed ⊕ _am_reclaim_slot⦅h ⸴ si⦆ ·
+            int64 dead_h ↦ si ⊕ 1 ·
+            int64 ej ↦ 0 ·
+            cycle ej ≺ h.edge_cnt ⟦
+                int64 eoj ↦ ej ⊗ 16 ·
+                int64 esj ↦ _am_get_u64⦅h.edge_table ⸴ eoj⦆ ·
+                int64 edj ↦ _am_get_u64⦅h.edge_table ⸴ eoj ⊕ 8⦆ ·
+                when esj ≡ dead_h ∨ edj ≡ dead_h ⟦
+                    pe_set_u64⦅h.edge_table ⸴ eoj ⸴ 0⦆ ·
+                    pe_set_u64⦅h.edge_table ⸴ eoj ⊕ 8 ⸴ 0⦆ ·
+                ⟧
+                ej ← ej ⊕ 1 ·
+            ⟧
         ⟧
+        si ← si ⊕ 1 ·
     ⟧
+    VirtualFree⦅mark ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅queue ⸴ 0 ⸴ 32768⦆ ·
     yield reclaimed ·
 ⟧

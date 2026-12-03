@@ -49,9 +49,9 @@ record IRModule ⟦
 ⟧
 
 process ir_mod_new⦅int64 n_blocks ⸴ int64 n_vregs⦆ → IRModule ⟦
-    int64 inst_buf ↦ VirtualAlloc⦅0 ⸴ 32768 ⸴ 12288 ⸴ 4⦆ ·
-    int64 vty_buf ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
-    int64 rch_buf ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
+    int64 inst_buf ↦ VirtualAlloc⦅0 ⸴ 2097152 ⸴ 12288 ⸴ 4⦆ ·
+    int64 vty_buf ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
+    int64 rch_buf ↦ VirtualAlloc⦅0 ⸴ 16384 ⸴ 12288 ⸴ 4⦆ ·
     yield record_init IRModule ⟦
         insts ↦ inst_buf ⸴
         inst_cnt ↦ 0 ⸴
@@ -66,7 +66,7 @@ process ir_mod_new⦅int64 n_blocks ⸴ int64 n_vregs⦆ → IRModule ⟦
 ⟧
 
 process ir_set_vreg_ty⦅IRModule m ⸴ int64 v ⸴ int64 ty⦆ → int64 ⟦
-    when v ≽ 0 ∧ v ≺ 1024 ⟦
+    when v ≽ 0 ∧ v ≺ 16384 ⟦
         pe_set_u32⦅m.vreg_tys ⸴ v ⊗ 4 ⸴ ty⦆ ·
     ⟧
     yield 0 ·
@@ -74,7 +74,7 @@ process ir_set_vreg_ty⦅IRModule m ⸴ int64 v ⸴ int64 ty⦆ → int64 ⟦
 
 process ir_emit⦅IRModule m ⸴ int64 op ⸴ int64 ty ⸴ int64 dst ⸴ int64 s1 ⸴ int64 s2 ⸴ int64 blk ⸴ int64 imm⦆ → int64 ⟦
     int64 idx ↦ m.inst_cnt ·
-    when idx ≽ 680 ⟦ yield 0 ⊖ 1 · ⟧
+    when idx ≽ 43600 ⟦ yield 0 ⊖ 1 · ⟧
     int64 off ↦ idx ⊗ 48 ·
     pe_set_u32⦅m.insts ⸴ off ⸴ op⦆ ·
     pe_set_u32⦅m.insts ⸴ off ⊕ 4 ⸴ ty⦆ ·
@@ -86,7 +86,7 @@ process ir_emit⦅IRModule m ⸴ int64 op ⸴ int64 ty ⸴ int64 dst ⸴ int64 s
     pe_set_u32⦅m.insts ⸴ off ⊕ 32 ⸴ 0⦆ ·
     pe_set_u32⦅m.insts ⸴ off ⊕ 36 ⸴ 1⦆ ·
     m.inst_cnt ← idx ⊕ 1 ·
-    when dst ≽ 0 ∧ dst ≺ 1024 ∧ ty ≠ 0 ⟦
+    when dst ≽ 0 ∧ dst ≺ 16384 ∧ ty ≠ 0 ⟦
         pe_set_u32⦅m.vreg_tys ⸴ dst ⊗ 4 ⸴ ty⦆ ·
     ⟧
     yield idx ·
@@ -121,7 +121,7 @@ process ir_verify⦅IRModule m⦆ → int64 ⟦
     ⟧
     pe_set_u32⦅m.reach ⸴ 0 ⸴ 1⦆ ·
 
-    int64 term_seen ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
+    int64 term_seen ↦ VirtualAlloc⦅0 ⸴ 16384 ⸴ 12288 ⸴ 4⦆ ·
     int64 i ↦ 0 ·
     cycle i ≺ m.inst_cnt ⟦
         int64 off ↦ i ⊗ 48 ·
@@ -346,7 +346,7 @@ process ir_predict_resources⦅IRModule m ⸴ int64 out_stats⦆ → int64 ⟦
 ⟧
 
 process ir_static_cost⦅IRModule m⦆ → int64 ⟦
-    int64 bdepth ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
+    int64 bdepth ↦ VirtualAlloc⦅0 ⸴ 16384 ⸴ 12288 ⸴ 4⦆ ·
     int64 i ↦ 0 ·
     cycle i ≺ m.inst_cnt ⟦
         int64 off ↦ i ⊗ 48 ·
@@ -389,10 +389,10 @@ process ir_static_cost⦅IRModule m⦆ → int64 ⟦
 
 // Optimizer Passes (M101): Fixed-point Intra-Block Const/CopyProp, Algebraic/Strength, CFG-Simp, Cost-Aware CSE, Multi-Block DCE
 process ir_optimize⦅IRModule m⦆ → int64 ⟦
-    int64 is_const ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
-    int64 const_val ↦ VirtualAlloc⦅0 ⸴ 8192 ⸴ 12288 ⸴ 4⦆ ·
-    int64 copy_of ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
-    int64 v_used ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
+    int64 is_const ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
+    int64 const_val ↦ VirtualAlloc⦅0 ⸴ 131072 ⸴ 12288 ⸴ 4⦆ ·
+    int64 copy_of ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
+    int64 v_used ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
     int64 total_changes ↦ 0 ·
     int64 iter ↦ 0 ·
 
