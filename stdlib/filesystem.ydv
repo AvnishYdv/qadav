@@ -8,6 +8,7 @@ declare i64 @CloseHandle(i64)
 declare i64 @GetFileSize(i64, i64)
 declare i64 @DeleteFileA(i64)
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
 
@@ -49,4 +50,46 @@ process fs_read_text⦅text path⦆ → text ⟦
 
 process fs_delete⦅text path⦆ → int64 ⟦
     yield DeleteFileA⦅path⦆ ·
+⟧
+
+process fs_size⦅text path⦆ → int64 ⟦
+    int64 gen_rd ↦ 0 ⊖ 2147483648 ·
+    int64 h ↦ CreateFileA⦅path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when h ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
+    int64 sz ↦ GetFileSize⦅h ⸴ 0⦆ ·
+    CloseHandle⦅h⦆ ·
+    yield sz ·
+⟧
+
+process fs_write_bytes⦅text path ⸴ int64 buf ⸴ int64 len⦆ → int64 ⟦
+    when buf ≡ 0 ∨ len ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 h ↦ CreateFileA⦅path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    when h ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
+    int64 wr_ptr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    int64 ok ↦ WriteFile⦅h ⸴ buf ⸴ len ⸴ wr_ptr ⸴ 0⦆ ·
+    CloseHandle⦅h⦆ ·
+    VirtualFree⦅wr_ptr ⸴ 0 ⸴ 32768⦆ ·
+    when ok ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    yield len ·
+⟧
+
+process fs_read_bytes⦅text path ⸴ int64 max_bytes ⸴ int64 out_len_ptr⦆ → int64 ⟦
+    int64 gen_rd ↦ 0 ⊖ 2147483648 ·
+    int64 h ↦ CreateFileA⦅path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when h ≡ (0 ⊖ 1) ⟦ yield 0 · ⟧
+    int64 sz ↦ GetFileSize⦅h ⸴ 0⦆ ·
+    when sz ≼ 0 ∨ sz ≻ max_bytes ⟦ CloseHandle⦅h⦆ · yield 0 · ⟧
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ sz ⊕ 16 ⸴ 12288 ⸴ 4⦆ ·
+    int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    int64 ok ↦ ReadFile⦅h ⸴ buf ⸴ sz ⸴ nr ⸴ 0⦆ ·
+    CloseHandle⦅h⦆ ·
+    VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
+    when ok ≡ 0 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 · ⟧
+    when out_len_ptr ≠ 0 ⟦
+        pe_set_byte⦅out_len_ptr ⸴ 0 ⸴ sz & 255⦆ ·
+        pe_set_byte⦅out_len_ptr ⸴ 1 ⸴ (sz >> 8) & 255⦆ ·
+        pe_set_byte⦅out_len_ptr ⸴ 2 ⸴ (sz >> 16) & 255⦆ ·
+        pe_set_byte⦅out_len_ptr ⸴ 3 ⸴ (sz >> 24) & 255⦆ ·
+    ⟧
+    yield buf ·
 ⟧

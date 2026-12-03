@@ -1,0 +1,103 @@
+// stdlib/http.ydv
+// Qadav Standard Library: HTTP/1.1 Request/Response Protocol Helpers (M102)
+
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+
+process _http_cstr_len⦅text s⦆ → int64 ⟦
+    int64 n ↦ 0 ·
+    cycle pe_get_byte⦅s ⸴ n⦆ ≠ 0 ⟦ n ← n ⊕ 1 · ⟧
+    yield n ·
+⟧
+
+process _http_append_cstr⦅int64 buf ⸴ int64 pos ⸴ text s⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle pe_get_byte⦅s ⸴ i⦆ ≠ 0 ⟦
+        pe_set_byte⦅buf ⸴ pos ⊕ i ⸴ pe_get_byte⦅s ⸴ i⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield pos ⊕ i ·
+⟧
+
+process _http_append_i64⦅int64 buf ⸴ int64 pos ⸴ int64 v⦆ → int64 ⟦
+    when v ≡ 0 ⟦
+        pe_set_byte⦅buf ⸴ pos ⸴ 48⦆ ·
+        yield pos ⊕ 1 ·
+    ⟧
+    int64 n ↦ v ·
+    int64 p ↦ pos ·
+    when n ≺ 0 ⟦ pe_set_byte⦅buf ⸴ p ⸴ 45⦆ · p ← p ⊕ 1 · n ← 0 ⊖ n · ⟧
+    int64 tmp ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 dc ↦ 0 ·
+    cycle n ≻ 0 ⟦
+        int64 q ↦ n ⊘ 10 ·
+        pe_set_byte⦅tmp ⸴ dc ⸴ 48 ⊕ (n ⊖ (q ⊗ 10))⦆ ·
+        dc ← dc ⊕ 1 ·
+        n ← q ·
+    ⟧
+    int64 k ↦ dc ⊖ 1 ·
+    cycle k ≽ 0 ⟦
+        pe_set_byte⦅buf ⸴ p ⸴ pe_get_byte⦅tmp ⸴ k⦆⦆ ·
+        p ← p ⊕ 1 ·
+        k ← k ⊖ 1 ·
+    ⟧
+    yield p ·
+⟧
+
+process http_build_get⦅text host ⸴ text path⦆ → text ⟦
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
+    int64 p ↦ 0 ·
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ "GET "⦆ ·
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ path⦆ ·
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ " HTTP/1.1\r\nHost: "⦆ ·
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ host⦆ ·
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ "\r\nConnection: close\r\n\r\n"⦆ ·
+    pe_set_byte⦅buf ⸴ p ⸴ 0⦆ ·
+    yield buf ·
+⟧
+
+process http_build_response⦅int64 status_code ⸴ text content_type ⸴ text body⦆ → text ⟦
+    int64 blen ↦ _http_cstr_len⦅body⦆ ·
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ blen ⊕ 512 ⸴ 12288 ⸴ 4⦆ ·
+    int64 p ↦ 0 ·
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ "HTTP/1.1 "⦆ ·
+    p ← _http_append_i64⦅buf ⸴ p ⸴ status_code⦆ ·
+    when status_code ≡ 200 ⟦ p ← _http_append_cstr⦅buf ⸴ p ⸴ " OK\r\n"⦆ · ⟧
+    otherwise ⟦ p ← _http_append_cstr⦅buf ⸴ p ⸴ " ERR\r\n"⦆ · ⟧
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ "Content-Type: "⦆ ·
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ content_type⦆ ·
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ "\r\nContent-Length: "⦆ ·
+    p ← _http_append_i64⦅buf ⸴ p ⸴ blen⦆ ·
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ "\r\nConnection: close\r\n\r\n"⦆ ·
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ body⦆ ·
+    pe_set_byte⦅buf ⸴ p ⸴ 0⦆ ·
+    yield buf ·
+⟧
+
+process http_parse_status⦅text raw⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle pe_get_byte⦅raw ⸴ i⦆ ≠ 0 ∧ pe_get_byte⦅raw ⸴ i⦆ ≠ 32 ⟦ i ← i ⊕ 1 · ⟧
+    when pe_get_byte⦅raw ⸴ i⦆ ≠ 32 ⟦ yield 0 ⊖ 1 · ⟧
+    i ← i ⊕ 1 ·
+    int64 code ↦ 0 ·
+    int64 digs ↦ 0 ·
+    cycle pe_get_byte⦅raw ⸴ i⦆ ≽ 48 ∧ pe_get_byte⦅raw ⸴ i⦆ ≼ 57 ⟦
+        code ← (code ⊗ 10) ⊕ (pe_get_byte⦅raw ⸴ i⦆ ⊖ 48) ·
+        digs ← digs ⊕ 1 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    when digs ≠ 3 ⟦ yield 0 ⊖ 1 · ⟧
+    yield code ·
+⟧
+
+process http_parse_body⦅text raw⦆ → text ⟦
+    int64 i ↦ 0 ·
+    cycle pe_get_byte⦅raw ⸴ i⦆ ≠ 0 ⟦
+        when pe_get_byte⦅raw ⸴ i⦆ ≡ 13 ∧ pe_get_byte⦅raw ⸴ i ⊕ 1⦆ ≡ 10 ∧ pe_get_byte⦅raw ⸴ i ⊕ 2⦆ ≡ 13 ∧ pe_get_byte⦅raw ⸴ i ⊕ 3⦆ ≡ 10 ⟦
+            yield raw ⊕ i ⊕ 4 ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield "" ·
+⟧

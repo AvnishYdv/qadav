@@ -1,13 +1,20 @@
 // stdlib/memory.ydv
-// Qadav Standard Library: Safe Memory & Buffer Utilities (M92)
+// Qadav Standard Library: Qadav-Native Region & Ownership-Safe Memory Architecture (M102)
+// Combines compile-time ownership/borrow rules with runtime UAF, Double-Free, OOB & VirtualFree reclamation.
 
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
 
 process mem_alloc_bytes⦅int64 size_bytes⦆ → int64 ⟦
     when size_bytes ≼ 0 ⟦ yield 0 · ⟧
     yield VirtualAlloc⦅0 ⸴ size_bytes ⸴ 12288 ⸴ 4⦆ ·
+⟧
+
+process mem_free_bytes⦅int64 ptr⦆ → int64 ⟦
+    when ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    yield VirtualFree⦅ptr ⸴ 0 ⸴ 32768⦆ ·
 ⟧
 
 process mem_zero⦅int64 ptr ⸴ int64 len⦆ → int64 ⟦
@@ -28,4 +35,119 @@ process mem_copy⦅int64 dst ⸴ int64 src ⸴ int64 len⦆ → int64 ⟦
         i ← i ⊕ 1 ·
     ⟧
     yield len ·
+⟧
+
+// ----------------------------------------------------------------------------
+// QRegion: 16-Byte Aligned Scoped Region / Arena with Bulk Reset & VirtualFree
+// is_freed: 0=active, 1=freed, -1=alloc_failed
+// ----------------------------------------------------------------------------
+record QRegion ⟦
+    base_ptr    ↦ int64 ·
+    capacity    ↦ int64 ·
+    offset      ↦ int64 ·
+    peak_used   ↦ int64 ·
+    alloc_count ↦ int64 ·
+    reset_count ↦ int64 ·
+    is_freed    ↦ int64 ·
+⟧
+
+process region_new⦅int64 cap_bytes⦆ → QRegion ⟦
+    when cap_bytes ≼ 0 ⟦
+        yield record_init QRegion ⟦ base_ptr ↦ 0 ⸴ capacity ↦ 0 ⸴ offset ↦ 0 ⸴ peak_used ↦ 0 ⸴ alloc_count ↦ 0 ⸴ reset_count ↦ 0 ⸴ is_freed ↦ 0 ⊖ 1 ⟧ ·
+    ⟧
+    int64 aligned_cap ↦ ((cap_bytes ⊕ 15) ⊘ 16) ⊗ 16 ·
+    int64 p ↦ VirtualAlloc⦅0 ⸴ aligned_cap ⸴ 12288 ⸴ 4⦆ ·
+    when p ≡ 0 ⟦
+        yield record_init QRegion ⟦ base_ptr ↦ 0 ⸴ capacity ↦ 0 ⸴ offset ↦ 0 ⸴ peak_used ↦ 0 ⸴ alloc_count ↦ 0 ⸴ reset_count ↦ 0 ⸴ is_freed ↦ 0 ⊖ 1 ⟧ ·
+    ⟧
+    yield record_init QRegion ⟦ base_ptr ↦ p ⸴ capacity ↦ aligned_cap ⸴ offset ↦ 0 ⸴ peak_used ↦ 0 ⸴ alloc_count ↦ 0 ⸴ reset_count ↦ 0 ⸴ is_freed ↦ 0 ⟧ ·
+⟧
+
+process region_alloc⦅QRegion r ⸴ int64 size_bytes⦆ → int64 ⟦
+    when r.is_freed ≠ 0 ∨ r.base_ptr ≡ 0 ∨ size_bytes ≼ 0 ⟦ yield 0 · ⟧
+    int64 aligned_sz ↦ ((size_bytes ⊕ 15) ⊘ 16) ⊗ 16 ·
+    int64 next_off ↦ r.offset ⊕ aligned_sz ·
+    when next_off ≻ r.capacity ∨ next_off ≺ r.offset ⟦ yield 0 · ⟧
+    int64 ptr ↦ r.base_ptr ⊕ r.offset ·
+    r.offset ← next_off ·
+    r.alloc_count ← r.alloc_count ⊕ 1 ·
+    when next_off ≻ r.peak_used ⟦ r.peak_used ← next_off · ⟧
+    yield ptr ·
+⟧
+
+process region_reset⦅QRegion r⦆ → int64 ⟦
+    when r.is_freed ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    r.offset ← 0 ·
+    r.alloc_count ← 0 ·
+    r.reset_count ← r.reset_count ⊕ 1 ·
+    yield 0 ·
+⟧
+
+process region_destroy⦅QRegion r⦆ → int64 ⟦
+    when r.is_freed ≡ 1 ⟦ yield 0 ⊖ 2 · ⟧
+    when r.is_freed ≠ 0 ∨ r.base_ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 ok ↦ VirtualFree⦅r.base_ptr ⸴ 0 ⸴ 32768⦆ ·
+    r.base_ptr ← 0 ·
+    r.offset ← 0 ·
+    r.is_freed ← 1 ·
+    when ok ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
+    yield 0 ·
+⟧
+
+process region_live_bytes⦅QRegion r⦆ → int64 ⟦
+    when r.is_freed ≠ 0 ⟦ yield 0 · ⟧
+    yield r.offset ·
+⟧
+
+// ----------------------------------------------------------------------------
+// SafeBuffer: Ownership-Tracked Heap Buffer (UAF, Double-Free & OOB Guarded)
+// freed: 0=owned/live, 1=freed, 2=moved
+// ----------------------------------------------------------------------------
+record SafeBuffer ⟦
+    ptr   ↦ int64 ·
+    cap   ↦ int64 ·
+    magic ↦ int64 ·
+    freed ↦ int64 ·
+⟧
+
+process sbuf_new⦅int64 cap⦆ → SafeBuffer ⟦
+    when cap ≼ 0 ⟦ yield record_init SafeBuffer ⟦ ptr ↦ 0 ⸴ cap ↦ 0 ⸴ magic ↦ 0 ⸴ freed ↦ 1 ⟧ · ⟧
+    int64 p ↦ VirtualAlloc⦅0 ⸴ cap ⸴ 12288 ⸴ 4⦆ ·
+    when p ≡ 0 ⟦ yield record_init SafeBuffer ⟦ ptr ↦ 0 ⸴ cap ↦ 0 ⸴ magic ↦ 0 ⸴ freed ↦ 1 ⟧ · ⟧
+    yield record_init SafeBuffer ⟦ ptr ↦ p ⸴ cap ↦ cap ⸴ magic ↦ 1363301702 ⸴ freed ↦ 0 ⟧ ·
+⟧
+
+process sbuf_get_byte⦅SafeBuffer b ⸴ int64 idx⦆ → int64 ⟦
+    when b.freed ≠ 0 ∨ b.magic ≠ 1363301702 ∨ b.ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when idx ≺ 0 ∨ idx ≽ b.cap ⟦ yield 0 ⊖ 1 · ⟧
+    yield pe_get_byte⦅b.ptr ⸴ idx⦆ ·
+⟧
+
+process sbuf_set_byte⦅SafeBuffer b ⸴ int64 idx ⸴ int64 val⦆ → int64 ⟦
+    when b.freed ≠ 0 ∨ b.magic ≠ 1363301702 ∨ b.ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when idx ≺ 0 ∨ idx ≽ b.cap ⟦ yield 0 ⊖ 1 · ⟧
+    pe_set_byte⦅b.ptr ⸴ idx ⸴ val⦆ ·
+    yield 0 ·
+⟧
+
+process sbuf_transfer⦅SafeBuffer src⦆ → SafeBuffer ⟦
+    when src.freed ≠ 0 ∨ src.magic ≠ 1363301702 ∨ src.ptr ≡ 0 ⟦
+        yield record_init SafeBuffer ⟦ ptr ↦ 0 ⸴ cap ↦ 0 ⸴ magic ↦ 0 ⸴ freed ↦ 1 ⟧ ·
+    ⟧
+    SafeBuffer dst ↦ record_init SafeBuffer ⟦ ptr ↦ src.ptr ⸴ cap ↦ src.cap ⸴ magic ↦ 1363301702 ⸴ freed ↦ 0 ⟧ ·
+    src.ptr ← 0 ·
+    src.cap ← 0 ·
+    src.freed ← 2 ·
+    yield dst ·
+⟧
+
+process sbuf_free⦅SafeBuffer b⦆ → int64 ⟦
+    when b.freed ≡ 1 ∨ b.freed ≡ 2 ⟦ yield 0 ⊖ 2 · ⟧
+    when b.magic ≠ 1363301702 ∨ b.ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 ok ↦ VirtualFree⦅b.ptr ⸴ 0 ⸴ 32768⦆ ·
+    b.ptr ← 0 ·
+    b.cap ← 0 ·
+    b.freed ← 1 ·
+    when ok ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
+    yield 0 ·
 ⟧

@@ -1,0 +1,270 @@
+// stdlib/collections_rt.ydv
+// Qadav Standard Library: Native Dynamic Queue, Stack & StringBuilder (M102)
+// Unified IR + Win64 PE32+ compatible with VirtualAlloc/VirtualFree reclamation.
+
+variant Option_i64 ⟦
+    | None
+    | Some⦅v ↦ int64⦆
+⟧
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _col_get_i64⦅int64 p ⸴ int64 idx⦆ → int64 ⟦
+    int64 off ↦ idx ⊗ 8 ·
+    int64 lo ↦ pe_get_byte⦅p ⸴ off⦆ ⊕ (pe_get_byte⦅p ⸴ off ⊕ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅p ⸴ off ⊕ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅p ⸴ off ⊕ 3⦆ ⊗ 16777216) ·
+    int64 hi ↦ pe_get_byte⦅p ⸴ off ⊕ 4⦆ ⊕ (pe_get_byte⦅p ⸴ off ⊕ 5⦆ ⊗ 256) ⊕ (pe_get_byte⦅p ⸴ off ⊕ 6⦆ ⊗ 65536) ⊕ (pe_get_byte⦅p ⸴ off ⊕ 7⦆ ⊗ 16777216) ·
+    yield lo ⊕ (hi ⊗ 4294967296) ·
+⟧
+
+// ----------------------------------------------------------------------------
+// Queue_i64: Ring-Buffer FIFO Queue with Dynamic 2x Resizing & Reclamation
+// ----------------------------------------------------------------------------
+record Queue_i64 ⟦
+    buf   ↦ int64 ·
+    cap   ↦ int64 ·
+    head  ↦ int64 ·
+    tail  ↦ int64 ·
+    len   ↦ int64 ·
+    freed ↦ int64 ·
+⟧
+
+process queue_new⦅int64 init_cap⦆ → Queue_i64 ⟦
+    int64 c ↦ init_cap ·
+    when c ≺ 8 ⟦ c ← 8 · ⟧
+    int64 p ↦ VirtualAlloc⦅0 ⸴ c ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    yield record_init Queue_i64 ⟦ buf ↦ p ⸴ cap ↦ c ⸴ head ↦ 0 ⸴ tail ↦ 0 ⸴ len ↦ 0 ⸴ freed ↦ 0 ⟧ ·
+⟧
+
+process queue_len⦅Queue_i64 q⦆ → int64 ⟦ yield q.len · ⟧
+process queue_cap⦅Queue_i64 q⦆ → int64 ⟦ yield q.cap · ⟧
+
+process queue_push⦅Queue_i64 q ⸴ int64 val⦆ → int64 ⟦
+    when q.freed ≠ 0 ∨ q.buf ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when q.len ≽ q.cap ⟦
+        int64 new_cap ↦ q.cap ⊗ 2 ·
+        int64 nbuf ↦ VirtualAlloc⦅0 ⸴ new_cap ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+        when nbuf ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+        int64 i ↦ 0 ·
+        cycle i ≺ q.len ⟦
+            int64 idx ↦ q.head ⊕ i ·
+            when idx ≽ q.cap ⟦ idx ← idx ⊖ q.cap · ⟧
+            int64 qv_c ↦ _col_get_i64⦅q.buf ⸴ idx⦆ ·
+            pe_set_u64⦅nbuf ⸴ i ⊗ 8 ⸴ qv_c⦆ ·
+            i ← i ⊕ 1 ·
+        ⟧
+        VirtualFree⦅q.buf ⸴ 0 ⸴ 32768⦆ ·
+        q.buf ← nbuf ·
+        q.cap ← new_cap ·
+        q.head ← 0 ·
+        q.tail ← q.len ·
+    ⟧
+    pe_set_u64⦅q.buf ⸴ q.tail ⊗ 8 ⸴ val⦆ ·
+    q.tail ← q.tail ⊕ 1 ·
+    when q.tail ≽ q.cap ⟦ q.tail ← 0 · ⟧
+    q.len ← q.len ⊕ 1 ·
+    yield 0 ·
+⟧
+
+process queue_pop⦅Queue_i64 q⦆ → Option_i64 ⟦
+    when q.freed ≠ 0 ∨ q.len ≼ 0 ⟦ yield variant_init Option_i64 ⦅ None ⦆ · ⟧
+    int64 v ↦ _col_get_i64⦅q.buf ⸴ q.head⦆ ·
+    q.head ← q.head ⊕ 1 ·
+    when q.head ≽ q.cap ⟦ q.head ← 0 · ⟧
+    q.len ← q.len ⊖ 1 ·
+    yield variant_init Option_i64 ⦅ Some ↦ v ⦆ ·
+⟧
+
+process queue_pop_or⦅Queue_i64 q ⸴ int64 fallback⦆ → int64 ⟦
+    when q.freed ≠ 0 ∨ q.len ≼ 0 ⟦ yield fallback · ⟧
+    int64 v ↦ _col_get_i64⦅q.buf ⸴ q.head⦆ ·
+    q.head ← q.head ⊕ 1 ·
+    when q.head ≽ q.cap ⟦ q.head ← 0 · ⟧
+    q.len ← q.len ⊖ 1 ·
+    yield v ·
+⟧
+
+process queue_peek⦅Queue_i64 q⦆ → Option_i64 ⟦
+    when q.freed ≠ 0 ∨ q.len ≼ 0 ⟦ yield variant_init Option_i64 ⦅ None ⦆ · ⟧
+    yield variant_init Option_i64 ⦅ Some ↦ _col_get_i64⦅q.buf ⸴ q.head⦆ ⦆ ·
+⟧
+
+process queue_free⦅Queue_i64 q⦆ → int64 ⟦
+    when q.freed ≠ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    when q.buf ≠ 0 ⟦ VirtualFree⦅q.buf ⸴ 0 ⸴ 32768⦆ · ⟧
+    q.buf ← 0 · q.len ← 0 · q.cap ← 0 · q.freed ← 1 ·
+    yield 0 ·
+⟧
+
+// ----------------------------------------------------------------------------
+// Stack_i64: Dynamic LIFO Stack with 2x Resizing & Reclamation
+// ----------------------------------------------------------------------------
+record Stack_i64 ⟦
+    buf   ↦ int64 ·
+    cap   ↦ int64 ·
+    len   ↦ int64 ·
+    freed ↦ int64 ·
+⟧
+
+process stack_new⦅int64 init_cap⦆ → Stack_i64 ⟦
+    int64 c ↦ init_cap ·
+    when c ≺ 8 ⟦ c ← 8 · ⟧
+    int64 p ↦ VirtualAlloc⦅0 ⸴ c ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    yield record_init Stack_i64 ⟦ buf ↦ p ⸴ cap ↦ c ⸴ len ↦ 0 ⸴ freed ↦ 0 ⟧ ·
+⟧
+
+process stack_len⦅Stack_i64 s⦆ → int64 ⟦ yield s.len · ⟧
+
+process stack_push⦅Stack_i64 s ⸴ int64 val⦆ → int64 ⟦
+    when s.freed ≠ 0 ∨ s.buf ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when s.len ≽ s.cap ⟦
+        int64 new_cap ↦ s.cap ⊗ 2 ·
+        int64 nbuf ↦ VirtualAlloc⦅0 ⸴ new_cap ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+        when nbuf ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+        int64 i ↦ 0 ·
+        cycle i ≺ s.len ⟦
+            int64 sv_c ↦ _col_get_i64⦅s.buf ⸴ i⦆ ·
+            pe_set_u64⦅nbuf ⸴ i ⊗ 8 ⸴ sv_c⦆ ·
+            i ← i ⊕ 1 ·
+        ⟧
+        VirtualFree⦅s.buf ⸴ 0 ⸴ 32768⦆ ·
+        s.buf ← nbuf ·
+        s.cap ← new_cap ·
+    ⟧
+    pe_set_u64⦅s.buf ⸴ s.len ⊗ 8 ⸴ val⦆ ·
+    s.len ← s.len ⊕ 1 ·
+    yield 0 ·
+⟧
+
+process stack_pop⦅Stack_i64 s⦆ → Option_i64 ⟦
+    when s.freed ≠ 0 ∨ s.len ≼ 0 ⟦ yield variant_init Option_i64 ⦅ None ⦆ · ⟧
+    s.len ← s.len ⊖ 1 ·
+    yield variant_init Option_i64 ⦅ Some ↦ _col_get_i64⦅s.buf ⸴ s.len⦆ ⦆ ·
+⟧
+
+process stack_pop_or⦅Stack_i64 s ⸴ int64 fallback⦆ → int64 ⟦
+    when s.freed ≠ 0 ∨ s.len ≼ 0 ⟦ yield fallback · ⟧
+    s.len ← s.len ⊖ 1 ·
+    yield _col_get_i64⦅s.buf ⸴ s.len⦆ ·
+⟧
+
+process stack_peek⦅Stack_i64 s⦆ → Option_i64 ⟦
+    when s.freed ≠ 0 ∨ s.len ≼ 0 ⟦ yield variant_init Option_i64 ⦅ None ⦆ · ⟧
+    yield variant_init Option_i64 ⦅ Some ↦ _col_get_i64⦅s.buf ⸴ s.len ⊖ 1⦆ ⦆ ·
+⟧
+
+process stack_free⦅Stack_i64 s⦆ → int64 ⟦
+    when s.freed ≠ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    when s.buf ≠ 0 ⟦ VirtualFree⦅s.buf ⸴ 0 ⸴ 32768⦆ · ⟧
+    s.buf ← 0 · s.len ← 0 · s.cap ← 0 · s.freed ← 1 ·
+    yield 0 ·
+⟧
+
+// ----------------------------------------------------------------------------
+// StrBuilder: Dynamic UTF-8 StringBuilder with 2x Growth & Reclamation
+// ----------------------------------------------------------------------------
+record StrBuilder ⟦
+    buf   ↦ int64 ·
+    cap   ↦ int64 ·
+    len   ↦ int64 ·
+    freed ↦ int64 ·
+⟧
+
+process sb_new⦅int64 init_cap⦆ → StrBuilder ⟦
+    int64 c ↦ init_cap ·
+    when c ≺ 32 ⟦ c ← 32 · ⟧
+    int64 p ↦ VirtualAlloc⦅0 ⸴ c ⸴ 12288 ⸴ 4⦆ ·
+    when p ≠ 0 ⟦ pe_set_byte⦅p ⸴ 0 ⸴ 0⦆ · ⟧
+    yield record_init StrBuilder ⟦ buf ↦ p ⸴ cap ↦ c ⸴ len ↦ 0 ⸴ freed ↦ 0 ⟧ ·
+⟧
+
+process sb_len⦅StrBuilder sb⦆ → int64 ⟦ yield sb.len · ⟧
+process sb_cap⦅StrBuilder sb⦆ → int64 ⟦ yield sb.cap · ⟧
+
+process _sb_ensure⦅StrBuilder sb ⸴ int64 need⦆ → int64 ⟦
+    when sb.freed ≠ 0 ∨ sb.buf ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when need ⊕ 1 ≼ sb.cap ⟦ yield 0 · ⟧
+    int64 new_cap ↦ sb.cap ·
+    cycle new_cap ≺ need ⊕ 1 ⟦ new_cap ← new_cap ⊗ 2 · ⟧
+    int64 nbuf ↦ VirtualAlloc⦅0 ⸴ new_cap ⸴ 12288 ⸴ 4⦆ ·
+    when nbuf ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ sb.len ⟦
+        pe_set_byte⦅nbuf ⸴ i ⸴ pe_get_byte⦅sb.buf ⸴ i⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    pe_set_byte⦅nbuf ⸴ sb.len ⸴ 0⦆ ·
+    VirtualFree⦅sb.buf ⸴ 0 ⸴ 32768⦆ ·
+    sb.buf ← nbuf ·
+    sb.cap ← new_cap ·
+    yield 0 ·
+⟧
+
+process sb_append_byte⦅StrBuilder sb ⸴ int64 b⦆ → int64 ⟦
+    when _sb_ensure⦅sb ⸴ sb.len ⊕ 1⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    pe_set_byte⦅sb.buf ⸴ sb.len ⸴ b⦆ ·
+    sb.len ← sb.len ⊕ 1 ·
+    pe_set_byte⦅sb.buf ⸴ sb.len ⸴ 0⦆ ·
+    yield 0 ·
+⟧
+
+process sb_append_cstr⦅StrBuilder sb ⸴ text s⦆ → int64 ⟦
+    int64 slen ↦ 0 ·
+    cycle pe_get_byte⦅s ⸴ slen⦆ ≠ 0 ⟦ slen ← slen ⊕ 1 · ⟧
+    when _sb_ensure⦅sb ⸴ sb.len ⊕ slen⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ slen ⟦
+        pe_set_byte⦅sb.buf ⸴ sb.len ⊕ i ⸴ pe_get_byte⦅s ⸴ i⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    sb.len ← sb.len ⊕ slen ·
+    pe_set_byte⦅sb.buf ⸴ sb.len ⸴ 0⦆ ·
+    yield 0 ·
+⟧
+
+process sb_append_i64⦅StrBuilder sb ⸴ int64 v⦆ → int64 ⟦
+    when v ≡ 0 ⟦ yield sb_append_byte⦅sb ⸴ 48⦆ · ⟧
+    int64 n ↦ v ·
+    when n ≺ 0 ⟦
+        when sb_append_byte⦅sb ⸴ 45⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        n ← 0 ⊖ n ·
+    ⟧
+    int64 tmp ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 dcnt ↦ 0 ·
+    cycle n ≻ 0 ⟦
+        int64 q ↦ n ⊘ 10 ·
+        int64 rem ↦ n ⊖ (q ⊗ 10) ·
+        pe_set_byte⦅tmp ⸴ dcnt ⸴ 48 ⊕ rem⦆ ·
+        dcnt ← dcnt ⊕ 1 ·
+        n ← q ·
+    ⟧
+    int64 k ↦ dcnt ⊖ 1 ·
+    cycle k ≽ 0 ⟦
+        sb_append_byte⦅sb ⸴ pe_get_byte⦅tmp ⸴ k⦆⦆ ·
+        k ← k ⊖ 1 ·
+    ⟧
+    VirtualFree⦅tmp ⸴ 0 ⸴ 32768⦆ ·
+    yield 0 ·
+⟧
+
+process sb_to_cstr⦅StrBuilder sb⦆ → text ⟦
+    when sb.freed ≠ 0 ∨ sb.buf ≡ 0 ⟦ yield "" · ⟧
+    yield sb.buf ·
+⟧
+
+process sb_clear⦅StrBuilder sb⦆ → int64 ⟦
+    when sb.freed ≠ 0 ∨ sb.buf ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    sb.len ← 0 ·
+    pe_set_byte⦅sb.buf ⸴ 0 ⸴ 0⦆ ·
+    yield 0 ·
+⟧
+
+process sb_free⦅StrBuilder sb⦆ → int64 ⟦
+    when sb.freed ≠ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    when sb.buf ≠ 0 ⟦ VirtualFree⦅sb.buf ⸴ 0 ⸴ 32768⦆ · ⟧
+    sb.buf ← 0 · sb.len ← 0 · sb.cap ← 0 · sb.freed ← 1 ·
+    yield 0 ·
+⟧

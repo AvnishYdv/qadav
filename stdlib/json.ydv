@@ -1,0 +1,213 @@
+// stdlib/json.ydv
+// Qadav Standard Library: Native JSON Parser, Validator & Serializer (M102)
+// Pure Qadav Source — Unified IR compatible.
+
+import collections_rt ·
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+
+process _json_skip_ws⦅text s ⸴ int64 pos⦆ → int64 ⟦
+    int64 i ↦ pos ·
+    cycle 1 ≡ 1 ⟦
+        int64 c ↦ pe_get_byte⦅s ⸴ i⦆ ·
+        when c ≡ 32 ∨ c ≡ 9 ∨ c ≡ 10 ∨ c ≡ 13 ⟦ i ← i ⊕ 1 · ⟧ otherwise ⟦ break · ⟧
+    ⟧
+    yield i ·
+⟧
+
+process _json_skip_str⦅text s ⸴ int64 pos⦆ → int64 ⟦
+    when pe_get_byte⦅s ⸴ pos⦆ ≠ 34 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 i ↦ pos ⊕ 1 ·
+    cycle 1 ≡ 1 ⟦
+        int64 c ↦ pe_get_byte⦅s ⸴ i⦆ ·
+        when c ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        when c ≡ 92 ⟦
+            when pe_get_byte⦅s ⸴ i ⊕ 1⦆ ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+            i ← i ⊕ 2 ·
+        ⟧ otherwise ⟦
+            when c ≡ 34 ⟦ yield i ⊕ 1 · ⟧
+            i ← i ⊕ 1 ·
+        ⟧
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process _json_skip_val⦅text s ⸴ int64 pos ⸴ int64 depth⦆ → int64 ⟦
+    when depth ≻ 64 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 i ↦ _json_skip_ws⦅s ⸴ pos⦆ ·
+    int64 c ↦ pe_get_byte⦅s ⸴ i⦆ ·
+    when c ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    // String
+    when c ≡ 34 ⟦ yield _json_skip_str⦅s ⸴ i⦆ · ⟧
+    // Object
+    when c ≡ 123 ⟦
+        i ← _json_skip_ws⦅s ⸴ i ⊕ 1⦆ ·
+        when pe_get_byte⦅s ⸴ i⦆ ≡ 125 ⟦ yield i ⊕ 1 · ⟧
+        cycle 1 ≡ 1 ⟦
+            i ← _json_skip_ws⦅s ⸴ i⦆ ·
+            i ← _json_skip_str⦅s ⸴ i⦆ ·
+            when i ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+            i ← _json_skip_ws⦅s ⸴ i⦆ ·
+            when pe_get_byte⦅s ⸴ i⦆ ≠ 58 ⟦ yield 0 ⊖ 1 · ⟧
+            i ← _json_skip_val⦅s ⸴ i ⊕ 1 ⸴ depth ⊕ 1⦆ ·
+            when i ≺ 0 ⟦ yield i · ⟧
+            i ← _json_skip_ws⦅s ⸴ i⦆ ·
+            int64 sep ↦ pe_get_byte⦅s ⸴ i⦆ ·
+            when sep ≡ 125 ⟦ yield i ⊕ 1 · ⟧
+            when sep ≠ 44 ⟦ yield 0 ⊖ 1 · ⟧
+            i ← i ⊕ 1 ·
+        ⟧
+    ⟧
+    // Array
+    when c ≡ 91 ⟦
+        i ← _json_skip_ws⦅s ⸴ i ⊕ 1⦆ ·
+        when pe_get_byte⦅s ⸴ i⦆ ≡ 93 ⟦ yield i ⊕ 1 · ⟧
+        cycle 1 ≡ 1 ⟦
+            i ← _json_skip_val⦅s ⸴ i ⸴ depth ⊕ 1⦆ ·
+            when i ≺ 0 ⟦ yield i · ⟧
+            i ← _json_skip_ws⦅s ⸴ i⦆ ·
+            int64 asep ↦ pe_get_byte⦅s ⸴ i⦆ ·
+            when asep ≡ 93 ⟦ yield i ⊕ 1 · ⟧
+            when asep ≠ 44 ⟦ yield 0 ⊖ 1 · ⟧
+            i ← i ⊕ 1 ·
+        ⟧
+    ⟧
+    // true (116)
+    when c ≡ 116 ∧ pe_get_byte⦅s ⸴ i ⊕ 1⦆ ≡ 114 ∧ pe_get_byte⦅s ⸴ i ⊕ 2⦆ ≡ 117 ∧ pe_get_byte⦅s ⸴ i ⊕ 3⦆ ≡ 101 ⟦ yield i ⊕ 4 · ⟧
+    // false (102)
+    when c ≡ 102 ∧ pe_get_byte⦅s ⸴ i ⊕ 1⦆ ≡ 97 ∧ pe_get_byte⦅s ⸴ i ⊕ 2⦆ ≡ 108 ∧ pe_get_byte⦅s ⸴ i ⊕ 3⦆ ≡ 115 ∧ pe_get_byte⦅s ⸴ i ⊕ 4⦆ ≡ 101 ⟦ yield i ⊕ 5 · ⟧
+    // null (110)
+    when c ≡ 110 ∧ pe_get_byte⦅s ⸴ i ⊕ 1⦆ ≡ 117 ∧ pe_get_byte⦅s ⸴ i ⊕ 2⦆ ≡ 108 ∧ pe_get_byte⦅s ⸴ i ⊕ 3⦆ ≡ 108 ⟦ yield i ⊕ 4 · ⟧
+    // Number
+    when c ≡ 45 ⟦ i ← i ⊕ 1 · c ← pe_get_byte⦅s ⸴ i⦆ · ⟧
+    when c ≺ 48 ∨ c ≻ 57 ⟦ yield 0 ⊖ 1 · ⟧
+    cycle pe_get_byte⦅s ⸴ i⦆ ≽ 48 ∧ pe_get_byte⦅s ⸴ i⦆ ≼ 57 ⟦ i ← i ⊕ 1 · ⟧
+    when pe_get_byte⦅s ⸴ i⦆ ≡ 46 ⟦
+        i ← i ⊕ 1 ·
+        when pe_get_byte⦅s ⸴ i⦆ ≺ 48 ∨ pe_get_byte⦅s ⸴ i⦆ ≻ 57 ⟦ yield 0 ⊖ 1 · ⟧
+        cycle pe_get_byte⦅s ⸴ i⦆ ≽ 48 ∧ pe_get_byte⦅s ⸴ i⦆ ≼ 57 ⟦ i ← i ⊕ 1 · ⟧
+    ⟧
+    yield i ·
+⟧
+
+// Returns 1 if valid JSON, 0 otherwise
+process json_validate⦅text s⦆ → int64 ⟦
+    int64 end_p ↦ _json_skip_val⦅s ⸴ 0 ⸴ 0⦆ ·
+    when end_p ≺ 0 ⟦ yield 0 · ⟧
+    int64 tail ↦ _json_skip_ws⦅s ⸴ end_p⦆ ·
+    when pe_get_byte⦅s ⸴ tail⦆ ≡ 0 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process _json_find_key⦅text s ⸴ text key⦆ → int64 ⟦
+    int64 i ↦ _json_skip_ws⦅s ⸴ 0⦆ ·
+    when pe_get_byte⦅s ⸴ i⦆ ≠ 123 ⟦ yield 0 ⊖ 1 · ⟧
+    i ← _json_skip_ws⦅s ⸴ i ⊕ 1⦆ ·
+    when pe_get_byte⦅s ⸴ i⦆ ≡ 125 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 klen ↦ 0 ·
+    cycle pe_get_byte⦅key ⸴ klen⦆ ≠ 0 ⟦ klen ← klen ⊕ 1 · ⟧
+    cycle 1 ≡ 1 ⟦
+        i ← _json_skip_ws⦅s ⸴ i⦆ ·
+        when pe_get_byte⦅s ⸴ i⦆ ≠ 34 ⟦ yield 0 ⊖ 1 · ⟧
+        int64 ks ↦ i ⊕ 1 ·
+        int64 ke ↦ _json_skip_str⦅s ⸴ i⦆ ·
+        when ke ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        int64 eq ↦ 0 ·
+        when (ke ⊖ 1 ⊖ ks) ≡ klen ⟦
+            eq ← 1 ·
+            int64 ki ↦ 0 ·
+            cycle ki ≺ klen ⟦
+                when pe_get_byte⦅s ⸴ ks ⊕ ki⦆ ≠ pe_get_byte⦅key ⸴ ki⦆ ⟦ eq ← 0 · break · ⟧
+                ki ← ki ⊕ 1 ·
+            ⟧
+        ⟧
+        i ← _json_skip_ws⦅s ⸴ ke⦆ ·
+        when pe_get_byte⦅s ⸴ i⦆ ≠ 58 ⟦ yield 0 ⊖ 1 · ⟧
+        int64 val_pos ↦ _json_skip_ws⦅s ⸴ i ⊕ 1⦆ ·
+        when eq ≡ 1 ⟦ yield val_pos · ⟧
+        i ← _json_skip_val⦅s ⸴ val_pos ⸴ 1⦆ ·
+        when i ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        i ← _json_skip_ws⦅s ⸴ i⦆ ·
+        int64 sep ↦ pe_get_byte⦅s ⸴ i⦆ ·
+        when sep ≡ 125 ⟦ yield 0 ⊖ 1 · ⟧
+        when sep ≠ 44 ⟦ yield 0 ⊖ 1 · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process json_get_int⦅text s ⸴ text key ⸴ int64 default_val⦆ → int64 ⟦
+    int64 vp ↦ _json_find_key⦅s ⸴ key⦆ ·
+    when vp ≺ 0 ⟦ yield default_val · ⟧
+    int64 neg ↦ 0 ·
+    when pe_get_byte⦅s ⸴ vp⦆ ≡ 45 ⟦ neg ← 1 · vp ← vp ⊕ 1 · ⟧
+    int64 c0 ↦ pe_get_byte⦅s ⸴ vp⦆ ·
+    when c0 ≺ 48 ∨ c0 ≻ 57 ⟦ yield default_val · ⟧
+    int64 acc ↦ 0 ·
+    cycle pe_get_byte⦅s ⸴ vp⦆ ≽ 48 ∧ pe_get_byte⦅s ⸴ vp⦆ ≼ 57 ⟦
+        acc ← (acc ⊗ 10) ⊕ (pe_get_byte⦅s ⸴ vp⦆ ⊖ 48) ·
+        vp ← vp ⊕ 1 ·
+    ⟧
+    when neg ≡ 1 ⟦ yield 0 ⊖ acc · ⟧
+    yield acc ·
+⟧
+
+process json_get_bool⦅text s ⸴ text key ⸴ int64 default_val⦆ → int64 ⟦
+    int64 vp ↦ _json_find_key⦅s ⸴ key⦆ ·
+    when vp ≺ 0 ⟦ yield default_val · ⟧
+    when pe_get_byte⦅s ⸴ vp⦆ ≡ 116 ⟦ yield 1 · ⟧
+    when pe_get_byte⦅s ⸴ vp⦆ ≡ 102 ⟦ yield 0 · ⟧
+    yield default_val ·
+⟧
+
+process json_get_str⦅text s ⸴ text key⦆ → text ⟦
+    int64 vp ↦ _json_find_key⦅s ⸴ key⦆ ·
+    when vp ≺ 0 ∨ pe_get_byte⦅s ⸴ vp⦆ ≠ 34 ⟦ yield "" · ⟧
+    int64 ve ↦ _json_skip_str⦅s ⸴ vp⦆ ·
+    when ve ≺ 0 ⟦ yield "" · ⟧
+    int64 slen ↦ (ve ⊖ 1) ⊖ (vp ⊕ 1) ·
+    int64 out ↦ VirtualAlloc⦅0 ⸴ slen ⊕ 4 ⸴ 12288 ⸴ 4⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ slen ⟦
+        pe_set_byte⦅out ⸴ i ⸴ pe_get_byte⦅s ⸴ vp ⊕ 1 ⊕ i⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    pe_set_byte⦅out ⸴ slen ⸴ 0⦆ ·
+    yield out ·
+⟧
+
+process json_arr_len⦅text s⦆ → int64 ⟦
+    int64 i ↦ _json_skip_ws⦅s ⸴ 0⦆ ·
+    when pe_get_byte⦅s ⸴ i⦆ ≠ 91 ⟦ yield 0 ⊖ 1 · ⟧
+    i ← _json_skip_ws⦅s ⸴ i ⊕ 1⦆ ·
+    when pe_get_byte⦅s ⸴ i⦆ ≡ 93 ⟦ yield 0 · ⟧
+    int64 cnt ↦ 0 ·
+    cycle 1 ≡ 1 ⟦
+        i ← _json_skip_val⦅s ⸴ i ⸴ 1⦆ ·
+        when i ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        cnt ← cnt ⊕ 1 ·
+        i ← _json_skip_ws⦅s ⸴ i⦆ ·
+        int64 sep ↦ pe_get_byte⦅s ⸴ i⦆ ·
+        when sep ≡ 93 ⟦ yield cnt · ⟧
+        when sep ≠ 44 ⟦ yield 0 ⊖ 1 · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process json_stringify_kv2⦅text k1 ⸴ text v1 ⸴ text k2 ⸴ int64 v2⦆ → text ⟦
+    StrBuilder sb ↦ sb_new⦅128⦆ ·
+    sb_append_cstr⦅sb ⸴ "{\""⦆ ·
+    sb_append_cstr⦅sb ⸴ k1⦆ ·
+    sb_append_cstr⦅sb ⸴ "\":\""⦆ ·
+    sb_append_cstr⦅sb ⸴ v1⦆ ·
+    sb_append_cstr⦅sb ⸴ "\",\""⦆ ·
+    sb_append_cstr⦅sb ⸴ k2⦆ ·
+    sb_append_cstr⦅sb ⸴ "\":"⦆ ·
+    sb_append_i64⦅sb ⸴ v2⦆ ·
+    sb_append_cstr⦅sb ⸴ "}"⦆ ·
+    yield sb_to_cstr⦅sb⦆ ·
+⟧
