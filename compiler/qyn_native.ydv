@@ -8108,7 +8108,7 @@ process _qyn_is_ir_compatible⦅int64 ctx⦆ → int64 ⟦
     cycle ti ≺ tcnt ⟦
         int64 k ↦ ctx_tok_kind⦅ctx ⸴ ti⦆ ·
         when k ≡ 10 ⟦ has_proc ← 1 · ⟧
-        when k ≡ 95 ∨ k ≡ 65 ∨ k ≡ 66 ⟦ yield 0 · ⟧
+        when k ≡ 65 ∨ k ≡ 66 ⟦ yield 0 · ⟧
         when (k ≡ 18 ∨ k ≡ 60) ∧ (ti ⊕ 2) ≺ tcnt ∧ ctx_tok_kind⦅ctx ⸴ ti ⊕ 2⦆ ≡ 36 ⟦ yield 0 · ⟧
         when k ≡ 29 ∧ (ti ⊕ 1) ≺ tcnt ∧ ctx_tok_kind⦅ctx ⸴ ti ⊕ 1⦆ ≡ 1 ⟦
             int64 at_o ↦ ctx_tok_soff⦅ctx ⸴ ti ⊕ 1⦆ · int64 at_l ↦ ctx_tok_slen⦅ctx ⸴ ti ⊕ 1⦆ ·
@@ -8160,6 +8160,8 @@ process qyn_ir_backend_compile_to_pe⦅int64 ctx ⸴ int64 out_exe_ptr ⸴ int64
     int64 recs_buf ↦ VirtualAlloc⦅0 ⸴ 8192 ⸴ 12288 ⸴ 4⦆ ·
     int64 recf_buf ↦ VirtualAlloc⦅0 ⸴ 16384 ⸴ 12288 ⸴ 4⦆ ·
     int64 qtb_buf ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
+    int64 exp_flags ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
+    int64 is_dll_be ↦ ctx_get_u64⦅ctx ⸴ 304⦆ ·
     pe_set_byte⦅rdata_buf ⸴ 0 ⸴ 10⦆ · pe_set_byte⦅rdata_buf ⸴ 1 ⸴ 0⦆ ·
     pe_set_u64⦅st ⸴ 0 ⸴ ctx⦆ · pe_set_u64⦅st ⸴ 16 ⸴ tcnt⦆ ·
     int64 avs_stack ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
@@ -8330,6 +8332,9 @@ process qyn_ir_backend_compile_to_pe⦅int64 ctx ⸴ int64 out_exe_ptr ⸴ int64
                     rty_p ← _ir_be_parse_ty⦅st ⸴ rsc_f ⊖ 1⦆ ·
                 ⟧
                 pe_set_u32⦅ft ⸴ foff ⊕ 12 ⸴ rty_p⦆ ·
+                when ti ≻ 0 ∧ ctx_tok_kind⦅ctx ⸴ ti ⊖ 1⦆ ≡ 95 ⟦
+                    pe_set_u32⦅exp_flags ⸴ fcnt ⊗ 4 ⸴ 1⦆ ·
+                ⟧
                 when nlen ≡ 4 ∧ ctx_bytes_eq⦅src ⊕ noff ⸴ 4 ⸴ "main" ⸴ 4⦆ ≡ 1 ⟦ main_idx ← fcnt · ⟧
                 fcnt ← fcnt ⊕ 1 ·
             ⟧
@@ -8582,9 +8587,43 @@ process qyn_ir_backend_compile_to_pe⦅int64 ctx ⸴ int64 out_exe_ptr ⸴ int64
     ⟧
     pe_set_byte⦅obj_path ⸴ pi_o ⸴ 46⦆ · pe_set_byte⦅obj_path ⸴ pi_o ⊕ 1 ⸴ 111⦆ ·
     pe_set_byte⦅obj_path ⸴ pi_o ⊕ 2 ⸴ 98⦆ · pe_set_byte⦅obj_path ⸴ pi_o ⊕ 3 ⸴ 106⦆ · pe_set_byte⦅obj_path ⸴ pi_o ⊕ 4 ⸴ 0⦆ ·
+    int64 entry_pc_be ↦ ctx_get_u32⦅fn_pcs ⸴ main_idx ⊗ 4⦆ ·
+    int64 exp_tbl_be ↦ 0 ·
+    int64 exp_cnt_be ↦ 0 ·
+    when is_dll_be ≡ 1 ⟦
+        entry_pc_be ← cur_p ·
+        pe_set_byte⦅code_buf ⸴ cur_p ⸴ 184⦆ ·
+        pe_set_u32⦅code_buf ⸴ cur_p ⊕ 1 ⸴ 1⦆ ·
+        pe_set_byte⦅code_buf ⸴ cur_p ⊕ 5 ⸴ 195⦆ ·
+        cur_p ← cur_p ⊕ 6 ·
+        exp_tbl_be ← VirtualAlloc⦅0 ⸴ 16384 ⸴ 12288 ⸴ 4⦆ ·
+        int64 exp_strs_be ↦ VirtualAlloc⦅0 ⸴ 32768 ⸴ 12288 ⸴ 4⦆ ·
+        int64 exp_scur ↦ 0 ·
+        int64 ei_be ↦ 0 ·
+        cycle ei_be ≺ fcnt ⟦
+            when ir_get_u32⦅exp_flags ⸴ ei_be ⊗ 4⦆ ≡ 1 ⟦
+                int64 efoff ↦ ei_be ⊗ 16 ·
+                int64 enoff ↦ ir_get_u32⦅ft ⸴ efoff⦆ ·
+                int64 enlen ↦ ir_get_u32⦅ft ⸴ efoff ⊕ 4⦆ ·
+                int64 nptr_be ↦ exp_strs_be ⊕ exp_scur ·
+                int64 ek_be ↦ 0 ·
+                cycle ek_be ≺ enlen ⟦
+                    pe_set_byte⦅nptr_be ⸴ ek_be ⸴ pe_get_byte⦅src ⸴ enoff ⊕ ek_be⦆⦆ ·
+                    ek_be ← ek_be ⊕ 1 ·
+                ⟧
+                pe_set_byte⦅nptr_be ⸴ enlen ⸴ 0⦆ ·
+                exp_scur ← exp_scur ⊕ enlen ⊕ 1 ·
+                pe_set_u64⦅exp_tbl_be ⸴ exp_cnt_be ⊗ 16 ⸴ nptr_be⦆ ·
+                pe_set_u32⦅exp_tbl_be ⸴ (exp_cnt_be ⊗ 16) ⊕ 8 ⸴ ctx_get_u32⦅fn_pcs ⸴ ei_be ⊗ 4⦆⦆ ·
+                pe_set_u32⦅exp_tbl_be ⸴ (exp_cnt_be ⊗ 16) ⊕ 12 ⸴ exp_cnt_be⦆ ·
+                exp_cnt_be ← exp_cnt_be ⊕ 1 ·
+            ⟧
+            ei_be ← ei_be ⊕ 1 ·
+        ⟧
+    ⟧
     pe_set_u64⦅sd ⸴ 0 ⸴ code_buf⦆ · pe_set_u64⦅sd ⸴ 8 ⸴ cur_p⦆ ·
     pe_set_u64⦅sd ⸴ 32 ⸴ rdata_buf⦆ · pe_set_u64⦅sd ⸴ 40 ⸴ ctx_get_u64⦅st ⸴ 128⦆⦆ ·
-    pe_set_u64⦅syms ⸴ 0 ⸴ "main"⦆ · pe_set_u32⦅syms ⸴ 8 ⸴ ctx_get_u32⦅fn_pcs ⸴ main_idx ⊗ 4⦆⦆ · pe_set_u32⦅syms ⸴ 12 ⸴ 1⦆ ·
+    pe_set_u64⦅syms ⸴ 0 ⸴ "main"⦆ · pe_set_u32⦅syms ⸴ 8 ⸴ entry_pc_be⦆ · pe_set_u32⦅syms ⸴ 12 ⸴ 1⦆ ·
     pe_set_u64⦅syms ⸴ 32 ⸴ ".rdata"⦆ · pe_set_u32⦅syms ⸴ 40 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 44 ⸴ 3⦆ ·
     pe_set_u64⦅syms ⸴ 64 ⸴ "ExitProcess"⦆ · pe_set_u32⦅syms ⸴ 72 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 76 ⸴ 0⦆ ·
     pe_set_u64⦅syms ⸴ 96 ⸴ "GetStdHandle"⦆ · pe_set_u32⦅syms ⸴ 104 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 108 ⸴ 0⦆ ·
@@ -8600,7 +8639,11 @@ process qyn_ir_backend_compile_to_pe⦅int64 ctx ⸴ int64 out_exe_ptr ⸴ int64
     pe_set_u64⦅syms ⸴ 416 ⸴ "GetCommandLineA"⦆ · pe_set_u32⦅syms ⸴ 424 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 428 ⸴ 0⦆ ·
     pe_set_u64⦅syms ⸴ 448 ⸴ "VirtualFree"⦆ · pe_set_u32⦅syms ⸴ 456 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 460 ⸴ 0⦆ ·
     when coff_write_obj_ex⦅sd ⸴ syms ⸴ 15 ⸴ rel_buf ⸴ ctx_get_u64⦅st ⸴ 144⦆ ⸴ obj_path⦆ ≠ 0 ⟦ yield 31 · ⟧
-    when coff_link_objects_raw⦅obj_path ⸴ 1 ⸴ out_exe_ptr⦆ ≠ 0 ⟦ yield 32 · ⟧
+    when is_dll_be ≡ 1 ⟦
+        when coff_link_objects_dll⦅obj_path ⸴ 1 ⸴ out_exe_ptr ⸴ exp_tbl_be ⸴ exp_cnt_be⦆ ≠ 0 ⟦ yield 32 · ⟧
+    ⟧ otherwise ⟦
+        when coff_link_objects_raw⦅obj_path ⸴ 1 ⸴ out_exe_ptr⦆ ≠ 0 ⟦ yield 32 · ⟧
+    ⟧
     emit "[IR-BACKEND] fns=" · emit cur_fn · emit "\n" ·
     yield 0 ·
 ⟧
@@ -8812,7 +8855,8 @@ process qyn_compile_source_to_pe_buf_ex⦅int64 src_ptr ⸴ int64 src_len ⸴ in
         int64 ir_out_p ↦ ctx_get_u64⦅inc_ctx ⸴ 16056⦆ ·
         int64 ir_compat ↦ _qyn_is_ir_compatible⦅ctx⦆ ·
         when want_ir_be ≡ 1 ∧ ir_compat ≡ 0 ⟦ yield 24 · ⟧
-        when is_dll ≡ 0 ∧ is_chk_m ≡ 0 ∧ ir_out_p ≠ 0 ∧ want_leg ≡ 0 ∧ (want_ir_be ≡ 1 ∨ ir_compat ≡ 1) ⟦
+        when is_chk_m ≡ 0 ∧ ir_out_p ≠ 0 ∧ want_leg ≡ 0 ∧ (want_ir_be ≡ 1 ∨ ir_compat ≡ 1) ⟦
+            pe_set_u64⦅ctx ⸴ 304 ⸴ is_dll⦆ ·
             int64 ir_no_opt ↦ ctx_get_u64⦅inc_ctx ⸴ 16096⦆ ·
             int64 ir_be_rc ↦ qyn_ir_backend_compile_to_pe⦅ctx ⸴ ir_out_p ⸴ ir_no_opt⦆ ·
             when ir_be_rc ≠ 0 ⟦ yield ir_be_rc · ⟧

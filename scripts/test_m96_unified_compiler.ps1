@@ -71,7 +71,8 @@ process main() -> int64 {
     # TEST 2: Explicit code=24 Diagnostic (No Silent Fallback)
     # -------------------------------------------------------------------------
     $recSrc = @'
-export process main() -> int64 {
+declare i64 @unknown_ext_fn_m96()
+process main() -> int64 {
     yield 0 .
 }
 '@

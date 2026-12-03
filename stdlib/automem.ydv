@@ -248,9 +248,17 @@ process am_unlink⦅AutoHeap h ⸴ int64 src ⸴ int64 dst⦆ → int64 ⟦
 // Mark-and-sweep reachability collector from explicit root handles in roots_buf (n_roots x i64).
 // Automatically detects and reclaims arbitrary 2-node, 3-node, and N-node unreachable cycles
 // while preserving all reachable objects, shared references, and reachable cycles.
+// Error codes: -1=OOM, -2=negative n_roots, -3=null roots_buf with n_roots>0,
+//              -4=n_roots exceeds max_slots, -5=corrupted/missing heap metadata
 process am_gc_collect⦅AutoHeap h ⸴ int64 roots_buf ⸴ int64 n_roots⦆ → int64 ⟦
+    when n_roots ≺ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    when n_roots ≻ 0 ∧ roots_buf ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
+    when n_roots ≻ h.max_slots ⟦ yield 0 ⊖ 4 · ⟧
+    when h.slot_table ≡ 0 ∨ h.edge_table ≡ 0 ∨ h.next_slot ≺ 0 ∨ h.next_slot ≻ h.max_slots ∨ h.edge_cnt ≺ 0 ∨ h.edge_cnt ≻ h.max_edges ⟦
+        yield 0 ⊖ 5 ·
+    ⟧
     int64 nslots ↦ h.next_slot ·
-    when nslots ≼ 0 ⟦ yield 0 · ⟧
+    when nslots ≡ 0 ⟦ yield 0 · ⟧
     int64 mark ↦ VirtualAlloc⦅0 ⸴ nslots ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
     int64 queue ↦ VirtualAlloc⦅0 ⸴ nslots ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
     when mark ≡ 0 ∨ queue ≡ 0 ⟦
@@ -265,11 +273,17 @@ process am_gc_collect⦅AutoHeap h ⸴ int64 roots_buf ⸴ int64 n_roots⦆ → 
         int64 rh ↦ _am_get_u64⦅roots_buf ⸴ ri ⊗ 8⦆ ·
         when rh ≽ 1 ∧ rh ≼ nslots ⟦
             int64 rsid ↦ rh ⊖ 1 ·
-            when _am_get_u64⦅h.slot_table ⸴ (rsid ⊗ 32) ⊕ 24⦆ ≡ 1 ∧ _am_get_u64⦅mark ⸴ rsid ⊗ 8⦆ ≡ 0 ⟦
-                pe_set_u64⦅mark ⸴ rsid ⊗ 8 ⸴ 1⦆ ·
-                pe_set_u64⦅queue ⸴ q_tail ⊗ 8 ⸴ rh⦆ ·
-                q_tail ← q_tail ⊕ 1 ·
+            when _am_get_u64⦅h.slot_table ⸴ (rsid ⊗ 32) ⊕ 24⦆ ≡ 1 ⟦
+                when _am_get_u64⦅mark ⸴ rsid ⊗ 8⦆ ≡ 0 ⟦
+                    pe_set_u64⦅mark ⸴ rsid ⊗ 8 ⸴ 1⦆ ·
+                    pe_set_u64⦅queue ⸴ q_tail ⊗ 8 ⸴ rh⦆ ·
+                    q_tail ← q_tail ⊕ 1 ·
+                ⟧
+            ⟧ otherwise ⟦
+                h.uaf_traps ← h.uaf_traps ⊕ 1 ·
             ⟧
+        ⟧ otherwise ⟦
+            h.uaf_traps ← h.uaf_traps ⊕ 1 ·
         ⟧
         ri ← ri ⊕ 1 ·
     ⟧

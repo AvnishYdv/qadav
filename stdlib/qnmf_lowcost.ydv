@@ -12,6 +12,8 @@ declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
 declare i64 @ReadFile(i64, i64, i64, i64, i64)
 declare i64 @WriteFile(i64, i64, i64, i64, i64)
 declare i64 @CloseHandle(i64)
+declare i64 @GetFileSize(i64, i64)
+declare i64 @DeleteFileA(i64)
 declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 declare void @pe_set_u32(i64, i64, i64)
@@ -146,14 +148,42 @@ process qnmf_q8_save_persistent⦅QnmfCompactQ8 qf ⸴ text path⦆ → int64 �
     cycle i ≺ qf.bytes_used ⟦ pe_set_byte⦅buf ⸴ pos ⊕ i ⸴ pe_get_byte⦅qf.q_mats ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
     int64 csum_val ↦ _q8_fnv1a⦅buf ⸴ tot⦆ ·
     pe_set_u64⦅buf ⸴ 24 ⸴ csum_val⦆ ·
-    int64 h ↦ CreateFileA⦅path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
-    when h ≡ 0 ⊖ 1 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 1 · ⟧
+    // Stage to <path>.tmp first so serialization/IO failure never corrupts an existing checkpoint
+    int64 tpath ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
+    when tpath ≡ 0 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 3 · ⟧
+    int64 pi ↦ 0 ·
+    cycle pe_get_byte⦅path ⸴ pi⦆ ≠ 0 ∧ pi ≺ 1000 ⟦
+        pe_set_byte⦅tpath ⸴ pi ⸴ pe_get_byte⦅path ⸴ pi⦆⦆ ·
+        pi ← pi ⊕ 1 ·
+    ⟧
+    pe_set_byte⦅tpath ⸴ pi ⸴ 46⦆ · pe_set_byte⦅tpath ⸴ pi ⊕ 1 ⸴ 116⦆ ·
+    pe_set_byte⦅tpath ⸴ pi ⊕ 2 ⸴ 109⦆ · pe_set_byte⦅tpath ⸴ pi ⊕ 3 ⸴ 112⦆ · pe_set_byte⦅tpath ⸴ pi ⊕ 4 ⸴ 0⦆ ·
     int64 bw ↦ VirtualAlloc⦅0 ⸴ 8 ⸴ 12288 ⸴ 4⦆ ·
+    when bw ≡ 0 ⟦ VirtualFree⦅tpath ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 3 · ⟧
+    int64 ht ↦ CreateFileA⦅tpath ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    when ht ≡ 0 ⊖ 1 ⟦ VirtualFree⦅bw ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅tpath ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 1 · ⟧
+    int64 twok ↦ WriteFile⦅ht ⸴ buf ⸴ tot ⸴ bw ⸴ 0⦆ ·
+    int64 twrote ↦ 0 ·
+    mul ← 1 · bi ← 0 · cycle bi ≺ 8 ⟦ twrote ← twrote ⊕ (pe_get_byte⦅bw ⸴ bi⦆ ⊗ mul) · mul ← mul ⊗ 256 · bi ← bi ⊕ 1 · ⟧
+    CloseHandle⦅ht⦆ ·
+    when twok ≡ 0 ∨ twrote ≠ tot ⟦
+        DeleteFileA⦅tpath⦆ ·
+        VirtualFree⦅bw ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅tpath ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ⊖ 5 ·
+    ⟧
+    int64 h ↦ CreateFileA⦅path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    when h ≡ 0 ⊖ 1 ⟦
+        DeleteFileA⦅tpath⦆ ·
+        VirtualFree⦅bw ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅tpath ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ⊖ 1 ·
+    ⟧
+    pe_set_u64⦅bw ⸴ 0 ⸴ 0⦆ ·
     int64 wok ↦ WriteFile⦅h ⸴ buf ⸴ tot ⸴ bw ⸴ 0⦆ ·
     int64 wrote ↦ 0 ·
     mul ← 1 · bi ← 0 · cycle bi ≺ 8 ⟦ wrote ← wrote ⊕ (pe_get_byte⦅bw ⸴ bi⦆ ⊗ mul) · mul ← mul ⊗ 256 · bi ← bi ⊕ 1 · ⟧
     CloseHandle⦅h⦆ ·
-    VirtualFree⦅bw ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+    DeleteFileA⦅tpath⦆ ·
+    VirtualFree⦅bw ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅tpath ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
     when wok ≡ 0 ∨ wrote ≠ tot ⟦ yield 0 ⊖ 5 · ⟧
     yield tot ·
 ⟧
@@ -165,14 +195,22 @@ process _q8_err_ckpt⦅int64 err_code ⸴ array<float64> esc ⸴ array<int64> es
 // Error codes returned in QnmfCompactQ8.dim (< 0):
 //  -1 = missing/unreadable file, -2 = bad magic, -3 = truncated/size mismatch/trailing bytes,
 //  -4 = FNV-1a corruption checksum mismatch, -5 = unsupported version,
-//  -6 = invalid dims/slots bounds, -7 = invalid/non-positive/non-finite scale, -8 = ReadFile error
+//  -6 = invalid dims/slots bounds, -7 = invalid/non-positive/non-finite scale, -8 = ReadFile error, -9 = OOM
 process qnmf_q8_load_persistent⦅text path⦆ → QnmfCompactQ8 ⟦
     array<float64> esc ↦ _q4_alloc_f64_arr⦅1⦆ ·
     array<int64> esu ↦ _q4_alloc_i64_arr⦅1⦆ ·
     int64 h ↦ CreateFileA⦅path ⸴ 2147483648 ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ 0 ⊖ 1 ⟦ yield _q8_err_ckpt⦅0 ⊖ 1 ⸴ esc ⸴ esu⦆ · ⟧
+    int64 fsz ↦ GetFileSize⦅h ⸴ 0⦆ ·
+    when fsz ≺ 32 ∨ fsz ≻ 1048576 ⟦ CloseHandle⦅h⦆ · yield _q8_err_ckpt⦅0 ⊖ 3 ⸴ esc ⸴ esu⦆ · ⟧
     int64 buf ↦ VirtualAlloc⦅0 ⸴ 1048584 ⸴ 12288 ⸴ 4⦆ ·
     int64 br ↦ VirtualAlloc⦅0 ⸴ 8 ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ∨ br ≡ 0 ⟦
+        when buf ≠ 0 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · ⟧
+        when br ≠ 0 ⟦ VirtualFree⦅br ⸴ 0 ⸴ 32768⦆ · ⟧
+        CloseHandle⦅h⦆ ·
+        yield _q8_err_ckpt⦅0 ⊖ 9 ⸴ esc ⸴ esu⦆ ·
+    ⟧
     int64 rok ↦ ReadFile⦅h ⸴ buf ⸴ 1048580 ⸴ br ⸴ 0⦆ ·
     CloseHandle⦅h⦆ ·
     int64 got ↦ 0 · int64 mul ↦ 1 · int64 bi ↦ 0 ·
@@ -222,6 +260,7 @@ process qnmf_q8_load_persistent⦅text path⦆ → QnmfCompactQ8 ⟦
         s ← s ⊕ 1 ·
     ⟧
     int64 qm ↦ VirtualAlloc⦅0 ⸴ tot_b ⊕ 64 ⸴ 12288 ⸴ 4⦆ ·
+    when qm ≡ 0 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield _q8_err_ckpt⦅0 ⊖ 9 ⸴ esc ⸴ esu⦆ · ⟧
     int64 pos ↦ 32 ⊕ (ns ⊗ 8) ·
     int64 i ↦ 0 ·
     cycle i ≺ tot_b ⟦ pe_set_byte⦅qm ⸴ i ⸴ pe_get_byte⦅buf ⸴ pos ⊕ i⦆⦆ · i ← i ⊕ 1 · ⟧

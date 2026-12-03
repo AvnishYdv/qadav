@@ -7,6 +7,7 @@ import qyn_ir ·
 declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
 declare i64 @WriteFile(i64, i64, i64, i64, i64)
 declare i64 @CloseHandle(i64)
+declare i64 @VirtualFree(i64, i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 declare void @pe_set_u16(i64, i64, i64)
 
@@ -838,16 +839,37 @@ process ir_patch_calls⦅int64 code_buf ⸴ int64 call_patches ⸴ int64 call_cn
     yield 0 ·
 ⟧
 
-// Generic PE32+ writer: 2 sections (.text, .idata) when sec_extra==0, or 4 sections (.text, .rdata, .data, .idata)
-// sec_extra (32B): +0=rdata_buf, +8=rdata_len, +16=data_buf, +24=data_len
+process _pe_cstr_cmp⦅int64 a ⸴ int64 b⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ 256 ⟦
+        int64 ca ↦ pe_get_byte⦅a ⸴ i⦆ ·
+        int64 cb ↦ pe_get_byte⦅b ⸴ i⦆ ·
+        when ca ≠ cb ⟦ yield ca ⊖ cb · ⟧
+        when ca ≡ 0 ⟦ yield 0 · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Generic PE32+ writer: 2 sections (.text, .idata) when sec_extra==0, or 4 sections (.text, .rdata, .data, .idata), plus .edata when is_dll==1
+// sec_extra (64B): +0=rdata_buf, +8=rdata_len, +16=data_buf, +24=data_len, +32=is_dll, +40=exp_tbl, +48=exp_cnt
 process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva ⸴ int64 sec_extra ⸴ text out_path⦆ → int64 ⟦
     int64 r_buf ↦ 0 · int64 r_len ↦ 0 · int64 d_buf ↦ 0 · int64 d_len ↦ 0 ·
+    int64 is_dll ↦ 0 · int64 exp_tbl ↦ 0 · int64 exp_cnt ↦ 0 ·
     when sec_extra ≠ 0 ⟦
         r_buf ← ir_get_u64⦅sec_extra ⸴ 0⦆ · r_len ← ir_get_u64⦅sec_extra ⸴ 8⦆ ·
         d_buf ← ir_get_u64⦅sec_extra ⸴ 16⦆ · d_len ← ir_get_u64⦅sec_extra ⸴ 24⦆ ·
+        is_dll ← ir_get_u64⦅sec_extra ⸴ 32⦆ ·
+        exp_tbl ← ir_get_u64⦅sec_extra ⸴ 40⦆ ·
+        exp_cnt ← ir_get_u64⦅sec_extra ⸴ 48⦆ ·
     ⟧
     int64 has_ex ↦ 0 ·
     when r_len ≻ 0 ∨ d_len ≻ 0 ⟦ has_ex ← 1 · ⟧
+    int64 has_ed ↦ 0 ·
+    when is_dll ≡ 1 ∧ exp_cnt ≻ 0 ∧ exp_tbl ≠ 0 ⟦ has_ed ← 1 · ⟧
+
+    int64 hdr_sz ↦ 512 ·
+    when is_dll ≡ 1 ⟦ hdr_sz ← 1024 · ⟧
 
     int64 text_file_sz ↦ ((code_len ⊕ 511) ⊘ 512) ⊗ 512 ·
     when text_file_sz ≺ 512 ⟦ text_file_sz ← 512 · ⟧
@@ -860,23 +882,43 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
         data_fsz ← ((d_len ⊕ 511) ⊘ 512) ⊗ 512 · when data_fsz ≺ 512 ⟦ data_fsz ← 512 · ⟧
         data_vsz ← ((data_fsz ⊕ 4095) ⊘ 4096) ⊗ 4096 ·
     ⟧
+    int64 ed_raw_sz ↦ 0 · int64 edata_fsz ↦ 0 · int64 edata_vsz ↦ 0 ·
+    when has_ed ≡ 1 ⟦
+        int64 ei_s ↦ 0 ·
+        int64 str_tot ↦ 10 ·
+        cycle ei_s ≺ exp_cnt ⟦
+            int64 np_s ↦ ir_get_u64⦅exp_tbl ⸴ ei_s ⊗ 16⦆ ·
+            int64 nl_s ↦ 0 ·
+            cycle pe_get_byte⦅np_s ⸴ nl_s⦆ ≠ 0 ∧ nl_s ≺ 256 ⟦ nl_s ← nl_s ⊕ 1 · ⟧
+            str_tot ← str_tot ⊕ nl_s ⊕ 1 ·
+            ei_s ← ei_s ⊕ 1 ·
+        ⟧
+        ed_raw_sz ← 40 ⊕ (exp_cnt ⊗ 10) ⊕ str_tot ·
+        edata_fsz ← ((ed_raw_sz ⊕ 511) ⊘ 512) ⊗ 512 · when edata_fsz ≺ 512 ⟦ edata_fsz ← 512 · ⟧
+        edata_vsz ← ((edata_fsz ⊕ 4095) ⊘ 4096) ⊗ 4096 ·
+    ⟧
     int64 rdata_rva ↦ 4096 ⊕ text_virt_sz ·
     int64 data_rva ↦ rdata_rva ⊕ rdata_vsz ·
     int64 idata_rva ↦ data_rva ⊕ data_vsz ·
-    int64 rdata_foff ↦ 512 ⊕ text_file_sz ·
+    int64 edata_rva ↦ idata_rva ⊕ 4096 ·
+    int64 rdata_foff ↦ hdr_sz ⊕ text_file_sz ·
     int64 data_foff ↦ rdata_foff ⊕ rdata_fsz ·
     int64 idata_foff ↦ data_foff ⊕ data_fsz ·
-    int64 img_sz ↦ idata_rva ⊕ 4096 ·
-    int64 tot_sz ↦ idata_foff ⊕ 512 ·
+    int64 edata_foff ↦ idata_foff ⊕ 512 ·
+    int64 img_sz ↦ idata_rva ⊕ 4096 ⊕ edata_vsz ·
+    int64 tot_sz ↦ edata_foff ⊕ edata_fsz ·
 
     int64 pe ↦ VirtualAlloc⦅0 ⸴ tot_sz ⊕ 64 ⸴ 12288 ⸴ 4⦆ ·
     pe_set_byte⦅pe ⸴ 0 ⸴ 77⦆ · pe_set_byte⦅pe ⸴ 1 ⸴ 90⦆ ·
     pe_set_u32⦅pe ⸴ 60 ⸴ 64⦆ ·
     pe_set_byte⦅pe ⸴ 64 ⸴ 80⦆ · pe_set_byte⦅pe ⸴ 65 ⸴ 69⦆ ·
     pe_set_u16⦅pe ⸴ 68 ⸴ 34404⦆ ·
-    when has_ex ≡ 1 ⟦ pe_set_u16⦅pe ⸴ 70 ⸴ 4⦆ · ⟧ otherwise ⟦ pe_set_u16⦅pe ⸴ 70 ⸴ 2⦆ · ⟧
+    int64 nsec_pe ↦ 2 ·
+    when has_ex ≡ 1 ⟦ nsec_pe ← 4 · ⟧
+    nsec_pe ← nsec_pe ⊕ has_ed ·
+    pe_set_u16⦅pe ⸴ 70 ⸴ nsec_pe⦆ ·
     pe_set_u16⦅pe ⸴ 84 ⸴ 240⦆ ·
-    pe_set_u16⦅pe ⸴ 86 ⸴ 34⦆ ·
+    when is_dll ≡ 1 ⟦ pe_set_u16⦅pe ⸴ 86 ⸴ 8226⦆ · ⟧ otherwise ⟦ pe_set_u16⦅pe ⸴ 86 ⸴ 34⦆ · ⟧
     pe_set_u16⦅pe ⸴ 88 ⸴ 523⦆ ·
     pe_set_u32⦅pe ⸴ 104 ⸴ entry_rva⦆ ·
     pe_set_u32⦅pe ⸴ 108 ⸴ 4096⦆ ·
@@ -885,18 +927,21 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
     pe_set_u32⦅pe ⸴ 124 ⸴ 512⦆ ·
     pe_set_u16⦅pe ⸴ 128 ⸴ 6⦆ · pe_set_u16⦅pe ⸴ 136 ⸴ 6⦆ ·
     pe_set_u32⦅pe ⸴ 144 ⸴ img_sz⦆ ·
-    pe_set_u32⦅pe ⸴ 148 ⸴ 512⦆ ·
+    pe_set_u32⦅pe ⸴ 148 ⸴ hdr_sz⦆ ·
     pe_set_u16⦅pe ⸴ 156 ⸴ 3⦆ ·
-    pe_set_u16⦅pe ⸴ 158 ⸴ 33120⦆ ·
+    when is_dll ≡ 1 ⟦ pe_set_u16⦅pe ⸴ 158 ⸴ 33056⦆ · ⟧ otherwise ⟦ pe_set_u16⦅pe ⸴ 158 ⸴ 33120⦆ · ⟧
     pe_set_u64⦅pe ⸴ 160 ⸴ 1048576⦆ · pe_set_u64⦅pe ⸴ 168 ⸴ 4096⦆ ·
     pe_set_u64⦅pe ⸴ 176 ⸴ 1048576⦆ · pe_set_u64⦅pe ⸴ 184 ⸴ 4096⦆ ·
     pe_set_u32⦅pe ⸴ 196 ⸴ 16⦆ ·
+    when has_ed ≡ 1 ⟦
+        pe_set_u32⦅pe ⸴ 200 ⸴ edata_rva⦆ · pe_set_u32⦅pe ⸴ 204 ⸴ ed_raw_sz⦆ ·
+    ⟧
     pe_set_u32⦅pe ⸴ 208 ⸴ idata_rva⦆ · pe_set_u32⦅pe ⸴ 212 ⸴ 40⦆ ·
     pe_set_u32⦅pe ⸴ 296 ⸴ idata_rva ⊕ 64⦆ · pe_set_u32⦅pe ⸴ 300 ⸴ 96⦆ ·
     // Section 1: .text
     pe_set_u32⦅pe ⸴ 328 ⸴ 2019914798⦆ · pe_set_byte⦅pe ⸴ 332 ⸴ 116⦆ ·
     pe_set_u32⦅pe ⸴ 336 ⸴ text_file_sz⦆ · pe_set_u32⦅pe ⸴ 340 ⸴ 4096⦆ ·
-    pe_set_u32⦅pe ⸴ 344 ⸴ text_file_sz⦆ · pe_set_u32⦅pe ⸴ 348 ⸴ 512⦆ ·
+    pe_set_u32⦅pe ⸴ 344 ⸴ text_file_sz⦆ · pe_set_u32⦅pe ⸴ 348 ⸴ hdr_sz⦆ ·
     pe_set_u32⦅pe ⸴ 364 ⸴ 1610612768⦆ ·
     int64 id_sh ↦ 368 ·
     when has_ex ≡ 1 ⟦
@@ -914,9 +959,16 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
     pe_set_u32⦅pe ⸴ id_sh ⊕ 8 ⸴ 512⦆ · pe_set_u32⦅pe ⸴ id_sh ⊕ 12 ⸴ idata_rva⦆ ·
     pe_set_u32⦅pe ⸴ id_sh ⊕ 16 ⸴ 512⦆ · pe_set_u32⦅pe ⸴ id_sh ⊕ 20 ⸴ idata_foff⦆ ·
     pe_set_u32⦅pe ⸴ id_sh ⊕ 36 ⸴ 3221225536⦆ ·
+    when has_ed ≡ 1 ⟦
+        int64 ed_sh ↦ id_sh ⊕ 40 ·
+        pe_set_u32⦅pe ⸴ ed_sh ⸴ 1633969198⦆ · pe_set_u16⦅pe ⸴ ed_sh ⊕ 4 ⸴ 24948⦆ ·
+        pe_set_u32⦅pe ⸴ ed_sh ⊕ 8 ⸴ edata_fsz⦆ · pe_set_u32⦅pe ⸴ ed_sh ⊕ 12 ⸴ edata_rva⦆ ·
+        pe_set_u32⦅pe ⸴ ed_sh ⊕ 16 ⸴ edata_fsz⦆ · pe_set_u32⦅pe ⸴ ed_sh ⊕ 20 ⸴ edata_foff⦆ ·
+        pe_set_u32⦅pe ⸴ ed_sh ⊕ 36 ⸴ 1073741888⦆ ·
+    ⟧
 
     int64 ci ↦ 0 ·
-    cycle ci ≺ code_len ⟦ pe_set_byte⦅pe ⸴ 512 ⊕ ci ⸴ pe_get_byte⦅code_buf ⸴ ci⦆⦆ · ci ← ci ⊕ 1 · ⟧
+    cycle ci ≺ code_len ⟦ pe_set_byte⦅pe ⸴ hdr_sz ⊕ ci ⸴ pe_get_byte⦅code_buf ⸴ ci⦆⦆ · ci ← ci ⊕ 1 · ⟧
     ci ← 0 · cycle ci ≺ r_len ⟦ pe_set_byte⦅pe ⸴ rdata_foff ⊕ ci ⸴ pe_get_byte⦅r_buf ⸴ ci⦆⦆ · ci ← ci ⊕ 1 · ⟧
     ci ← 0 · cycle ci ≺ d_len ⟦ pe_set_byte⦅pe ⸴ data_foff ⊕ ci ⸴ pe_get_byte⦅d_buf ⸴ ci⦆⦆ · ci ← ci ⊕ 1 · ⟧
     pe_set_u32⦅pe ⸴ idata_foff ⸴ idata_rva ⊕ 176⦆ ·
@@ -952,6 +1004,69 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
         pe_set_byte⦅pe ⸴ idata_foff ⊕ hn_cur ⊕ 2 ⊕ nci ⸴ 0⦆ ·
         hn_cur ← hn_cur ⊕ ((2 ⊕ nci ⊕ 2) & (0 ⊖ 2)) ·
         k32_i ← k32_i ⊕ 1 ·
+    ⟧
+
+    when has_ed ≡ 1 ⟦
+        // Sort exp_tbl lexicographically and reject duplicate export names
+        int64 ei_a ↦ 0 ·
+        cycle ei_a ≺ exp_cnt ⟦
+            int64 ei_b ↦ ei_a ⊕ 1 ·
+            cycle ei_b ≺ exp_cnt ⟦
+                int64 na ↦ ir_get_u64⦅exp_tbl ⸴ ei_a ⊗ 16⦆ ·
+                int64 nb ↦ ir_get_u64⦅exp_tbl ⸴ ei_b ⊗ 16⦆ ·
+                int64 cmp ↦ _pe_cstr_cmp⦅na ⸴ nb⦆ ·
+                when cmp ≡ 0 ⟦ VirtualFree⦅pe ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 5 · ⟧
+                when cmp ≻ 0 ⟦
+                    int64 pa ↦ ir_get_u32⦅exp_tbl ⸴ (ei_a ⊗ 16) ⊕ 8⦆ ·
+                    int64 oa ↦ ir_get_u32⦅exp_tbl ⸴ (ei_a ⊗ 16) ⊕ 12⦆ ·
+                    int64 pb ↦ ir_get_u32⦅exp_tbl ⸴ (ei_b ⊗ 16) ⊕ 8⦆ ·
+                    int64 ob ↦ ir_get_u32⦅exp_tbl ⸴ (ei_b ⊗ 16) ⊕ 12⦆ ·
+                    pe_set_u64⦅exp_tbl ⸴ ei_a ⊗ 16 ⸴ nb⦆ ·
+                    pe_set_u32⦅exp_tbl ⸴ (ei_a ⊗ 16) ⊕ 8 ⸴ pb⦆ ·
+                    pe_set_u32⦅exp_tbl ⸴ (ei_a ⊗ 16) ⊕ 12 ⸴ ob⦆ ·
+                    pe_set_u64⦅exp_tbl ⸴ ei_b ⊗ 16 ⸴ na⦆ ·
+                    pe_set_u32⦅exp_tbl ⸴ (ei_b ⊗ 16) ⊕ 8 ⸴ pa⦆ ·
+                    pe_set_u32⦅exp_tbl ⸴ (ei_b ⊗ 16) ⊕ 12 ⸴ oa⦆ ·
+                ⟧
+                ei_b ← ei_b ⊕ 1 ·
+            ⟧
+            ei_a ← ei_a ⊕ 1 ·
+        ⟧
+        int64 eat_rel ↦ 40 ·
+        int64 ent_rel ↦ eat_rel ⊕ (exp_cnt ⊗ 4) ·
+        int64 eot_rel ↦ ent_rel ⊕ (exp_cnt ⊗ 4) ·
+        int64 str_rel ↦ eot_rel ⊕ (exp_cnt ⊗ 2) ·
+        // DLL name "qadav.dll\0"
+        int64 dll_n_rva ↦ edata_rva ⊕ str_rel ·
+        pe_set_u32⦅pe ⸴ edata_foff ⊕ str_rel ⸴ 1633968497⦆ ·
+        pe_set_u32⦅pe ⸴ edata_foff ⊕ str_rel ⊕ 4 ⸴ 1818455670⦆ ·
+        pe_set_u16⦅pe ⸴ edata_foff ⊕ str_rel ⊕ 8 ⸴ 108⦆ ·
+        str_rel ← str_rel ⊕ 10 ·
+        // IMAGE_EXPORT_DIRECTORY (40B)
+        pe_set_u32⦅pe ⸴ edata_foff ⊕ 12 ⸴ dll_n_rva⦆ ·
+        pe_set_u32⦅pe ⸴ edata_foff ⊕ 16 ⸴ 1⦆ · // Base = 1
+        pe_set_u32⦅pe ⸴ edata_foff ⊕ 20 ⸴ exp_cnt⦆ ·
+        pe_set_u32⦅pe ⸴ edata_foff ⊕ 24 ⸴ exp_cnt⦆ ·
+        pe_set_u32⦅pe ⸴ edata_foff ⊕ 28 ⸴ edata_rva ⊕ eat_rel⦆ ·
+        pe_set_u32⦅pe ⸴ edata_foff ⊕ 32 ⸴ edata_rva ⊕ ent_rel⦆ ·
+        pe_set_u32⦅pe ⸴ edata_foff ⊕ 36 ⸴ edata_rva ⊕ eot_rel⦆ ·
+        int64 ew_i ↦ 0 ·
+        cycle ew_i ≺ exp_cnt ⟦
+            int64 e_np ↦ ir_get_u64⦅exp_tbl ⸴ ew_i ⊗ 16⦆ ·
+            int64 e_pc ↦ ir_get_u32⦅exp_tbl ⸴ (ew_i ⊗ 16) ⊕ 8⦆ ·
+            pe_set_u32⦅pe ⸴ edata_foff ⊕ eat_rel ⊕ (ew_i ⊗ 4) ⸴ 4096 ⊕ e_pc⦆ ·
+            pe_set_u32⦅pe ⸴ edata_foff ⊕ ent_rel ⊕ (ew_i ⊗ 4) ⸴ edata_rva ⊕ str_rel⦆ ·
+            pe_set_u16⦅pe ⸴ edata_foff ⊕ eot_rel ⊕ (ew_i ⊗ 2) ⸴ ew_i⦆ ·
+            int64 sk_e ↦ 0 ·
+            cycle pe_get_byte⦅e_np ⸴ sk_e⦆ ≠ 0 ⟦
+                pe_set_byte⦅pe ⸴ edata_foff ⊕ str_rel ⸴ pe_get_byte⦅e_np ⸴ sk_e⦆⦆ ·
+                str_rel ← str_rel ⊕ 1 ·
+                sk_e ← sk_e ⊕ 1 ·
+            ⟧
+            pe_set_byte⦅pe ⸴ edata_foff ⊕ str_rel ⸴ 0⦆ ·
+            str_rel ← str_rel ⊕ 1 ·
+            ew_i ← ew_i ⊕ 1 ·
+        ⟧
     ⟧
 
     int64 h ↦ CreateFileA⦅out_path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·

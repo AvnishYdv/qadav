@@ -147,8 +147,8 @@ process coff_write_obj⦅int64 code_buf ⸴ int64 code_len ⸴ int64 syms ⸴ in
 
 // Multi-Object, Multi-Section (.text/.data/.rdata) COFF Linker -> PE32+
 // paths_buf: n_objs * 256-byte null-terminated paths; out_exe_ptr: null-terminated output path
-// Returns 0 on success; -1=invalid COFF .obj, -2=duplicate symbol, -3=undefined symbol, -4=unsupported reloc
-process coff_link_objects_raw⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out_exe_ptr⦆ → int64 ⟦
+// Returns 0 on success; -1=invalid COFF .obj, -2=duplicate symbol, -3=undefined symbol, -4=unsupported reloc, -5=duplicate export
+process _coff_link_objects_impl⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out_exe_ptr ⸴ int64 is_dll ⸴ int64 exp_tbl ⸴ int64 exp_cnt⦆ → int64 ⟦
     when n_objs ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
 
     int64 merged_text ↦ VirtualAlloc⦅0 ⸴ 2097152 ⸴ 12288 ⸴ 4⦆ ·
@@ -371,12 +371,27 @@ process coff_link_objects_raw⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out_e
     ⟧
 
     int64 sec_ex ↦ 0 ·
-    when has_extra ≡ 1 ⟦
+    when has_extra ≡ 1 ∨ is_dll ≡ 1 ⟦
         sec_ex ← VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
-        pe_set_u64⦅sec_ex ⸴ 0 ⸴ merged_rdata⦆ · pe_set_u64⦅sec_ex ⸴ 8 ⸴ rdata_cur⦆ ·
-        pe_set_u64⦅sec_ex ⸴ 16 ⸴ merged_data⦆ · pe_set_u64⦅sec_ex ⸴ 24 ⸴ data_tot⦆ ·
+        when has_extra ≡ 1 ⟦
+            pe_set_u64⦅sec_ex ⸴ 0 ⸴ merged_rdata⦆ · pe_set_u64⦅sec_ex ⸴ 8 ⸴ rdata_cur⦆ ·
+            pe_set_u64⦅sec_ex ⸴ 16 ⸴ merged_data⦆ · pe_set_u64⦅sec_ex ⸴ 24 ⸴ data_tot⦆ ·
+        ⟧
+        when is_dll ≡ 1 ⟦
+            pe_set_u64⦅sec_ex ⸴ 32 ⸴ 1⦆ ·
+            pe_set_u64⦅sec_ex ⸴ 40 ⸴ exp_tbl⦆ ·
+            pe_set_u64⦅sec_ex ⸴ 48 ⸴ exp_cnt⦆ ·
+        ⟧
     ⟧
     yield pe_write_exe_ex⦅merged_text ⸴ text_cur ⸴ entry_rva ⸴ sec_ex ⸴ out_exe_ptr⦆ ·
+⟧
+
+process coff_link_objects_raw⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out_exe_ptr⦆ → int64 ⟦
+    yield _coff_link_objects_impl⦅paths_buf ⸴ n_objs ⸴ out_exe_ptr ⸴ 0 ⸴ 0 ⸴ 0⦆ ·
+⟧
+
+process coff_link_objects_dll⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out_dll_ptr ⸴ int64 exp_tbl ⸴ int64 exp_cnt⦆ → int64 ⟦
+    yield _coff_link_objects_impl⦅paths_buf ⸴ n_objs ⸴ out_dll_ptr ⸴ 1 ⸴ exp_tbl ⸴ exp_cnt⦆ ·
 ⟧
 
 process coff_link_objects_to_pe⦅array<text> obj_paths ⸴ text out_exe⦆ → int64 ⟦
