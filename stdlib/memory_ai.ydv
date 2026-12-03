@@ -1,0 +1,132 @@
+// stdlib/memory_ai.ydv
+// M105 Domain B Innovations:
+//   #6  Predictive Memory Planning (single-slab contiguous arena budgeting)
+//   #8  Adaptive Compression Memory (Dense F64 vs Sparse vs INT8 Q8 selector)
+//   #10 Memory-Compute Co-Optimization (Cache-blocked tiled matmul)
+
+import ai_ir ·
+
+process _mem_alloc_f64_arr⦅int64 n⦆ → array<float64> ⟦
+    int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 data ↦ VirtualAlloc⦅0 ⸴ (n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ ·
+    pe_set_u64⦅hdr ⸴ 8 ⸴ n⦆ ·
+    pe_set_u64⦅hdr ⸴ 16 ⸴ n⦆ ·
+    yield hdr ·
+⟧
+
+record ArenaPlan ⟦
+    base_ptr   ↦ int64 ·
+    total_bytes ↦ int64 ·
+    offset     ↦ int64 ·
+    alloc_cnt  ↦ int64 ·
+⟧
+
+// #6 Predictive Memory Planning: compute 16B-aligned contiguous slab size for K tensors
+process mem_align16⦅int64 nbytes⦆ → int64 ⟦
+    int64 rem ↦ nbytes & 15 ·
+    when rem ≡ 0 ⟦ yield nbytes · ⟧
+    yield nbytes ⊕ (16 ⊖ rem) ·
+⟧
+
+process mem_plan_arena_bytes⦅int64 n_tensors ⸴ int64 elems_per_tensor⦆ → int64 ⟦
+    // Each tensor needs 32B header + (elems+1)*8B data, 16B aligned
+    int64 per_t ↦ mem_align16⦅32 ⊕ ((elems_per_tensor ⊕ 1) ⊗ 8)⦆ ·
+    yield n_tensors ⊗ per_t ·
+⟧
+
+process mem_arena_new⦅int64 total_bytes⦆ → ArenaPlan ⟦
+    int64 p ↦ VirtualAlloc⦅0 ⸴ total_bytes ⊕ 64 ⸴ 12288 ⸴ 4⦆ ·
+    yield record_init ArenaPlan ⟦
+        base_ptr ↦ p ⸴
+        total_bytes ↦ total_bytes ⸴
+        offset ↦ 0 ⸴
+        alloc_cnt ↦ 0
+    ⟧ ·
+⟧
+
+process mem_arena_alloc_f64⦅ArenaPlan ap ⸴ int64 n_elems⦆ → array<float64> ⟦
+    int64 hdr ↦ ap.base_ptr ⊕ ap.offset ·
+    int64 data ↦ hdr ⊕ 32 ·
+    int64 need ↦ mem_align16⦅32 ⊕ ((n_elems ⊕ 1) ⊗ 8)⦆ ·
+    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ ·
+    pe_set_u64⦅hdr ⸴ 8 ⸴ n_elems⦆ ·
+    pe_set_u64⦅hdr ⸴ 16 ⸴ n_elems⦆ ·
+    ap.offset ← ap.offset ⊕ need ·
+    ap.alloc_cnt ← ap.alloc_cnt ⊕ 1 ·
+    yield hdr ·
+⟧
+
+process mem_arena_free⦅ArenaPlan ap⦆ → int64 ⟦
+    when ap.base_ptr ≠ 0 ⟦ VirtualFree⦅ap.base_ptr ⸴ 0 ⸴ 32768⦆ · ⟧
+    ap.base_ptr ← 0 ·
+    yield 0 ·
+⟧
+
+// #8 Adaptive Compression Memory:
+// Returns 2=SPARSE (if zero_frac >= 0.65), 3=QUANT_Q8 (if err_tol >= 0.05), 1=DENSE_F64 otherwise.
+process mem_select_compression⦅Tensor2D t ⸴ float64 err_tol⦆ → int64 ⟦
+    array<float64> d ↦ t.data ·
+    int64 tot ↦ t.rows ⊗ t.cols ·
+    when tot ≼ 0 ⟦ yield 1 · ⟧
+    int64 zeros ↦ 0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ tot ⟦
+        float64 v ↦ d[i] ·
+        when v ≺ 0.0 ⟦ v ← 0.0 ⊖ v · ⟧
+        when v ≺ 0.000001 ⟦ zeros ← zeros ⊕ 1 · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    float64 zfrac ↦ (zeros ⊗ 1.0) ⊘ (tot ⊗ 1.0) ·
+    when zfrac ≽ 0.65 ⟦ yield 2 · ⟧
+    when err_tol ≽ 0.05 ⟦ yield 3 · ⟧
+    yield 1 ·
+⟧
+
+// #10 Memory-Compute Co-Optimization: Cache-blocked tiled matmul (tile size B)
+process ai_tiled_matmul_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D out ⸴ int64 tile_b⦆ → int64 ⟦
+    when a.cols ≠ b.rows ⟦ yield 0 ⊖ 1 · ⟧
+    when out.rows ≠ a.rows ∨ out.cols ≠ b.cols ⟦ yield 0 ⊖ 2 · ⟧
+    when tile_b ≺ 1 ⟦ tile_b ← 16 · ⟧
+    array<float64> da ↦ a.data ·
+    array<float64> db ↦ b.data ·
+    array<float64> dc ↦ out.data ·
+    int64 tot ↦ out.rows ⊗ out.cols ·
+    int64 zi ↦ 0 ·
+    cycle zi ≺ tot ⟦ dc[zi] ← 0.0 · zi ← zi ⊕ 1 · ⟧
+
+    int64 r0 ↦ 0 ·
+    cycle r0 ≺ a.rows ⟦
+        int64 r_end ↦ r0 ⊕ tile_b · when r_end ≻ a.rows ⟦ r_end ← a.rows · ⟧
+        int64 c0 ↦ 0 ·
+        cycle c0 ≺ b.cols ⟦
+            int64 c_end ↦ c0 ⊕ tile_b · when c_end ≻ b.cols ⟦ c_end ← b.cols · ⟧
+            int64 k0 ↦ 0 ·
+            cycle k0 ≺ a.cols ⟦
+                int64 k_end ↦ k0 ⊕ tile_b · when k_end ≻ a.cols ⟦ k_end ← a.cols · ⟧
+                int64 r ↦ r0 ·
+                cycle r ≺ r_end ⟦
+                    int64 c ↦ c0 ·
+                    cycle c ≺ c_end ⟦
+                        int64 ic ↦ (r ⊗ b.cols) ⊕ c ·
+                        float64 acc ↦ dc[ic] ·
+                        int64 k ↦ k0 ·
+                        cycle k ≺ k_end ⟦
+                            int64 ia ↦ (r ⊗ a.cols) ⊕ k ·
+                            int64 ib ↦ (k ⊗ b.cols) ⊕ c ·
+                            acc ← acc ⊕ (da[ia] ⊗ db[ib]) ·
+                            k ← k ⊕ 1 ·
+                        ⟧
+                        dc[ic] ← acc ·
+                        c ← c ⊕ 1 ·
+                    ⟧
+                    r ← r ⊕ 1 ·
+                ⟧
+                k0 ← k0 ⊕ tile_b ·
+            ⟧
+            c0 ← c0 ⊕ tile_b ·
+        ⟧
+        r0 ← r0 ⊕ tile_b ·
+    ⟧
+    yield 0 ·
+⟧

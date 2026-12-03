@@ -258,29 +258,84 @@ process ir_ai_fuse⦅IRModule m⦆ → int64 ⟦
     int64 i ↦ 0 ·
     cycle i ⊕ 2 ≺ m.inst_cnt ⟦
         int64 o0 ↦ i ⊗ 48 · int64 o1 ↦ (i ⊕ 1) ⊗ 48 · int64 o2 ↦ (i ⊕ 2) ⊗ 48 ·
-        when ir_get_u32⦅m.insts ⸴ o0⦆ ≡ 25 ∧ ir_get_u32⦅m.insts ⸴ o1⦆ ≡ 26 ∧ ir_get_u32⦅m.insts ⸴ o2⦆ ≡ 27 ⟦
-            int64 b0 ↦ ir_get_i32⦅m.insts ⸴ o0 ⊕ 20⦆ ·
-            int64 b1 ↦ ir_get_i32⦅m.insts ⸴ o1 ⊕ 20⦆ ·
-            int64 b2 ↦ ir_get_i32⦅m.insts ⸴ o2 ⊕ 20⦆ ·
-            int64 d1 ↦ ir_get_i32⦅m.insts ⸴ o0 ⊕ 8⦆ ·
-            int64 d2 ↦ ir_get_i32⦅m.insts ⸴ o1 ⊕ 8⦆ ·
-            when b0 ≡ b1 ∧ b1 ≡ b2 ∧ ir_get_i32⦅m.insts ⸴ o1 ⊕ 12⦆ ≡ d1 ∧ ir_get_i32⦅m.insts ⸴ o2 ⊕ 12⦆ ≡ d2 ⟦
-                int64 a_v ↦ ir_get_i32⦅m.insts ⸴ o0 ⊕ 12⦆ ·
-                int64 b_v ↦ ir_get_i32⦅m.insts ⸴ o0 ⊕ 16⦆ ·
-                int64 bias_v ↦ ir_get_i32⦅m.insts ⸴ o1 ⊕ 16⦆ ·
-                pe_set_u32⦅m.insts ⸴ o0 ⸴ 0⦆ ·
-                pe_set_u32⦅m.insts ⸴ o1 ⸴ 0⦆ ·
-                pe_set_u32⦅m.insts ⸴ o2 ⸴ 28⦆ ·
-                pe_set_u32⦅m.insts ⸴ o2 ⊕ 4 ⸴ 3⦆ ·
-                pe_set_u32⦅m.insts ⸴ o2 ⊕ 12 ⸴ a_v⦆ ·
-                pe_set_u32⦅m.insts ⸴ o2 ⊕ 16 ⸴ b_v⦆ ·
-                pe_set_u64⦅m.insts ⸴ o2 ⊕ 24 ⸴ bias_v⦆ ·
-                fused ← fused ⊕ 1 ·
-                i ← i ⊕ 3 ·
-            ⟧ otherwise ⟦ i ← i ⊕ 1 · ⟧
+        when ir_pco_verify_fuse⦅m ⸴ i⦆ ≡ 1 ⟦
+            int64 a_v ↦ ir_get_i32⦅m.insts ⸴ o0 ⊕ 12⦆ ·
+            int64 b_v ↦ ir_get_i32⦅m.insts ⸴ o0 ⊕ 16⦆ ·
+            int64 bias_v ↦ ir_get_i32⦅m.insts ⸴ o1 ⊕ 16⦆ ·
+            pe_set_u32⦅m.insts ⸴ o0 ⸴ 0⦆ ·
+            pe_set_u32⦅m.insts ⸴ o1 ⸴ 0⦆ ·
+            pe_set_u32⦅m.insts ⸴ o2 ⸴ 28⦆ ·
+            pe_set_u32⦅m.insts ⸴ o2 ⊕ 4 ⸴ 3⦆ ·
+            pe_set_u32⦅m.insts ⸴ o2 ⊕ 12 ⸴ a_v⦆ ·
+            pe_set_u32⦅m.insts ⸴ o2 ⊕ 16 ⸴ b_v⦆ ·
+            pe_set_u64⦅m.insts ⸴ o2 ⊕ 24 ⸴ bias_v⦆ ·
+            fused ← fused ⊕ 1 ·
+            i ← i ⊕ 3 ·
         ⟧ otherwise ⟦ i ← i ⊕ 1 · ⟧
     ⟧
     yield fused ·
+⟧
+
+// M105 #2: Proof-Carrying Optimization (PCO) witness check for T_MATMUL->T_ADD->T_RELU fusion at inst i.
+// Verifies: (1) same basic block, (2) chain d1 -> d2, (3) d1 and d2 are PTR vregs with ZERO uses after i+2.
+// Returns 1 if algebraic & liveness witness holds, 0 if fusion would violate semantics.
+process ir_pco_verify_fuse⦅IRModule m ⸴ int64 i⦆ → int64 ⟦
+    when i ⊕ 2 ≽ m.inst_cnt ⟦ yield 0 · ⟧
+    int64 o0 ↦ i ⊗ 48 · int64 o1 ↦ (i ⊕ 1) ⊗ 48 · int64 o2 ↦ (i ⊕ 2) ⊗ 48 ·
+    when ir_get_u32⦅m.insts ⸴ o0⦆ ≠ 25 ∨ ir_get_u32⦅m.insts ⸴ o1⦆ ≠ 26 ∨ ir_get_u32⦅m.insts ⸴ o2⦆ ≠ 27 ⟦ yield 0 · ⟧
+    int64 b0 ↦ ir_get_i32⦅m.insts ⸴ o0 ⊕ 20⦆ ·
+    int64 b1 ↦ ir_get_i32⦅m.insts ⸴ o1 ⊕ 20⦆ ·
+    int64 b2 ↦ ir_get_i32⦅m.insts ⸴ o2 ⊕ 20⦆ ·
+    when b0 ≠ b1 ∨ b1 ≠ b2 ⟦ yield 0 · ⟧
+    int64 d1 ↦ ir_get_i32⦅m.insts ⸴ o0 ⊕ 8⦆ ·
+    int64 d2 ↦ ir_get_i32⦅m.insts ⸴ o1 ⊕ 8⦆ ·
+    when ir_get_i32⦅m.insts ⸴ o1 ⊕ 12⦆ ≠ d1 ∨ ir_get_i32⦅m.insts ⸴ o2 ⊕ 12⦆ ≠ d2 ⟦ yield 0 · ⟧
+    when d1 ≺ 0 ∨ d2 ≺ 0 ⟦ yield 0 · ⟧
+    when ir_get_u32⦅m.vreg_tys ⸴ d1 ⊗ 4⦆ ≠ 3 ∨ ir_get_u32⦅m.vreg_tys ⸴ d2 ⊗ 4⦆ ≠ 3 ⟦ yield 0 · ⟧
+    // Verify single-use invariant: neither d1 nor d2 is read by any instruction j > i+2
+    int64 j ↦ i ⊕ 3 ·
+    cycle j ≺ m.inst_cnt ⟦
+        int64 oj ↦ j ⊗ 48 ·
+        int64 opj ↦ ir_get_u32⦅m.insts ⸴ oj⦆ ·
+        when opj ≠ 0 ⟦
+            int64 s1j ↦ ir_get_i32⦅m.insts ⸴ oj ⊕ 12⦆ ·
+            int64 s2j ↦ ir_get_i32⦅m.insts ⸴ oj ⊕ 16⦆ ·
+            when s1j ≡ d1 ∨ s2j ≡ d1 ∨ s1j ≡ d2 ∨ s2j ≡ d2 ⟦ yield 0 · ⟧
+        ⟧
+        j ← j ⊕ 1 ·
+    ⟧
+    yield 1 ·
+⟧
+
+// M105 #3: Predictive Resource Compiler — static pre-execution estimate of FLOPs, heap/stack bytes, vregs, and cost.
+// out_stats must be a pointer to >= 32 bytes (4 x int64): [0]=est_flops, [8]=est_mem_bytes, [16]=est_vregs, [24]=est_cost.
+process ir_predict_resources⦅IRModule m ⸴ int64 out_stats⦆ → int64 ⟦
+    when out_stats ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 flops ↦ 0 ·
+    int64 mem_b ↦ m.vreg_cnt ⊗ 8 ·
+    int64 cost ↦ 0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ m.inst_cnt ⟦
+        int64 off ↦ i ⊗ 48 ·
+        int64 op ↦ ir_get_u32⦅m.insts ⸴ off⦆ ·
+        int64 ty ↦ ir_get_u32⦅m.insts ⸴ off ⊕ 4⦆ ·
+        int64 imm ↦ ir_get_u64⦅m.insts ⸴ off ⊕ 24⦆ ·
+        when op ≠ 0 ⟦
+            cost ← cost ⊕ ir_op_cost⦅op ⸴ ty⦆ ·
+            when op ≡ 17 ⟦ mem_b ← mem_b ⊕ imm · ⟧
+            when ty ≡ 2 ∧ (op ≽ 3 ∧ op ≼ 6) ⟦ flops ← flops ⊕ 1 · ⟧
+            when op ≡ 25 ⟦ flops ← flops ⊕ 64 · mem_b ← mem_b ⊕ 512 · ⟧
+            when op ≡ 26 ⟦ flops ← flops ⊕ 16 · mem_b ← mem_b ⊕ 128 · ⟧
+            when op ≡ 27 ⟦ flops ← flops ⊕ 16 · ⟧
+            when op ≡ 28 ⟦ flops ← flops ⊕ 80 · mem_b ← mem_b ⊕ 128 · ⟧
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    pe_set_u64⦅out_stats ⸴ 0 ⸴ flops⦆ ·
+    pe_set_u64⦅out_stats ⸴ 8 ⸴ mem_b⦆ ·
+    pe_set_u64⦅out_stats ⸴ 16 ⸴ m.vreg_cnt⦆ ·
+    pe_set_u64⦅out_stats ⸴ 24 ⸴ cost⦆ ·
+    yield 0 ·
 ⟧
 
 process ir_static_cost⦅IRModule m⦆ → int64 ⟦

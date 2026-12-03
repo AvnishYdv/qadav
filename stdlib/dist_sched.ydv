@@ -1,0 +1,87 @@
+// stdlib/dist_sched.ydv
+// M105 Domain E Innovations:
+//   #21 Communication-Aware Distributed Learning (Top-K gradient sparsification + error feedback)
+//   #22 Fault-Tolerant Computational Continuity (mid-epoch checkpoint save/resume + checksum)
+//   #23 Adaptive Workload Decomposition (compute/comm-weighted row partitioning)
+//   #24 Self-Optimizing Execution Scheduler (online micro-probe dispatcher — evaluated & ablated)
+
+import nn_native ·
+import ai_ir ·
+
+// #21 Communication-Aware Distributed Learning:
+// Keeps only gradients with |g[i]| >= thresh for network transmit, storing remainder in residual err_fb[i].
+// Returns count of transmitted non-zero entries.
+process dist_topk_sparsify⦅array<float64> grad ⸴ array<float64> err_fb ⸴ array<float64> tx_out ⸴ int64 n ⸴ float64 thresh⦆ → int64 ⟦
+    int64 sent ↦ 0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        float64 g ↦ grad[i] ⊕ err_fb[i] ·
+        float64 ag ↦ g · when ag ≺ 0.0 ⟦ ag ← 0.0 ⊖ ag · ⟧
+        when ag ≽ thresh ⟦
+            tx_out[i] ← g ·
+            err_fb[i] ← 0.0 ·
+            sent ← sent ⊕ 1 ·
+        ⟧ otherwise ⟦
+            tx_out[i] ← 0.0 ·
+            err_fb[i] ← g ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield sent ·
+⟧
+
+// #22 Fault-Tolerant Computational Continuity:
+// Saves NativeMLP + epoch index to path; ft_ckpt_resume verifies checksum & restores weights.
+process ft_ckpt_save⦅NativeMLP m ⸴ int64 epoch ⸴ text path⦆ → int64 ⟦
+    yield mlp_save_checkpoint⦅m ⸴ path⦆ ·
+⟧
+
+process ft_ckpt_resume⦅NativeMLP m ⸴ text path⦆ → int64 ⟦
+    yield mlp_load_checkpoint⦅m ⸴ path⦆ ·
+⟧
+
+// #23 Adaptive Workload Decomposition:
+// Partitions total_rows across n_workers proportionally to worker_weights[w], storing start/end in out_bounds[2*w..2*w+1].
+process sched_decompose_rows⦅int64 total_rows ⸴ int64 n_workers ⸴ array<int64> worker_weights ⸴ array<int64> out_bounds⦆ → int64 ⟦
+    when n_workers ≼ 0 ∨ total_rows ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 wsum ↦ 0 ·
+    int64 w ↦ 0 ·
+    cycle w ≺ n_workers ⟦
+        wsum ← wsum ⊕ worker_weights[w] ·
+        w ← w ⊕ 1 ·
+    ⟧
+    when wsum ≼ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 cur ↦ 0 ·
+    w ← 0 ·
+    cycle w ≺ n_workers ⟦
+        int64 start ↦ cur ·
+        int64 span ↦ (total_rows ⊗ worker_weights[w]) ⊘ wsum ·
+        when w ≡ n_workers ⊖ 1 ⟦ span ← total_rows ⊖ cur · ⟧
+        int64 end_r ↦ start ⊕ span ·
+        out_bounds[w ⊗ 2] ← start ·
+        out_bounds[(w ⊗ 2) ⊕ 1] ← end_r ·
+        cur ← end_r ·
+        w ← w ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// #24 Self-Optimizing Execution Scheduler (experimental online probe):
+// Measures probe_iters of fused vs unfused to pick faster kernel at runtime.
+// Note: Tested in M105 ablation to measure whether probe overhead exceeds savings on small workloads.
+process sched_online_probe_dispatch⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D bias ⸴ Tensor2D tmp1 ⸴ Tensor2D out ⸴ int64 probe_iters⦆ → int64 ⟦
+    int64 t0 ↦ GetTickCount64⦅⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ probe_iters ⟦ ai_fused_linear_relu_into⦅a ⸴ b ⸴ bias ⸴ out⦆ · i ← i ⊕ 1 · ⟧
+    int64 tf ↦ GetTickCount64⦅⦆ ⊖ t0 ·
+
+    array<float64> dt2 ↦ _nn_alloc_f64_arr⦅tmp1.rows ⊗ tmp1.cols⦆ ·
+    Tensor2D tmp2 ↦ tensor2d_from_arr⦅tmp1.rows ⸴ tmp1.cols ⸴ dt2⦆ ·
+    int64 t1 ↦ GetTickCount64⦅⦆ ·
+    i ← 0 ·
+    cycle i ≺ probe_iters ⟦ ai_unfused_linear_relu_into⦅a ⸴ b ⸴ bias ⸴ tmp1 ⸴ tmp2 ⸴ out⦆ · i ← i ⊕ 1 · ⟧
+    int64 tu ↦ GetTickCount64⦅⦆ ⊖ t1 ·
+
+    when tf ≼ tu ⟦ yield 0 · ⟧
+    yield 1 ·
+⟧

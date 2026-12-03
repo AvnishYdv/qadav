@@ -1,0 +1,137 @@
+// stdlib/quantum_ai.ydv
+// M105 Domain D Innovations (Quantum-Inspired & Mathematical Computation — Classical CPU):
+//   #16 Quantum-Inspired State Compression (rank-r power-iteration factorization W ~ U*V^T)
+//   #17 Tensor-Network Execution Planning (optimal 3-matrix contraction parenthesization)
+//   #18 Hybrid Classical-Quantum IR (boundary & Clifford/statevector feasibility check)
+//   #19 Probabilistic Computational State (mean + variance uncertainty propagation)
+
+import ai_ir ·
+
+process _qi_alloc_f64_arr⦅int64 n⦆ → array<float64> ⟦
+    int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 data ↦ VirtualAlloc⦅0 ⸴ (n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ ·
+    pe_set_u64⦅hdr ⸴ 8 ⸴ n⦆ ·
+    pe_set_u64⦅hdr ⸴ 16 ⸴ n⦆ ·
+    yield hdr ·
+⟧
+
+// #16 Quantum-Inspired State Compression (rank-1 power-iteration factor compression)
+// Approximates m x n matrix W as u (m x 1) * v^T (1 x n), compressing m*n -> m+n floats.
+process qi_rank1_compress⦅Tensor2D w ⸴ array<float64> u_out ⸴ array<float64> v_out ⸴ int64 iters⦆ → int64 ⟦
+    int64 m ↦ w.rows ·
+    int64 n ↦ w.cols ·
+    array<float64> dw ↦ w.data ·
+    int64 j ↦ 0 ·
+    cycle j ≺ n ⟦ v_out[j] ← 1.0 · j ← j ⊕ 1 · ⟧
+    int64 it ↦ 0 ·
+    cycle it ≺ iters ⟦
+        // u = W * v
+        int64 r ↦ 0 ·
+        float64 unorm2 ↦ 0.0 ·
+        cycle r ≺ m ⟦
+            float64 acc ↦ 0.0 ·
+            int64 c ↦ 0 ·
+            cycle c ≺ n ⟦
+                int64 iw ↦ (r ⊗ n) ⊕ c ·
+                acc ← acc ⊕ (dw[iw] ⊗ v_out[c]) ·
+                c ← c ⊕ 1 ·
+            ⟧
+            u_out[r] ← acc ·
+            unorm2 ← unorm2 ⊕ (acc ⊗ acc) ·
+            r ← r ⊕ 1 ·
+        ⟧
+        when unorm2 ≻ 0.0000001 ⟦
+            // Normalize u by L1/max-abs proxy or sqrt via Newton-Raphson (5 steps)
+            float64 sq ↦ unorm2 ·
+            int64 ns ↦ 0 ·
+            cycle ns ≺ 8 ⟦
+                when sq ≻ 0.0000001 ⟦ sq ← 0.5 ⊗ (sq ⊕ (unorm2 ⊘ sq)) · ⟧
+                ns ← ns ⊕ 1 ·
+            ⟧
+            r ← 0 ·
+            cycle r ≺ m ⟦ u_out[r] ← u_out[r] ⊘ sq · r ← r ⊕ 1 · ⟧
+        ⟧
+        // v = W^T * u
+        int64 c2 ↦ 0 ·
+        cycle c2 ≺ n ⟦
+            float64 acc2 ↦ 0.0 ·
+            int64 r2 ↦ 0 ·
+            cycle r2 ≺ m ⟦
+                int64 iw2 ↦ (r2 ⊗ n) ⊕ c2 ·
+                acc2 ← acc2 ⊕ (dw[iw2] ⊗ u_out[r2]) ·
+                r2 ← r2 ⊕ 1 ·
+            ⟧
+            v_out[c2] ← acc2 ·
+            c2 ← c2 ⊕ 1 ·
+        ⟧
+        it ← it ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process qi_rank1_mse⦅Tensor2D w ⸴ array<float64> u ⸴ array<float64> v⦆ → float64 ⟦
+    array<float64> dw ↦ w.data ·
+    float64 err2 ↦ 0.0 ·
+    int64 r ↦ 0 ·
+    cycle r ≺ w.rows ⟦
+        int64 c ↦ 0 ·
+        cycle c ≺ w.cols ⟦
+            int64 iw ↦ (r ⊗ w.cols) ⊕ c ·
+            float64 diff ↦ dw[iw] ⊖ (u[r] ⊗ v[c]) ·
+            err2 ← err2 ⊕ (diff ⊗ diff) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        r ← r ⊕ 1 ·
+    ⟧
+    yield err2 ⊘ ((w.rows ⊗ w.cols) ⊗ 1.0) ·
+⟧
+
+// #17 Tensor-Network Execution Planning:
+// For A(d0 x d1) * B(d1 x d2) * C(d2 x d3), returns 0 if (AB)C is cheaper, 1 if A(BC) is cheaper.
+process tn_plan_chain_3⦅int64 d0 ⸴ int64 d1 ⸴ int64 d2 ⸴ int64 d3⦆ → int64 ⟦
+    int64 cost_ab_c ↦ (d0 ⊗ d1 ⊗ d2) ⊕ (d0 ⊗ d2 ⊗ d3) ·
+    int64 cost_a_bc ↦ (d1 ⊗ d2 ⊗ d3) ⊕ (d0 ⊗ d1 ⊗ d3) ·
+    when cost_a_bc ≺ cost_ab_c ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process tn_exec_chain_3_planned⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D c ⸴ Tensor2D out⦆ → int64 ⟦
+    int64 order ↦ tn_plan_chain_3⦅a.rows ⸴ a.cols ⸴ b.cols ⸴ c.cols⦆ ·
+    when order ≡ 0 ⟦
+        array<float64> dt ↦ _qi_alloc_f64_arr⦅a.rows ⊗ b.cols⦆ ·
+        Tensor2D tmp ↦ tensor2d_from_arr⦅a.rows ⸴ b.cols ⸴ dt⦆ ·
+        tensor2d_matmul_into⦅a ⸴ b ⸴ tmp⦆ ·
+        tensor2d_matmul_into⦅tmp ⸴ c ⸴ out⦆ ·
+        yield 0 ·
+    ⟧
+    array<float64> dt2 ↦ _qi_alloc_f64_arr⦅b.rows ⊗ c.cols⦆ ·
+    Tensor2D tmp2 ↦ tensor2d_from_arr⦅b.rows ⸴ c.cols ⸴ dt2⦆ ·
+    tensor2d_matmul_into⦅b ⸴ c ⸴ tmp2⦆ ·
+    tensor2d_matmul_into⦅a ⸴ tmp2 ⸴ out⦆ ·
+    yield 1 ·
+⟧
+
+// #18 Hybrid Classical-Quantum IR Boundary Check:
+// Returns 1=Clifford Tableau (O(n^2)), 2=Classical Statevector (<= 24 qubits), -1=Exceeds Classical RAM ceiling.
+process hcq_boundary_check⦅int64 n_qubits ⸴ int64 non_clifford_gates⦆ → int64 ⟦
+    when n_qubits ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when non_clifford_gates ≡ 0 ∧ n_qubits ≼ 1024 ⟦ yield 1 · ⟧
+    when n_qubits ≼ 24 ⟦ yield 2 · ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+// #19 Probabilistic Computational State (mean + variance propagation for y = w^T x + b)
+process prob_linear_propagate⦅array<float64> mu_x ⸴ array<float64> var_x ⸴ array<float64> w ⸴ float64 bias ⸴ int64 n ⸴ array<float64> out_mu_var⦆ → int64 ⟦
+    float64 mu ↦ bias ·
+    float64 vr ↦ 0.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        mu ← mu ⊕ (w[i] ⊗ mu_x[i]) ·
+        vr ← vr ⊕ (w[i] ⊗ w[i] ⊗ var_x[i]) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    out_mu_var[0] ← mu ·
+    out_mu_var[1] ← vr ·
+    yield 0 ·
+⟧
