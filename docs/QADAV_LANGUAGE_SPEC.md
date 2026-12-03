@@ -1,34 +1,38 @@
-# Qadav (.ydv) Authoritative Language Specification — M88-P16 (v2.0)
+# Qadav (.ydv) Authoritative Language Specification — M101 (v2.1)
 
 ## 1. Lexical Structure & Dual-Notation Identity
 Qadav (`.ydv`) is a UTF-8, statically typed, systems- and AI-native programming language targeting freestanding Win64 PE32+ binaries via `bin/qyn_native.exe`.
 - **Delimiters:** `⦅...⦆` / `(...)`, `⟦...⟧` / `{...}`, `[...]`, statement terminators `·` / `.` / `;`, separator `⸴` / `,`.
-- **Binding & Mutation:** `↦` (declare/initialize), `←` / `=` (assign/mutate), `→` / `->` (return type), `⇒` / `=>` (match arm).
+- **Binding & Mutation:** `↦` (declare/initialize), `←` / `=` (assign/mutate), `→` / `->` (return type), `⟹` / `=>` (match arm).
 - **Operators & Precedence (lowest to highest):**
-  1. Logical OR (`∨`, `||`), Logical AND (`∧`, `&&`)
-  2. Equality & Relational (`≡`/`==`, `≠`/`!=`, `≺`/`<`, `≻`/`>`, `≼`/`<=`, `≽`/`>=`)
-  3. Bitwise (`|`, `^`, `&`, `<<`, `>>`)
-  4. Additive (`⊕`/`+`, `⊖`/`-`)
-  5. Multiplicative (`⊗`/`*`, `⊘`/`/`) — constant-folded and strength-reduced (`* 2^k` → `shl rax, k`)
-  6. Unary (`-`, `~`) and Postfix (`[...]`, `[a..b]`, `.field`, `(...)`)
+  1. Logical OR (`∨`, `||`) — short-circuiting in Unified IR
+  2. Logical AND (`∧`, `&&`) — short-circuiting in Unified IR
+  3. Equality & Relational (`≡`/`==`, `≠`/`!=`, `≺`/`<`, `≻`/`>`, `≼`/`<=`, `≽`/`>=`)
+  4. Bitwise (`|`, `^`, `&`, `<<`, `>>`)
+  5. Additive (`⊕`/`+`, `⊖`/`-`)
+  6. Multiplicative (`⊗`/`*`, `⊘`/`/`, `%`) — constant-folded and strength-reduced (`* 2^k` → `shl`)
+  7. Unary (`-`, `~`) and Postfix (`[...]`, `[a..b]`, `.field`, `(...)`)
 
-## 2. Type System & Generics
-- **Scalars:** `int64` (64-bit signed), `float64` (IEEE-754 double), `text` (UTF-8 null-terminated pointer), `logic` (`affirm`/`deny`), `tensor`.
-- **Typed Arrays:** `array<T>` (e.g. `array<int64>`, `array<float64>`, `array<text>`, `array<Pt>`, nested `array<array<int64>>` and `array<array<array<int64>>>`). Untyped `array` infers element type from array literal `[e0, ...]` or defaults to `int64`.
-- **Composite Types:** `record Name ⟦ field ↦ Type · ... ⟧`, `variant Name ⟦ Case(T, ...) ⟧` with `match expr ⟦ Case(x) ⟹ ... ⟧`.
+## 2. Type System, Conversions & Generics
+- **Scalars:** `int64` (64-bit signed two's complement), `float64` (IEEE-754 double), `text` (UTF-8 null-terminated pointer), `logic` (`affirm`/`deny`), `tensor`.
+- **Type Conversions:** `int64` promotes to `float64` in mixed arithmetic via `I2F` (`CVTSI2SD`). Implicit narrowing from `float64` to `int64` is disallowed; explicit truncation uses `F2I` (`CVTTSD2SI`).
+- **Typed Arrays:** `array<T>` (`int64`, `float64`, `text`, `record`, nested arrays). Untyped `array` infers element type from literal `[e0, ...]` or defaults to `int64`.
+- **Composite Types:** `record Name ⟦ field ↦ Type · ... ⟧`, `variant Name ⟦ Case(T, ...) ⟧` with `match expr ⟦ Case(x) ⟹ ... ⟧` (`_` wildcard supported; unknown case raises `code=8`).
+- **Generics & Constraints:** `process name<T>(...)` with optional `: numeric` or `: comparable` bounds; monomorphized at compile time (arity mismatch `code=5`, bound violation `code=10`, recursion cap `64`). Generic `record<T>` and `variant<T>` are currently routed to the legacy emitter.
 
-## 3. Functions, Forward Calls & Win64 ABI
-- Two-pass signature pre-registration (`qyn_preregister_fns`) resolves forward `process` return types and enforces arity (`code=5`).
-- Native Win64 CallN marshalling supports `0..100+` arguments with 16-byte stack alignment.
+## 3. Evaluation Order, Arithmetic & IEEE-754 Semantics
+- **Evaluation Order:** Left-to-right for binary operands and function arguments. Logical `&&` and `||` short-circuit left-to-right.
+- **Integer Overflow:** `int64` arithmetic (`+`, `-`, `*`) uses 64-bit two's-complement wraparound semantics (`add`/`sub`/`imul`).
+- **Floating-Point Semantics:** `float64` follows IEEE-754 double-precision (`ADDSD`/`SUBSD`/`MULSD`/`DIVSD`). Comparisons use `UCOMISD` + `SETNP` so `NaN == NaN` evaluates to `0` and `NaN < x` evaluates to `0`.
 
 ## 4. Memory, Ownership, Immutability & Control Flow
-- **Immutability (`const`):** `const <Type> name ↦ expr ·` binds an immutable variable; any subsequent reassignment (`name ← ...`) is rejected at compile time (`code=17`).
-- **Ownership (`move`):** `move var` transfers ownership and marks `var` as `MOVED`; subsequent reads or double-moves fail at compile time (`code=16`).
-- **Scope Safety:** Out-of-scope variable access fails at compile time (`code=4`).
-- **Bounds Safety:** Array and string indexing emit runtime bounds checks trapping to `ExitProcess(99)`.
-- **Control Flow:** `when ... ⟦ ... ⟧ otherwise ⟦ ... ⟧`, `cycle cond ⟦ ... ⟧` with nested `break` and `continue`, `static_assert <const_expr>`.
+- **Immutability (`const`):** `const <Type> name ↦ expr ·` binds an immutable variable; reassignment raises `code=17`.
+- **Ownership (`move`):** `move var` transfers ownership and marks `var` as `MOVED`; subsequent reads or double-moves raise `code=16`. Borrow-lock violation raises `code=19`.
+- **Scope & Bounds Safety:** Out-of-scope access raises `code=4`. Array indexing emits runtime bounds checks trapping to `ExitProcess(99)`. Stack frames exceeding `1 MiB` fail-stop (`-2`).
+- **Control Flow:** `when ... ⟦ ... ⟧ otherwise ⟦ ... ⟧`, `cycle cond ⟦ ... ⟧`, `for i in a..b`, `for x in arr` with nested `break`/`continue`, `static_assert <const_expr>`.
 
-## 5. Module System, DLL Exports & Native Runtime ABI
-- `import <name>` searches CWD, `stdlib\`, `internal\qadav_native\`, `selfhost\`, `examples\`, entry-file parent directory, and `-I <dir>` / `--include <dir>` paths with cycle detection (`code=11`).
-- **Shared-Library Compilation (`--dll` & `export process`):** `bin/qyn_native.exe <src.ydv> --dll -o <out.dll>` emits a Win64 PE32+ DLL (`IMAGE_FILE_DLL`), a `DllMain` entrypoint returning `1`, and a lexicographically sorted PE32+ `.edata` Export Directory in `.rdata` for every `export process` symbol, conforming to [QADAV_INTEROP_CONTRACT.md](file:///C:/Users/avnis/Downloads/Qadav/docs/QADAV_INTEROP_CONTRACT.md).
-- Native PE32+ `.idata` imports `KERNEL32.dll` (30), `WS2_32.dll` (10), and `Secur32.dll` (8 Schannel TLS).
+## 5. Module System, FFI, DLLs & Undefined Behavior
+- `import <name>` searches CWD, `stdlib\`, `internal\qadav_native\`, `selfhost\`, `examples\`, entry-file directory, and `-I`/`--include` paths with cycle detection (`code=11`).
+- **FFI (`declare`):** Unified IR supports 12 `KERNEL32.dll` Win32 APIs (`ExitProcess`, `GetStdHandle`, `WriteFile`, `VirtualAlloc`, `CreateFileA`, `ReadFile`, `CloseHandle`, `GetFileSize`, `DeleteFileA`, `GetTickCount64`, `Sleep`, `GetCommandLineA`). Non-`KERNEL32` DLLs (`WS2_32`, `Secur32`) and `--dll` `.edata` exports route to the legacy emitter.
+- **Error Handling:** `stdlib/option.ydv` and `stdlib/result.ydv` provide explicit error propagation; compiler diagnostics emit `code=2..25`.
+- **Undefined / Implementation-Defined Behavior:** Integer division/modulo by zero is undefined (hardware `#DE` exception). `elf_emitter.ydv` (Linux) and `macho_emitter.ydv` (macOS) are stubs; Windows x64 PE32+ is the only verified production target.

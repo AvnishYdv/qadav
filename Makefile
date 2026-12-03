@@ -21,6 +21,9 @@ build: bootstrap
 bootstrap:
 	powershell -ExecutionPolicy Bypass -File scripts/bootstrap.ps1
 
+test-m101:
+	powershell -ExecutionPolicy Bypass -File scripts/test_m101_optimizations_and_spec.ps1
+
 test-m100:
 	powershell -ExecutionPolicy Bypass -File scripts/test_m100_unified_completion.ps1
 
@@ -51,7 +54,7 @@ test-qnmf:
 	powershell -ExecutionPolicy Bypass -File scripts/test_p14_qnmf_advanced.ps1
 	powershell -ExecutionPolicy Bypass -File scripts/benchmark_qnmf_fair_controlled.ps1
 
-test: test-m100 test-m99 test-m98 test-m97 test-m96 test-m95 test-m94 test-m92
+test: test-m101 test-m100 test-m99 test-m98 test-m97 test-m96 test-m95 test-m94 test-m92
 
 ci: bootstrap test
 

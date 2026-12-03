@@ -425,14 +425,20 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                 ⟧
             ⟧
         ⟧
-        // 2=MOV
+        // 2=MOV (with M101 physical-register self-move elimination)
         when op ≡ 2 ⟦
+            int64 r_dst_m ↦ ir_get_u32⦅ra.vreg_reg ⸴ dst ⊗ 4⦆ ·
+            int64 r_s1_m ↦ ir_get_u32⦅ra.vreg_reg ⸴ s1 ⊗ 4⦆ ·
             when ty ≡ 2 ∨ ir_get_u32⦅m.vreg_tys ⸴ dst ⊗ 4⦆ ≡ 2 ⟦
-                p ← _emit_load_xmm⦅code_buf ⸴ p ⸴ ra ⸴ s1 ⸴ 0⦆ ·
-                p ← _emit_store_xmm⦅code_buf ⸴ p ⸴ ra ⸴ dst⦆ ·
+                when r_dst_m ≺ 100 ∨ r_dst_m ≠ r_s1_m ⟦
+                    p ← _emit_load_xmm⦅code_buf ⸴ p ⸴ ra ⸴ s1 ⸴ 0⦆ ·
+                    p ← _emit_store_xmm⦅code_buf ⸴ p ⸴ ra ⸴ dst⦆ ·
+                ⟧
             ⟧ otherwise ⟦
-                p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s1 ⸴ 0⦆ ·
-                p ← _emit_store_vreg⦅code_buf ⸴ p ⸴ ra ⸴ dst⦆ ·
+                when r_dst_m ≽ 5 ∨ r_dst_m ≠ r_s1_m ⟦
+                    p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s1 ⸴ 0⦆ ·
+                    p ← _emit_store_vreg⦅code_buf ⸴ p ⸴ ra ⸴ dst⦆ ·
+                ⟧
             ⟧
         ⟧
         // 3=ADD, 4=SUB, 8=AND, 9=OR, 10=XOR (and F64 ADDSD/SUBSD)
@@ -684,16 +690,22 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
             ⟧
             p ← _emit_store_vreg⦅code_buf ⸴ p ⸴ ra ⸴ dst⦆ ·
         ⟧
-        // 19=JMP: E9 disp32
+        // 19=JMP: E9 disp32 (M101 fallthrough elimination if next active inst is in target blk)
         when op ≡ 19 ⟦
-            pe_set_byte⦅code_buf ⸴ p ⸴ 233⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 1 ⸴ 0⦆ ·
-            int64 pof ↦ patch_cnt ⊗ 8 ·
-            pe_set_u32⦅patches ⸴ pof ⸴ p ⊕ 1⦆ ·
-            pe_set_u32⦅patches ⸴ pof ⊕ 4 ⸴ imm⦆ ·
-            patch_cnt ← patch_cnt ⊕ 1 ·
-            p ← p ⊕ 5 ·
+            int64 nx_j ↦ i ⊕ 1 ·
+            cycle nx_j ≺ m.inst_cnt ∧ ir_get_u32⦅m.insts ⸴ nx_j ⊗ 48⦆ ≡ 0 ⟦ nx_j ← nx_j ⊕ 1 · ⟧
+            int64 is_ft_j ↦ 0 ·
+            when nx_j ≺ m.inst_cnt ∧ ir_get_i32⦅m.insts ⸴ (nx_j ⊗ 48) ⊕ 20⦆ ≡ imm ⟦ is_ft_j ← 1 · ⟧
+            when is_ft_j ≡ 0 ⟦
+                pe_set_byte⦅code_buf ⸴ p ⸴ 233⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 1 ⸴ 0⦆ ·
+                int64 pof ↦ patch_cnt ⊗ 8 ·
+                pe_set_u32⦅patches ⸴ pof ⸴ p ⊕ 1⦆ ·
+                pe_set_u32⦅patches ⸴ pof ⊕ 4 ⸴ imm⦆ ·
+                patch_cnt ← patch_cnt ⊕ 1 ·
+                p ← p ⊕ 5 ·
+            ⟧
         ⟧
-        // 20=BR_COND: load s1; test rax,rax (48 85 C0); jnz s2 (0F 85 disp32); jmp imm (E9 disp32)
+        // 20=BR_COND: load s1; test rax,rax (48 85 C0); jnz s2 (0F 85 disp32); [jmp imm if not fallthrough]
         when op ≡ 20 ⟦
             p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s1 ⸴ 0⦆ ·
             pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 133⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 192⦆ ·
@@ -703,12 +715,18 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
             pe_set_u32⦅patches ⸴ pof1 ⊕ 4 ⸴ s2⦆ ·
             patch_cnt ← patch_cnt ⊕ 1 ·
             p ← p ⊕ 9 ·
-            pe_set_byte⦅code_buf ⸴ p ⸴ 233⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 1 ⸴ 0⦆ ·
-            int64 pof2 ↦ patch_cnt ⊗ 8 ·
-            pe_set_u32⦅patches ⸴ pof2 ⸴ p ⊕ 1⦆ ·
-            pe_set_u32⦅patches ⸴ pof2 ⊕ 4 ⸴ imm⦆ ·
-            patch_cnt ← patch_cnt ⊕ 1 ·
-            p ← p ⊕ 5 ·
+            int64 nx_b ↦ i ⊕ 1 ·
+            cycle nx_b ≺ m.inst_cnt ∧ ir_get_u32⦅m.insts ⸴ nx_b ⊗ 48⦆ ≡ 0 ⟦ nx_b ← nx_b ⊕ 1 · ⟧
+            int64 is_ft_b ↦ 0 ·
+            when nx_b ≺ m.inst_cnt ∧ ir_get_i32⦅m.insts ⸴ (nx_b ⊗ 48) ⊕ 20⦆ ≡ imm ⟦ is_ft_b ← 1 · ⟧
+            when is_ft_b ≡ 0 ⟦
+                pe_set_byte⦅code_buf ⸴ p ⸴ 233⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 1 ⸴ 0⦆ ·
+                int64 pof2 ↦ patch_cnt ⊗ 8 ·
+                pe_set_u32⦅patches ⸴ pof2 ⸴ p ⊕ 1⦆ ·
+                pe_set_u32⦅patches ⸴ pof2 ⊕ 4 ⸴ imm⦆ ·
+                patch_cnt ← patch_cnt ⊕ 1 ·
+                p ← p ⊕ 5 ·
+            ⟧
         ⟧
         // 21=RET: standalone ExitProcess when exit_iat_rva > 0, else Win64 epilogue + ret
         when op ≡ 21 ⟦
