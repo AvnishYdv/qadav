@@ -7229,11 +7229,102 @@ process _ir_be_find_vcase⦅int64 st ⸴ int64 tok_idx⦆ → int64 ⟦
     yield 0 ⊖ 1 ·
 ⟧
 
+process _ir_be_lookup_tbind⦅int64 st ⸴ int64 tok_idx⦆ → int64 ⟦
+    int64 ctx ↦ ctx_get_u64⦅st ⸴ 0⦆ ·
+    int64 src ↦ ctx_get_u64⦅ctx ⸴ 0⦆ ·
+    int64 vtab ↦ ctx_get_u64⦅st ⸴ 248⦆ ·
+    int64 tb ↦ ctx_get_u64⦅vtab ⸴ 48⦆ ·
+    int64 cnt ↦ ctx_get_u64⦅tb ⸴ 0⦆ ·
+    int64 noff ↦ ctx_tok_soff⦅ctx ⸴ tok_idx⦆ ·
+    int64 nlen ↦ ctx_tok_slen⦅ctx ⸴ tok_idx⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ cnt ⟦
+        int64 off ↦ 8 ⊕ (i ⊗ 16) ·
+        when ir_get_u32⦅tb ⸴ off ⊕ 4⦆ ≡ nlen ∧ ctx_bytes_eq⦅src ⊕ ir_get_u32⦅tb ⸴ off⦆ ⸴ nlen ⸴ src ⊕ noff ⸴ nlen⦆ ≡ 1 ⟦
+            yield ctx_get_u64⦅tb ⸴ off ⊕ 8⦆ ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process _ir_be_find_gen⦅int64 st ⸴ int64 gbuf ⸴ int64 gcnt ⸴ int64 tok_idx⦆ → int64 ⟦
+    int64 ctx ↦ ctx_get_u64⦅st ⸴ 0⦆ ·
+    int64 src ↦ ctx_get_u64⦅ctx ⸴ 0⦆ ·
+    int64 noff ↦ ctx_tok_soff⦅ctx ⸴ tok_idx⦆ ·
+    int64 nlen ↦ ctx_tok_slen⦅ctx ⸴ tok_idx⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ gcnt ⟦
+        int64 off ↦ i ⊗ 48 ·
+        when ir_get_u32⦅gbuf ⸴ off ⊕ 4⦆ ≡ nlen ∧ ctx_bytes_eq⦅src ⊕ ir_get_u32⦅gbuf ⸴ off⦆ ⸴ nlen ⸴ src ⊕ noff ⸴ nlen⦆ ≡ 1 ⟦
+            yield i ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process _ir_be_check_bnd⦅int64 qt ⸴ int64 bnd⦆ → int64 ⟦
+    when bnd ≡ 0 ⟦ yield 1 · ⟧
+    when bnd ≡ 1 ⟦ when qt ≡ 1 ∨ qt ≡ 2 ⟦ yield 1 · ⟧ yield 0 · ⟧
+    when bnd ≡ 2 ⟦ when qt ≡ 1 ∨ qt ≡ 2 ∨ qt ≡ 3 ⟦ yield 1 · ⟧ yield 0 · ⟧
+    yield 0 ·
+⟧
+
+process _ir_be_spec_fn⦅int64 st ⸴ int64 gid ⸴ int64 t0 ⸴ int64 t1 ⸴ int64 nt⦆ → int64 ⟦
+    int64 vtab ↦ ctx_get_u64⦅st ⸴ 248⦆ ·
+    int64 gtab ↦ ctx_get_u64⦅vtab ⸴ 56⦆ ·
+    int64 gbuf ↦ ctx_get_u64⦅gtab ⸴ 0⦆ ·
+    int64 goff ↦ gid ⊗ 48 ·
+    int64 tp_cnt ↦ ir_get_u32⦅gbuf ⸴ goff ⊕ 12⦆ ·
+    when nt ≠ tp_cnt ⟦ pe_set_u64⦅st ⸴ 224 ⸴ 5⦆ · yield 0 ⊖ 1 · ⟧
+    int64 b0 ↦ ir_get_u32⦅gbuf ⸴ goff ⊕ 24⦆ ·
+    when _ir_be_check_bnd⦅t0 ⸴ b0⦆ ≡ 0 ⟦ pe_set_u64⦅st ⸴ 224 ⸴ 10⦆ · yield 0 ⊖ 1 · ⟧
+    when nt ≻ 1 ⟦
+        int64 b1 ↦ ir_get_u32⦅gbuf ⸴ goff ⊕ 36⦆ ·
+        when _ir_be_check_bnd⦅t1 ⸴ b1⦆ ≡ 0 ⟦ pe_set_u64⦅st ⸴ 224 ⸴ 10⦆ · yield 0 ⊖ 1 · ⟧
+    ⟧
+    int64 sbuf ↦ ctx_get_u64⦅gtab ⸴ 16⦆ ·
+    int64 scnt ↦ ctx_get_u64⦅gtab ⸴ 24⦆ ·
+    int64 si ↦ 0 ·
+    cycle si ≺ scnt ⟦
+        int64 soff ↦ si ⊗ 32 ·
+        when ir_get_u32⦅sbuf ⸴ soff⦆ ≡ 0 ∧ ir_get_u32⦅sbuf ⸴ soff ⊕ 4⦆ ≡ gid ∧ ir_get_u32⦅sbuf ⸴ soff ⊕ 8⦆ ≡ t0 ∧ ir_get_u32⦅sbuf ⸴ soff ⊕ 12⦆ ≡ t1 ⟦
+            yield ir_get_u32⦅sbuf ⸴ soff ⊕ 16⦆ ·
+        ⟧
+        si ← si ⊕ 1 ·
+    ⟧
+    when scnt ≽ 64 ⟦ pe_set_u64⦅st ⸴ 224 ⸴ 10⦆ · yield 0 ⊖ 1 · ⟧
+    int64 fcnt ↦ ctx_get_u64⦅st ⸴ 80⦆ ·
+    when fcnt ≽ 127 ⟦ pe_set_u64⦅st ⸴ 224 ⸴ 10⦆ · yield 0 ⊖ 1 · ⟧
+    int64 ft ↦ ctx_get_u64⦅st ⸴ 72⦆ ·
+    int64 foff ↦ fcnt ⊗ 16 ·
+    pe_set_u32⦅ft ⸴ foff ⸴ ir_get_u32⦅gbuf ⸴ goff⦆⦆ ·
+    pe_set_u32⦅ft ⸴ foff ⊕ 4 ⸴ ir_get_u32⦅gbuf ⸴ goff ⊕ 4⦆⦆ ·
+    pe_set_u32⦅ft ⸴ foff ⊕ 8 ⸴ fcnt⦆ ·
+    int64 rtp ↦ ir_get_u32⦅gbuf ⸴ goff ⊕ 40⦆ ·
+    int64 rqt ↦ ir_get_u32⦅gbuf ⸴ goff ⊕ 44⦆ ·
+    when rtp ≡ 1 ⟦ rqt ← t0 · ⟧
+    when rtp ≡ 2 ⟦ rqt ← t1 · ⟧
+    pe_set_u32⦅ft ⸴ foff ⊕ 12 ⸴ rqt⦆ ·
+    pe_set_u64⦅st ⸴ 80 ⸴ fcnt ⊕ 1⦆ ·
+    int64 nsoff ↦ scnt ⊗ 32 ·
+    pe_set_u32⦅sbuf ⸴ nsoff ⸴ 0⦆ ·
+    pe_set_u32⦅sbuf ⸴ nsoff ⊕ 4 ⸴ gid⦆ ·
+    pe_set_u32⦅sbuf ⸴ nsoff ⊕ 8 ⸴ t0⦆ ·
+    pe_set_u32⦅sbuf ⸴ nsoff ⊕ 12 ⸴ t1⦆ ·
+    pe_set_u32⦅sbuf ⸴ nsoff ⊕ 16 ⸴ fcnt⦆ ·
+    pe_set_u32⦅sbuf ⸴ nsoff ⊕ 20 ⸴ 0⦆ ·
+    pe_set_u64⦅gtab ⸴ 24 ⸴ scnt ⊕ 1⦆ ·
+    yield fcnt ·
+⟧
+
 process _ir_be_parse_ty⦅int64 st ⸴ int64 p_in⦆ → int64 ⟦
     int64 ctx ↦ ctx_get_u64⦅st ⸴ 0⦆ ·
     int64 src ↦ ctx_get_u64⦅ctx ⸴ 0⦆ ·
     int64 k ↦ ctx_tok_kind⦅ctx ⸴ p_in⦆ ·
     when k ≡ 11 ⟦ pe_set_u64⦅st ⸴ 8 ⸴ p_in ⊕ 1⦆ · yield 1 · ⟧
+    when k ≡ 63 ⟦ pe_set_u64⦅st ⸴ 8 ⸴ p_in ⊕ 1⦆ · yield 2 · ⟧
     when k ≡ 17 ⟦ pe_set_u64⦅st ⸴ 8 ⸴ p_in ⊕ 1⦆ · yield 3 · ⟧
     when k ≡ 68 ⟦
         int64 et ↦ _ir_be_parse_ty⦅st ⸴ p_in ⊕ 2⦆ ·
@@ -7241,8 +7332,11 @@ process _ir_be_parse_ty⦅int64 st ⸴ int64 p_in⦆ → int64 ⟦
         yield 40000 ⊕ et ·
     ⟧
     when k ≡ 1 ⟦
+        int64 tb_qt ↦ _ir_be_lookup_tbind⦅st ⸴ p_in⦆ ·
+        when tb_qt ≻ 0 ⟦ pe_set_u64⦅st ⸴ 8 ⸴ p_in ⊕ 1⦆ · yield tb_qt · ⟧
         int64 nl ↦ ctx_tok_slen⦅ctx ⸴ p_in⦆ · int64 no ↦ ctx_tok_soff⦅ctx ⸴ p_in⦆ ·
         when nl ≡ 5 ∧ ctx_bytes_eq⦅src ⊕ no ⸴ 5 ⸴ "int64" ⸴ 5⦆ ≡ 1 ⟦ pe_set_u64⦅st ⸴ 8 ⸴ p_in ⊕ 1⦆ · yield 1 · ⟧
+        when nl ≡ 7 ∧ ctx_bytes_eq⦅src ⊕ no ⸴ 7 ⸴ "float64" ⸴ 7⦆ ≡ 1 ⟦ pe_set_u64⦅st ⸴ 8 ⸴ p_in ⊕ 1⦆ · yield 2 · ⟧
         when nl ≡ 4 ∧ ctx_bytes_eq⦅src ⊕ no ⸴ 4 ⸴ "text" ⸴ 4⦆ ≡ 1 ⟦ pe_set_u64⦅st ⸴ 8 ⸴ p_in ⊕ 1⦆ · yield 3 · ⟧
         int64 rid ↦ _ir_be_find_rec⦅st ⸴ p_in⦆ ·
         when rid ≽ 0 ⟦ pe_set_u64⦅st ⸴ 8 ⸴ p_in ⊕ 1⦆ · yield 10000 ⊕ rid · ⟧
@@ -7278,6 +7372,13 @@ process _ir_be_expr_p⦅int64 st ⸴ IRModule m ⸴ int64 min_p⦆ → int64 ⟦
         pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 1⦆ · lhs ← _ir_be_vreg⦅st ⸴ m⦆ ·
         ir_emit⦅m ⸴ 1 ⸴ 1 ⸴ lhs ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ blk ⸴ iv⦆ ·
     ⟧
+    when k ≡ 4 ⟦
+        int64 fb_l ↦ qyn_parse_float_bits⦅ctx ⸴ p⦆ ·
+        pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 1⦆ · lhs ← _ir_be_vreg⦅st ⸴ m⦆ ·
+        ir_set_vreg_ty⦅m ⸴ lhs ⸴ 2⦆ ·
+        ir_emit⦅m ⸴ 1 ⸴ 2 ⸴ lhs ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ blk ⸴ fb_l⦆ ·
+        lty ← 2 ·
+    ⟧
     when k ≡ 3 ⟦
         int64 src_s ↦ ctx_get_u64⦅ctx ⸴ 0⦆ · int64 soff_s ↦ ctx_tok_soff⦅ctx ⸴ p⦆ · int64 slen_s ↦ ctx_tok_slen⦅ctx ⸴ p⦆ ·
         int64 rdb ↦ ctx_get_u64⦅st ⸴ 120⦆ · int64 rdl ↦ ctx_get_u64⦅st ⸴ 128⦆ · int64 rd_st ↦ rdl ·
@@ -7304,9 +7405,18 @@ process _ir_be_expr_p⦅int64 st ⸴ IRModule m ⸴ int64 min_p⦆ → int64 ⟦
         lty ← 3 ·
     ⟧
     when k ≡ 31 ⟦
-        pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 1⦆ · int64 sv ↦ _ir_be_expr_p⦅st ⸴ m ⸴ 6⦆ · int64 zv ↦ _ir_be_vreg⦅st ⸴ m⦆ ·
-        ir_emit⦅m ⸴ 1 ⸴ 1 ⸴ zv ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ blk ⸴ 0⦆ · lhs ← _ir_be_vreg⦅st ⸴ m⦆ ·
-        ir_emit⦅m ⸴ 4 ⸴ 1 ⸴ lhs ⸴ zv ⸴ sv ⸴ blk ⸴ 0⦆ ·
+        pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 1⦆ · int64 sv ↦ _ir_be_expr_p⦅st ⸴ m ⸴ 6⦆ ·
+        int64 sv_ty ↦ ctx_get_u64⦅st ⸴ 152⦆ ·
+        int64 zv ↦ _ir_be_vreg⦅st ⸴ m⦆ ·
+        when sv_ty ≡ 2 ⟦
+            ir_set_vreg_ty⦅m ⸴ zv ⸴ 2⦆ ·
+            ir_emit⦅m ⸴ 1 ⸴ 2 ⸴ zv ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ blk ⸴ 0⦆ ·
+            lhs ← _ir_be_vreg⦅st ⸴ m⦆ · ir_set_vreg_ty⦅m ⸴ lhs ⸴ 2⦆ ·
+            ir_emit⦅m ⸴ 4 ⸴ 2 ⸴ lhs ⸴ zv ⸴ sv ⸴ blk ⸴ 0⦆ · lty ← 2 ·
+        ⟧ otherwise ⟦
+            ir_emit⦅m ⸴ 1 ⸴ 1 ⸴ zv ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ blk ⸴ 0⦆ · lhs ← _ir_be_vreg⦅st ⸴ m⦆ ·
+            ir_emit⦅m ⸴ 4 ⸴ 1 ⸴ lhs ⸴ zv ⸴ sv ⸴ blk ⸴ 0⦆ ·
+        ⟧
     ⟧
     when k ≡ 20 ⟦
         pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 1⦆ · lhs ← _ir_be_expr_p⦅st ⸴ m ⸴ 1⦆ ·
@@ -7410,9 +7520,23 @@ process _ir_be_expr_p⦅int64 st ⸴ IRModule m ⸴ int64 min_p⦆ → int64 ⟦
         _ir_be_set_qt⦅st ⸴ lhs ⸴ lty⦆ ·
     ⟧
     when k ≡ 1 ⟦
-        when ctx_tok_kind⦅ctx ⸴ p ⊕ 1⦆ ≡ 20 ⟦
-            int64 src_c ↦ ctx_get_u64⦅ctx ⸴ 0⦆ ·
-            when ctx_tok_slen⦅ctx ⸴ p⦆ ≡ 7 ∧ ctx_bytes_eq⦅src_c ⊕ ctx_tok_soff⦅ctx ⸴ p⦆ ⸴ 7 ⸴ "arr_len" ⸴ 7⦆ ≡ 1 ⟦
+        int64 src_c ↦ ctx_get_u64⦅ctx ⸴ 0⦆ ·
+        int64 vtab_gk ↦ ctx_get_u64⦅st ⸴ 248⦆ · int64 gtab_gk ↦ ctx_get_u64⦅vtab_gk ⸴ 56⦆ ·
+        int64 is_gcall ↦ 0 ·
+        when ctx_tok_kind⦅ctx ⸴ p ⊕ 1⦆ ≡ 36 ∧ _ir_be_find_gen⦅st ⸴ ctx_get_u64⦅gtab_gk ⸴ 0⦆ ⸴ ctx_get_u64⦅gtab_gk ⸴ 8⦆ ⸴ p⦆ ≽ 0 ⟦ is_gcall ← 1 · ⟧
+        when ctx_tok_kind⦅ctx ⸴ p ⊕ 1⦆ ≡ 20 ∨ is_gcall ≡ 1 ⟦
+            when ctx_tok_kind⦅ctx ⸴ p ⊕ 1⦆ ≡ 20 ∧ ctx_tok_slen⦅ctx ⸴ p⦆ ≡ 11 ∧ ctx_bytes_eq⦅src_c ⊕ ctx_tok_soff⦅ctx ⸴ p⦆ ⸴ 11 ⸴ "pe_get_byte" ⸴ 11⦆ ≡ 1 ⟦
+                pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 2⦆ ·
+                int64 pgb_p ↦ _ir_be_expr_p⦅st ⸴ m ⸴ 1⦆ ·
+                when ctx_tok_kind⦅ctx ⸴ ctx_get_u64⦅st ⸴ 8⦆⦆ ≡ 25 ⟦ pe_set_u64⦅st ⸴ 8 ⸴ ctx_get_u64⦅st ⸴ 8⦆ ⊕ 1⦆ · ⟧
+                int64 pgb_i ↦ _ir_be_expr_p⦅st ⸴ m ⸴ 1⦆ ·
+                pe_set_u64⦅st ⸴ 8 ⸴ ctx_get_u64⦅st ⸴ 8⦆ ⊕ 1⦆ ·
+                blk ← ctx_get_u64⦅st ⸴ 40⦆ ·
+                int64 pgb_a ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_set_vreg_ty⦅m ⸴ pgb_a ⸴ 3⦆ · ir_emit⦅m ⸴ 3 ⸴ 3 ⸴ pgb_a ⸴ pgb_p ⸴ pgb_i ⸴ blk ⸴ 0⦆ ·
+                int64 pgb_l ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_emit⦅m ⸴ 15 ⸴ 1 ⸴ pgb_l ⸴ pgb_a ⸴ 0 ⊖ 1 ⸴ blk ⸴ 0⦆ ·
+                int64 pgb_m ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_emit⦅m ⸴ 1 ⸴ 1 ⸴ pgb_m ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ blk ⸴ 255⦆ ·
+                lhs ← _ir_be_vreg⦅st ⸴ m⦆ · ir_emit⦅m ⸴ 8 ⸴ 1 ⸴ lhs ⸴ pgb_l ⸴ pgb_m ⸴ blk ⸴ 0⦆ ·
+            ⟧ otherwise ⟦ when ctx_tok_kind⦅ctx ⸴ p ⊕ 1⦆ ≡ 20 ∧ ctx_tok_slen⦅ctx ⸴ p⦆ ≡ 7 ∧ ctx_bytes_eq⦅src_c ⊕ ctx_tok_soff⦅ctx ⸴ p⦆ ⸴ 7 ⸴ "arr_len" ⸴ 7⦆ ≡ 1 ⟦
                 pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 2⦆ ·
                 int64 av_l ↦ _ir_be_expr_p⦅st ⸴ m ⸴ 1⦆ ·
                 pe_set_u64⦅st ⸴ 8 ⸴ ctx_get_u64⦅st ⸴ 8⦆ ⊕ 1⦆ ·
@@ -7421,53 +7545,89 @@ process _ir_be_expr_p⦅int64 st ⸴ IRModule m ⸴ int64 min_p⦆ → int64 ⟦
                 int64 vpl ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_set_vreg_ty⦅m ⸴ vpl ⸴ 3⦆ · ir_emit⦅m ⸴ 3 ⸴ 3 ⸴ vpl ⸴ av_l ⸴ v8l ⸴ blk ⸴ 0⦆ ·
                 lhs ← _ir_be_vreg⦅st ⸴ m⦆ · ir_emit⦅m ⸴ 15 ⸴ 1 ⸴ lhs ⸴ vpl ⸴ 0 ⊖ 1 ⸴ blk ⸴ 0⦆ ·
             ⟧ otherwise ⟦
-                int64 cid_v ↦ _ir_be_find_vcase⦅st ⸴ p⦆ ·
-                when cid_v ≽ 0 ⟦
-                    int64 vtab_c ↦ ctx_get_u64⦅st ⸴ 248⦆ ·
-                    int64 cbuf_c ↦ ctx_get_u64⦅vtab_c ⸴ 16⦆ ·
-                    int64 coff_c ↦ cid_v ⊗ 24 ·
-                    int64 tag_c ↦ ir_get_u32⦅cbuf_c ⸴ coff_c ⊕ 8⦆ ·
-                    int64 vid_c ↦ ir_get_u32⦅cbuf_c ⸴ coff_c ⊕ 20⦆ ·
+                int64 has_gt ↦ 0 · int64 gt0 ↦ 0 · int64 gt1 ↦ 0 · int64 gnt ↦ 0 ·
+                when ctx_tok_kind⦅ctx ⸴ p ⊕ 1⦆ ≡ 36 ⟦
+                    has_gt ← 1 ·
                     pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 2⦆ ·
-                    int64 avs_v ↦ ctx_get_u64⦅st ⸴ 96⦆ · int64 na_v ↦ 0 ·
-                    cycle ctx_tok_kind⦅ctx ⸴ ctx_get_u64⦅st ⸴ 8⦆⦆ ≠ 21 ⟦
-                        int64 ev_v ↦ _ir_be_expr_p⦅st ⸴ m ⸴ 1⦆ ·
-                        pe_set_u32⦅avs_v ⸴ na_v ⊗ 4 ⸴ ev_v⦆ · na_v ← na_v ⊕ 1 ·
+                    cycle ctx_tok_kind⦅ctx ⸴ ctx_get_u64⦅st ⸴ 8⦆⦆ ≠ 37 ∧ ctx_get_u64⦅st ⸴ 8⦆ ≺ ctx_get_u64⦅ctx ⸴ 16⦆ ⟦
+                        int64 tparsed ↦ _ir_be_parse_ty⦅st ⸴ ctx_get_u64⦅st ⸴ 8⦆⦆ ·
+                        when gnt ≡ 0 ⟦ gt0 ← tparsed · ⟧ otherwise ⟦ gt1 ← tparsed · ⟧
+                        gnt ← gnt ⊕ 1 ·
                         when ctx_tok_kind⦅ctx ⸴ ctx_get_u64⦅st ⸴ 8⦆⦆ ≡ 25 ⟦ pe_set_u64⦅st ⸴ 8 ⸴ ctx_get_u64⦅st ⸴ 8⦆ ⊕ 1⦆ · ⟧ otherwise ⟦ break · ⟧
                     ⟧
-                    pe_set_u64⦅st ⸴ 8 ⸴ ctx_get_u64⦅st ⸴ 8⦆ ⊕ 1⦆ ·
-                    blk ← ctx_get_u64⦅st ⸴ 40⦆ ·
-                    int64 vsz_v ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_emit⦅m ⸴ 1 ⸴ 1 ⸴ vsz_v ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ blk ⸴ 8 ⊕ (na_v ⊗ 8)⦆ ·
-                    lhs ← _ir_be_alloc_heap⦅st ⸴ m ⸴ vsz_v⦆ ·
-                    int64 vtg ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_emit⦅m ⸴ 1 ⸴ 1 ⸴ vtg ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ blk ⸴ tag_c⦆ ·
-                    ir_emit⦅m ⸴ 16 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ lhs ⸴ vtg ⸴ blk ⸴ 0⦆ ·
-                    int64 iv_v ↦ 0 ·
-                    cycle iv_v ≺ na_v ⟦
-                        int64 vov ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_emit⦅m ⸴ 1 ⸴ 1 ⸴ vov ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ blk ⸴ 8 ⊕ (iv_v ⊗ 8)⦆ ·
-                        int64 vpv ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_set_vreg_ty⦅m ⸴ vpv ⸴ 3⦆ · ir_emit⦅m ⸴ 3 ⸴ 3 ⸴ vpv ⸴ lhs ⸴ vov ⸴ blk ⸴ 0⦆ ·
-                        ir_emit⦅m ⸴ 16 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ vpv ⸴ ctx_get_u32⦅avs_v ⸴ iv_v ⊗ 4⦆ ⸴ blk ⸴ 0⦆ ·
-                        iv_v ← iv_v ⊕ 1 ·
-                    ⟧
-                    lty ← 20000 ⊕ vid_c ·
-                    _ir_be_set_qt⦅st ⸴ lhs ⸴ lty⦆ ·
+                    pe_set_u64⦅st ⸴ 8 ⸴ ctx_get_u64⦅st ⸴ 8⦆ ⊕ 2⦆ ·
                 ⟧ otherwise ⟦
-                    int64 f_id ↦ _ir_be_find_sym⦅ctx ⸴ ctx_get_u64⦅st ⸴ 72⦆ ⸴ ctx_get_u64⦅st ⸴ 80⦆ ⸴ p⦆ ·
                     pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 2⦆ ·
-                    int64 avs ↦ ctx_get_u64⦅st ⸴ 96⦆ · int64 nargs ↦ 0 ·
-                    cycle ctx_tok_kind⦅ctx ⸴ ctx_get_u64⦅st ⸴ 8⦆⦆ ≠ 21 ⟦
-                        int64 av_c ↦ _ir_be_expr_p⦅st ⸴ m ⸴ 1⦆ · pe_set_u32⦅avs ⸴ nargs ⊗ 4 ⸴ av_c⦆ · nargs ← nargs ⊕ 1 ·
-                        when ctx_tok_kind⦅ctx ⸴ ctx_get_u64⦅st ⸴ 8⦆⦆ ≡ 25 ⟦ pe_set_u64⦅st ⸴ 8 ⸴ ctx_get_u64⦅st ⸴ 8⦆ ⊕ 1⦆ · ⟧ otherwise ⟦ break · ⟧
-                    ⟧
-                    pe_set_u64⦅st ⸴ 8 ⸴ ctx_get_u64⦅st ⸴ 8⦆ ⊕ 1⦆ ·
-                    blk ← ctx_get_u64⦅st ⸴ 40⦆ ·
-                    int64 ai ↦ 0 ·
-                    cycle ai ≺ nargs ⟦
-                        int64 aid ↦ ir_emit⦅m ⸴ 18 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ ctx_get_u32⦅avs ⸴ ai ⊗ 4⦆ ⸴ 0 ⊖ 1 ⸴ blk ⸴ ai⦆ ·
-                        ir_set_inst_flags⦅m ⸴ aid ⸴ 1⦆ · ai ← ai ⊕ 1 ·
-                    ⟧
-                    lhs ← _ir_be_vreg⦅st ⸴ m⦆ · ir_emit⦅m ⸴ 18 ⸴ 1 ⸴ lhs ⸴ f_id ⸴ nargs ⸴ blk ⸴ 0⦆ ·
                 ⟧
-            ⟧
+                int64 avs ↦ ctx_get_u64⦅st ⸴ 96⦆ · int64 av_qts ↦ avs ⊕ 256 · int64 nargs ↦ 0 ·
+                cycle ctx_tok_kind⦅ctx ⸴ ctx_get_u64⦅st ⸴ 8⦆⦆ ≠ 21 ⟦
+                    int64 av_c ↦ _ir_be_expr_p⦅st ⸴ m ⸴ 1⦆ ·
+                    pe_set_u32⦅avs ⸴ nargs ⊗ 4 ⸴ av_c⦆ ·
+                    pe_set_u32⦅av_qts ⸴ nargs ⊗ 4 ⸴ ctx_get_u64⦅st ⸴ 152⦆⦆ ·
+                    nargs ← nargs ⊕ 1 ·
+                    when ctx_tok_kind⦅ctx ⸴ ctx_get_u64⦅st ⸴ 8⦆⦆ ≡ 25 ⟦ pe_set_u64⦅st ⸴ 8 ⸴ ctx_get_u64⦅st ⸴ 8⦆ ⊕ 1⦆ · ⟧ otherwise ⟦ break · ⟧
+                ⟧
+                pe_set_u64⦅st ⸴ 8 ⸴ ctx_get_u64⦅st ⸴ 8⦆ ⊕ 1⦆ ·
+                blk ← ctx_get_u64⦅st ⸴ 40⦆ ·
+                int64 iat_slot ↦ 0 ⊖ 1 ·
+                int64 fn_o ↦ ctx_tok_soff⦅ctx ⸴ p⦆ · int64 fn_l ↦ ctx_tok_slen⦅ctx ⸴ p⦆ ·
+                when has_gt ≡ 0 ⟦
+                    when fn_l ≡ 11 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 11 ⸴ "qadav_alloc" ⸴ 11⦆ ≡ 1 ⟦ iat_slot ← 99 · ⟧
+                    when fn_l ≡ 11 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 11 ⸴ "ExitProcess" ⸴ 11⦆ ≡ 1 ⟦ iat_slot ← 0 · ⟧
+                    when fn_l ≡ 12 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 12 ⸴ "GetStdHandle" ⸴ 12⦆ ≡ 1 ⟦ iat_slot ← 1 · ⟧
+                    when fn_l ≡ 9 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 9 ⸴ "WriteFile" ⸴ 9⦆ ≡ 1 ⟦ iat_slot ← 2 · ⟧
+                    when fn_l ≡ 12 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 12 ⸴ "VirtualAlloc" ⸴ 12⦆ ≡ 1 ⟦ iat_slot ← 3 · ⟧
+                    when fn_l ≡ 11 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 11 ⸴ "CreateFileA" ⸴ 11⦆ ≡ 1 ⟦ iat_slot ← 4 · ⟧
+                    when fn_l ≡ 8 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 8 ⸴ "ReadFile" ⸴ 8⦆ ≡ 1 ⟦ iat_slot ← 5 · ⟧
+                    when fn_l ≡ 11 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 11 ⸴ "CloseHandle" ⸴ 11⦆ ≡ 1 ⟦ iat_slot ← 6 · ⟧
+                    when fn_l ≡ 11 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 11 ⸴ "GetFileSize" ⸴ 11⦆ ≡ 1 ⟦ iat_slot ← 7 · ⟧
+                    when fn_l ≡ 11 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 11 ⸴ "DeleteFileA" ⸴ 11⦆ ≡ 1 ⟦ iat_slot ← 8 · ⟧
+                    when fn_l ≡ 14 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 14 ⸴ "GetTickCount64" ⸴ 14⦆ ≡ 1 ⟦ iat_slot ← 9 · ⟧
+                    when fn_l ≡ 5 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 5 ⸴ "Sleep" ⸴ 5⦆ ≡ 1 ⟦ iat_slot ← 10 · ⟧
+                    when fn_l ≡ 15 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 15 ⸴ "GetCommandLineA" ⸴ 15⦆ ≡ 1 ⟦ iat_slot ← 11 · ⟧
+                ⟧
+                when iat_slot ≡ 99 ⟦
+                    lhs ← _ir_be_alloc_heap⦅st ⸴ m ⸴ ctx_get_u32⦅avs ⸴ 0⦆⦆ ·
+                    lty ← 3 ·
+                ⟧ otherwise ⟦ when iat_slot ≽ 0 ⟦
+                    int64 ai_e ↦ 0 ·
+                    cycle ai_e ≺ nargs ⟦
+                        int64 aid_e ↦ ir_emit⦅m ⸴ 18 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ ctx_get_u32⦅avs ⸴ ai_e ⊗ 4⦆ ⸴ 0 ⊖ 1 ⸴ blk ⸴ ai_e⦆ ·
+                        ir_set_inst_flags⦅m ⸴ aid_e ⸴ 1⦆ · ai_e ← ai_e ⊕ 1 ·
+                    ⟧
+                    lhs ← _ir_be_vreg⦅st ⸴ m⦆ ·
+                    int64 ci_e ↦ ir_emit⦅m ⸴ 18 ⸴ 1 ⸴ lhs ⸴ 0 ⊖ 1 ⸴ nargs ⸴ blk ⸴ iat_slot⦆ ·
+                    ir_set_inst_flags⦅m ⸴ ci_e ⸴ 3⦆ ·
+                ⟧ otherwise ⟦
+                int64 f_id ↦ 0 ⊖ 1 ·
+                when has_gt ≡ 1 ⟦
+                    int64 vtab_g ↦ ctx_get_u64⦅st ⸴ 248⦆ · int64 gtab_g ↦ ctx_get_u64⦅vtab_g ⸴ 56⦆ ·
+                    int64 gid_c ↦ _ir_be_find_gen⦅st ⸴ ctx_get_u64⦅gtab_g ⸴ 0⦆ ⸴ ctx_get_u64⦅gtab_g ⸴ 8⦆ ⸴ p⦆ ·
+                    when gid_c ≽ 0 ⟦ f_id ← _ir_be_spec_fn⦅st ⸴ gid_c ⸴ gt0 ⸴ gt1 ⸴ gnt⦆ · ⟧
+                ⟧ otherwise ⟦
+                    f_id ← _ir_be_find_sym⦅ctx ⸴ ctx_get_u64⦅st ⸴ 72⦆ ⸴ ctx_get_u64⦅st ⸴ 80⦆ ⸴ p⦆ ·
+                    when f_id ≺ 0 ⟦
+                        int64 vtab_g2 ↦ ctx_get_u64⦅st ⸴ 248⦆ · int64 gtab_g2 ↦ ctx_get_u64⦅vtab_g2 ⸴ 56⦆ ·
+                        int64 gid_i ↦ _ir_be_find_gen⦅st ⸴ ctx_get_u64⦅gtab_g2 ⸴ 0⦆ ⸴ ctx_get_u64⦅gtab_g2 ⸴ 8⦆ ⸴ p⦆ ·
+                        when gid_i ≽ 0 ⟦
+                            int64 inf0 ↦ 1 · when nargs ≻ 0 ⟦ inf0 ← ir_get_u32⦅av_qts ⸴ 0⦆ · ⟧
+                            f_id ← _ir_be_spec_fn⦅st ⸴ gid_i ⸴ inf0 ⸴ 0 ⸴ 1⦆ ·
+                        ⟧
+                    ⟧
+                ⟧
+                int64 ai ↦ 0 ·
+                cycle ai ≺ nargs ⟦
+                    int64 aid ↦ ir_emit⦅m ⸴ 18 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ ctx_get_u32⦅avs ⸴ ai ⊗ 4⦆ ⸴ 0 ⊖ 1 ⸴ blk ⸴ ai⦆ ·
+                    ir_set_inst_flags⦅m ⸴ aid ⸴ 1⦆ · ai ← ai ⊕ 1 ·
+                ⟧
+                lhs ← _ir_be_vreg⦅st ⸴ m⦆ ·
+                int64 rty_f ↦ 1 ·
+                when f_id ≽ 0 ⟦ rty_f ← ir_get_u32⦅ctx_get_u64⦅st ⸴ 72⦆ ⸴ (f_id ⊗ 16) ⊕ 12⦆ · ⟧
+                when rty_f ≡ 2 ⟦ ir_set_vreg_ty⦅m ⸴ lhs ⸴ 2⦆ · ir_emit⦅m ⸴ 18 ⸴ 2 ⸴ lhs ⸴ f_id ⸴ nargs ⸴ blk ⸴ 0⦆ · lty ← 2 · ⟧
+                when rty_f ≽ 3 ⟦ ir_set_vreg_ty⦅m ⸴ lhs ⸴ 3⦆ · ir_emit⦅m ⸴ 18 ⸴ 3 ⸴ lhs ⸴ f_id ⸴ nargs ⸴ blk ⸴ 0⦆ · lty ← rty_f · ⟧
+                when rty_f ≺ 2 ⟦ ir_emit⦅m ⸴ 18 ⸴ 1 ⸴ lhs ⸴ f_id ⸴ nargs ⸴ blk ⸴ 0⦆ · ⟧
+                ⟧ ⟧
+            ⟧ ⟧
         ⟧ otherwise ⟦
             int64 sym_l ↦ _ir_be_find_sym⦅ctx ⸴ ctx_get_u64⦅st ⸴ 56⦆ ⸴ ctx_get_u64⦅st ⸴ 64⦆ ⸴ p⦆ ·
             when sym_l ≽ 0 ⟦
@@ -7520,8 +7680,9 @@ process _ir_be_expr_p⦅int64 st ⸴ IRModule m ⸴ int64 min_p⦆ → int64 ⟦
             int64 vep_x ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_set_vreg_ty⦅m ⸴ vep_x ⸴ 3⦆ · ir_emit⦅m ⸴ 3 ⸴ 3 ⸴ vep_x ⸴ vdp_x ⸴ vsh_x ⸴ blk ⸴ 0⦆ ·
             int64 et_nx ↦ lty ⊖ 40000 ·
             lhs ← _ir_be_vreg⦅st ⸴ m⦆ ·
-            when et_nx ≽ 3 ⟦ ir_set_vreg_ty⦅m ⸴ lhs ⸴ 3⦆ · ⟧
-            ir_emit⦅m ⸴ 15 ⸴ 1 ⸴ lhs ⸴ vep_x ⸴ 0 ⊖ 1 ⸴ blk ⸴ 0⦆ ·
+            int64 l_ir_x ↦ 1 · when et_nx ≡ 2 ⟦ l_ir_x ← 2 · ⟧ when et_nx ≽ 3 ⟦ l_ir_x ← 3 · ⟧
+            ir_set_vreg_ty⦅m ⸴ lhs ⸴ l_ir_x⦆ ·
+            ir_emit⦅m ⸴ 15 ⸴ l_ir_x ⸴ lhs ⸴ vep_x ⸴ 0 ⊖ 1 ⸴ blk ⸴ 0⦆ ·
             lty ← et_nx · _ir_be_set_qt⦅st ⸴ lhs ⸴ lty⦆ · did_pf ← 1 ·
         ⟧
         when did_pf ≡ 0 ∧ pxk ≡ 24 ∧ lty ≽ 10000 ∧ lty ≺ 40000 ∧ ctx_tok_kind⦅ctx ⸴ px ⊕ 1⦆ ≡ 1 ∧ ctx_tok_soff⦅ctx ⸴ px ⊕ 1⦆ ≡ (ctx_tok_soff⦅ctx ⸴ px⦆ ⊕ 1) ⟦
@@ -7535,8 +7696,9 @@ process _ir_be_expr_p⦅int64 st ⸴ IRModule m ⸴ int64 min_p⦆ → int64 ⟦
             int64 vfo_f ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_emit⦅m ⸴ 1 ⸴ 1 ⸴ vfo_f ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ blk ⸴ foff_f⦆ ·
             int64 vfp_f ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_set_vreg_ty⦅m ⸴ vfp_f ⸴ 3⦆ · ir_emit⦅m ⸴ 3 ⸴ 3 ⸴ vfp_f ⸴ lhs ⸴ vfo_f ⸴ blk ⸴ 0⦆ ·
             lhs ← _ir_be_vreg⦅st ⸴ m⦆ ·
-            when fty_f ≽ 3 ⟦ ir_set_vreg_ty⦅m ⸴ lhs ⸴ 3⦆ · ⟧
-            ir_emit⦅m ⸴ 15 ⸴ 1 ⸴ lhs ⸴ vfp_f ⸴ 0 ⊖ 1 ⸴ blk ⸴ 0⦆ ·
+            int64 l_ir_f ↦ 1 · when fty_f ≡ 2 ⟦ l_ir_f ← 2 · ⟧ when fty_f ≽ 3 ⟦ l_ir_f ← 3 · ⟧
+            ir_set_vreg_ty⦅m ⸴ lhs ⸴ l_ir_f⦆ ·
+            ir_emit⦅m ⸴ 15 ⸴ l_ir_f ⸴ lhs ⸴ vfp_f ⸴ 0 ⊖ 1 ⸴ blk ⸴ 0⦆ ·
             lty ← fty_f · _ir_be_set_qt⦅st ⸴ lhs ⸴ lty⦆ · did_pf ← 1 ·
         ⟧
         when did_pf ≡ 0 ⟦ break · ⟧
@@ -7545,6 +7707,7 @@ process _ir_be_expr_p⦅int64 st ⸴ IRModule m ⸴ int64 min_p⦆ → int64 ⟦
     cycle 1 ≡ 1 ⟦
         int64 p2 ↦ ctx_get_u64⦅st ⸴ 8⦆ · int64 opk ↦ ctx_tok_kind⦅ctx ⸴ p2⦆ ·
         int64 irop ↦ 0 · int64 sw ↦ 0 · int64 inv ↦ 0 · int64 prec ↦ 0 ·
+        when opk ≡ 40 ⟦ irop ← 8 · prec ← 1 · ⟧ when opk ≡ 41 ⟦ irop ← 9 · prec ← 1 · ⟧
         when opk ≡ 30 ⟦ irop ← 3 · prec ← 4 · ⟧ when opk ≡ 31 ⟦ irop ← 4 · prec ← 4 · ⟧
         when opk ≡ 32 ⟦ irop ← 5 · prec ← 5 · ⟧ when opk ≡ 33 ⟦ irop ← 6 · prec ← 5 · ⟧
         when opk ≡ 42 ⟦ irop ← 8 · prec ← 3 · ⟧ when opk ≡ 43 ⟦ irop ← 9 · prec ← 3 · ⟧ when opk ≡ 44 ⟦ irop ← 10 · prec ← 3 · ⟧
@@ -7554,14 +7717,29 @@ process _ir_be_expr_p⦅int64 st ⸴ IRModule m ⸴ int64 min_p⦆ → int64 ⟦
         when opk ≡ 38 ⟦ irop ← 13 · sw ← 1 · inv ← 1 · prec ← 2 · ⟧ when opk ≡ 39 ⟦ irop ← 13 · inv ← 1 · prec ← 2 · ⟧
         when irop ≡ 0 ∨ prec ≺ min_p ⟦ break · ⟧
         pe_set_u64⦅st ⸴ 8 ⸴ p2 ⊕ 1⦆ ·
-        int64 rhs ↦ _ir_be_expr_p⦅st ⸴ m ⸴ prec ⊕ 1⦆ · int64 dst ↦ _ir_be_vreg⦅st ⸴ m⦆ ·
+        int64 rhs ↦ _ir_be_expr_p⦅st ⸴ m ⸴ prec ⊕ 1⦆ · int64 rty_b ↦ ctx_get_u64⦅st ⸴ 152⦆ ·
+        int64 dst ↦ _ir_be_vreg⦅st ⸴ m⦆ ·
         blk ← ctx_get_u64⦅st ⸴ 40⦆ ·
-        when sw ≡ 1 ⟦ ir_emit⦅m ⸴ irop ⸴ 1 ⸴ dst ⸴ rhs ⸴ lhs ⸴ blk ⸴ 0⦆ · ⟧ otherwise ⟦ ir_emit⦅m ⸴ irop ⸴ 1 ⸴ dst ⸴ lhs ⸴ rhs ⸴ blk ⸴ 0⦆ · ⟧
+        int64 is_f64 ↦ 0 · when lty ≡ 2 ∨ rty_b ≡ 2 ⟦ is_f64 ← 1 · ⟧
+        int64 b_ty ↦ 1 ·
+        when is_f64 ≡ 1 ⟦
+            when irop ≺ 13 ⟦ b_ty ← 2 · ir_set_vreg_ty⦅m ⸴ dst ⸴ 2⦆ · ⟧
+            when lty ≡ 1 ⟦
+                int64 fl_c ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_set_vreg_ty⦅m ⸴ fl_c ⸴ 2⦆ ·
+                ir_emit⦅m ⸴ 23 ⸴ 2 ⸴ fl_c ⸴ lhs ⸴ 0 ⊖ 1 ⸴ blk ⸴ 0⦆ · lhs ← fl_c ·
+            ⟧
+            when rty_b ≡ 1 ⟦
+                int64 fr_c ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_set_vreg_ty⦅m ⸴ fr_c ⸴ 2⦆ ·
+                ir_emit⦅m ⸴ 23 ⸴ 2 ⸴ fr_c ⸴ rhs ⸴ 0 ⊖ 1 ⸴ blk ⸴ 0⦆ · rhs ← fr_c ·
+            ⟧
+        ⟧
+        when sw ≡ 1 ⟦ ir_emit⦅m ⸴ irop ⸴ b_ty ⸴ dst ⸴ rhs ⸴ lhs ⸴ blk ⸴ 0⦆ · ⟧ otherwise ⟦ ir_emit⦅m ⸴ irop ⸴ b_ty ⸴ dst ⸴ lhs ⸴ rhs ⸴ blk ⸴ 0⦆ · ⟧
         when inv ≡ 1 ⟦
             int64 ov ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_emit⦅m ⸴ 1 ⸴ 1 ⸴ ov ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ blk ⸴ 1⦆ ·
             int64 d2 ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_emit⦅m ⸴ 10 ⸴ 1 ⸴ d2 ⸴ dst ⸴ ov ⸴ blk ⸴ 0⦆ · dst ← d2 ·
         ⟧
-        lhs ← dst · lty ← 1 ·
+        lhs ← dst ·
+        when is_f64 ≡ 1 ∧ irop ≺ 13 ⟦ lty ← 2 · ⟧ otherwise ⟦ lty ← 1 · ⟧
     ⟧
     pe_set_u64⦅st ⸴ 152 ⸴ lty⦆ ·
     yield lhs ·
@@ -7598,7 +7776,7 @@ process _ir_be_block⦅int64 st ⸴ IRModule m⦆ → int64 ⟦
                 when ctx_tok_kind⦅ctx ⸴ ctx_get_u64⦅st ⸴ 8⦆⦆ ≡ 22 ⟦ pe_set_u64⦅st ⸴ 8 ⸴ ctx_get_u64⦅st ⸴ 8⦆ ⊕ 1⦆ · ⟧
                 _ir_be_block⦅st ⸴ m⦆ ·
             ⟧
-            ir_emit⦅m ⸴ 19 ⸴ 0 ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ bt ⊕ 1 ⸴ bt ⊕ 2⦆ ·
+            ir_emit⦅m ⸴ 19 ⸴ 0 ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ ctx_get_u64⦅st ⸴ 40⦆ ⸴ bt ⊕ 2⦆ ·
             pe_set_u64⦅st ⸴ 40 ⸴ bt ⊕ 2⦆ ·
         ⟧ otherwise ⟦ when k ≡ 91 ∨ k ≡ 92 ⟦
             pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 1⦆ ·
@@ -7763,9 +7941,11 @@ process _ir_be_block⦅int64 st ⸴ IRModule m⦆ → int64 ⟦
         ⟧ otherwise ⟦
             int64 is_decl ↦ 0 · int64 dty ↦ 1 ·
             when k ≡ 11 ⟦ is_decl ← 1 · pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 1⦆ · ⟧
+            when k ≡ 63 ⟦ is_decl ← 1 · dty ← 2 · pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 1⦆ · ⟧
             when k ≡ 17 ⟦ is_decl ← 1 · dty ← 3 · pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 1⦆ · ⟧
             when k ≡ 68 ⟦ is_decl ← 1 · dty ← _ir_be_parse_ty⦅st ⸴ p⦆ · ⟧
             when k ≡ 1 ∧ ctx_tok_slen⦅ctx ⸴ p⦆ ≡ 5 ∧ ctx_bytes_eq⦅ctx_get_u64⦅ctx ⸴ 0⦆ ⊕ ctx_tok_soff⦅ctx ⸴ p⦆ ⸴ 5 ⸴ "int64" ⸴ 5⦆ ≡ 1 ⟦ is_decl ← 1 · pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 1⦆ · ⟧
+            when k ≡ 1 ∧ ctx_tok_slen⦅ctx ⸴ p⦆ ≡ 7 ∧ ctx_bytes_eq⦅ctx_get_u64⦅ctx ⸴ 0⦆ ⊕ ctx_tok_soff⦅ctx ⸴ p⦆ ⸴ 7 ⸴ "float64" ⸴ 7⦆ ≡ 1 ⟦ is_decl ← 1 · dty ← 2 · pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 1⦆ · ⟧
             when k ≡ 1 ∧ ctx_tok_slen⦅ctx ⸴ p⦆ ≡ 4 ∧ ctx_bytes_eq⦅ctx_get_u64⦅ctx ⸴ 0⦆ ⊕ ctx_tok_soff⦅ctx ⸴ p⦆ ⸴ 4 ⸴ "text" ⸴ 4⦆ ≡ 1 ⟦ is_decl ← 1 · dty ← 3 · pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 1⦆ · ⟧
             when k ≡ 1 ∧ is_decl ≡ 0 ⟦
                 int64 rid_d ↦ _ir_be_find_rec⦅st ⸴ p⦆ ·
@@ -7778,11 +7958,17 @@ process _ir_be_block⦅int64 st ⸴ IRModule m⦆ → int64 ⟦
             when is_decl ≡ 1 ⟦
                 int64 vtok ↦ ctx_get_u64⦅st ⸴ 8⦆ ·
                 int64 dvr ↦ _ir_be_add_local⦅st ⸴ m ⸴ vtok⦆ ·
-                int64 ir_dty ↦ 1 · when dty ≽ 3 ⟦ ir_dty ← 3 · ⟧
+                int64 ir_dty ↦ 1 · when dty ≡ 2 ⟦ ir_dty ← 2 · ⟧ when dty ≽ 3 ⟦ ir_dty ← 3 · ⟧
                 ir_set_vreg_ty⦅m ⸴ dvr ⸴ ir_dty⦆ ·
                 _ir_be_set_qt⦅st ⸴ dvr ⸴ dty⦆ ·
                 pe_set_u64⦅st ⸴ 8 ⸴ vtok ⊕ 2⦆ ·
                 int64 iv_r ↦ _ir_be_expr⦅st ⸴ m⦆ ·
+                int64 iv_qt ↦ ctx_get_u64⦅st ⸴ 152⦆ ·
+                when ir_dty ≡ 2 ∧ iv_qt ≡ 1 ⟦
+                    int64 iv_f ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_set_vreg_ty⦅m ⸴ iv_f ⸴ 2⦆ ·
+                    ir_emit⦅m ⸴ 23 ⸴ 2 ⸴ iv_f ⸴ iv_r ⸴ 0 ⊖ 1 ⸴ ctx_get_u64⦅st ⸴ 40⦆ ⸴ 0⦆ ·
+                    iv_r ← iv_f ·
+                ⟧
                 ir_emit⦅m ⸴ 2 ⸴ ir_dty ⸴ dvr ⸴ iv_r ⸴ 0 ⊖ 1 ⸴ ctx_get_u64⦅st ⸴ 40⦆ ⸴ 0⦆ ·
                 when ctx_tok_kind⦅ctx ⸴ ctx_get_u64⦅st ⸴ 8⦆⦆ ≡ 24 ⟦ pe_set_u64⦅st ⸴ 8 ⸴ ctx_get_u64⦅st ⸴ 8⦆ ⊕ 1⦆ · ⟧
             ⟧ otherwise ⟦ when k ≡ 16 ∨ (k ≡ 1 ∧ ctx_tok_slen⦅ctx ⸴ p⦆ ≡ 3 ∧ ctx_bytes_eq⦅ctx_get_u64⦅ctx ⸴ 0⦆ ⊕ ctx_tok_soff⦅ctx ⸴ p⦆ ⸴ 3 ⸴ "say" ⸴ 3⦆ ≡ 1) ⟦
@@ -7799,9 +7985,16 @@ process _ir_be_block⦅int64 st ⸴ IRModule m⦆ → int64 ⟦
                 ir_emit⦅m ⸴ 18 ⸴ 1 ⸴ s_ret ⸴ s_fid ⸴ 1 ⸴ ctx_get_u64⦅st ⸴ 40⦆ ⸴ 0⦆ ·
             ⟧ otherwise ⟦ when k ≡ 1 ∧ ctx_tok_kind⦅ctx ⸴ p ⊕ 1⦆ ≡ 27 ⟦
                 int64 avr ↦ _ir_be_find_sym⦅ctx ⸴ ctx_get_u64⦅st ⸴ 56⦆ ⸴ ctx_get_u64⦅st ⸴ 64⦆ ⸴ p⦆ ·
+                int64 a_qt ↦ _ir_be_get_qt⦅st ⸴ avr⦆ ·
+                int64 a_ir ↦ 1 · when a_qt ≡ 2 ⟦ a_ir ← 2 · ⟧ when a_qt ≽ 3 ⟦ a_ir ← 3 · ⟧
                 pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 2⦆ ·
                 int64 av_r ↦ _ir_be_expr⦅st ⸴ m⦆ ·
-                ir_emit⦅m ⸴ 2 ⸴ 1 ⸴ avr ⸴ av_r ⸴ 0 ⊖ 1 ⸴ ctx_get_u64⦅st ⸴ 40⦆ ⸴ 0⦆ ·
+                when a_ir ≡ 2 ∧ ctx_get_u64⦅st ⸴ 152⦆ ≡ 1 ⟦
+                    int64 av_f ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_set_vreg_ty⦅m ⸴ av_f ⸴ 2⦆ ·
+                    ir_emit⦅m ⸴ 23 ⸴ 2 ⸴ av_f ⸴ av_r ⸴ 0 ⊖ 1 ⸴ ctx_get_u64⦅st ⸴ 40⦆ ⸴ 0⦆ ·
+                    av_r ← av_f ·
+                ⟧
+                ir_emit⦅m ⸴ 2 ⸴ a_ir ⸴ avr ⸴ av_r ⸴ 0 ⊖ 1 ⸴ ctx_get_u64⦅st ⸴ 40⦆ ⸴ 0⦆ ·
                 when ctx_tok_kind⦅ctx ⸴ ctx_get_u64⦅st ⸴ 8⦆⦆ ≡ 24 ⟦ pe_set_u64⦅st ⸴ 8 ⸴ ctx_get_u64⦅st ⸴ 8⦆ ⊕ 1⦆ · ⟧
             ⟧ otherwise ⟦ when k ≡ 1 ∧ ctx_tok_kind⦅ctx ⸴ p ⊕ 1⦆ ≡ 24 ∧ ctx_tok_kind⦅ctx ⸴ p ⊕ 2⦆ ≡ 1 ∧ (ctx_tok_kind⦅ctx ⸴ p ⊕ 3⦆ ≡ 27 ∨ ctx_tok_kind⦅ctx ⸴ p ⊕ 3⦆ ≡ 26) ⟦
                 int64 rvr ↦ _ir_be_find_sym⦅ctx ⸴ ctx_get_u64⦅st ⸴ 56⦆ ⸴ ctx_get_u64⦅st ⸴ 64⦆ ⸴ p⦆ ·
@@ -7826,9 +8019,13 @@ process _ir_be_block⦅int64 st ⸴ IRModule m⦆ → int64 ⟦
                 int64 vdp_a ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_set_vreg_ty⦅m ⸴ vdp_a ⸴ 3⦆ · ir_emit⦅m ⸴ 15 ⸴ 3 ⸴ vdp_a ⸴ avr_a ⸴ 0 ⊖ 1 ⸴ b_aa ⸴ 0⦆ ·
                 int64 vsh_a ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_emit⦅m ⸴ 11 ⸴ 1 ⸴ vsh_a ⸴ ix_a ⸴ 0 ⊖ 1 ⸴ b_aa ⸴ 3⦆ ·
                 int64 vep_a ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_set_vreg_ty⦅m ⸴ vep_a ⸴ 3⦆ · ir_emit⦅m ⸴ 3 ⸴ 3 ⸴ vep_a ⸴ vdp_a ⸴ vsh_a ⸴ b_aa ⸴ 0⦆ ·
-                ir_emit⦅m ⸴ 16 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ vep_a ⸴ val_a ⸴ b_aa ⸴ 0⦆ ·
+                int64 s_ir_a ↦ 1 · when ctx_get_u64⦅st ⸴ 152⦆ ≡ 2 ⟦ s_ir_a ← 2 · ⟧
+                ir_emit⦅m ⸴ 16 ⸴ s_ir_a ⸴ 0 ⊖ 1 ⸴ vep_a ⸴ val_a ⸴ b_aa ⸴ 0⦆ ·
                 when ctx_tok_kind⦅ctx ⸴ ctx_get_u64⦅st ⸴ 8⦆⦆ ≡ 24 ⟦ pe_set_u64⦅st ⸴ 8 ⸴ ctx_get_u64⦅st ⸴ 8⦆ ⊕ 1⦆ · ⟧
-            ⟧ otherwise ⟦ pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 1⦆ · ⟧ ⟧ ⟧ ⟧ ⟧ ⟧ ⟧
+            ⟧ otherwise ⟦ when k ≡ 1 ∧ ctx_tok_kind⦅ctx ⸴ p ⊕ 1⦆ ≡ 20 ⟦
+                int64 _ign_c ↦ _ir_be_expr⦅st ⸴ m⦆ ·
+                when ctx_tok_kind⦅ctx ⸴ ctx_get_u64⦅st ⸴ 8⦆⦆ ≡ 24 ⟦ pe_set_u64⦅st ⸴ 8 ⸴ ctx_get_u64⦅st ⸴ 8⦆ ⊕ 1⦆ · ⟧
+            ⟧ otherwise ⟦ pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 1⦆ · ⟧ ⟧ ⟧ ⟧ ⟧ ⟧ ⟧ ⟧
         ⟧ ⟧ ⟧ ⟧
     ⟧
     yield 0 ·
@@ -7842,13 +8039,26 @@ process _qyn_is_ir_compatible⦅int64 ctx⦆ → int64 ⟦
     cycle ti ≺ tcnt ⟦
         int64 k ↦ ctx_tok_kind⦅ctx ⸴ ti⦆ ·
         when k ≡ 10 ⟦ has_proc ← 1 · ⟧
-        when k ≡ 95 ∨ k ≡ 29 ⟦ yield 0 · ⟧
+        when k ≡ 95 ∨ k ≡ 65 ∨ k ≡ 66 ⟦ yield 0 · ⟧
+        when (k ≡ 18 ∨ k ≡ 60) ∧ (ti ⊕ 2) ≺ tcnt ∧ ctx_tok_kind⦅ctx ⸴ ti ⊕ 2⦆ ≡ 36 ⟦ yield 0 · ⟧
+        when k ≡ 29 ∧ (ti ⊕ 1) ≺ tcnt ∧ ctx_tok_kind⦅ctx ⸴ ti ⊕ 1⦆ ≡ 1 ⟦
+            int64 at_o ↦ ctx_tok_soff⦅ctx ⸴ ti ⊕ 1⦆ · int64 at_l ↦ ctx_tok_slen⦅ctx ⸴ ti ⊕ 1⦆ ·
+            int64 at_ok ↦ 0 ·
+            when (at_l ≡ 11 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 11 ⸴ "pe_get_byte" ⸴ 11⦆ ≡ 1) ∨ (at_l ≡ 11 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 11 ⸴ "qadav_alloc" ⸴ 11⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
+            when (at_l ≡ 11 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 11 ⸴ "ExitProcess" ⸴ 11⦆ ≡ 1) ∨ (at_l ≡ 12 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 12 ⸴ "GetStdHandle" ⸴ 12⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
+            when (at_l ≡ 9 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 9 ⸴ "WriteFile" ⸴ 9⦆ ≡ 1) ∨ (at_l ≡ 12 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 12 ⸴ "VirtualAlloc" ⸴ 12⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
+            when (at_l ≡ 11 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 11 ⸴ "CreateFileA" ⸴ 11⦆ ≡ 1) ∨ (at_l ≡ 8 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 8 ⸴ "ReadFile" ⸴ 8⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
+            when (at_l ≡ 11 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 11 ⸴ "CloseHandle" ⸴ 11⦆ ≡ 1) ∨ (at_l ≡ 11 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 11 ⸴ "GetFileSize" ⸴ 11⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
+            when (at_l ≡ 11 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 11 ⸴ "DeleteFileA" ⸴ 11⦆ ≡ 1) ∨ (at_l ≡ 14 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 14 ⸴ "GetTickCount64" ⸴ 14⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
+            when (at_l ≡ 5 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 5 ⸴ "Sleep" ⸴ 5⦆ ≡ 1) ∨ (at_l ≡ 15 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 15 ⸴ "GetCommandLineA" ⸴ 15⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
+            when at_ok ≡ 0 ⟦ yield 0 · ⟧
+        ⟧
         when k ≡ 1 ⟦
             int64 soff ↦ ctx_tok_soff⦅ctx ⸴ ti⦆ ·
             int64 b0 ↦ pe_get_byte⦅src ⸴ soff⦆ ·
             int64 b1 ↦ pe_get_byte⦅src ⸴ soff ⊕ 1⦆ ·
             int64 nl ↦ ctx_tok_slen⦅ctx ⸴ ti⦆ ·
-            when (nl ≡ 6 ∧ (b0 ≡ 105 ∨ b0 ≡ 116)) ∨ (nl ≡ 7 ∧ b0 ≡ 100) ∨ (nl ≡ 5 ∧ b0 ≡ 97) ⟦ yield 0 · ⟧
+            when (nl ≡ 6 ∧ ctx_bytes_eq⦅src ⊕ soff ⸴ 6 ⸴ "tensor" ⸴ 6⦆ ≡ 1) ⟦ yield 0 · ⟧
             when (nl ≽ 4 ∧ b0 ≡ 112 ∧ b1 ≡ 99 ∧ pe_get_byte⦅src ⸴ soff ⊕ 2⦆ ≡ 99 ∧ pe_get_byte⦅src ⸴ soff ⊕ 3⦆ ≡ 95) ∨ (nl ≽ 5 ∧ b0 ≡ 97 ∧ b1 ≡ 103 ∧ pe_get_byte⦅src ⸴ soff ⊕ 2⦆ ≡ 107) ⟦ yield 0 · ⟧
             when (nl ≡ 11 ∧ b0 ≡ 99 ∧ b1 ≡ 111) ∨ (nl ≡ 16 ∧ b0 ≡ 101 ∧ b1 ≡ 116) ∨ (nl ≡ 15 ∧ b0 ≡ 114 ∧ b1 ≡ 101) ∨ ((nl ≡ 12 ∨ nl ≡ 13) ∧ b0 ≡ 114 ∧ b1 ≡ 101) ⟦ yield 0 · ⟧
         ⟧
@@ -7895,6 +8105,19 @@ process qyn_ir_backend_compile_to_pe⦅int64 ctx ⸴ int64 out_exe_ptr ⸴ int64
     pe_set_u64⦅vtab_i ⸴ 24 ⸴ 0⦆ ·
     pe_set_u64⦅vtab_i ⸴ 32 ⸴ VirtualAlloc⦅0 ⸴ 16384 ⸴ 12288 ⸴ 4⦆⦆ ·
     pe_set_u64⦅vtab_i ⸴ 40 ⸴ 0⦆ ·
+    int64 tbind_i ↦ mem ⊕ 29100 ·
+    pe_set_u64⦅tbind_i ⸴ 0 ⸴ 0⦆ ·
+    pe_set_u64⦅vtab_i ⸴ 48 ⸴ tbind_i⦆ ·
+    int64 gtab_i ↦ mem ⊕ 29200 ·
+    pe_set_u64⦅vtab_i ⸴ 56 ⸴ gtab_i⦆ ·
+    pe_set_u64⦅gtab_i ⸴ 0 ⸴ VirtualAlloc⦅0 ⸴ 8192 ⸴ 12288 ⸴ 4⦆⦆ ·
+    pe_set_u64⦅gtab_i ⸴ 8 ⸴ 0⦆ ·
+    pe_set_u64⦅gtab_i ⸴ 16 ⸴ VirtualAlloc⦅0 ⸴ 8192 ⸴ 12288 ⸴ 4⦆⦆ ·
+    pe_set_u64⦅gtab_i ⸴ 24 ⸴ 0⦆ ·
+    pe_set_u64⦅gtab_i ⸴ 32 ⸴ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆⦆ ·
+    pe_set_u64⦅gtab_i ⸴ 40 ⸴ 0⦆ ·
+    pe_set_u64⦅gtab_i ⸴ 48 ⸴ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆⦆ ·
+    pe_set_u64⦅gtab_i ⸴ 56 ⸴ 0⦆ ·
     pe_set_u64⦅cctx ⸴ 8 ⸴ cp⦆ · pe_set_u64⦅cctx ⸴ 16 ⸴ cc⦆ ·
 
     int64 fcnt ↦ 0 · int64 main_idx ↦ 0 · int64 ti ↦ 0 ·
@@ -7977,23 +8200,76 @@ process qyn_ir_backend_compile_to_pe⦅int64 ctx ⸴ int64 out_exe_ptr ⸴ int64
             pe_set_u64⦅vtab_s ⸴ 40 ⸴ fcnt_s⦆ ·
         ⟧
         when ctx_tok_kind⦅ctx ⸴ ti⦆ ≡ 10 ∧ (ti ⊕ 1) ≺ tcnt ⟦
-            int64 foff ↦ fcnt ⊗ 16 ·
-            int64 noff ↦ ctx_tok_soff⦅ctx ⸴ ti ⊕ 1⦆ ·
-            int64 nlen ↦ ctx_tok_slen⦅ctx ⸴ ti ⊕ 1⦆ ·
-            pe_set_u32⦅ft ⸴ foff ⸴ noff⦆ · pe_set_u32⦅ft ⸴ foff ⊕ 4 ⸴ nlen⦆ · pe_set_u32⦅ft ⸴ foff ⊕ 8 ⸴ fcnt⦆ ·
-            when nlen ≡ 4 ∧ ctx_bytes_eq⦅src ⊕ noff ⸴ 4 ⸴ "main" ⸴ 4⦆ ≡ 1 ⟦ main_idx ← fcnt · ⟧
-            fcnt ← fcnt ⊕ 1 ·
+            when (ti ⊕ 2) ≺ tcnt ∧ ctx_tok_kind⦅ctx ⸴ ti ⊕ 2⦆ ≡ 36 ⟦
+                int64 gcnt_f ↦ ctx_get_u64⦅gtab_i ⸴ 8⦆ ·
+                int64 gbuf_f ↦ ctx_get_u64⦅gtab_i ⸴ 0⦆ ·
+                int64 goff_f ↦ gcnt_f ⊗ 48 ·
+                pe_set_u32⦅gbuf_f ⸴ goff_f ⸴ ctx_tok_soff⦅ctx ⸴ ti ⊕ 1⦆⦆ ·
+                pe_set_u32⦅gbuf_f ⸴ goff_f ⊕ 4 ⸴ ctx_tok_slen⦅ctx ⸴ ti ⊕ 1⦆⦆ ·
+                pe_set_u32⦅gbuf_f ⸴ goff_f ⊕ 8 ⸴ ti⦆ ·
+                int64 gsc ↦ ti ⊕ 3 · int64 gtp ↦ 0 ·
+                cycle gsc ≺ tcnt ∧ ctx_tok_kind⦅ctx ⸴ gsc⦆ ≠ 37 ⟦
+                    when ctx_tok_kind⦅ctx ⸴ gsc⦆ ≡ 1 ∧ gtp ≺ 2 ⟦
+                        int64 tp_off ↦ 16 ⊕ (gtp ⊗ 12) ·
+                        pe_set_u32⦅gbuf_f ⸴ goff_f ⊕ tp_off ⸴ ctx_tok_soff⦅ctx ⸴ gsc⦆⦆ ·
+                        pe_set_u32⦅gbuf_f ⸴ goff_f ⊕ tp_off ⊕ 4 ⸴ ctx_tok_slen⦅ctx ⸴ gsc⦆⦆ ·
+                        int64 bnd_v ↦ 0 ·
+                        when (gsc ⊕ 2) ≺ tcnt ∧ (ctx_tok_kind⦅ctx ⸴ gsc ⊕ 1⦆ ≡ 53 ∨ ctx_tok_kind⦅ctx ⸴ gsc ⊕ 1⦆ ≡ 26) ⟦
+                            int64 bn_s ↦ ctx_tok_soff⦅ctx ⸴ gsc ⊕ 2⦆ ·
+                            int64 bn_l ↦ ctx_tok_slen⦅ctx ⸴ gsc ⊕ 2⦆ ·
+                            when bn_l ≡ 7 ∧ ctx_bytes_eq⦅src ⊕ bn_s ⸴ 7 ⸴ "numeric" ⸴ 7⦆ ≡ 1 ⟦ bnd_v ← 1 · ⟧
+                            when bn_l ≡ 10 ∧ ctx_bytes_eq⦅src ⊕ bn_s ⸴ 10 ⸴ "comparable" ⸴ 10⦆ ≡ 1 ⟦ bnd_v ← 2 · ⟧
+                            gsc ← gsc ⊕ 2 ·
+                        ⟧
+                        pe_set_u32⦅gbuf_f ⸴ goff_f ⊕ tp_off ⊕ 8 ⸴ bnd_v⦆ ·
+                        gtp ← gtp ⊕ 1 ·
+                    ⟧
+                    gsc ← gsc ⊕ 1 ·
+                ⟧
+                pe_set_u32⦅gbuf_f ⸴ goff_f ⊕ 12 ⸴ gtp⦆ ·
+                int64 rsc_g ↦ gsc ⊕ 1 ·
+                cycle rsc_g ≺ tcnt ∧ ctx_tok_kind⦅ctx ⸴ rsc_g⦆ ≠ 22 ⟦ rsc_g ← rsc_g ⊕ 1 · ⟧
+                int64 rtp_g ↦ 0 · int64 rqt_g ↦ 1 ·
+                when rsc_g ≻ (gsc ⊕ 1) ⟦
+                    int64 rt_k ↦ ctx_tok_kind⦅ctx ⸴ rsc_g ⊖ 1⦆ ·
+                    when rt_k ≡ 63 ⟦ rqt_g ← 2 · ⟧
+                    when rt_k ≡ 17 ⟦ rqt_g ← 3 · ⟧
+                    when rt_k ≡ 1 ⟦
+                        int64 rt_o ↦ ctx_tok_soff⦅ctx ⸴ rsc_g ⊖ 1⦆ ·
+                        int64 rt_l ↦ ctx_tok_slen⦅ctx ⸴ rsc_g ⊖ 1⦆ ·
+                        when rt_l ≡ ir_get_u32⦅gbuf_f ⸴ goff_f ⊕ 20⦆ ∧ ctx_bytes_eq⦅src ⊕ rt_o ⸴ rt_l ⸴ src ⊕ ir_get_u32⦅gbuf_f ⸴ goff_f ⊕ 16⦆ ⸴ rt_l⦆ ≡ 1 ⟦ rtp_g ← 1 · ⟧
+                        when gtp ≻ 1 ∧ rt_l ≡ ir_get_u32⦅gbuf_f ⸴ goff_f ⊕ 32⦆ ∧ ctx_bytes_eq⦅src ⊕ rt_o ⸴ rt_l ⸴ src ⊕ ir_get_u32⦅gbuf_f ⸴ goff_f ⊕ 28⦆ ⸴ rt_l⦆ ≡ 1 ⟦ rtp_g ← 2 · ⟧
+                    ⟧
+                ⟧
+                pe_set_u32⦅gbuf_f ⸴ goff_f ⊕ 40 ⸴ rtp_g⦆ ·
+                pe_set_u32⦅gbuf_f ⸴ goff_f ⊕ 44 ⸴ rqt_g⦆ ·
+                pe_set_u64⦅gtab_i ⸴ 8 ⸴ gcnt_f ⊕ 1⦆ ·
+            ⟧ otherwise ⟦
+                int64 foff ↦ fcnt ⊗ 16 ·
+                int64 noff ↦ ctx_tok_soff⦅ctx ⸴ ti ⊕ 1⦆ ·
+                int64 nlen ↦ ctx_tok_slen⦅ctx ⸴ ti ⊕ 1⦆ ·
+                pe_set_u32⦅ft ⸴ foff ⸴ noff⦆ · pe_set_u32⦅ft ⸴ foff ⊕ 4 ⸴ nlen⦆ · pe_set_u32⦅ft ⸴ foff ⊕ 8 ⸴ fcnt⦆ ·
+                int64 rsc_f ↦ ti ⊕ 2 ·
+                cycle rsc_f ≺ tcnt ∧ ctx_tok_kind⦅ctx ⸴ rsc_f⦆ ≠ 22 ⟦ rsc_f ← rsc_f ⊕ 1 · ⟧
+                int64 rty_p ↦ 1 ·
+                when rsc_f ≻ (ti ⊕ 2) ∧ ctx_tok_kind⦅ctx ⸴ rsc_f ⊖ 1⦆ ≠ 21 ⟦
+                    rty_p ← _ir_be_parse_ty⦅st ⸴ rsc_f ⊖ 1⦆ ·
+                ⟧
+                pe_set_u32⦅ft ⸴ foff ⊕ 12 ⸴ rty_p⦆ ·
+                when nlen ≡ 4 ∧ ctx_bytes_eq⦅src ⊕ noff ⸴ 4 ⸴ "main" ⸴ 4⦆ ≡ 1 ⟦ main_idx ← fcnt · ⟧
+                fcnt ← fcnt ⊕ 1 ·
+            ⟧
         ⟧
         ti ← ti ⊕ 1 ·
     ⟧
     pe_set_u64⦅st ⸴ 80 ⸴ fcnt⦆ ·
-    pe_set_u64⦅st ⸴ 240 ⸴ fcnt⦆ ·
-    pe_set_u64⦅st ⸴ 160 ⸴ fcnt ⊕ 1⦆ ·
-    pe_set_u64⦅st ⸴ 168 ⸴ fcnt ⊕ 2⦆ ·
+    pe_set_u64⦅st ⸴ 240 ⸴ 128⦆ ·
+    pe_set_u64⦅st ⸴ 160 ⸴ 129⦆ ·
+    pe_set_u64⦅st ⸴ 168 ⸴ 130⦆ ·
 
     int64 cur_p ↦ 0 · int64 cur_fn ↦ 0 · ti ← 0 ·
     cycle ti ≺ tcnt ⟦
-        when ctx_tok_kind⦅ctx ⸴ ti⦆ ≡ 10 ∧ (ti ⊕ 2) ≺ tcnt ⟦
+        when ctx_tok_kind⦅ctx ⸴ ti⦆ ≡ 10 ∧ (ti ⊕ 2) ≺ tcnt ∧ ctx_tok_kind⦅ctx ⸴ ti ⊕ 2⦆ ≠ 36 ⟦
             IRModule m ↦ ir_mod_new⦅64 ⸴ 512⦆ ·
             pe_set_u64⦅st ⸴ 32 ⸴ 0⦆ · pe_set_u64⦅st ⸴ 40 ⸴ 0⦆ · pe_set_u64⦅st ⸴ 48 ⸴ 1⦆ · pe_set_u64⦅st ⸴ 64 ⸴ 0⦆ ·
             int64 scan ↦ ti ⊕ 3 · int64 pidx ↦ 0 ·
@@ -8002,7 +8278,7 @@ process qyn_ir_backend_compile_to_pe⦅int64 ctx ⸴ int64 out_exe_ptr ⸴ int64
                 int64 pname_t ↦ ctx_get_u64⦅st ⸴ 8⦆ ·
                 when ctx_tok_kind⦅ctx ⸴ pname_t⦆ ≡ 1 ⟦
                     int64 pvr ↦ _ir_be_add_local⦅st ⸴ m ⸴ pname_t⦆ ·
-                    int64 pir_t ↦ 1 · when pqt ≽ 3 ⟦ pir_t ← 3 · ⟧
+                    int64 pir_t ↦ 1 · when pqt ≡ 2 ⟦ pir_t ← 2 · ⟧ when pqt ≽ 3 ⟦ pir_t ← 3 · ⟧
                     ir_set_vreg_ty⦅m ⸴ pvr ⸴ pir_t⦆ ·
                     _ir_be_set_qt⦅st ⸴ pvr ⸴ pqt⦆ ·
                     int64 pid ↦ ir_emit⦅m ⸴ 18 ⸴ pir_t ⸴ pvr ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ 0 ⸴ pidx⦆ ·
@@ -8030,6 +8306,69 @@ process qyn_ir_backend_compile_to_pe⦅int64 ctx ⸴ int64 out_exe_ptr ⸴ int64
             cur_fn ← cur_fn ⊕ 1 · ti ← ctx_get_u64⦅st ⸴ 8⦆ ·
         ⟧ otherwise ⟦ ti ← ti ⊕ 1 · ⟧
     ⟧
+
+    int64 sp_i ↦ 0 ·
+    cycle sp_i ≺ ctx_get_u64⦅gtab_i ⸴ 24⦆ ⟦
+        int64 sbuf_d ↦ ctx_get_u64⦅gtab_i ⸴ 16⦆ ·
+        int64 soff_d ↦ sp_i ⊗ 32 ·
+        when ir_get_u32⦅sbuf_d ⸴ soff_d⦆ ≡ 0 ⟦
+            int64 gid_d ↦ ir_get_u32⦅sbuf_d ⸴ soff_d ⊕ 4⦆ ·
+            int64 t0_d ↦ ir_get_u32⦅sbuf_d ⸴ soff_d ⊕ 8⦆ ·
+            int64 t1_d ↦ ir_get_u32⦅sbuf_d ⸴ soff_d ⊕ 12⦆ ·
+            int64 cfid_d ↦ ir_get_u32⦅sbuf_d ⸴ soff_d ⊕ 16⦆ ·
+            int64 gbuf_d ↦ ctx_get_u64⦅gtab_i ⸴ 0⦆ ·
+            int64 goff_d ↦ gid_d ⊗ 48 ·
+            int64 gti ↦ ir_get_u32⦅gbuf_d ⸴ goff_d ⊕ 8⦆ ·
+            int64 gtp_d ↦ ir_get_u32⦅gbuf_d ⸴ goff_d ⊕ 12⦆ ·
+            pe_set_u64⦅tbind_i ⸴ 0 ⸴ gtp_d⦆ ·
+            pe_set_u32⦅tbind_i ⸴ 8 ⸴ ir_get_u32⦅gbuf_d ⸴ goff_d ⊕ 16⦆⦆ ·
+            pe_set_u32⦅tbind_i ⸴ 12 ⸴ ir_get_u32⦅gbuf_d ⸴ goff_d ⊕ 20⦆⦆ ·
+            pe_set_u64⦅tbind_i ⸴ 16 ⸴ t0_d⦆ ·
+            when gtp_d ≻ 1 ⟦
+                pe_set_u32⦅tbind_i ⸴ 24 ⸴ ir_get_u32⦅gbuf_d ⸴ goff_d ⊕ 28⦆⦆ ·
+                pe_set_u32⦅tbind_i ⸴ 28 ⸴ ir_get_u32⦅gbuf_d ⸴ goff_d ⊕ 32⦆⦆ ·
+                pe_set_u64⦅tbind_i ⸴ 32 ⸴ t1_d⦆ ·
+            ⟧
+            IRModule mg ↦ ir_mod_new⦅64 ⸴ 512⦆ ·
+            pe_set_u64⦅st ⸴ 32 ⸴ 0⦆ · pe_set_u64⦅st ⸴ 40 ⸴ 0⦆ · pe_set_u64⦅st ⸴ 48 ⸴ 1⦆ · pe_set_u64⦅st ⸴ 64 ⸴ 0⦆ ·
+            int64 gscan ↦ gti ⊕ 3 ·
+            cycle gscan ≺ tcnt ∧ ctx_tok_kind⦅ctx ⸴ gscan⦆ ≠ 20 ⟦ gscan ← gscan ⊕ 1 · ⟧
+            gscan ← gscan ⊕ 1 ·
+            int64 gpidx ↦ 0 ·
+            cycle gscan ≺ tcnt ∧ ctx_tok_kind⦅ctx ⸴ gscan⦆ ≠ 21 ⟦
+                int64 gpqt ↦ _ir_be_parse_ty⦅st ⸴ gscan⦆ ·
+                int64 gpnm ↦ ctx_get_u64⦅st ⸴ 8⦆ ·
+                when ctx_tok_kind⦅ctx ⸴ gpnm⦆ ≡ 1 ⟦
+                    int64 gpvr ↦ _ir_be_add_local⦅st ⸴ mg ⸴ gpnm⦆ ·
+                    int64 gpir ↦ 1 · when gpqt ≡ 2 ⟦ gpir ← 2 · ⟧ when gpqt ≽ 3 ⟦ gpir ← 3 · ⟧
+                    ir_set_vreg_ty⦅mg ⸴ gpvr ⸴ gpir⦆ ·
+                    _ir_be_set_qt⦅st ⸴ gpvr ⸴ gpqt⦆ ·
+                    int64 gpid ↦ ir_emit⦅mg ⸴ 18 ⸴ gpir ⸴ gpvr ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ 0 ⸴ gpidx⦆ ·
+                    ir_set_inst_flags⦅mg ⸴ gpid ⸴ 2⦆ · gpidx ← gpidx ⊕ 1 ·
+                    gscan ← gpnm ⊕ 1 ·
+                    when ctx_tok_kind⦅ctx ⸴ gscan⦆ ≡ 25 ⟦ gscan ← gscan ⊕ 1 · ⟧
+                ⟧ otherwise ⟦ gscan ← gscan ⊕ 1 · ⟧
+            ⟧
+            cycle gscan ≺ tcnt ∧ ctx_tok_kind⦅ctx ⸴ gscan⦆ ≠ 22 ⟦ gscan ← gscan ⊕ 1 · ⟧
+            pe_set_u64⦅st ⸴ 8 ⸴ gscan ⊕ 1⦆ ·
+            _ir_be_block⦅st ⸴ mg⦆ ·
+            when ctx_get_u64⦅st ⸴ 224⦆ ≠ 0 ⟦ yield ctx_get_u64⦅st ⸴ 224⦆ · ⟧
+            mg.block_cnt ← ctx_get_u64⦅st ⸴ 48⦆ ·
+            mg.vreg_cnt ← ctx_get_u64⦅st ⸴ 32⦆ ·
+            mg.rel_buf ← rel_buf ·
+            mg.rel_cnt ← ctx_get_u64⦅st ⸴ 144⦆ ·
+            mg.text_base ← cur_p ·
+            when ir_verify⦅mg⦆ ≠ 0 ⟦ yield 23 · ⟧
+            when no_opt ≡ 0 ⟦ int64 _ocg ↦ ir_optimize⦅mg⦆ · ⟧
+            RegAllocResult rag ↦ regalloc_run⦅mg ⸴ 5⦆ ·
+            pe_set_u32⦅fn_pcs ⸴ cfid_d ⊗ 4 ⸴ cur_p⦆ ·
+            cur_p ← ir_codegen_x64_fn⦅mg ⸴ rag ⸴ code_buf ⸴ cur_p ⸴ cctx⦆ ·
+            when cur_p ≺ 0 ⟦ yield 25 · ⟧
+            pe_set_u64⦅st ⸴ 144 ⸴ mg.rel_cnt⦆ ·
+            pe_set_u64⦅tbind_i ⸴ 0 ⸴ 0⦆ ·
+        ⟧
+        sp_i ← sp_i ⊕ 1 ·
+    ⟧
     when ctx_get_u64⦅st ⸴ 176⦆ ≡ 1 ∨ ctx_get_u64⦅st ⸴ 232⦆ ≡ 1 ⟦
         // Emit __rt_bounds_trap (cur_fn = fcnt)
         IRModule mt ↦ ir_mod_new⦅1 ⸴ 4⦆ ·
@@ -8041,10 +8380,10 @@ process qyn_ir_backend_compile_to_pe⦅int64 ctx ⸴ int64 out_exe_ptr ⸴ int64
         ir_emit⦅mt ⸴ 21 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 0 ⸴ 0 ⊖ 1 ⸴ 0 ⸴ 0⦆ ·
         when ir_verify⦅mt⦆ ≠ 0 ⟦ yield 23 · ⟧
         RegAllocResult rat ↦ regalloc_run⦅mt ⸴ 5⦆ ·
-        pe_set_u32⦅fn_pcs ⸴ cur_fn ⊗ 4 ⸴ cur_p⦆ ·
+        pe_set_u32⦅fn_pcs ⸴ 128 ⊗ 4 ⸴ cur_p⦆ ·
         cur_p ← ir_codegen_x64_fn⦅mt ⸴ rat ⸴ code_buf ⸴ cur_p ⸴ cctx⦆ ·
         when cur_p ≺ 0 ⟦ yield 25 · ⟧
-        pe_set_u64⦅st ⸴ 144 ⸴ mt.rel_cnt⦆ · cur_fn ← cur_fn ⊕ 1 ·
+        pe_set_u64⦅st ⸴ 144 ⸴ mt.rel_cnt⦆ ·
     ⟧
     when ctx_get_u64⦅st ⸴ 176⦆ ≡ 1 ⟦
         // Emit __rt_say_cstr (cur_fn = fcnt)
@@ -8078,10 +8417,10 @@ process qyn_ir_backend_compile_to_pe⦅int64 ctx ⸴ int64 out_exe_ptr ⸴ int64
         ir_emit⦅mc ⸴ 21 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 12 ⸴ 0 ⊖ 1 ⸴ 3 ⸴ 0⦆ ·
         when ir_verify⦅mc⦆ ≠ 0 ⟦ yield 26 · ⟧
         RegAllocResult rac ↦ regalloc_run⦅mc ⸴ 5⦆ ·
-        pe_set_u32⦅fn_pcs ⸴ cur_fn ⊗ 4 ⸴ cur_p⦆ ·
+        pe_set_u32⦅fn_pcs ⸴ 129 ⊗ 4 ⸴ cur_p⦆ ·
         cur_p ← ir_codegen_x64_fn⦅mc ⸴ rac ⸴ code_buf ⸴ cur_p ⸴ cctx⦆ ·
         when cur_p ≺ 0 ⟦ yield 27 · ⟧
-        pe_set_u64⦅st ⸴ 144 ⸴ mc.rel_cnt⦆ · cur_fn ← cur_fn ⊕ 1 ·
+        pe_set_u64⦅st ⸴ 144 ⸴ mc.rel_cnt⦆ ·
 
         // Emit __rt_say_i64 (cur_fn = fcnt + 1)
         IRModule mi ↦ ir_mod_new⦅10 ⸴ 40⦆ ·
@@ -8156,12 +8495,12 @@ process qyn_ir_backend_compile_to_pe⦅int64 ctx ⸴ int64 out_exe_ptr ⸴ int64
         ir_emit⦅mi ⸴ 21 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ 4 ⸴ 0 ⊖ 1 ⸴ 9 ⸴ 0⦆ ·
         when ir_verify⦅mi⦆ ≠ 0 ⟦ yield 28 · ⟧
         RegAllocResult rai ↦ regalloc_run⦅mi ⸴ 5⦆ ·
-        pe_set_u32⦅fn_pcs ⸴ cur_fn ⊗ 4 ⸴ cur_p⦆ ·
+        pe_set_u32⦅fn_pcs ⸴ 130 ⊗ 4 ⸴ cur_p⦆ ·
         cur_p ← ir_codegen_x64_fn⦅mi ⸴ rai ⸴ code_buf ⸴ cur_p ⸴ cctx⦆ ·
         when cur_p ≺ 0 ⟦ yield 29 · ⟧
-        pe_set_u64⦅st ⸴ 144 ⸴ mi.rel_cnt⦆ · cur_fn ← cur_fn ⊕ 1 ·
+        pe_set_u64⦅st ⸴ 144 ⸴ mi.rel_cnt⦆ ·
     ⟧
-    when ir_patch_calls⦅code_buf ⸴ cp ⸴ cc ⸴ fn_pcs ⸴ cur_fn⦆ ≠ 0 ⟦ yield 30 · ⟧
+    when ir_patch_calls⦅code_buf ⸴ cp ⸴ cc ⸴ fn_pcs ⸴ 131⦆ ≠ 0 ⟦ yield 30 · ⟧
 
     int64 pi_o ↦ 0 ·
     cycle pe_get_byte⦅out_exe_ptr ⸴ pi_o⦆ ≠ 0 ∧ pi_o ≺ 900 ⟦
@@ -8177,7 +8516,15 @@ process qyn_ir_backend_compile_to_pe⦅int64 ctx ⸴ int64 out_exe_ptr ⸴ int64
     pe_set_u64⦅syms ⸴ 96 ⸴ "GetStdHandle"⦆ · pe_set_u32⦅syms ⸴ 104 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 108 ⸴ 0⦆ ·
     pe_set_u64⦅syms ⸴ 128 ⸴ "WriteFile"⦆ · pe_set_u32⦅syms ⸴ 136 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 140 ⸴ 0⦆ ·
     pe_set_u64⦅syms ⸴ 160 ⸴ "VirtualAlloc"⦆ · pe_set_u32⦅syms ⸴ 168 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 172 ⸴ 0⦆ ·
-    when coff_write_obj_ex⦅sd ⸴ syms ⸴ 6 ⸴ rel_buf ⸴ ctx_get_u64⦅st ⸴ 144⦆ ⸴ obj_path⦆ ≠ 0 ⟦ yield 31 · ⟧
+    pe_set_u64⦅syms ⸴ 192 ⸴ "CreateFileA"⦆ · pe_set_u32⦅syms ⸴ 200 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 204 ⸴ 0⦆ ·
+    pe_set_u64⦅syms ⸴ 224 ⸴ "ReadFile"⦆ · pe_set_u32⦅syms ⸴ 232 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 236 ⸴ 0⦆ ·
+    pe_set_u64⦅syms ⸴ 256 ⸴ "CloseHandle"⦆ · pe_set_u32⦅syms ⸴ 264 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 268 ⸴ 0⦆ ·
+    pe_set_u64⦅syms ⸴ 288 ⸴ "GetFileSize"⦆ · pe_set_u32⦅syms ⸴ 296 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 300 ⸴ 0⦆ ·
+    pe_set_u64⦅syms ⸴ 320 ⸴ "DeleteFileA"⦆ · pe_set_u32⦅syms ⸴ 328 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 332 ⸴ 0⦆ ·
+    pe_set_u64⦅syms ⸴ 352 ⸴ "GetTickCount64"⦆ · pe_set_u32⦅syms ⸴ 360 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 364 ⸴ 0⦆ ·
+    pe_set_u64⦅syms ⸴ 384 ⸴ "Sleep"⦆ · pe_set_u32⦅syms ⸴ 392 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 396 ⸴ 0⦆ ·
+    pe_set_u64⦅syms ⸴ 416 ⸴ "GetCommandLineA"⦆ · pe_set_u32⦅syms ⸴ 424 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 428 ⸴ 0⦆ ·
+    when coff_write_obj_ex⦅sd ⸴ syms ⸴ 14 ⸴ rel_buf ⸴ ctx_get_u64⦅st ⸴ 144⦆ ⸴ obj_path⦆ ≠ 0 ⟦ yield 31 · ⟧
     when coff_link_objects_raw⦅obj_path ⸴ 1 ⸴ out_exe_ptr⦆ ≠ 0 ⟦ yield 32 · ⟧
     emit "[IR-BACKEND] fns=" · emit cur_fn · emit "\n" ·
     yield 0 ·

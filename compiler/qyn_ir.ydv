@@ -126,7 +126,7 @@ process ir_verify⦅IRModule m⦆ → int64 ⟦
     cycle i ≺ m.inst_cnt ⟦
         int64 off ↦ i ⊗ 48 ·
         int64 op ↦ ir_get_u32⦅m.insts ⸴ off⦆ ·
-        when op ≺ 0 ∨ op ≻ 22 ⟦ yield 1 · ⟧
+        when op ≺ 0 ∨ op ≻ 24 ⟦ yield 1 · ⟧
         when op ≠ 0 ⟦
             int64 ty ↦ ir_get_u32⦅m.insts ⸴ off ⊕ 4⦆ ·
             int64 dst ↦ ir_get_i32⦅m.insts ⸴ off ⊕ 8⦆ ·
@@ -186,9 +186,15 @@ process ir_verify⦅IRModule m⦆ → int64 ⟦
                     when dst ≽ m.vreg_cnt ∨ s2 ≺ 0 ⟦ yield 6 · ⟧
                 ⟧
             ⟧
-            // LEA_RDATA (22)
+            // LEA_RDATA (22), I2F (23), F2I (24)
             when op ≡ 22 ⟦
                 when dst ≺ 0 ∨ dst ≽ m.vreg_cnt ⟦ yield 6 · ⟧
+            ⟧
+            when op ≡ 23 ∨ op ≡ 24 ⟦
+                when dst ≺ 0 ∨ dst ≽ m.vreg_cnt ∨ s1 ≺ 0 ∨ s1 ≽ m.vreg_cnt ⟦ yield 6 · ⟧
+                int64 tc ↦ ir_get_u32⦅m.vreg_tys ⸴ s1 ⊗ 4⦆ ·
+                when op ≡ 23 ∧ tc ≠ 1 ⟦ yield 2 · ⟧
+                when op ≡ 24 ∧ tc ≠ 2 ⟦ yield 2 · ⟧
             ⟧
 
             // JMP (19): imm=target block
@@ -269,7 +275,7 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
             ⟧
         ⟧
 
-        when op ≽ 3 ∧ op ≼ 14 ∧ dst ≽ 0 ∧ s1 ≽ 0 ∧ s2 ≽ 0 ⟦
+        when op ≽ 3 ∧ op ≼ 14 ∧ dst ≽ 0 ∧ s1 ≽ 0 ∧ s2 ≽ 0 ∧ ir_get_u32⦅m.insts ⸴ off ⊕ 4⦆ ≠ 2 ∧ ir_get_u32⦅m.vreg_tys ⸴ s1 ⊗ 4⦆ ≠ 2 ⟦
             int64 ic1 ↦ ir_get_u32⦅is_const ⸴ s1 ⊗ 4⦆ ·
             int64 ic2 ↦ ir_get_u32⦅is_const ⸴ s2 ⊗ 4⦆ ·
             when ic1 ≡ 1 ∧ ic2 ≡ 1 ⟦
@@ -373,7 +379,7 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
             pe_set_u32⦅m.insts ⸴ doff ⸴ 0⦆ ·
             changes ← changes ⊕ 1 ·
         ⟧ otherwise ⟦
-            when dop ≽ 2 ∧ dop ≼ 21 ∧ ds1 ≽ 0 ∧ ds1 ≺ m.vreg_cnt ⟦
+            when ((dop ≽ 2 ∧ dop ≼ 21) ∨ dop ≡ 23 ∨ dop ≡ 24) ∧ ds1 ≽ 0 ∧ ds1 ≺ m.vreg_cnt ⟦
                 pe_set_u32⦅v_used ⸴ ds1 ⊗ 4 ⸴ 1⦆ ·
             ⟧
             when dop ≽ 3 ∧ dop ≼ 16 ∧ ds2 ≽ 0 ∧ ds2 ≺ m.vreg_cnt ⟦

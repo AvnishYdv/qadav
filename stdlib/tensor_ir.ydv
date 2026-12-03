@@ -1,0 +1,70 @@
+// stdlib/tensor_ir.ydv
+// M100 Phase D: Typed Native Float64 Tensor Foundation (Unified IR + XMM Compatible)
+// Contiguous array<float64> storage with shape validation, bounds safety, add, and matmul.
+
+record Tensor2D ⟦
+    rows ↦ int64 ·
+    cols ↦ int64 ·
+    data ↦ array<float64> ·
+⟧
+
+process tensor2d_from_arr⦅int64 r ⸴ int64 c ⸴ array<float64> buf⦆ → Tensor2D ⟦
+    when r ≼ 0 ∨ c ≼ 0 ⟦ yield record_init Tensor2D ⟦ rows ↦ 0 ⸴ cols ↦ 0 ⸴ data ↦ buf ⟧ · ⟧
+    when arr_len⦅buf⦆ ≠ (r ⊗ c) ⟦ yield record_init Tensor2D ⟦ rows ↦ 0 ⸴ cols ↦ 0 ⸴ data ↦ buf ⟧ · ⟧
+    yield record_init Tensor2D ⟦ rows ↦ r ⸴ cols ↦ c ⸴ data ↦ buf ⟧ ·
+⟧
+
+process tensor2d_get⦅Tensor2D t ⸴ int64 r ⸴ int64 c⦆ → float64 ⟦
+    array<float64> d ↦ t.data ·
+    int64 idx ↦ (r ⊗ t.cols) ⊕ c ·
+    yield d[idx] ·
+⟧
+
+process tensor2d_set⦅Tensor2D t ⸴ int64 r ⸴ int64 c ⸴ float64 val⦆ → int64 ⟦
+    when r ≺ 0 ∨ r ≽ t.rows ∨ c ≺ 0 ∨ c ≽ t.cols ⟦ yield 0 ⊖ 1 · ⟧
+    array<float64> d ↦ t.data ·
+    int64 idx ↦ (r ⊗ t.cols) ⊕ c ·
+    d[idx] ← val ·
+    yield 0 ·
+⟧
+
+process tensor2d_add_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D out⦆ → int64 ⟦
+    when a.rows ≠ b.rows ∨ a.cols ≠ b.cols ⟦ yield 0 ⊖ 1 · ⟧
+    when out.rows ≠ a.rows ∨ out.cols ≠ a.cols ⟦ yield 0 ⊖ 2 · ⟧
+    int64 total ↦ a.rows ⊗ a.cols ·
+    array<float64> da ↦ a.data ·
+    array<float64> db ↦ b.data ·
+    array<float64> dc ↦ out.data ·
+    int64 i ↦ 0 ·
+    cycle i ≺ total ⟦
+        dc[i] ← da[i] ⊕ db[i] ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process tensor2d_matmul_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D out⦆ → int64 ⟦
+    when a.cols ≠ b.rows ⟦ yield 0 ⊖ 1 · ⟧
+    when out.rows ≠ a.rows ∨ out.cols ≠ b.cols ⟦ yield 0 ⊖ 2 · ⟧
+    array<float64> da ↦ a.data ·
+    array<float64> db ↦ b.data ·
+    array<float64> dc ↦ out.data ·
+    int64 r ↦ 0 ·
+    cycle r ≺ a.rows ⟦
+        int64 c ↦ 0 ·
+        cycle c ≺ b.cols ⟦
+            float64 acc ↦ 0.0 ·
+            int64 k ↦ 0 ·
+            cycle k ≺ a.cols ⟦
+                int64 ia ↦ (r ⊗ a.cols) ⊕ k ·
+                int64 ib ↦ (k ⊗ b.cols) ⊕ c ·
+                acc ← acc ⊕ (da[ia] ⊗ db[ib]) ·
+                k ← k ⊕ 1 ·
+            ⟧
+            dc[(r ⊗ b.cols) ⊕ c] ← acc ·
+            c ← c ⊕ 1 ·
+        ⟧
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
