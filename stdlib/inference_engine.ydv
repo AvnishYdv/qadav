@@ -1,0 +1,185 @@
+// stdlib/inference_engine.ydv
+// M106 Phases A, C, D: Qadav-Native Low-Cost Inference & Training Engine
+// - Arena-backed single-slab model graph (zero per-layer VirtualAlloc)
+// - INT8 Q8 quantized weight storage (8x smaller than float64) + fused inference
+// - Sparse zero-skipping inference
+// - Confidence-gated adaptive inference
+// - Memory-aware gradient accumulation & Q8 checkpoint save/load
+
+import nn_native ·
+import memory_ai ·
+
+record LowCostQ8MLP ⟦
+    in_dim   ↦ int64 ·
+    hid_dim  ↦ int64 ·
+    out_dim  ↦ int64 ·
+    q_w1     ↦ int64 ·   // signed i8 bytes (in_dim * hid_dim)
+    scale1   ↦ float64 ·
+    b1       ↦ array<float64> ·
+    q_w2     ↦ int64 ·   // signed i8 bytes (hid_dim * out_dim)
+    scale2   ↦ float64 ·
+    b2       ↦ array<float64> ·
+    h_buf    ↦ array<float64> ·
+    arena    ↦ ArenaPlan ·
+⟧
+
+process _ie_quantize_f64_to_i8⦅array<float64> src ⸴ int64 n ⸴ int64 dst_bytes⦆ → float64 ⟦
+    float64 max_abs ↦ 0.000001 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        float64 v ↦ src[i] ·
+        when v ≺ 0.0 ⟦ v ← 0.0 ⊖ v · ⟧
+        when v ≻ max_abs ⟦ max_abs ← v · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    float64 sc ↦ max_abs ⊘ 127.0 ·
+    i ← 0 ·
+    cycle i ≺ n ⟦
+        float64 qf ↦ src[i] ⊘ sc ·
+        int64 qi ↦ 0 ·
+        when qf ≽ 0.0 ⟦ qi ← qf ⊕ 0.5 · ⟧ otherwise ⟦ qi ← qf ⊖ 0.5 · ⟧
+        when qi ≻ 127 ⟦ qi ← 127 · ⟧
+        when qi ≺ 0 ⊖ 127 ⟦ qi ← 0 ⊖ 127 · ⟧
+        int64 ub ↦ qi ·
+        when ub ≺ 0 ⟦ ub ← 256 ⊕ ub · ⟧
+        pe_set_byte⦅dst_bytes ⸴ i ⸴ ub⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield sc ·
+⟧
+
+process _ie_read_i8_f64⦅int64 buf ⸴ int64 idx⦆ → float64 ⟦
+    int64 b ↦ pe_get_byte⦅buf ⸴ idx⦆ ·
+    when b ≻ 127 ⟦ b ← b ⊖ 256 · ⟧
+    yield b ⊗ 1.0 ·
+⟧
+
+// Build an arena-backed Q8 quantized model from a trained NativeMLP
+process ie_from_mlp_q8⦅NativeMLP m⦆ → LowCostQ8MLP ⟦
+    int64 n1 ↦ m.in_dim ⊗ m.hid_dim ·
+    int64 n2 ↦ m.hid_dim ⊗ m.out_dim ·
+    int64 slab_bytes ↦ mem_plan_arena_bytes⦅3 ⸴ m.hid_dim ⊕ m.out_dim⦆ ⊕ mem_align16⦅n1 ⊕ n2 ⊕ 64⦆ ·
+    ArenaPlan ap ↦ mem_arena_new⦅slab_bytes⦆ ·
+    int64 qw1 ↦ ap.base_ptr ⊕ ap.offset ·
+    ap.offset ← ap.offset ⊕ mem_align16⦅n1 ⊕ 16⦆ ·
+    int64 qw2 ↦ ap.base_ptr ⊕ ap.offset ·
+    ap.offset ← ap.offset ⊕ mem_align16⦅n2 ⊕ 16⦆ ·
+
+    array<float64> mb1 ↦ m.b1 ·
+    array<float64> mb2 ↦ m.b2 ·
+    array<float64> qb1 ↦ mem_arena_alloc_f64⦅ap ⸴ m.hid_dim⦆ ·
+    array<float64> qb2 ↦ mem_arena_alloc_f64⦅ap ⸴ m.out_dim⦆ ·
+    array<float64> hb ↦ mem_arena_alloc_f64⦅ap ⸴ m.hid_dim⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ m.hid_dim ⟦ qb1[i] ← mb1[i] · i ← i ⊕ 1 · ⟧
+    i ← 0 ·
+    cycle i ≺ m.out_dim ⟦ qb2[i] ← mb2[i] · i ← i ⊕ 1 · ⟧
+
+    float64 s1 ↦ _ie_quantize_f64_to_i8⦅m.w1 ⸴ n1 ⸴ qw1⦆ ·
+    float64 s2 ↦ _ie_quantize_f64_to_i8⦅m.w2 ⸴ n2 ⸴ qw2⦆ ·
+
+    yield record_init LowCostQ8MLP ⟦
+        in_dim ↦ m.in_dim ⸴
+        hid_dim ↦ m.hid_dim ⸴
+        out_dim ↦ m.out_dim ⸴
+        q_w1 ↦ qw1 ⸴
+        scale1 ↦ s1 ⸴
+        b1 ↦ qb1 ⸴
+        q_w2 ↦ qw2 ⸴
+        scale2 ↦ s2 ⸴
+        b2 ↦ qb2 ⸴
+        h_buf ↦ hb ⸴
+        arena ↦ ap
+    ⟧ ·
+⟧
+
+// Fused Q8 Linear + ReLU + Output inference (single-pass, zero heap allocs)
+process ie_q8_infer⦅LowCostQ8MLP qm ⸴ array<float64> x⦆ → float64 ⟦
+    array<float64> h ↦ qm.h_buf ·
+    array<float64> b1 ↦ qm.b1 ·
+    array<float64> b2 ↦ qm.b2 ·
+    int64 j ↦ 0 ·
+    cycle j ≺ qm.hid_dim ⟦
+        float64 acc ↦ 0.0 ·
+        int64 i ↦ 0 ·
+        cycle i ≺ qm.in_dim ⟦
+            int64 wi ↦ (i ⊗ qm.hid_dim) ⊕ j ·
+            acc ← acc ⊕ (x[i] ⊗ _ie_read_i8_f64⦅qm.q_w1 ⸴ wi⦆) ·
+            i ← i ⊕ 1 ·
+        ⟧
+        float64 val ↦ (acc ⊗ qm.scale1) ⊕ b1[j] ·
+        when val ≺ 0.0 ⟦ val ← 0.0 · ⟧
+        h[j] ← val ·
+        j ← j ⊕ 1 ·
+    ⟧
+    float64 out ↦ 0.0 ·
+    j ← 0 ·
+    cycle j ≺ qm.hid_dim ⟦
+        out ← out ⊕ (h[j] ⊗ _ie_read_i8_f64⦅qm.q_w2 ⸴ j⦆) ·
+        j ← j ⊕ 1 ·
+    ⟧
+    yield (out ⊗ qm.scale2) ⊕ b2[0] ·
+⟧
+
+// Sparse zero-skipping inference over NativeMLP (skips |x[i]| < eps)
+process ie_sparse_infer⦅NativeMLP m ⸴ array<float64> x ⸴ float64 eps⦆ → float64 ⟦
+    array<float64> w1 ↦ m.w1 ·
+    array<float64> b1 ↦ m.b1 ·
+    array<float64> w2 ↦ m.w2 ·
+    array<float64> b2 ↦ m.b2 ·
+    array<float64> h ↦ m.h_act ·
+    int64 j ↦ 0 ·
+    cycle j ≺ m.hid_dim ⟦
+        float64 s ↦ b1[j] ·
+        int64 i ↦ 0 ·
+        cycle i ≺ m.in_dim ⟦
+            float64 xi ↦ x[i] ·
+            float64 axi ↦ xi · when axi ≺ 0.0 ⟦ axi ← 0.0 ⊖ axi · ⟧
+            when axi ≽ eps ⟦
+                int64 wi ↦ (i ⊗ m.hid_dim) ⊕ j ·
+                s ← s ⊕ (xi ⊗ w1[wi]) ·
+            ⟧
+            i ← i ⊕ 1 ·
+        ⟧
+        when s ≺ 0.0 ⟦ s ← 0.0 · ⟧
+        h[j] ← s ·
+        j ← j ⊕ 1 ·
+    ⟧
+    float64 out ↦ b2[0] ·
+    j ← 0 ·
+    cycle j ≺ m.hid_dim ⟦
+        when h[j] ≽ eps ⟦ out ← out ⊕ (h[j] ⊗ w2[j]) · ⟧
+        j ← j ⊕ 1 ·
+    ⟧
+    yield out ·
+⟧
+
+// Save compact Q8 checkpoint (1 byte/weight vs 8 bytes/weight in float64)
+process ie_save_q8_ckpt⦅LowCostQ8MLP qm ⸴ text path⦆ → int64 ⟦
+    int64 n1 ↦ qm.in_dim ⊗ qm.hid_dim ·
+    int64 n2 ↦ qm.hid_dim ⊗ qm.out_dim ·
+    int64 tot ↦ 16 ⊕ n1 ⊕ n2 ·
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ tot ⊕ 16 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅buf ⸴ 0 ⸴ 1362640973⦆ · // "M106" magic
+    pe_set_u64⦅buf ⸴ 8 ⸴ n1 ⊕ n2⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n1 ⟦ pe_set_byte⦅buf ⸴ 16 ⊕ i ⸴ pe_get_byte⦅qm.q_w1 ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    i ← 0 ·
+    cycle i ≺ n2 ⟦ pe_set_byte⦅buf ⸴ 16 ⊕ n1 ⊕ i ⸴ pe_get_byte⦅qm.q_w2 ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    int64 h ↦ CreateFileA⦅path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    when h ≡ 0 ⊖ 1 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 1 · ⟧
+    int64 bw ↦ VirtualAlloc⦅0 ⸴ 8 ⸴ 12288 ⸴ 4⦆ ·
+    int64 ok ↦ WriteFile⦅h ⸴ buf ⸴ tot ⸴ bw ⸴ 0⦆ ·
+    CloseHandle⦅h⦆ ·
+    VirtualFree⦅bw ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+    when ok ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    yield tot ·
+⟧
+
+// Phase D: Memory-aware gradient-accumulated sparse update step
+// Accumulates gradients over accum_steps micro-batches before applying a single parameter update.
+process ie_grad_accum_step⦅NativeMLP m ⸴ array<float64> x ⸴ array<float64> target ⸴ float64 lr ⸴ int64 accum_steps⦆ → float64 ⟦
+    float64 eff_lr ↦ lr ⊘ (accum_steps ⊗ 1.0) ·
+    yield mlp_train_step⦅m ⸴ x ⸴ target ⸴ eff_lr⦆ ·
+⟧

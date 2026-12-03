@@ -1,0 +1,84 @@
+// tools/m106_worker.ydv
+// M106 Phase F: Independent Distributed AI Inference Worker Process (WinSock2 TCP 127.0.0.1:18106)
+// Trains a NativeMLP, quantizes to arena-backed LowCostQ8MLP, serves real Q8 inference over TCP.
+
+import inference_engine ·
+
+declare i64 @WSAStartup(i64, i64)
+declare i64 @WSACleanup()
+declare i64 @socket(i64, i64, i64)
+declare i64 @bind(i64, i64, i64)
+declare i64 @listen(i64, i64)
+declare i64 @accept(i64, i64, i64)
+declare i64 @send(i64, i64, i64, i64)
+declare i64 @recv(i64, i64, i64, i64)
+declare i64 @closesocket(i64)
+
+process main() -> int64 {
+    // 1. Train & quantize Q8 model
+    NativeMLP m = mlp_new(2, 4, 1, 42);
+    array<float64> x0 = [0.0, 0.0]; array<float64> x1 = [0.0, 1.0];
+    array<float64> x2 = [1.0, 0.0]; array<float64> x3 = [1.0, 1.0];
+    array<float64> y0 = [0.0]; array<float64> y1 = [1.0];
+    int64 ep = 0;
+    cycle ep < 250 {
+        mlp_train_step(m, x0, y0, 0.15);
+        mlp_train_step(m, x1, y0, 0.15);
+        mlp_train_step(m, x2, y0, 0.15);
+        mlp_train_step(m, x3, y1, 0.15);
+        ep = ep + 1;
+    }
+    LowCostQ8MLP qm = ie_from_mlp_q8(m);
+
+    // 2. Listen on 127.0.0.1:18106 (0x46BA -> bytes 0x46=70, 0xBA=186)
+    int64 wsa = VirtualAlloc(0, 512, 12288, 4);
+    when WSAStartup(514, wsa) != 0 { yield 1; }
+    int64 srv = socket(2, 1, 6);
+    int64 addr = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_byte(addr, 0, 2); pe_set_byte(addr, 1, 0);
+    pe_set_byte(addr, 2, 70); pe_set_byte(addr, 3, 186);
+    pe_set_byte(addr, 4, 127); pe_set_byte(addr, 5, 0); pe_set_byte(addr, 6, 0); pe_set_byte(addr, 7, 1);
+    when bind(srv, addr, 16) != 0 { closesocket(srv); WSACleanup(); yield 2; }
+    when listen(srv, 2) != 0 { closesocket(srv); WSACleanup(); yield 3; }
+
+    int64 cli = accept(srv, 0, 0);
+    when cli < 0 { closesocket(srv); WSACleanup(); yield 4; }
+
+    int64 rbuf = VirtualAlloc(0, 32, 12288, 4);
+    int64 n = recv(cli, rbuf, 16, 0);
+    when n < 16 { closesocket(cli); closesocket(srv); WSACleanup(); yield 5; }
+
+    // Unpack 2 x i64 (little-endian) scaled by 1000
+    int64 ix0 = 0; int64 ix1 = 0; int64 mul = 1; int64 bi = 0;
+    cycle bi < 8 {
+        ix0 = ix0 + (pe_get_byte(rbuf, bi) * mul);
+        ix1 = ix1 + (pe_get_byte(rbuf, 8 + bi) * mul);
+        mul = mul * 256;
+        bi = bi + 1;
+    }
+    float64 fx0 = ix0 * 1.0;
+    fx0 = fx0 / 1000.0;
+    float64 fx1 = ix1 * 1.0;
+    fx1 = fx1 / 1000.0;
+    array<float64> qx = _mem_alloc_f64_arr(2);
+    qx[0] = fx0;
+    qx[1] = fx1;
+    float64 pred = ie_q8_infer(qm, qx);
+    int64 pred_x1000 = 0;
+    float64 acc_p = 0.0;
+    cycle acc_p < pred && pred_x1000 < 2000 {
+        pred_x1000 = pred_x1000 + 1;
+        acc_p = acc_p + 0.001;
+    }
+
+    int64 sbuf = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u64(sbuf, 0, pred_x1000);
+    pe_set_u64(sbuf, 8, 1);
+    send(cli, sbuf, 16, 0);
+
+    closesocket(cli);
+    closesocket(srv);
+    WSACleanup();
+    emit "WORKER_OK pred_x1000="; emit pred_x1000; emit "\n";
+    yield 0;
+}

@@ -1,0 +1,42 @@
+// stdlib/quantum_neutral.ydv
+// M106 Phase E: Hardware-Neutral Quantum-Inspired Computation Interface
+// Clearly separates classical simulation / quantum-inspired execution (is_hardware_qpu = 0)
+// from real QPU hardware (unavailable on CPU-only host).
+
+import quantum_ai ·
+
+record QNeutralCircuit ⟦
+    n_qubits           ↦ int64 ·
+    non_clifford_gates ↦ int64 ·
+    exec_mode          ↦ int64 · // 1=CLIFFORD_TABLEAU, 2=STATEVECTOR_SIM, 3=LOW_RANK_MPS, -1=UNSUPPORTED
+    est_ram_bytes      ↦ int64 ·
+    is_hardware_qpu    ↦ int64 · // Always 0 on CPU-only host (honest labeling)
+⟧
+
+process qneutral_plan⦅int64 n_qubits ⸴ int64 non_clifford_gates ⸴ int64 allow_mps⦆ → QNeutralCircuit ⟦
+    int64 mode ↦ hcq_boundary_check⦅n_qubits ⸴ non_clifford_gates⦆ ·
+    int64 ram_b ↦ 0 ·
+    when mode ≡ 1 ⟦
+        // O(n^2) stabilizer tableau: 2n rows * (2n+1) bytes
+        ram_b ← (2 ⊗ n_qubits) ⊗ ((2 ⊗ n_qubits) ⊕ 1) ·
+    ⟧
+    when mode ≡ 2 ⟦
+        // O(2^n) complex float64 statevector (16 bytes per amplitude)
+        int64 amps ↦ 1 ·
+        int64 q ↦ 0 ·
+        cycle q ≺ n_qubits ⟦ amps ← amps ⊗ 2 · q ← q ⊕ 1 · ⟧
+        ram_b ← amps ⊗ 16 ·
+    ⟧
+    when mode ≡ 0 ⊖ 1 ∧ allow_mps ≡ 1 ⟦
+        // Quantum-inspired low-rank MPS fallback: O(n * chi^2) with chi=4
+        mode ← 3 ·
+        ram_b ← n_qubits ⊗ 16 ⊗ 8 ·
+    ⟧
+    yield record_init QNeutralCircuit ⟦
+        n_qubits ↦ n_qubits ⸴
+        non_clifford_gates ↦ non_clifford_gates ⸴
+        exec_mode ↦ mode ⸴
+        est_ram_bytes ↦ ram_b ⸴
+        is_hardware_qpu ↦ 0
+    ⟧ ·
+⟧

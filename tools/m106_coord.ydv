@@ -1,0 +1,50 @@
+// tools/m106_coord.ydv
+// M106 Phase F: Independent Distributed AI Coordinator Process (connects to 127.0.0.1:18106)
+
+declare i64 @WSAStartup(i64, i64)
+declare i64 @WSACleanup()
+declare i64 @socket(i64, i64, i64)
+declare i64 @connect(i64, i64, i64)
+declare i64 @send(i64, i64, i64, i64)
+declare i64 @recv(i64, i64, i64, i64)
+declare i64 @closesocket(i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @GetTickCount64()
+
+process main() -> int64 {
+    int64 wsa = VirtualAlloc(0, 512, 12288, 4);
+    when WSAStartup(514, wsa) != 0 { yield 1; }
+    int64 cli = socket(2, 1, 6);
+    int64 addr = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_byte(addr, 0, 2); pe_set_byte(addr, 1, 0);
+    pe_set_byte(addr, 2, 70); pe_set_byte(addr, 3, 186);
+    pe_set_byte(addr, 4, 127); pe_set_byte(addr, 5, 0); pe_set_byte(addr, 6, 0); pe_set_byte(addr, 7, 1);
+
+    int64 t0 = GetTickCount64();
+    when connect(cli, addr, 16) != 0 { closesocket(cli); WSACleanup(); yield 2; }
+
+    int64 sbuf = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u64(sbuf, 0, 1000); // x0 = 1.0
+    pe_set_u64(sbuf, 8, 1000); // x1 = 1.0
+    send(cli, sbuf, 16, 0);
+
+    int64 rbuf = VirtualAlloc(0, 32, 12288, 4);
+    int64 n = recv(cli, rbuf, 16, 0);
+    int64 dt = GetTickCount64() - t0;
+    when n < 16 { closesocket(cli); WSACleanup(); yield 3; }
+
+    int64 pred_x1000 = 0; int64 mul = 1; int64 bi = 0;
+    cycle bi < 8 {
+        pred_x1000 = pred_x1000 + (pe_get_byte(rbuf, bi) * mul);
+        mul = mul * 256;
+        bi = bi + 1;
+    }
+    closesocket(cli);
+    WSACleanup();
+    when pred_x1000 < 500 { yield 4; }
+    emit "DIST_IPC_INFER pred_x1000="; emit pred_x1000; emit " comm_bytes=32 rtt_ms="; emit dt; emit "\n";
+    yield 42;
+}

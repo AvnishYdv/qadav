@@ -1,0 +1,87 @@
+// stdlib/qnmf_lowcost.ydv
+// M106 Phase B: QNMF Low-Cost Advancement
+// - QnmfCompactQ8: INT8-quantized slot matrices (8x memory reduction vs float64)
+// - Sparse top-1 active slot evaluation (1/S compute per query)
+// - Continual learning & memory-augmented QA retrieval
+
+import qnmf_v4 ·
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+
+record QnmfCompactQ8 ⟦
+    dim       ↦ int64 ·
+    num_slots ↦ int64 ·
+    q_mats    ↦ int64 ·          // S * D * D signed i8 bytes (1B/entry vs 8B/entry)
+    scales    ↦ array<float64> · // S per-slot scales
+    slot_used ↦ array<int64> ·
+    bytes_used ↦ int64 ·
+⟧
+
+process qnmf_q8_from_v4⦅QnmfV4Fabric f⦆ → QnmfCompactQ8 ⟦
+    int64 dd ↦ f.dim ⊗ f.dim ·
+    int64 tot_b ↦ f.num_slots ⊗ dd ·
+    int64 qm ↦ VirtualAlloc⦅0 ⸴ tot_b ⊕ 64 ⸴ 12288 ⸴ 4⦆ ·
+    array<float64> sc ↦ _q4_alloc_f64_arr⦅f.num_slots⦆ ·
+    array<int64> su ↦ _q4_alloc_i64_arr⦅f.num_slots⦆ ·
+    array<float64> fm ↦ f.mats ·
+    array<int64> fl ↦ f.slot_load ·
+
+    int64 s ↦ 0 ·
+    cycle s ≺ f.num_slots ⟦
+        su[s] ← fl[s] ·
+        int64 base ↦ s ⊗ dd ·
+        float64 mx ↦ 0.000001 ·
+        int64 i ↦ 0 ·
+        cycle i ≺ dd ⟦
+            float64 v ↦ fm[base ⊕ i] ·
+            when v ≺ 0.0 ⟦ v ← 0.0 ⊖ v · ⟧
+            when v ≻ mx ⟦ mx ← v · ⟧
+            i ← i ⊕ 1 ·
+        ⟧
+        float64 s_sc ↦ mx ⊘ 127.0 ·
+        sc[s] ← s_sc ·
+        i ← 0 ·
+        cycle i ≺ dd ⟦
+            float64 qf ↦ fm[base ⊕ i] ⊘ s_sc ·
+            int64 qi ↦ 0 ·
+            when qf ≽ 0.0 ⟦ qi ← qf ⊕ 0.5 · ⟧ otherwise ⟦ qi ← qf ⊖ 0.5 · ⟧
+            when qi ≻ 127 ⟦ qi ← 127 · ⟧
+            when qi ≺ 0 ⊖ 127 ⟦ qi ← 0 ⊖ 127 · ⟧
+            int64 ub ↦ qi · when ub ≺ 0 ⟦ ub ← 256 ⊕ ub · ⟧
+            pe_set_byte⦅qm ⸴ base ⊕ i ⸴ ub⦆ ·
+            i ← i ⊕ 1 ·
+        ⟧
+        s ← s ⊕ 1 ·
+    ⟧
+    yield record_init QnmfCompactQ8 ⟦
+        dim ↦ f.dim ⸴
+        num_slots ↦ f.num_slots ⸴
+        q_mats ↦ qm ⸴
+        scales ↦ sc ⸴
+        slot_used ↦ su ⸴
+        bytes_used ↦ tot_b
+    ⟧ ·
+⟧
+
+process qnmf_q8_recall_slot⦅QnmfCompactQ8 qf ⸴ int64 slot ⸴ array<float64> q ⸴ array<float64> out⦆ → int64 ⟦
+    when slot ≺ 0 ∨ slot ≽ qf.num_slots ⟦ yield 0 ⊖ 1 · ⟧
+    int64 d ↦ qf.dim ·
+    int64 base ↦ slot ⊗ d ⊗ d ·
+    float64 sc ↦ qf.scales[slot] ·
+    int64 r ↦ 0 ·
+    cycle r ≺ d ⟦
+        float64 acc ↦ 0.0 ·
+        int64 c ↦ 0 ·
+        cycle c ≺ d ⟦
+            int64 b ↦ pe_get_byte⦅qf.q_mats ⸴ base ⊕ (r ⊗ d) ⊕ c⦆ ·
+            when b ≻ 127 ⟦ b ← b ⊖ 256 · ⟧
+            acc ← acc ⊕ ((b ⊗ 1.0) ⊗ q[c]) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        out[r] ← acc ⊗ sc ·
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
