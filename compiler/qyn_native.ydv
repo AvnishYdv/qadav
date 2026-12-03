@@ -1951,6 +1951,7 @@ process qyn_emit_extern_stub⦅int64 ctx ⸴ int64 name_ptr ⸴ int64 name_len�
     when ctx_bytes_eq⦅name_ptr ⸴ name_len ⸴ "CreatePipe" ⸴ 10⦆ ≡ 1 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 1053000⦆ · ⟧
     when ctx_bytes_eq⦅name_ptr ⸴ name_len ⸴ "CreateProcessA" ⸴ 14⦆ ≡ 1 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 1053008⦆ · ⟧
     when ctx_bytes_eq⦅name_ptr ⸴ name_len ⸴ "GetExitCodeProcess" ⸴ 18⦆ ≡ 1 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 1053016⦆ · ⟧
+    when ctx_bytes_eq⦅name_ptr ⸴ name_len ⸴ "GetExitCodeThread" ⸴ 17⦆ ≡ 1 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 1053016⦆ · ⟧
     when ctx_bytes_eq⦅name_ptr ⸴ name_len ⸴ "CreateNamedPipeA" ⸴ 16⦆ ≡ 1 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 1053024⦆ · ⟧
     when ctx_bytes_eq⦅name_ptr ⸴ name_len ⸴ "ConnectNamedPipe" ⸴ 16⦆ ≡ 1 ⟦ p ← qyn_emit_iat_jmp_stub⦅pe_buf ⸴ p ⸴ 1053032⦆ · ⟧
     // P13.5: Secur32.dll Schannel TLS thunks
@@ -4018,14 +4019,16 @@ process qyn_parse_mul⦅int64 ctx⦆ → int64 ⟦
                         int64 _ty_fm0 ↦ ctx_set_u64⦅ctx ⸴ 136 ⸴ 1⦆ ·
                         did_fold ← 1 ·
                     ⟧
-                    when opk ≡ 33 ∧ c2 ≠ 0 ⟦
+                    when opk ≡ 33 ∧ c2 ≠ 0 ∧ (c2 ≠ (0 ⊖ 1) ∨ c1 ≽ (0 ⊖ 9223372036854775807)) ⟦
                         p ← qyn_emit_mov_rax_imm64⦅pe_buf ⸴ p_lhs ⸴ c1 ⊘ c2⦆ ·
                         int64 _cr_fm1 ↦ ctx_set_pc⦅ctx ⸴ p⦆ ·
                         int64 _ty_fm1 ↦ ctx_set_u64⦅ctx ⸴ 136 ⸴ 1⦆ ·
                         did_fold ← 1 ·
                     ⟧
                     when opk ≡ 48 ∧ c2 ≠ 0 ⟦
-                        p ← qyn_emit_mov_rax_imm64⦅pe_buf ⸴ p_lhs ⸴ c1 ⊖ ((c1 ⊘ c2) ⊗ c2)⦆ ·
+                        int64 mod_f ↦ 0 ·
+                        when c2 ≠ (0 ⊖ 1) ⟦ mod_f ← c1 ⊖ ((c1 ⊘ c2) ⊗ c2) · ⟧
+                        p ← qyn_emit_mov_rax_imm64⦅pe_buf ⸴ p_lhs ⸴ mod_f⦆ ·
                         int64 _cr_fm2 ↦ ctx_set_pc⦅ctx ⸴ p⦆ ·
                         int64 _ty_fm2 ↦ ctx_set_u64⦅ctx ⸴ 136 ⸴ 1⦆ ·
                         did_fold ← 1 ·
@@ -7557,6 +7560,12 @@ process _ir_be_expr_p⦅int64 st ⸴ IRModule m ⸴ int64 min_p⦆ → int64 ⟦
                 lhs ← _ir_be_vreg⦅st ⸴ m⦆ ·
                 int64 pgb_id ↦ ir_emit⦅m ⸴ 15 ⸴ 1 ⸴ lhs ⸴ pgb_a ⸴ 0 ⊖ 1 ⸴ blk ⸴ 0⦆ ·
                 ir_set_inst_flags⦅m ⸴ pgb_id ⸴ 5⦆ ·
+            ⟧ otherwise ⟦ when ctx_tok_kind⦅ctx ⸴ p ⊕ 1⦆ ≡ 20 ∧ ctx_tok_slen⦅ctx ⸴ p⦆ ≡ 7 ∧ ctx_bytes_eq⦅src_c ⊕ ctx_tok_soff⦅ctx ⸴ p⦆ ⸴ 7 ⸴ "fn_addr" ⸴ 7⦆ ≡ 1 ⟦
+                int64 fa_fid ↦ _ir_be_find_sym⦅ctx ⸴ ctx_get_u64⦅st ⸴ 72⦆ ⸴ ctx_get_u64⦅st ⸴ 80⦆ ⸴ p ⊕ 2⦆ ·
+                pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 4⦆ ·
+                blk ← ctx_get_u64⦅st ⸴ 40⦆ ·
+                lhs ← _ir_be_vreg⦅st ⸴ m⦆ · ir_set_vreg_ty⦅m ⸴ lhs ⸴ 3⦆ ·
+                ir_emit⦅m ⸴ 32 ⸴ 3 ⸴ lhs ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ blk ⸴ fa_fid⦆ ·
             ⟧ otherwise ⟦ when ctx_tok_kind⦅ctx ⸴ p ⊕ 1⦆ ≡ 20 ∧ ctx_tok_slen⦅ctx ⸴ p⦆ ≡ 7 ∧ ctx_bytes_eq⦅src_c ⊕ ctx_tok_soff⦅ctx ⸴ p⦆ ⸴ 7 ⸴ "arr_len" ⸴ 7⦆ ≡ 1 ⟦
                 pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 2⦆ ·
                 int64 av_l ↦ _ir_be_expr_p⦅st ⸴ m ⸴ 1⦆ ·
@@ -7600,6 +7609,7 @@ process _ir_be_expr_p⦅int64 st ⸴ IRModule m ⸴ int64 min_p⦆ → int64 ⟦
                     when fn_l ≡ 10 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 10 ⸴ "pe_set_u32" ⸴ 10⦆ ≡ 1 ⟦ iat_slot ← 95 · ⟧
                     when fn_l ≡ 15 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 15 ⸴ "cpuid_leaf7_ebx" ⸴ 15⦆ ≡ 1 ⟦ iat_slot ← 94 · ⟧
                     when fn_l ≡ 13 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 13 ⸴ "avx2_dot4_f64" ⸴ 13⦆ ≡ 1 ⟦ iat_slot ← 93 · ⟧
+                    when fn_l ≡ 12 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 12 ⸴ "atomic_add64" ⸴ 12⦆ ≡ 1 ⟦ iat_slot ← 92 · ⟧
                     when fn_l ≡ 11 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 11 ⸴ "ExitProcess" ⸴ 11⦆ ≡ 1 ⟦ iat_slot ← 0 · ⟧
                     when fn_l ≡ 12 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 12 ⸴ "GetStdHandle" ⸴ 12⦆ ≡ 1 ⟦ iat_slot ← 1 · ⟧
                     when fn_l ≡ 9 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 9 ⸴ "WriteFile" ⸴ 9⦆ ≡ 1 ⟦ iat_slot ← 2 · ⟧
@@ -7618,6 +7628,7 @@ process _ir_be_expr_p⦅int64 st ⸴ IRModule m ⸴ int64 min_p⦆ → int64 ⟦
                     when fn_l ≡ 18 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 18 ⸴ "GetExitCodeProcess" ⸴ 18⦆ ≡ 1 ⟦ iat_slot ← 15 · ⟧
                     when fn_l ≡ 16 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 16 ⸴ "CreateDirectoryA" ⸴ 16⦆ ≡ 1 ⟦ iat_slot ← 16 · ⟧
                     when fn_l ≡ 12 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 12 ⸴ "CreateThread" ⸴ 12⦆ ≡ 1 ⟦ iat_slot ← 17 · ⟧
+                    when fn_l ≡ 17 ∧ ctx_bytes_eq⦅src_c ⊕ fn_o ⸴ 17 ⸴ "GetExitCodeThread" ⸴ 17⦆ ≡ 1 ⟦ iat_slot ← 18 · ⟧
                 ⟧
                 when iat_slot ≡ 99 ⟦
                     lhs ← _ir_be_alloc_heap⦅st ⸴ m ⸴ ctx_get_u32⦅avs ⸴ 0⦆⦆ ·
@@ -7636,6 +7647,9 @@ process _ir_be_expr_p⦅int64 st ⸴ IRModule m ⸴ int64 min_p⦆ → int64 ⟦
                     lhs ← _ir_be_vreg⦅st ⸴ m⦆ · ir_set_vreg_ty⦅m ⸴ lhs ⸴ 2⦆ ·
                     ir_emit⦅m ⸴ 30 ⸴ 2 ⸴ lhs ⸴ ctx_get_u32⦅avs ⸴ 0⦆ ⸴ ctx_get_u32⦅avs ⸴ 4⦆ ⸴ blk ⸴ 0⦆ ·
                     lty ← 2 ·
+                ⟧ otherwise ⟦ when iat_slot ≡ 92 ⟦
+                    lhs ← _ir_be_vreg⦅st ⸴ m⦆ ·
+                    ir_emit⦅m ⸴ 31 ⸴ 1 ⸴ lhs ⸴ ctx_get_u32⦅avs ⸴ 0⦆ ⸴ ctx_get_u32⦅avs ⸴ 4⦆ ⸴ blk ⸴ 0⦆ ·
                 ⟧ otherwise ⟦ when iat_slot ≽ 0 ⟦
                     int64 ai_e ↦ 0 ·
                     cycle ai_e ≺ nargs ⟦
@@ -7673,9 +7687,9 @@ process _ir_be_expr_p⦅int64 st ⸴ IRModule m ⸴ int64 min_p⦆ → int64 ⟦
                 when rty_f ≡ 2 ⟦ ir_set_vreg_ty⦅m ⸴ lhs ⸴ 2⦆ · ir_emit⦅m ⸴ 18 ⸴ 2 ⸴ lhs ⸴ f_id ⸴ nargs ⸴ blk ⸴ 0⦆ · lty ← 2 · ⟧
                 when rty_f ≽ 3 ⟦ ir_set_vreg_ty⦅m ⸴ lhs ⸴ 3⦆ · ir_emit⦅m ⸴ 18 ⸴ 3 ⸴ lhs ⸴ f_id ⸴ nargs ⸴ blk ⸴ 0⦆ · lty ← rty_f · ⟧
                 when rty_f ≺ 2 ⟦ ir_emit⦅m ⸴ 18 ⸴ 1 ⸴ lhs ⸴ f_id ⸴ nargs ⸴ blk ⸴ 0⦆ · ⟧
-                ⟧ ⟧ ⟧ ⟧ ⟧
+                ⟧ ⟧ ⟧ ⟧ ⟧ ⟧
                 pe_set_u64⦅st ⸴ 96 ⸴ avs⦆ ·
-            ⟧ ⟧
+            ⟧ ⟧ ⟧
         ⟧ otherwise ⟦
             int64 sym_l ↦ _ir_be_find_sym⦅ctx ⸴ ctx_get_u64⦅st ⸴ 56⦆ ⸴ ctx_get_u64⦅st ⸴ 64⦆ ⸴ p⦆ ·
             when sym_l ≽ 0 ⟦
@@ -8147,7 +8161,7 @@ process _qyn_is_ir_compatible⦅int64 ctx⦆ → int64 ⟦
             when (at_l ≡ 5 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 5 ⸴ "Sleep" ⸴ 5⦆ ≡ 1) ∨ (at_l ≡ 15 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 15 ⸴ "GetCommandLineA" ⸴ 15⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
             when at_l ≡ 11 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 11 ⸴ "VirtualFree" ⸴ 11⦆ ≡ 1 ⟦ at_ok ← 1 · has_vfree ← 1 · ⟧
             when (at_l ≡ 14 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 14 ⸴ "CreateProcessA" ⸴ 14⦆ ≡ 1) ∨ (at_l ≡ 19 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 19 ⸴ "WaitForSingleObject" ⸴ 19⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
-            when (at_l ≡ 18 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 18 ⸴ "GetExitCodeProcess" ⸴ 18⦆ ≡ 1) ∨ (at_l ≡ 16 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 16 ⸴ "CreateDirectoryA" ⸴ 16⦆ ≡ 1) ∨ (at_l ≡ 12 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 12 ⸴ "CreateThread" ⸴ 12⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
+            when (at_l ≡ 18 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 18 ⸴ "GetExitCodeProcess" ⸴ 18⦆ ≡ 1) ∨ (at_l ≡ 16 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 16 ⸴ "CreateDirectoryA" ⸴ 16⦆ ≡ 1) ∨ (at_l ≡ 12 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 12 ⸴ "CreateThread" ⸴ 12⦆ ≡ 1) ∨ (at_l ≡ 17 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 17 ⸴ "GetExitCodeThread" ⸴ 17⦆ ≡ 1) ∨ (at_l ≡ 12 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 12 ⸴ "atomic_add64" ⸴ 12⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
             when at_ok ≡ 0 ⟦ yield 0 · ⟧
         ⟧
         when k ≡ 1 ⟦
@@ -8667,7 +8681,8 @@ process qyn_ir_backend_compile_to_pe⦅int64 ctx ⸴ int64 out_exe_ptr ⸴ int64
     pe_set_u64⦅syms ⸴ 544 ⸴ "GetExitCodeProcess"⦆ · pe_set_u32⦅syms ⸴ 552 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 556 ⸴ 0⦆ ·
     pe_set_u64⦅syms ⸴ 576 ⸴ "CreateDirectoryA"⦆ · pe_set_u32⦅syms ⸴ 584 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 588 ⸴ 0⦆ ·
     pe_set_u64⦅syms ⸴ 608 ⸴ "CreateThread"⦆ · pe_set_u32⦅syms ⸴ 616 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 620 ⸴ 0⦆ ·
-    when coff_write_obj_ex⦅sd ⸴ syms ⸴ 20 ⸴ rel_buf ⸴ ctx_get_u64⦅st ⸴ 144⦆ ⸴ obj_path⦆ ≠ 0 ⟦ yield 31 · ⟧
+    pe_set_u64⦅syms ⸴ 640 ⸴ "GetExitCodeThread"⦆ · pe_set_u32⦅syms ⸴ 648 ⸴ 0⦆ · pe_set_u32⦅syms ⸴ 652 ⸴ 0⦆ ·
+    when coff_write_obj_ex⦅sd ⸴ syms ⸴ 21 ⸴ rel_buf ⸴ ctx_get_u64⦅st ⸴ 144⦆ ⸴ obj_path⦆ ≠ 0 ⟦ yield 31 · ⟧
     when is_dll_be ≡ 1 ⟦
         when coff_link_objects_dll⦅obj_path ⸴ 1 ⸴ out_exe_ptr ⸴ exp_tbl_be ⸴ exp_cnt_be⦆ ≠ 0 ⟦ yield 32 · ⟧
     ⟧ otherwise ⟦

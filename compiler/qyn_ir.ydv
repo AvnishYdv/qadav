@@ -126,7 +126,7 @@ process ir_verify⦅IRModule m⦆ → int64 ⟦
     cycle i ≺ m.inst_cnt ⟦
         int64 off ↦ i ⊗ 48 ·
         int64 op ↦ ir_get_u32⦅m.insts ⸴ off⦆ ·
-        when op ≺ 0 ∨ op ≻ 30 ⟦ yield 1 · ⟧
+        when op ≺ 0 ∨ op ≻ 32 ⟦ yield 1 · ⟧
         when op ≠ 0 ⟦
             int64 ty ↦ ir_get_u32⦅m.insts ⸴ off ⊕ 4⦆ ·
             int64 dst ↦ ir_get_i32⦅m.insts ⸴ off ⊕ 8⦆ ·
@@ -422,14 +422,14 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                     ⟧
                 ⟧
 
-                when ((op ≽ 2 ∧ op ≼ 16) ∨ op ≡ 20 ∨ op ≡ 21 ∨ op ≡ 23 ∨ op ≡ 24 ∨ op ≡ 30 ∨ (op ≡ 18 ∧ cflg ≡ 1)) ∧ s1 ≽ 0 ∧ s1 ≺ m.vreg_cnt ⟦
+                when ((op ≽ 2 ∧ op ≼ 16) ∨ op ≡ 20 ∨ op ≡ 21 ∨ op ≡ 23 ∨ op ≡ 24 ∨ op ≡ 30 ∨ op ≡ 31 ∨ (op ≡ 18 ∧ cflg ≡ 1)) ∧ s1 ≽ 0 ∧ s1 ≺ m.vreg_cnt ⟦
                     int64 c1 ↦ ir_get_u32⦅copy_of ⸴ s1 ⊗ 4⦆ ·
                     when c1 ≻ 0 ⟦
                         pe_set_u32⦅m.insts ⸴ off ⊕ 12 ⸴ c1 ⊖ 1⦆ ·
                         s1 ← c1 ⊖ 1 · changes ← changes ⊕ 1 ·
                     ⟧
                 ⟧
-                when ((op ≽ 3 ∧ op ≼ 16) ∨ op ≡ 30) ∧ s2 ≽ 0 ∧ s2 ≺ m.vreg_cnt ⟦
+                when ((op ≽ 3 ∧ op ≼ 16) ∨ op ≡ 30 ∨ op ≡ 31) ∧ s2 ≽ 0 ∧ s2 ≺ m.vreg_cnt ⟦
                     int64 c2 ↦ ir_get_u32⦅copy_of ⸴ s2 ⊗ 4⦆ ·
                     when c2 ≻ 0 ⟦
                         pe_set_u32⦅m.insts ⸴ off ⊕ 16 ⸴ c2 ⊖ 1⦆ ·
@@ -473,10 +473,10 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                         when op ≡ 4 ⟦ folded ← v1 ⊖ v2 · ⟧
                         when op ≡ 5 ⟦ folded ← v1 ⊗ v2 · ⟧
                         when op ≡ 6 ⟦
-                            when v2 ≡ 0 ⟦ can_fold ← 0 · ⟧ otherwise ⟦ folded ← v1 ⊘ v2 · ⟧
+                            when v2 ≡ 0 ∨ (v1 ≺ (0 ⊖ 9223372036854775807) ∧ v2 ≡ (0 ⊖ 1)) ⟦ can_fold ← 0 · ⟧ otherwise ⟦ folded ← v1 ⊘ v2 · ⟧
                         ⟧
                         when op ≡ 7 ⟦
-                            when v2 ≡ 0 ⟦ can_fold ← 0 · ⟧ otherwise ⟦ folded ← v1 ⊖ ((v1 ⊘ v2) ⊗ v2) · ⟧
+                            when v2 ≡ 0 ⟦ can_fold ← 0 · ⟧ otherwise ⟦ when v2 ≡ (0 ⊖ 1) ⟦ folded ← 0 · ⟧ otherwise ⟦ folded ← v1 ⊖ ((v1 ⊘ v2) ⊗ v2) · ⟧ ⟧
                         ⟧
                         when op ≡ 8 ⟦ folded ← v1 & v2 · ⟧
                         when op ≡ 9 ⟦ folded ← v1 | v2 · ⟧
@@ -674,19 +674,19 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                     int64 ds2 ↦ ir_get_i32⦅m.insts ⸴ doff ⊕ 16⦆ ·
                     int64 dflg ↦ ir_get_u32⦅m.insts ⸴ doff ⊕ 32⦆ ·
                     int64 side_fx ↦ 0 ·
-                    when dop ≡ 16 ∨ (dop ≽ 18 ∧ dop ≼ 21) ⟦ side_fx ← 1 · ⟧
+                    when dop ≡ 16 ∨ (dop ≽ 18 ∧ dop ≼ 21) ∨ dop ≡ 31 ⟦ side_fx ← 1 · ⟧
                     int64 is_live ↦ side_fx ·
                     when ddst ≽ 0 ∧ ddst ≺ m.vreg_cnt ∧ ir_get_u32⦅v_used ⸴ ddst ⊗ 4⦆ ≡ 1 ⟦ is_live ← 1 · ⟧
                     when is_live ≡ 1 ⟦
                         int64 uses_s1 ↦ 0 ·
-                        when (dop ≽ 2 ∧ dop ≼ 16) ∨ dop ≡ 20 ∨ dop ≡ 21 ∨ dop ≡ 23 ∨ dop ≡ 24 ∨ dop ≡ 30 ∨ (dop ≡ 18 ∧ dflg ≡ 1) ⟦ uses_s1 ← 1 · ⟧
+                        when (dop ≽ 2 ∧ dop ≼ 16) ∨ dop ≡ 20 ∨ dop ≡ 21 ∨ dop ≡ 23 ∨ dop ≡ 24 ∨ dop ≡ 30 ∨ dop ≡ 31 ∨ (dop ≡ 18 ∧ dflg ≡ 1) ⟦ uses_s1 ← 1 · ⟧
                         when uses_s1 ≡ 1 ∧ ds1 ≽ 0 ∧ ds1 ≺ m.vreg_cnt ⟦
                             when ir_get_u32⦅v_used ⸴ ds1 ⊗ 4⦆ ≡ 0 ⟦
                                 pe_set_u32⦅v_used ⸴ ds1 ⊗ 4 ⸴ 1⦆ ·
                                 new_marks ← new_marks ⊕ 1 ·
                             ⟧
                         ⟧
-                        when ((dop ≽ 3 ∧ dop ≼ 16) ∨ dop ≡ 30) ∧ ds2 ≽ 0 ∧ ds2 ≺ m.vreg_cnt ⟦
+                        when ((dop ≽ 3 ∧ dop ≼ 16) ∨ dop ≡ 30 ∨ dop ≡ 31) ∧ ds2 ≽ 0 ∧ ds2 ≺ m.vreg_cnt ⟦
                             when ir_get_u32⦅v_used ⸴ ds2 ⊗ 4⦆ ≡ 0 ⟦
                                 pe_set_u32⦅v_used ⸴ ds2 ⊗ 4 ⸴ 1⦆ ·
                                 new_marks ← new_marks ⊕ 1 ·
@@ -705,7 +705,7 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
             int64 doff2 ↦ d2 ⊗ 48 ·
             int64 dop2 ↦ ir_get_u32⦅m.insts ⸴ doff2⦆ ·
             int64 ddst2 ↦ ir_get_i32⦅m.insts ⸴ doff2 ⊕ 8⦆ ·
-            when dop2 ≠ 0 ∧ dop2 ≠ 16 ∧ (dop2 ≺ 18 ∨ dop2 ≻ 21) ⟦
+            when dop2 ≠ 0 ∧ dop2 ≠ 16 ∧ dop2 ≠ 31 ∧ (dop2 ≺ 18 ∨ dop2 ≻ 21) ⟦
                 int64 live2 ↦ 0 ·
                 when ddst2 ≽ 0 ∧ ddst2 ≺ m.vreg_cnt ∧ ir_get_u32⦅v_used ⸴ ddst2 ⊗ 4⦆ ≡ 1 ⟦ live2 ← 1 · ⟧
                 when live2 ≡ 0 ⟦
