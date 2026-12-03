@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'
 $Root = (Get-Item $PSScriptRoot).Parent.FullName
 $Compiler = Join-Path $Root 'bin\qyn_native.exe'
 $StdlibDir = Join-Path $Root 'stdlib'
