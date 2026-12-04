@@ -7,8 +7,14 @@
 import ai_ir ·
 
 process _mem_alloc_f64_arr⦅int64 n⦆ → array<float64> ⟦
+    when n ≺ 0 ∨ n ≻ 1152921504606846974 ⟦ yield 0 · ⟧
     int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    when hdr ≡ 0 ⟦ yield 0 · ⟧
     int64 data ↦ VirtualAlloc⦅0 ⸴ (n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    when data ≡ 0 ⟦
+        VirtualFree⦅hdr ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ·
+    ⟧
     pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ ·
     pe_set_u64⦅hdr ⸴ 8 ⸴ n⦆ ·
     pe_set_u64⦅hdr ⸴ 16 ⸴ n⦆ ·
@@ -24,19 +30,40 @@ record ArenaPlan ⟦
 
 // #6 Predictive Memory Planning: compute 16B-aligned contiguous slab size for K tensors
 process mem_align16⦅int64 nbytes⦆ → int64 ⟦
+    when nbytes ≼ 0 ∨ nbytes ≻ 9223372036854775792 ⟦ yield 0 ⊖ 1 · ⟧
     int64 rem ↦ nbytes & 15 ·
     when rem ≡ 0 ⟦ yield nbytes · ⟧
     yield nbytes ⊕ (16 ⊖ rem) ·
 ⟧
 
 process mem_plan_arena_bytes⦅int64 n_tensors ⸴ int64 elems_per_tensor⦆ → int64 ⟦
+    when n_tensors ≼ 0 ∨ elems_per_tensor ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when elems_per_tensor ≻ 1152921504606846969 ⟦ yield 0 ⊖ 1 · ⟧
     // Each tensor needs 32B header + (elems+1)*8B data, 16B aligned
     int64 per_t ↦ mem_align16⦅32 ⊕ ((elems_per_tensor ⊕ 1) ⊗ 8)⦆ ·
+    when per_t ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when n_tensors ≻ (9223372036854775807 ⊘ per_t) ⟦ yield 0 ⊖ 1 · ⟧
     yield n_tensors ⊗ per_t ·
 ⟧
 
 process mem_arena_new⦅int64 total_bytes⦆ → ArenaPlan ⟦
+    when total_bytes ≼ 0 ∨ total_bytes ≻ 9223372036854775743 ⟦
+        yield record_init ArenaPlan ⟦
+            base_ptr ↦ 0 ⸴
+            total_bytes ↦ 0 ⸴
+            offset ↦ 0 ⸴
+            alloc_cnt ↦ 0 ⊖ 1
+        ⟧ ·
+    ⟧
     int64 p ↦ VirtualAlloc⦅0 ⸴ total_bytes ⊕ 64 ⸴ 12288 ⸴ 4⦆ ·
+    when p ≡ 0 ⟦
+        yield record_init ArenaPlan ⟦
+            base_ptr ↦ 0 ⸴
+            total_bytes ↦ 0 ⸴
+            offset ↦ 0 ⸴
+            alloc_cnt ↦ 0 ⊖ 1
+        ⟧ ·
+    ⟧
     yield record_init ArenaPlan ⟦
         base_ptr ↦ p ⸴
         total_bytes ↦ total_bytes ⸴
@@ -46,9 +73,13 @@ process mem_arena_new⦅int64 total_bytes⦆ → ArenaPlan ⟦
 ⟧
 
 process mem_arena_alloc_f64⦅ArenaPlan ap ⸴ int64 n_elems⦆ → array<float64> ⟦
+    when ap.base_ptr ≡ 0 ∨ ap.total_bytes ≼ 0 ∨ ap.offset ≺ 0 ⟦ yield 0 · ⟧
+    when n_elems ≺ 0 ∨ n_elems ≻ 1152921504606846969 ⟦ yield 0 · ⟧
+    int64 need ↦ mem_align16⦅32 ⊕ ((n_elems ⊕ 1) ⊗ 8)⦆ ·
+    when need ≼ 0 ⟦ yield 0 · ⟧
+    when ap.offset ≻ (ap.total_bytes ⊖ need) ⟦ yield 0 · ⟧
     int64 hdr ↦ ap.base_ptr ⊕ ap.offset ·
     int64 data ↦ hdr ⊕ 32 ·
-    int64 need ↦ mem_align16⦅32 ⊕ ((n_elems ⊕ 1) ⊗ 8)⦆ ·
     pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ ·
     pe_set_u64⦅hdr ⸴ 8 ⸴ n_elems⦆ ·
     pe_set_u64⦅hdr ⸴ 16 ⸴ n_elems⦆ ·
@@ -58,8 +89,12 @@ process mem_arena_alloc_f64⦅ArenaPlan ap ⸴ int64 n_elems⦆ → array<float6
 ⟧
 
 process mem_arena_free⦅ArenaPlan ap⦆ → int64 ⟦
-    when ap.base_ptr ≠ 0 ⟦ VirtualFree⦅ap.base_ptr ⸴ 0 ⸴ 32768⦆ · ⟧
+    when ap.base_ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 ok ↦ VirtualFree⦅ap.base_ptr ⸴ 0 ⸴ 32768⦆ ·
     ap.base_ptr ← 0 ·
+    ap.total_bytes ← 0 ·
+    ap.offset ← 0 ·
+    when ok ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
     yield 0 ·
 ⟧
 
