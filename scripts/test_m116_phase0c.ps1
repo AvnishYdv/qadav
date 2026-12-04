@@ -226,7 +226,7 @@ process main() -> int64 {
 '@
 
 Assert-DiagError -Name "CL-24_code24_ir_unsupported" -ExpectedCode 24 -ExpectedPattern "Compiler Error \(code=24\):" -Code @'
-record Box<T> { val: T }
+declare i64 @MessageBoxA(i64, i64, i64, i64)
 process main() -> int64 {
     yield 0;
 }
