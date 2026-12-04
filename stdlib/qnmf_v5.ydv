@@ -1,0 +1,418 @@
+// stdlib/qnmf_v5.ydv
+// M117: QNMF-v5 Next-Generation Causal Associative Architecture
+// Combines O(N*d^2) Causal State Recurrence + Decaying Fast-Weight Associative Memory (O(d^2) state, no O(N^2) attention)
+// Full 2-pass analytical Cross-Entropy BPTT across all trainable parameter groups.
+
+import nn_native ·
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _qv5_alloc_f64_arr⦅int64 n⦆ → array<float64> ⟦
+    int64 cnt ↦ n ·
+    when cnt ≼ 0 ⟦ cnt ← 1 · ⟧
+    int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 data ↦ VirtualAlloc⦅0 ⸴ (cnt ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ ·
+    pe_set_u64⦅hdr ⸴ 8 ⸴ cnt⦆ ·
+    pe_set_u64⦅hdr ⸴ 16 ⸴ cnt⦆ ·
+    yield hdr ·
+⟧
+
+record QnmfV5Scratch ⟦
+    x_buf      ↦ array<float64> · // max_seq * d_model
+    s_pre_buf  ↦ array<float64> · // max_seq * d_model
+    s_buf      ↦ array<float64> · // max_seq * d_model
+    k_buf      ↦ array<float64> · // max_seq * d_model
+    v_buf      ↦ array<float64> · // max_seq * d_model
+    m_hist     ↦ array<float64> · // max_seq * d_model * d_model (M_{t-1} snapshot for exact BPTT)
+    r_buf      ↦ array<float64> · // max_seq * d_model
+    y_buf      ↦ array<float64> · // max_seq * d_model
+    logits_buf ↦ array<float64> · // max_seq * vocab_size
+    dy_buf     ↦ array<float64> · // max_seq * d_model
+    ds_next    ↦ array<float64> · // d_model
+    dm_next    ↦ array<float64> · // d_model * d_model
+    dk_buf     ↦ array<float64> · // max_seq * d_model
+    dv_buf     ↦ array<float64> · // max_seq * d_model
+    dx_buf     ↦ array<float64> · // max_seq * d_model
+    dl_buf     ↦ array<float64> · // vocab_size
+    dw_state   ↦ array<float64> · // d_model * d_model
+    dw_key     ↦ array<float64> · // d_model * d_model
+    dw_val     ↦ array<float64> · // d_model * d_model
+⟧
+
+record QnmfV5Model ⟦
+    vocab_size ↦ int64 ·
+    d_model    ↦ int64 ·
+    max_seq    ↦ int64 ·
+    tok_emb    ↦ array<float64> · // vocab_size * d_model
+    w_state    ↦ array<float64> · // d_model * d_model
+    w_key      ↦ array<float64> · // d_model * d_model
+    w_val      ↦ array<float64> · // d_model * d_model
+    w_out      ↦ array<float64> · // d_model * vocab_size
+    b_out      ↦ array<float64> · // vocab_size
+    sc         ↦ QnmfV5Scratch ·
+⟧
+
+process _qv5_init_rng⦅array<float64> arr ⸴ int64 n ⸴ int64 rng ⸴ float64 scale⦆ → int64 ⟦
+    int64 s ↦ rng ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        s ← ((s ⊗ 1103515245) ⊕ 12345) & 2147483647 ·
+        arr[i] ← (((s ⊖ 1073741824) ⊗ 1.0) ⊘ 1073741824.0) ⊗ scale ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield s ·
+⟧
+
+process qv5_new⦅int64 vocab ⸴ int64 d_model ⸴ int64 max_seq ⸴ int64 seed⦆ → QnmfV5Model ⟦
+    int64 dm ↦ d_model ·
+    when dm ≼ 0 ⟦ dm ← 16 · ⟧
+    array<float64> tok_emb ↦ _qv5_alloc_f64_arr⦅vocab ⊗ dm⦆ ·
+    array<float64> w_state ↦ _qv5_alloc_f64_arr⦅dm ⊗ dm⦆ ·
+    array<float64> w_key   ↦ _qv5_alloc_f64_arr⦅dm ⊗ dm⦆ ·
+    array<float64> w_val   ↦ _qv5_alloc_f64_arr⦅dm ⊗ dm⦆ ·
+    array<float64> w_out   ↦ _qv5_alloc_f64_arr⦅dm ⊗ vocab⦆ ·
+    array<float64> b_out   ↦ _qv5_alloc_f64_arr⦅vocab⦆ ·
+
+    int64 r ↦ seed ·
+    r ← _qv5_init_rng⦅tok_emb ⸴ vocab ⊗ dm ⸴ r ⸴ 0.25⦆ ·
+    r ← _qv5_init_rng⦅w_state ⸴ dm ⊗ dm ⸴ r ⸴ 0.20⦆ ·
+    r ← _qv5_init_rng⦅w_key ⸴ dm ⊗ dm ⸴ r ⸴ 0.20⦆ ·
+    r ← _qv5_init_rng⦅w_val ⸴ dm ⊗ dm ⸴ r ⸴ 0.20⦆ ·
+    r ← _qv5_init_rng⦅w_out ⸴ dm ⊗ vocab ⸴ r ⸴ 0.25⦆ ·
+
+    QnmfV5Scratch sc ↦ record_init QnmfV5Scratch ⟦
+        x_buf ↦ _qv5_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        s_pre_buf ↦ _qv5_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        s_buf ↦ _qv5_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        k_buf ↦ _qv5_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        v_buf ↦ _qv5_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        m_hist ↦ _qv5_alloc_f64_arr⦅max_seq ⊗ dm ⊗ dm⦆ ⸴
+        r_buf ↦ _qv5_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        y_buf ↦ _qv5_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        logits_buf ↦ _qv5_alloc_f64_arr⦅max_seq ⊗ vocab⦆ ⸴
+        dy_buf ↦ _qv5_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        ds_next ↦ _qv5_alloc_f64_arr⦅dm⦆ ⸴
+        dm_next ↦ _qv5_alloc_f64_arr⦅dm ⊗ dm⦆ ⸴
+        dk_buf ↦ _qv5_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        dv_buf ↦ _qv5_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        dx_buf ↦ _qv5_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        dl_buf ↦ _qv5_alloc_f64_arr⦅vocab⦆ ⸴
+        dw_state ↦ _qv5_alloc_f64_arr⦅dm ⊗ dm⦆ ⸴
+        dw_key ↦ _qv5_alloc_f64_arr⦅dm ⊗ dm⦆ ⸴
+        dw_val ↦ _qv5_alloc_f64_arr⦅dm ⊗ dm⦆
+    ⟧ ·
+
+    yield record_init QnmfV5Model ⟦
+        vocab_size ↦ vocab ⸴ d_model ↦ dm ⸴ max_seq ↦ max_seq ⸴
+        tok_emb ↦ tok_emb ⸴ w_state ↦ w_state ⸴ w_key ↦ w_key ⸴ w_val ↦ w_val ⸴
+        w_out ↦ w_out ⸴ b_out ↦ b_out ⸴ sc ↦ sc
+    ⟧ ·
+⟧
+
+process qv5_param_count⦅QnmfV5Model m⦆ → int64 ⟦
+    int64 p ↦ (m.vocab_size ⊗ m.d_model) ⊕ (3 ⊗ m.d_model ⊗ m.d_model) ·
+    p ← p ⊕ (m.d_model ⊗ m.vocab_size) ⊕ m.vocab_size ·
+    yield p ·
+⟧
+
+// Linear-time O(N * d^2) Causal Forward Pass (no O(N^2) attention matrix)
+process qv5_forward_seq⦅QnmfV5Model m ⸴ array<int64> tokens ⸴ int64 seq_len⦆ → int64 ⟦
+    when seq_len ≼ 0 ∨ seq_len ≻ m.max_seq ⟦ yield 0 ⊖ 1 · ⟧
+    int64 dm ↦ m.d_model ·
+    int64 dd ↦ dm ⊗ dm ·
+    QnmfV5Scratch sc ↦ m.sc ·
+    array<float64> tok_emb ↦ m.tok_emb ·
+    array<float64> w_state ↦ m.w_state · array<float64> w_key ↦ m.w_key · array<float64> w_val ↦ m.w_val ·
+    array<float64> w_out ↦ m.w_out · array<float64> b_out ↦ m.b_out ·
+    array<float64> x ↦ sc.x_buf · array<float64> s_pre ↦ sc.s_pre_buf · array<float64> s ↦ sc.s_buf ·
+    array<float64> k ↦ sc.k_buf · array<float64> v ↦ sc.v_buf · array<float64> mh ↦ sc.m_hist ·
+    array<float64> r_b ↦ sc.r_buf · array<float64> y ↦ sc.y_buf · array<float64> logits ↦ sc.logits_buf ·
+
+    float64 alpha ↦ 0.70 ·
+    float64 gamma ↦ 0.25 ·
+    float64 decay ↦ 0.85 ·
+    float64 eta   ↦ 0.15 ·
+
+    // Zero initial M_{-1} in mh[0..dd-1]
+    int64 z ↦ 0 ·
+    cycle z ≺ dd ⟦ mh[z] ← 0.0 · z ← z ⊕ 1 · ⟧
+
+    int64 t ↦ 0 ·
+    cycle t ≺ seq_len ⟦
+        int64 tok ↦ tokens[t] ·
+        int64 toff ↦ t ⊗ dm ·
+        int64 moff ↦ t ⊗ dd ·
+        int64 i ↦ 0 ·
+        cycle i ≺ dm ⟦
+            float64 xv ↦ tok_emb[(tok ⊗ dm) ⊕ i] ·
+            x[toff ⊕ i] ← xv ·
+            float64 sp ↦ xv ·
+            when t ≻ 0 ⟦
+                int64 poff ↦ (t ⊖ 1) ⊗ dm ·
+                float64 rec_s ↦ 0.0 ·
+                int64 c ↦ 0 ·
+                cycle c ≺ dm ⟦ rec_s ← rec_s ⊕ (s[poff ⊕ c] ⊗ w_state[(c ⊗ dm) ⊕ i]) · c ← c ⊕ 1 · ⟧
+                sp ← sp ⊕ (alpha ⊗ rec_s) ·
+            ⟧
+            s_pre[toff ⊕ i] ← sp ·
+            when sp ≺ 0.0 ⟦ sp ← 0.0 · ⟧
+            s[toff ⊕ i] ← sp ·
+            i ← i ⊕ 1 ·
+        ⟧
+
+        // Project k_t = x_t * w_key, v_t = x_t * w_val, read r_t = M_t * k_t, y_t = x_t + s_t + gamma * r_t
+        int64 c ↦ 0 ·
+        cycle c ≺ dm ⟦
+            float64 sk ↦ 0.0 · float64 sv ↦ 0.0 ·
+            i ← 0 ·
+            cycle i ≺ dm ⟦
+                float64 xv ↦ x[toff ⊕ i] ·
+                int64 wi ↦ (i ⊗ dm) ⊕ c ·
+                sk ← sk ⊕ (xv ⊗ w_key[wi]) ·
+                sv ← sv ⊕ (xv ⊗ w_val[wi]) ·
+                i ← i ⊕ 1 ·
+            ⟧
+            k[toff ⊕ c] ← sk ·
+            v[toff ⊕ c] ← sv ·
+            c ← c ⊕ 1 ·
+        ⟧
+
+        int64 row ↦ 0 ·
+        cycle row ≺ dm ⟦
+            float64 rsum ↦ 0.0 ·
+            int64 col ↦ 0 ·
+            cycle col ≺ dm ⟦
+                rsum ← rsum ⊕ (mh[moff ⊕ (row ⊗ dm) ⊕ col] ⊗ k[toff ⊕ col]) ·
+                col ← col ⊕ 1 ·
+            ⟧
+            r_b[toff ⊕ row] ← rsum ·
+            y[toff ⊕ row] ← x[toff ⊕ row] ⊕ s[toff ⊕ row] ⊕ (gamma ⊗ rsum) ·
+            row ← row ⊕ 1 ·
+        ⟧
+
+        // Update M_{t+1} = decay * M_t + eta * v_t * k_t^T (if t + 1 < seq_len)
+        when (t ⊕ 1) ≺ seq_len ⟦
+            int64 noff ↦ (t ⊕ 1) ⊗ dd ·
+            row ← 0 ·
+            cycle row ≺ dm ⟦
+                float64 ev ↦ eta ⊗ v[toff ⊕ row] ·
+                int64 col ↦ 0 ·
+                cycle col ≺ dm ⟦
+                    int64 midx ↦ (row ⊗ dm) ⊕ col ·
+                    mh[noff ⊕ midx] ← (decay ⊗ mh[moff ⊕ midx]) ⊕ (ev ⊗ k[toff ⊕ col]) ·
+                    col ← col ⊕ 1 ·
+                ⟧
+                row ← row ⊕ 1 ·
+            ⟧
+        ⟧
+
+        int64 vo ↦ 0 ·
+        cycle vo ≺ m.vocab_size ⟦
+            float64 sl ↦ b_out[vo] ·
+            i ← 0 ·
+            cycle i ≺ dm ⟦
+                sl ← sl ⊕ (y[toff ⊕ i] ⊗ w_out[(i ⊗ m.vocab_size) ⊕ vo]) ·
+                i ← i ⊕ 1 ·
+            ⟧
+            logits[(t ⊗ m.vocab_size) ⊕ vo] ← sl ·
+            vo ← vo ⊕ 1 ·
+        ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Pass 1 of BPTT: Head Softmax+CE -> dy_buf, update w_out, b_out
+process _qv5_bwd_head⦅QnmfV5Model m ⸴ array<int64> targets ⸴ int64 seq_len ⸴ float64 lr⦆ → float64 ⟦
+    int64 dm ↦ m.d_model ·
+    QnmfV5Scratch sc ↦ m.sc ·
+    array<float64> y ↦ sc.y_buf · array<float64> w_out ↦ m.w_out · array<float64> b_out ↦ m.b_out ·
+    array<float64> logits ↦ sc.logits_buf · array<float64> dy ↦ sc.dy_buf · array<float64> dl ↦ sc.dl_buf ·
+    float64 tot_loss ↦ 0.0 ·
+    float64 inv_t ↦ 1.0 ⊘ (seq_len ⊗ 1.0) ·
+    int64 t ↦ 0 ·
+    cycle t ≺ seq_len ⟦
+        int64 tgt ↦ targets[t] ·
+        int64 lbase ↦ t ⊗ m.vocab_size ·
+        float64 max_l ↦ logits[lbase] ·
+        int64 vo ↦ 1 ·
+        cycle vo ≺ m.vocab_size ⟦
+            when logits[lbase ⊕ vo] ≻ max_l ⟦ max_l ← logits[lbase ⊕ vo] · ⟧
+            vo ← vo ⊕ 1 ·
+        ⟧
+        float64 sum_e ↦ 0.0 ·
+        vo ← 0 ·
+        cycle vo ≺ m.vocab_size ⟦
+            float64 ev ↦ nn_exp_f64⦅logits[lbase ⊕ vo] ⊖ max_l⦆ ·
+            dl[vo] ← ev ·
+            sum_e ← sum_e ⊕ ev ·
+            vo ← vo ⊕ 1 ·
+        ⟧
+        tot_loss ← tot_loss ⊖ nn_ln_f64⦅dl[tgt] ⊘ sum_e⦆ ·
+        vo ← 0 ·
+        cycle vo ≺ m.vocab_size ⟦
+            float64 dv_l ↦ dl[vo] ⊘ sum_e ·
+            when vo == tgt ⟦ dv_l ← dv_l ⊖ 1.0 · ⟧
+            logits[lbase ⊕ vo] ← dv_l ⊗ inv_t ·
+            vo ← vo ⊕ 1 ·
+        ⟧
+        int64 i ↦ 0 ·
+        cycle i ≺ dm ⟦
+            float64 g ↦ 0.0 ·
+            vo ← 0 ·
+            cycle vo ≺ m.vocab_size ⟦
+                g ← g ⊕ (logits[lbase ⊕ vo] ⊗ w_out[(i ⊗ m.vocab_size) ⊕ vo]) ·
+                vo ← vo ⊕ 1 ·
+            ⟧
+            dy[(t ⊗ dm) ⊕ i] ← g ·
+            i ← i ⊕ 1 ·
+        ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+    t ← 0 ·
+    cycle t ≺ seq_len ⟦
+        int64 lbase ↦ t ⊗ m.vocab_size ·
+        int64 vo ↦ 0 ·
+        cycle vo ≺ m.vocab_size ⟦
+            float64 dv_l ↦ logits[lbase ⊕ vo] ·
+            b_out[vo] ← b_out[vo] ⊖ (lr ⊗ dv_l) ·
+            int64 i ↦ 0 ·
+            cycle i ≺ dm ⟦
+                int64 woi ↦ (i ⊗ m.vocab_size) ⊕ vo ·
+                w_out[woi] ← w_out[woi] ⊖ (lr ⊗ dv_l ⊗ y[(t ⊗ dm) ⊕ i]) ·
+                i ← i ⊕ 1 ·
+            ⟧
+            vo ← vo ⊕ 1 ·
+        ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+    yield tot_loss ⊗ inv_t ·
+⟧
+
+// Pass 2 of BPTT: Reverse time t = seq_len-1 .. 0 through fast-weight M_t and causal state s_t
+process _qv5_bwd_bptt⦅QnmfV5Model m ⸴ array<int64> tokens ⸴ int64 seq_len ⸴ float64 lr⦆ → int64 ⟦
+    int64 dm ↦ m.d_model · int64 dd ↦ dm ⊗ dm ·
+    QnmfV5Scratch sc ↦ m.sc ·
+    array<float64> tok_emb ↦ m.tok_emb ·
+    array<float64> w_state ↦ m.w_state · array<float64> w_key ↦ m.w_key · array<float64> w_val ↦ m.w_val ·
+    array<float64> x ↦ sc.x_buf · array<float64> s_pre ↦ sc.s_pre_buf · array<float64> s ↦ sc.s_buf ·
+    array<float64> k ↦ sc.k_buf · array<float64> v ↦ sc.v_buf · array<float64> mh ↦ sc.m_hist ·
+    array<float64> dy ↦ sc.dy_buf · array<float64> ds_n ↦ sc.ds_next · array<float64> dm_n ↦ sc.dm_next ·
+    array<float64> dk ↦ sc.dk_buf · array<float64> dv ↦ sc.dv_buf · array<float64> dx ↦ sc.dx_buf ·
+    array<float64> dws ↦ sc.dw_state · array<float64> dwk ↦ sc.dw_key · array<float64> dwv ↦ sc.dw_val ·
+
+    float64 alpha ↦ 0.70 · float64 gamma ↦ 0.25 · float64 decay ↦ 0.85 · float64 eta ↦ 0.15 ·
+    int64 z ↦ 0 ·
+    cycle z ≺ dm ⟦ ds_n[z] ← 0.0 · z ← z ⊕ 1 · ⟧
+    z ← 0 ·
+    cycle z ≺ dd ⟦ dm_n[z] ← 0.0 · dws[z] ← 0.0 · dwk[z] ← 0.0 · dwv[z] ← 0.0 · z ← z ⊕ 1 · ⟧
+
+    int64 t ↦ seq_len ⊖ 1 ·
+    cycle t ≽ 0 ⟦
+        int64 toff ↦ t ⊗ dm ·
+        int64 moff ↦ t ⊗ dd ·
+        // 1. Fast-weight read: r_t = M_t * k_t, y_t += gamma * r_t => dr_t = gamma * dy_t
+        //    dk_t = M_t^T * dr_t + eta * dM_{t+1}^T * v_t
+        //    dv_t = eta * dM_{t+1} * k_t
+        int64 col ↦ 0 ·
+        cycle col ≺ dm ⟦
+            float64 gk ↦ 0.0 · float64 gv ↦ 0.0 ·
+            int64 row ↦ 0 ·
+            cycle row ≺ dm ⟦
+                float64 dr_r ↦ gamma ⊗ dy[toff ⊕ row] ·
+                gk ← gk ⊕ (mh[moff ⊕ (row ⊗ dm) ⊕ col] ⊗ dr_r) ·
+                when (t ⊕ 1) ≺ seq_len ⟦
+                    gk ← gk ⊕ (eta ⊗ dm_n[(row ⊗ dm) ⊕ col] ⊗ v[toff ⊕ row]) ·
+                    gv ← gv ⊕ (eta ⊗ dm_n[(col ⊗ dm) ⊕ row] ⊗ k[toff ⊕ row]) ·
+                ⟧
+                row ← row ⊕ 1 ·
+            ⟧
+            dk[toff ⊕ col] ← gk ·
+            dv[toff ⊕ col] ← gv ·
+            col ← col ⊕ 1 ·
+        ⟧
+        // Update dm_n = decay * dm_n + dr_t * k_t^T
+        int64 row ↦ 0 ·
+        cycle row ≺ dm ⟦
+            float64 dr_r ↦ gamma ⊗ dy[toff ⊕ row] ·
+            col ← 0 ·
+            cycle col ≺ dm ⟦
+                int64 midx ↦ (row ⊗ dm) ⊕ col ·
+                float64 prev_dm ↦ 0.0 ·
+                when (t ⊕ 1) ≺ seq_len ⟦ prev_dm ← decay ⊗ dm_n[midx] · ⟧
+                dm_n[midx] ← prev_dm ⊕ (dr_r ⊗ k[toff ⊕ col]) ·
+                col ← col ⊕ 1 ·
+            ⟧
+            row ← row ⊕ 1 ·
+        ⟧
+
+        // 2. Causal state s_t = ReLU(x_t + alpha * s_{t-1} * w_state)
+        int64 i ↦ 0 ·
+        cycle i ≺ dm ⟦
+            float64 ds_tot ↦ dy[toff ⊕ i] ⊕ ds_n[i] ·
+            float64 dsp ↦ 0.0 ·
+            when s_pre[toff ⊕ i] ≻ 0.0 ⟦ dsp ← ds_tot · ⟧
+            // dx_t = dy_t + dsp + dk_t * w_key^T + dv_t * w_val^T
+            float64 gx ↦ dy[toff ⊕ i] ⊕ dsp ·
+            int64 c ↦ 0 ·
+            cycle c ≺ dm ⟦
+                int64 wi ↦ (i ⊗ dm) ⊕ c ·
+                gx ← gx ⊕ (dk[toff ⊕ c] ⊗ w_key[wi]) ⊕ (dv[toff ⊕ c] ⊗ w_val[wi]) ·
+                dwk[wi] ← dwk[wi] ⊕ (x[toff ⊕ i] ⊗ dk[toff ⊕ c]) ·
+                dwv[wi] ← dwv[wi] ⊕ (x[toff ⊕ i] ⊗ dv[toff ⊕ c]) ·
+                c ← c ⊕ 1 ·
+            ⟧
+            dx[toff ⊕ i] ← gx ·
+            s_pre[toff ⊕ i] ← dsp · // reuse s_pre as dsp scratch for ds_{t-1}
+            i ← i ⊕ 1 ·
+        ⟧
+        // Propagate ds_n for t-1 and accumulate dws
+        when t ≻ 0 ⟦
+            int64 poff ↦ (t ⊖ 1) ⊗ dm ·
+            int64 c ↦ 0 ·
+            cycle c ≺ dm ⟦
+                float64 gs_prev ↦ 0.0 ·
+                i ← 0 ·
+                cycle i ≺ dm ⟦
+                    float64 dsp_i ↦ s_pre[toff ⊕ i] ·
+                    int64 wi ↦ (c ⊗ dm) ⊕ i ·
+                    gs_prev ← gs_prev ⊕ (alpha ⊗ dsp_i ⊗ w_state[wi]) ·
+                    dws[wi] ← dws[wi] ⊕ (alpha ⊗ s[poff ⊕ c] ⊗ dsp_i) ·
+                    i ← i ⊕ 1 ·
+                ⟧
+                ds_n[c] ← gs_prev ·
+                c ← c ⊕ 1 ·
+            ⟧
+        ⟧
+        t ← t ⊖ 1 ·
+    ⟧
+
+    // 3. Apply accumulated parameter updates
+    t ← 0 ·
+    cycle t ≺ seq_len ⟦
+        int64 tok ↦ tokens[t] ·
+        int64 i ↦ 0 ·
+        cycle i ≺ dm ⟦
+            tok_emb[(tok ⊗ dm) ⊕ i] ← tok_emb[(tok ⊗ dm) ⊕ i] ⊖ (lr ⊗ dx[(t ⊗ dm) ⊕ i]) ·
+            i ← i ⊕ 1 ·
+        ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+    z ← 0 ·
+    cycle z ≺ dd ⟦
+        w_state[z] ← w_state[z] ⊖ (lr ⊗ dws[z]) ·
+        w_key[z] ← w_key[z] ⊖ (lr ⊗ dwk[z]) ·
+        w_val[z] ← w_val[z] ⊖ (lr ⊗ dwv[z]) ·
+        z ← z ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process qv5_train_seq_ce⦅QnmfV5Model m ⸴ array<int64> tokens ⸴ array<int64> targets ⸴ int64 seq_len ⸴ float64 lr⦆ → float64 ⟦
+    when qv5_forward_seq⦅m ⸴ tokens ⸴ seq_len⦆ ≠ 0 ⟦ yield 0.0 ⊖ 1.0 · ⟧
+    float64 loss ↦ _qv5_bwd_head⦅m ⸴ targets ⸴ seq_len ⸴ lr⦆ ·
+    _qv5_bwd_bptt⦅m ⸴ tokens ⸴ seq_len ⸴ lr⦆ ·
+    yield loss ·
+⟧

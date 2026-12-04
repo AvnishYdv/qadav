@@ -13,3 +13,5 @@
 | [scripts/test_m116_phase0h_math.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m116_phase0h_math.ps1) | Verification | — | Finite-difference (`<1e-9`) & Q8-fast parity verification |
 | [scripts/bench_m116_phase0h.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/bench_m116_phase0h.ps1) | Benchmark | — | Multi-scale (`N=16..256`), 5-seed controlled capability & fused kernel benchmark |
 
+| [stdlib/qnmf_v5.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/qnmf_v5.ydv) | M117 Causal Associative BPTT | `QnmfV5Model`, `QnmfV5Scratch`, `qv5_new`, `qv5_param_count`, `qv5_forward_seq`, `qv5_train_seq_ce`, `_qv5_bwd_head`, `_qv5_bwd_bptt` | Linear $O(N d^2)$ causal state + fast-weight associative BPTT; FD err `0` at `1e-9`; `3.06×` fwd / `2.91×` train speedup at `seq=256`; `40.0%` LM (`+19.0 pp` over `v4`) |
+| [scripts/bench_m117_qnmf_v5.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/bench_m117_qnmf_v5.ps1) | M117 Benchmark | — | 5-seed LM + multi-scale (`seq=16..256`) `QNMF-v5` vs `NativeTransformer` |

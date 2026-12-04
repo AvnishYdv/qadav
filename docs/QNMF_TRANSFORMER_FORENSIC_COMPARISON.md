@@ -51,3 +51,12 @@
 4. **Where Transformer STILL wins honestly:**
    - On **causal sequence language modeling** where positional history (`i%2`) disambiguates next tokens, `NativeTransformer` (`58.75%`) beats `NativeMLP-CE` (`50.0%`) and `QNMF` (`21.0%` in Phase 0F), because `QnmfV4Fabric` is a key-value associative memory rather than a causal sequence token mixer!
 
+
+---
+
+## 3. M117 Addendum — `QNMF-v5` Causal Associative BPTT (`stdlib/qnmf_v5.ydv`)
+
+- **Architecture:** Combines $O(N d^2)$ causal state recurrence $s_t = \text{ReLU}(x_t + \alpha s_{t-1} W_s)$ + decaying fast-weight associative matrix $M_t = \lambda M_{t-1} + \eta v_t k_t^T$ ($\alpha=0.70, \gamma=0.25, \lambda=0.85, \eta=0.15$) with full analytical BPTT.
+- **Finite-Difference Verification ($\epsilon = 10^{-5}$):** `QV5_FD_WSTATE_E9=0`, `QV5_FD_WKEY_E9=0`, `QV5_FD_WVAL_E9=0`, `QV5_FD_WOUT_E9=0`, `QV5_FD_EMB_E9=0` (**all 5 parameter groups `< 1e-9`**).
+- **5-Seed Causal LM (`seq=16, vocab=8, 30 epochs`, `lr=0.08`):** `QNMF-v5` (`1,032` params) achieves **`40.00%`** (`[6,8,5,6,7]/16`, CE `2.083 -> 1.904`) vs Phase 0F `QNMF-v4` (`21.0%`), `NativeMLP-CE` (`50.0%`), and `NativeTransformer` (`58.75%`, `2,616` params).
+- **Scaling (`d_model=32, seq=256`):** `QNMF-v5` (`5,152` params) is **`3.06×` faster forward** (`250 ms` vs `765 ms`) and **`2.91×` faster training** (`532 ms` vs `1,546 ms`) than `NativeTransformer` (`18,560` params, **`3.60×` fewer parameters**).
