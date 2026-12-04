@@ -286,3 +286,91 @@ process qnmf_q8_load_persistent⦅text path⦆ → QnmfCompactQ8 ⟦
     VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
     yield record_init QnmfCompactQ8 ⟦ dim ↦ d ⸴ num_slots ↦ ns ⸴ q_mats ↦ qm ⸴ scales ↦ sc ⸴ slot_used ↦ su ⸴ bytes_used ↦ tot_b ⟧ ·
 ⟧
+
+// M116 Phase 0H: Zero-Copy Word View + Quantized Integer Inner Loop (8x fewer memory loads, 0 pe_get_byte calls)
+process qnmf_q8_make_word_view⦅QnmfCompactQ8 qf⦆ → array<int64> ⟦
+    when qf.dim ≼ 0 ∨ qf.num_slots ≼ 0 ∨ qf.q_mats ≡ 0 ⟦ yield _q4_alloc_i64_arr⦅1⦆ · ⟧
+    int64 n_words ↦ (qf.bytes_used ⊕ 7) ⊘ 8 ·
+    int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    when hdr ≡ 0 ⟦ yield _q4_alloc_i64_arr⦅1⦆ · ⟧
+    pe_set_u64⦅hdr ⸴ 0 ⸴ qf.q_mats⦆ ·
+    pe_set_u64⦅hdr ⸴ 8 ⸴ n_words⦆ ·
+    pe_set_u64⦅hdr ⸴ 16 ⸴ n_words⦆ ·
+    yield hdr ·
+⟧
+
+process qnmf_q8_recall_slot_fast⦅QnmfCompactQ8 qf ⸴ int64 slot ⸴ array<float64> q ⸴ array<float64> out ⸴ array<int64> q_int ⸴ array<int64> qm_words⦆ → int64 ⟦
+    when qf.dim ≼ 0 ∨ qf.num_slots ≼ 0 ∨ qf.q_mats ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when slot ≺ 0 ∨ slot ≽ qf.num_slots ⟦ yield 0 ⊖ 1 · ⟧
+    int64 d ↦ qf.dim ·
+    // Quantize input q[0..d-1] to signed i8 once per query
+    float64 qmx ↦ 0.0 ·
+    int64 c ↦ 0 ·
+    cycle c ≺ d ⟦
+        float64 qv ↦ q[c] ·
+        when qv ≺ 0.0 ⟦ qv ← 0.0 ⊖ qv · ⟧
+        when qv ≻ qmx ⟦ qmx ← qv · ⟧
+        c ← c ⊕ 1 ·
+    ⟧
+    when qmx ≺ 0.000000000001 ⟦
+        int64 r0 ↦ 0 ·
+        cycle r0 ≺ d ⟦ out[r0] ← 0.0 · r0 ← r0 ⊕ 1 · ⟧
+        yield 0 ·
+    ⟧
+    float64 q_sc ↦ qmx ⊘ 127.0 ·
+    float64 inv_qsc ↦ 127.0 ⊘ qmx ·
+    c ← 0 ·
+    cycle c ≺ d ⟦
+        float64 qf_v ↦ q[c] ⊗ inv_qsc ·
+        int64 qi ↦ 0 ·
+        when qf_v ≽ 0.0 ⟦ qi ← qf_v ⊕ 0.5 · ⟧ otherwise ⟦ qi ← qf_v ⊖ 0.5 · ⟧
+        when qi ≻ 127 ⟦ qi ← 127 · ⟧
+        when qi ≺ (0 ⊖ 127) ⟦ qi ← 0 ⊖ 127 · ⟧
+        q_int[c] ← qi ·
+        c ← c ⊕ 1 ·
+    ⟧
+    float64 tot_sc ↦ qf.scales[slot] ⊗ q_sc ·
+    int64 base_b ↦ slot ⊗ d ⊗ d ·
+    int64 r ↦ 0 ·
+    // Fast path when base_b and d are 8-byte aligned (e.g. D=16, 32, 64, 128)
+    when (base_b & 7) == 0 ∧ (d & 7) == 0 ⟦
+        int64 base_w ↦ base_b >> 3 ·
+        int64 d_w ↦ d >> 3 ·
+        cycle r ≺ d ⟦
+            int64 acc_i ↦ 0 ·
+            int64 rw ↦ base_w ⊕ (r ⊗ d_w) ·
+            int64 w ↦ 0 ·
+            cycle w ≺ d_w ⟦
+                int64 packed ↦ qm_words[rw ⊕ w] ·
+                int64 c0 ↦ w << 3 ·
+                int64 b0 ↦ packed & 255 · when b0 ≻ 127 ⟦ b0 ← b0 ⊖ 256 · ⟧
+                int64 b1 ↦ (packed >> 8) & 255 · when b1 ≻ 127 ⟦ b1 ← b1 ⊖ 256 · ⟧
+                int64 b2 ↦ (packed >> 16) & 255 · when b2 ≻ 127 ⟦ b2 ← b2 ⊖ 256 · ⟧
+                int64 b3 ↦ (packed >> 24) & 255 · when b3 ≻ 127 ⟦ b3 ← b3 ⊖ 256 · ⟧
+                int64 b4 ↦ (packed >> 32) & 255 · when b4 ≻ 127 ⟦ b4 ← b4 ⊖ 256 · ⟧
+                int64 b5 ↦ (packed >> 40) & 255 · when b5 ≻ 127 ⟦ b5 ← b5 ⊖ 256 · ⟧
+                int64 b6 ↦ (packed >> 48) & 255 · when b6 ≻ 127 ⟦ b6 ← b6 ⊖ 256 · ⟧
+                int64 b7 ↦ (packed >> 56) & 255 · when b7 ≻ 127 ⟦ b7 ← b7 ⊖ 256 · ⟧
+                acc_i ← acc_i ⊕ (b0 ⊗ q_int[c0]) ⊕ (b1 ⊗ q_int[c0 ⊕ 1]) ⊕ (b2 ⊗ q_int[c0 ⊕ 2]) ⊕ (b3 ⊗ q_int[c0 ⊕ 3]) ⊕ (b4 ⊗ q_int[c0 ⊕ 4]) ⊕ (b5 ⊗ q_int[c0 ⊕ 5]) ⊕ (b6 ⊗ q_int[c0 ⊕ 6]) ⊕ (b7 ⊗ q_int[c0 ⊕ 7]) ·
+                w ← w ⊕ 1 ·
+            ⟧
+            out[r] ← (acc_i ⊗ 1.0) ⊗ tot_sc ·
+            r ← r ⊕ 1 ·
+        ⟧
+        yield 0 ·
+    ⟧
+    // General unaligned fallback
+    cycle r ≺ d ⟦
+        int64 acc_i2 ↦ 0 ·
+        c ← 0 ·
+        cycle c ≺ d ⟦
+            int64 b ↦ pe_get_byte⦅qf.q_mats ⸴ base_b ⊕ (r ⊗ d) ⊕ c⦆ ·
+            when b ≻ 127 ⟦ b ← b ⊖ 256 · ⟧
+            acc_i2 ← acc_i2 ⊕ (b ⊗ q_int[c]) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        out[r] ← (acc_i2 ⊗ 1.0) ⊗ tot_sc ·
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧

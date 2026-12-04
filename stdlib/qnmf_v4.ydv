@@ -216,12 +216,10 @@ process qnmf_v4_cosine⦅array<float64> a ⸴ array<float64> b ⸴ int64 d⦆ �
 
 // Search all slots for best-matching prototype with margin abstention:
 // Returns prototype index 0..n_protos-1, or -1 (ABSTAIN) if best_sim < min_sim or (best_sim - second_sim) < min_margin
-process qnmf_v4_query_best⦅QnmfV4Fabric f ⸴ array<float64> q ⸴ array<float64> protos ⸴ int64 n_protos ⸴ float64 min_sim ⸴ float64 min_margin⦆ → int64 ⟦
+process qnmf_v4_query_best_buf⦅QnmfV4Fabric f ⸴ array<float64> q ⸴ array<float64> protos ⸴ int64 n_protos ⸴ float64 min_sim ⸴ float64 min_margin ⸴ array<float64> rec⦆ → int64 ⟦
     int64 d ↦ f.dim ·
     when d ≼ 0 ∨ f.num_slots ≼ 0 ∨ n_protos ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when min_sim ≠ min_sim ∨ min_margin ≠ min_margin ⟦ yield 0 ⊖ 1 · ⟧
-    array<float64> rec ↦ _q4_alloc_f64_arr⦅d⦆ ·
-    array<float64> pbuf ↦ _q4_alloc_f64_arr⦅d⦆ ·
 
     float64 best_sim ↦ 0.0 ⊖ 2.0 ·
     float64 second_sim ↦ 0.0 ⊖ 2.0 ·
@@ -229,29 +227,200 @@ process qnmf_v4_query_best⦅QnmfV4Fabric f ⸴ array<float64> q ⸴ array<float
     int64 any_active ↦ 0 ·
 
     int64 s ↦ 0 ·
+    array<int64> sl ↦ f.slot_load ·
     cycle s ≺ f.num_slots ⟦
-        array<int64> sl ↦ f.slot_load ·
         when sl[s] ≻ 0 ⟦
             any_active ← 1 ·
             qnmf_v4_recall_slot⦅f ⸴ s ⸴ q ⸴ rec⦆ ·
-            int64 pi ↦ 0 ·
-            cycle pi ≺ n_protos ⟦
-                int64 k ↦ 0 ·
-                cycle k ≺ d ⟦ pbuf[k] ← protos[(pi ⊗ d) ⊕ k] · k ← k ⊕ 1 · ⟧
-                float64 sim ↦ qnmf_v4_cosine⦅rec ⸴ pbuf ⸴ d⦆ ·
-                when sim ≻ best_sim ⟦
-                    when pi ≠ best_idx ⟦ second_sim ← best_sim · ⟧
-                    best_sim ← sim · best_idx ← pi ·
-                ⟧ otherwise ⟦
-                    when sim ≻ second_sim ∧ pi ≠ best_idx ⟦ second_sim ← sim · ⟧
+            float64 nr ↦ 0.0 ·
+            int64 rk ↦ 0 ·
+            cycle rk ≺ d ⟦ nr ← nr ⊕ (rec[rk] ⊗ rec[rk]) · rk ← rk ⊕ 1 · ⟧
+            when nr ≻ 0.000000000001 ⟦
+                int64 pi ↦ 0 ·
+                cycle pi ≺ n_protos ⟦
+                    int64 pbase ↦ pi ⊗ d ·
+                    float64 dot ↦ 0.0 ·
+                    float64 np ↦ 0.0 ·
+                    int64 k ↦ 0 ·
+                    cycle k ≺ d ⟦
+                        float64 pv ↦ protos[pbase ⊕ k] ·
+                        dot ← dot ⊕ (rec[k] ⊗ pv) ·
+                        np ← np ⊕ (pv ⊗ pv) ·
+                        k ← k ⊕ 1 ·
+                    ⟧
+                    float64 sim ↦ 0.0 ·
+                    when np ≻ 0.000000000001 ⟦
+                        float64 prod ↦ nr ⊗ np ·
+                        float64 scale ↦ 1.0 ·
+                        int64 r_it ↦ 0 ·
+                        cycle prod ≽ 1.0 ∧ r_it ≺ 64 ⟦ prod ← prod ⊗ 0.25 · scale ← scale ⊗ 2.0 · r_it ← r_it ⊕ 1 · ⟧
+                        r_it ← 0 ·
+                        cycle prod ≺ 0.25 ∧ r_it ≺ 64 ⟦ prod ← prod ⊗ 4.0 · scale ← scale ⊗ 0.5 · r_it ← r_it ⊕ 1 · ⟧
+                        float64 g ↦ 0.5 ⊗ (1.0 ⊕ prod) ·
+                        int64 it ↦ 0 ·
+                        cycle it ≺ 8 ⟦ g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) · it ← it ⊕ 1 · ⟧
+                        float64 denom ↦ g ⊗ scale ·
+                        when denom ≻ 0.0 ⟦ sim ← dot ⊘ denom · ⟧
+                    ⟧
+                    when sim ≻ best_sim ⟦
+                        when pi ≠ best_idx ⟦ second_sim ← best_sim · ⟧
+                        best_sim ← sim · best_idx ← pi ·
+                    ⟧ otherwise ⟦
+                        when sim ≻ second_sim ∧ pi ≠ best_idx ⟦ second_sim ← sim · ⟧
+                    ⟧
+                    pi ← pi ⊕ 1 ·
                 ⟧
-                pi ← pi ⊕ 1 ·
             ⟧
         ⟧
         s ← s ⊕ 1 ·
     ⟧
     when any_active == 0 ∨ best_idx ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when best_sim ≺ min_sim ⟦ yield 0 ⊖ 1 · ⟧
+    when (best_sim ⊖ second_sim) ≺ min_margin ⟦ yield 0 ⊖ 1 · ⟧
+    yield best_idx ·
+⟧
+
+process qnmf_v4_query_best⦅QnmfV4Fabric f ⸴ array<float64> q ⸴ array<float64> protos ⸴ int64 n_protos ⸴ float64 min_sim ⸴ float64 min_margin⦆ → int64 ⟦
+    int64 d ↦ f.dim ·
+    when d ≼ 0 ∨ f.num_slots ≼ 0 ∨ n_protos ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    array<float64> rec ↦ _q4_alloc_f64_arr⦅d⦆ ·
+    int64 res ↦ qnmf_v4_query_best_buf⦅f ⸴ q ⸴ protos ⸴ n_protos ⸴ min_sim ⸴ min_margin ⸴ rec⦆ ·
+    yield res ·
+⟧
+
+// M116 Phase 0H: Prototype-Routed Slot Selection (O(S*d)) + Top-1 Slot Recall (O(d^2))
+// Avoids scanning unrelated slots and eliminates cross-slot interference.
+process qnmf_v4_route_slot_by_key⦅QnmfV4Fabric f ⸴ array<float64> q ⸴ array<float64> slot_keys⦆ → int64 ⟦
+    int64 d ↦ f.dim ·
+    when d ≼ 0 ∨ f.num_slots ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    array<int64> sl ↦ f.slot_load ·
+    int64 best_s ↦ 0 ⊖ 1 ·
+    float64 best_dot ↦ 0.0 ⊖ 1000000000.0 ·
+    int64 s ↦ 0 ·
+    cycle s ≺ f.num_slots ⟦
+        when sl[s] ≻ 0 ⟦
+            int64 kbase ↦ s ⊗ d ·
+            float64 dot ↦ 0.0 ·
+            float64 nk ↦ 0.0 ·
+            int64 j ↦ 0 ·
+            cycle j ≺ d ⟦
+                float64 kv ↦ slot_keys[kbase ⊕ j] ·
+                dot ← dot ⊕ (q[j] ⊗ kv) ·
+                nk ← nk ⊕ (kv ⊗ kv) ·
+                j ← j ⊕ 1 ·
+            ⟧
+            // Normalize by (nk + 1e-12) approximation via dot^2 / nk sign-preserved
+            when nk ≻ 0.000000000001 ⟦
+                float64 score ↦ dot ⊘ (nk ⊕ 0.000000000001) ·
+                when dot ≺ 0.0 ⟦ score ← 0.0 ⊖ ((dot ⊗ dot) ⊘ nk) · ⟧ otherwise ⟦ score ← (dot ⊗ dot) ⊘ nk · ⟧
+                when score ≻ best_dot ⟦ best_dot ← score · best_s ← s · ⟧
+            ⟧
+        ⟧
+        s ← s ⊕ 1 ·
+    ⟧
+    yield best_s ·
+⟧
+
+process qnmf_v4_store_routed⦅QnmfV4Fabric f ⸴ array<float64> k ⸴ array<float64> v ⸴ array<float64> slot_keys ⸴ int64 max_per_slot⦆ → int64 ⟦
+    int64 d ↦ f.dim ·
+    when d ≼ 0 ∨ f.num_slots ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    array<int64> sl ↦ f.slot_load ·
+    int64 target_s ↦ 0 ⊖ 1 ·
+    // 1. Prefer an empty slot first
+    int64 s ↦ 0 ·
+    cycle s ≺ f.num_slots ⟦
+        when sl[s] == 0 ∧ target_s ≺ 0 ⟦ target_s ← s · ⟧
+        s ← s ⊕ 1 ·
+    ⟧
+    // 2. Otherwise pick highest-similarity slot below max_per_slot (or least-loaded fallback)
+    when target_s ≺ 0 ⟦
+        float64 best_sc ↦ 0.0 ⊖ 1000000000.0 ·
+        s ← 0 ·
+        cycle s ≺ f.num_slots ⟦
+            when sl[s] ≺ max_per_slot ⟦
+                int64 kbase ↦ s ⊗ d ·
+                float64 dot ↦ 0.0 ·
+                float64 nk ↦ 0.0 ·
+                int64 j ↦ 0 ·
+                cycle j ≺ d ⟦
+                    float64 kv ↦ slot_keys[kbase ⊕ j] ·
+                    dot ← dot ⊕ (k[j] ⊗ kv) ·
+                    nk ← nk ⊕ (kv ⊗ kv) ·
+                    j ← j ⊕ 1 ·
+                ⟧
+                float64 sc ↦ 0.0 ·
+                when nk ≻ 0.000000000001 ⟦
+                    when dot ≺ 0.0 ⟦ sc ← 0.0 ⊖ ((dot ⊗ dot) ⊘ nk) · ⟧ otherwise ⟦ sc ← (dot ⊗ dot) ⊘ nk · ⟧
+                ⟧
+                when sc ≻ best_sc ⟦ best_sc ← sc · target_s ← s · ⟧
+            ⟧
+            s ← s ⊕ 1 ·
+        ⟧
+    ⟧
+    when target_s ≺ 0 ⟦ target_s ← qnmf_v4_select_slot⦅f⦆ · ⟧
+    when target_s ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    // Update slot centroid key running sum
+    int64 kbase2 ↦ target_s ⊗ d ·
+    int64 j2 ↦ 0 ·
+    cycle j2 ≺ d ⟦
+        slot_keys[kbase2 ⊕ j2] ← slot_keys[kbase2 ⊕ j2] ⊕ k[j2] ·
+        j2 ← j2 ⊕ 1 ·
+    ⟧
+    int64 rc ↦ qnmf_v4_store⦅f ⸴ target_s ⸴ k ⸴ v⦆ ·
+    when rc ≠ 0 ⟦ yield rc · ⟧
+    yield target_s ·
+⟧
+
+process qnmf_v4_query_routed_buf⦅QnmfV4Fabric f ⸴ array<float64> q ⸴ array<float64> slot_keys ⸴ array<float64> protos ⸴ int64 n_protos ⸴ float64 min_sim ⸴ float64 min_margin ⸴ array<float64> rec⦆ → int64 ⟦
+    int64 d ↦ f.dim ·
+    when d ≼ 0 ∨ f.num_slots ≼ 0 ∨ n_protos ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 s ↦ qnmf_v4_route_slot_by_key⦅f ⸴ q ⸴ slot_keys⦆ ·
+    when s ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when qnmf_v4_recall_slot⦅f ⸴ s ⸴ q ⸴ rec⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+
+    float64 nr ↦ 0.0 ·
+    int64 rk ↦ 0 ·
+    cycle rk ≺ d ⟦ nr ← nr ⊕ (rec[rk] ⊗ rec[rk]) · rk ← rk ⊕ 1 · ⟧
+    when nr ≼ 0.000000000001 ⟦ yield 0 ⊖ 1 · ⟧
+
+    float64 best_sim ↦ 0.0 ⊖ 2.0 ·
+    float64 second_sim ↦ 0.0 ⊖ 2.0 ·
+    int64 best_idx ↦ 0 ⊖ 1 ·
+    int64 pi ↦ 0 ·
+    cycle pi ≺ n_protos ⟦
+        int64 pbase ↦ pi ⊗ d ·
+        float64 dot ↦ 0.0 ·
+        float64 np ↦ 0.0 ·
+        int64 k ↦ 0 ·
+        cycle k ≺ d ⟦
+            float64 pv ↦ protos[pbase ⊕ k] ·
+            dot ← dot ⊕ (rec[k] ⊗ pv) ·
+            np ← np ⊕ (pv ⊗ pv) ·
+            k ← k ⊕ 1 ·
+        ⟧
+        float64 sim ↦ 0.0 ·
+        when np ≻ 0.000000000001 ⟦
+            float64 prod ↦ nr ⊗ np ·
+            float64 scale ↦ 1.0 ·
+            int64 r_it ↦ 0 ·
+            cycle prod ≽ 1.0 ∧ r_it ≺ 64 ⟦ prod ← prod ⊗ 0.25 · scale ← scale ⊗ 2.0 · r_it ← r_it ⊕ 1 · ⟧
+            r_it ← 0 ·
+            cycle prod ≺ 0.25 ∧ r_it ≺ 64 ⟦ prod ← prod ⊗ 4.0 · scale ← scale ⊗ 0.5 · r_it ← r_it ⊕ 1 · ⟧
+            float64 g ↦ 0.5 ⊗ (1.0 ⊕ prod) ·
+            int64 it ↦ 0 ·
+            cycle it ≺ 8 ⟦ g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) · it ← it ⊕ 1 · ⟧
+            float64 denom ↦ g ⊗ scale ·
+            when denom ≻ 0.0 ⟦ sim ← dot ⊘ denom · ⟧
+        ⟧
+        when sim ≻ best_sim ⟦
+            when pi ≠ best_idx ⟦ second_sim ← best_sim · ⟧
+            best_sim ← sim · best_idx ← pi ·
+        ⟧ otherwise ⟦
+            when sim ≻ second_sim ∧ pi ≠ best_idx ⟦ second_sim ← sim · ⟧
+        ⟧
+        pi ← pi ⊕ 1 ·
+    ⟧
+    when best_idx ≺ 0 ∨ best_sim ≺ min_sim ⟦ yield 0 ⊖ 1 · ⟧
     when (best_sim ⊖ second_sim) ≺ min_margin ⟦ yield 0 ⊖ 1 · ⟧
     yield best_idx ·
 ⟧

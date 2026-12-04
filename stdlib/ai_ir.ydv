@@ -222,3 +222,43 @@ process ai_sparse_matmul_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D out ⸴ f
     ⟧
     yield skipped ·
 ⟧
+
+// M116 Phase 0H: Cache-Friendly ikj Fused Linear + Bias + ReLU (sequential db & dc strides)
+process ai_fused_linear_relu_fast_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D bias ⸴ Tensor2D out⦆ → int64 ⟦
+    when a.rows ≼ 0 ∨ a.cols ≼ 0 ∨ b.rows ≼ 0 ∨ b.cols ≼ 0 ∨ out.rows ≼ 0 ∨ out.cols ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when a.cols ≠ b.rows ⟦ yield 0 ⊖ 1 · ⟧
+    when out.rows ≠ a.rows ∨ out.cols ≠ b.cols ⟦ yield 0 ⊖ 2 · ⟧
+    when bias.rows ≼ 0 ∨ bias.cols ≠ b.cols ⟦ yield 0 ⊖ 3 · ⟧
+    int64 pa ↦ a.data · int64 pb ↦ b.data · int64 pbi ↦ bias.data · int64 pc ↦ out.data ·
+    when pa ≡ 0 ∨ pb ≡ 0 ∨ pbi ≡ 0 ∨ pc ≡ 0 ⟦ yield 0 ⊖ 4 · ⟧
+    array<float64> da ↦ a.data · array<float64> db ↦ b.data · array<float64> dbi ↦ bias.data · array<float64> dc ↦ out.data ·
+    when arr_len⦅da⦆ ≺ (a.rows ⊗ a.cols) ∨ arr_len⦅db⦆ ≺ (b.rows ⊗ b.cols) ∨ arr_len⦅dbi⦆ ≺ b.cols ∨ arr_len⦅dc⦆ ≺ (out.rows ⊗ out.cols) ⟦ yield 0 ⊖ 4 · ⟧
+    int64 m ↦ a.rows · int64 kdim ↦ a.cols · int64 ndim ↦ b.cols ·
+    int64 r ↦ 0 ·
+    cycle r ≺ m ⟦
+        int64 cbase ↦ r ⊗ ndim ·
+        int64 c ↦ 0 ·
+        cycle c ≺ ndim ⟦ dc[cbase ⊕ c] ← dbi[c] · c ← c ⊕ 1 · ⟧
+        int64 abase ↦ r ⊗ kdim ·
+        int64 k ↦ 0 ·
+        cycle k ≺ kdim ⟦
+            float64 av ↦ da[abase ⊕ k] ·
+            when av ≠ 0.0 ⟦
+                int64 bbase ↦ k ⊗ ndim ·
+                c ← 0 ·
+                cycle c ≺ ndim ⟦
+                    dc[cbase ⊕ c] ← dc[cbase ⊕ c] ⊕ (av ⊗ db[bbase ⊕ c]) ·
+                    c ← c ⊕ 1 ·
+                ⟧
+            ⟧
+            k ← k ⊕ 1 ·
+        ⟧
+        c ← 0 ·
+        cycle c ≺ ndim ⟦
+            when dc[cbase ⊕ c] ≺ 0.0 ⟦ dc[cbase ⊕ c] ← 0.0 · ⟧
+            c ← c ⊕ 1 ·
+        ⟧
+        r ← r ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧

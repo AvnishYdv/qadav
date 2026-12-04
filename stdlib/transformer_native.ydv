@@ -1,0 +1,556 @@
+// stdlib/transformer_native.ydv
+// Fair, Trainable Native Qadav Causal Multi-Head Transformer Reference Baseline (M116 Phase 0H)
+// Architecture: Token+Pos Embedding -> Causal Multi-Head Self-Attention -> Residual -> 2-Layer ReLU FFN -> Residual -> LM Head
+// Full analytical backpropagation for all parameter groups + pre-allocated scratch buffers.
+
+import nn_native ·
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _tf_alloc_f64_arr⦅int64 n⦆ → array<float64> ⟦
+    int64 cnt ↦ n ·
+    when cnt ≼ 0 ⟦ cnt ← 1 · ⟧
+    int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 data ↦ VirtualAlloc⦅0 ⸴ (cnt ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ ·
+    pe_set_u64⦅hdr ⸴ 8 ⸴ cnt⦆ ·
+    pe_set_u64⦅hdr ⸴ 16 ⸴ cnt⦆ ·
+    yield hdr ·
+⟧
+
+record NativeTransformerScratch ⟦
+    x_buf      ↦ array<float64> · // max_seq * d_model
+    q_buf      ↦ array<float64> · // max_seq * d_model
+    k_buf      ↦ array<float64> · // max_seq * d_model
+    v_buf      ↦ array<float64> · // max_seq * d_model
+    attn_buf   ↦ array<float64> · // n_heads * max_seq * max_seq
+    ctx_buf    ↦ array<float64> · // max_seq * d_model
+    x1_buf     ↦ array<float64> · // max_seq * d_model
+    ff_h_buf   ↦ array<float64> · // max_seq * d_ff
+    x2_buf     ↦ array<float64> · // max_seq * d_model
+    logits_buf ↦ array<float64> · // max_seq * vocab_size
+    dx2_buf    ↦ array<float64> · // max_seq * d_model
+    dh_buf     ↦ array<float64> · // max_seq * d_ff
+    dx1_buf    ↦ array<float64> · // max_seq * d_model
+    dctx_buf   ↦ array<float64> · // max_seq * d_model
+    dq_buf     ↦ array<float64> · // max_seq * d_model
+    dk_buf     ↦ array<float64> · // max_seq * d_model
+    dv_buf     ↦ array<float64> · // max_seq * d_model
+    dlogits    ↦ array<float64> · // vocab_size
+    d_attn_row ↦ array<float64> · // max_seq
+⟧
+
+record NativeTransformer ⟦
+    vocab_size ↦ int64 ·
+    d_model    ↦ int64 ·
+    n_heads    ↦ int64 ·
+    d_ff       ↦ int64 ·
+    max_seq    ↦ int64 ·
+    // Trainable Parameters
+    tok_emb    ↦ array<float64> · // vocab_size * d_model
+    pos_emb    ↦ array<float64> · // max_seq * d_model
+    wq         ↦ array<float64> · // d_model * d_model
+    wk         ↦ array<float64> · // d_model * d_model
+    wv         ↦ array<float64> · // d_model * d_model
+    wo         ↦ array<float64> · // d_model * d_model
+    w1         ↦ array<float64> · // d_model * d_ff
+    b1         ↦ array<float64> · // d_ff
+    w2         ↦ array<float64> · // d_ff * d_model
+    b2         ↦ array<float64> · // d_model
+    w_out      ↦ array<float64> · // d_model * vocab_size
+    b_out      ↦ array<float64> · // vocab_size
+    sc         ↦ NativeTransformerScratch ·
+⟧
+
+process _tf_init_rng⦅array<float64> arr ⸴ int64 n ⸴ int64 rng ⸴ float64 scale⦆ → int64 ⟦
+    int64 s ↦ rng ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        s ← ((s ⊗ 1103515245) ⊕ 12345) & 2147483647 ·
+        arr[i] ← (((s ⊖ 1073741824) ⊗ 1.0) ⊘ 1073741824.0) ⊗ scale ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield s ·
+⟧
+
+process tf_new⦅int64 vocab ⸴ int64 d_model ⸴ int64 n_heads ⸴ int64 d_ff ⸴ int64 max_seq ⸴ int64 seed⦆ → NativeTransformer ⟦
+    int64 dm ↦ d_model ·
+    int64 nh ↦ n_heads ·
+    when dm ≼ 0 ⟦ dm ← 16 · ⟧
+    when nh ≼ 0 ∨ (dm % nh) ≠ 0 ⟦ nh ← 1 · ⟧
+    array<float64> tok_emb ↦ _tf_alloc_f64_arr⦅vocab ⊗ dm⦆ ·
+    array<float64> pos_emb ↦ _tf_alloc_f64_arr⦅max_seq ⊗ dm⦆ ·
+    array<float64> wq ↦ _tf_alloc_f64_arr⦅dm ⊗ dm⦆ ·
+    array<float64> wk ↦ _tf_alloc_f64_arr⦅dm ⊗ dm⦆ ·
+    array<float64> wv ↦ _tf_alloc_f64_arr⦅dm ⊗ dm⦆ ·
+    array<float64> wo ↦ _tf_alloc_f64_arr⦅dm ⊗ dm⦆ ·
+    array<float64> w1 ↦ _tf_alloc_f64_arr⦅dm ⊗ d_ff⦆ ·
+    array<float64> b1 ↦ _tf_alloc_f64_arr⦅d_ff⦆ ·
+    array<float64> w2 ↦ _tf_alloc_f64_arr⦅d_ff ⊗ dm⦆ ·
+    array<float64> b2 ↦ _tf_alloc_f64_arr⦅dm⦆ ·
+    array<float64> w_out ↦ _tf_alloc_f64_arr⦅dm ⊗ vocab⦆ ·
+    array<float64> b_out ↦ _tf_alloc_f64_arr⦅vocab⦆ ·
+
+    int64 r ↦ seed ·
+    r ← _tf_init_rng⦅tok_emb ⸴ vocab ⊗ dm ⸴ r ⸴ 0.25⦆ ·
+    r ← _tf_init_rng⦅pos_emb ⸴ max_seq ⊗ dm ⸴ r ⸴ 0.15⦆ ·
+    r ← _tf_init_rng⦅wq ⸴ dm ⊗ dm ⸴ r ⸴ 0.25⦆ ·
+    r ← _tf_init_rng⦅wk ⸴ dm ⊗ dm ⸴ r ⸴ 0.25⦆ ·
+    r ← _tf_init_rng⦅wv ⸴ dm ⊗ dm ⸴ r ⸴ 0.25⦆ ·
+    r ← _tf_init_rng⦅wo ⸴ dm ⊗ dm ⸴ r ⸴ 0.25⦆ ·
+    r ← _tf_init_rng⦅w1 ⸴ dm ⊗ d_ff ⸴ r ⸴ 0.25⦆ ·
+    r ← _tf_init_rng⦅w2 ⸴ d_ff ⊗ dm ⸴ r ⸴ 0.25⦆ ·
+    r ← _tf_init_rng⦅w_out ⸴ dm ⊗ vocab ⸴ r ⸴ 0.25⦆ ·
+
+    NativeTransformerScratch sc ↦ record_init NativeTransformerScratch ⟦
+        x_buf ↦ _tf_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        q_buf ↦ _tf_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        k_buf ↦ _tf_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        v_buf ↦ _tf_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        attn_buf ↦ _tf_alloc_f64_arr⦅nh ⊗ max_seq ⊗ max_seq⦆ ⸴
+        ctx_buf ↦ _tf_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        x1_buf ↦ _tf_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        ff_h_buf ↦ _tf_alloc_f64_arr⦅max_seq ⊗ d_ff⦆ ⸴
+        x2_buf ↦ _tf_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        logits_buf ↦ _tf_alloc_f64_arr⦅max_seq ⊗ vocab⦆ ⸴
+        dx2_buf ↦ _tf_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        dh_buf ↦ _tf_alloc_f64_arr⦅max_seq ⊗ d_ff⦆ ⸴
+        dx1_buf ↦ _tf_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        dctx_buf ↦ _tf_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        dq_buf ↦ _tf_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        dk_buf ↦ _tf_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        dv_buf ↦ _tf_alloc_f64_arr⦅max_seq ⊗ dm⦆ ⸴
+        dlogits ↦ _tf_alloc_f64_arr⦅vocab⦆ ⸴
+        d_attn_row ↦ _tf_alloc_f64_arr⦅max_seq⦆
+    ⟧ ·
+
+    yield record_init NativeTransformer ⟦
+        vocab_size ↦ vocab ⸴ d_model ↦ dm ⸴ n_heads ↦ nh ⸴ d_ff ↦ d_ff ⸴ max_seq ↦ max_seq ⸴
+        tok_emb ↦ tok_emb ⸴ pos_emb ↦ pos_emb ⸴
+        wq ↦ wq ⸴ wk ↦ wk ⸴ wv ↦ wv ⸴ wo ↦ wo ⸴
+        w1 ↦ w1 ⸴ b1 ↦ b1 ⸴ w2 ↦ w2 ⸴ b2 ↦ b2 ⸴ w_out ↦ w_out ⸴ b_out ↦ b_out ⸴
+        sc ↦ sc
+    ⟧ ·
+⟧
+
+process tf_param_count⦅NativeTransformer tf⦆ → int64 ⟦
+    int64 p ↦ (tf.vocab_size ⊗ tf.d_model) ⊕ (tf.max_seq ⊗ tf.d_model) ·
+    p ← p ⊕ (4 ⊗ tf.d_model ⊗ tf.d_model) ·
+    p ← p ⊕ (tf.d_model ⊗ tf.d_ff) ⊕ tf.d_ff ⊕ (tf.d_ff ⊗ tf.d_model) ⊕ tf.d_model ·
+    p ← p ⊕ (tf.d_model ⊗ tf.vocab_size) ⊕ tf.vocab_size ·
+    yield p ·
+⟧
+
+process tf_forward_seq⦅NativeTransformer tf ⸴ array<int64> tokens ⸴ int64 seq_len⦆ → int64 ⟦
+    when seq_len ≼ 0 ∨ seq_len ≻ tf.max_seq ⟦ yield 0 ⊖ 1 · ⟧
+    int64 dm ↦ tf.d_model ·
+    int64 nh ↦ tf.n_heads ·
+    int64 dh ↦ dm ⊘ nh ·
+    float64 inv_sqrt_dh ↦ 1.0 ⊘ nn_sqrt_f64⦅dh ⊗ 1.0⦆ ·
+    NativeTransformerScratch tfs ↦ tf.sc ·
+    array<float64> tok_emb ↦ tf.tok_emb · array<float64> pos_emb ↦ tf.pos_emb ·
+    array<float64> x ↦ tfs.x_buf ·
+    array<float64> q ↦ tfs.q_buf · array<float64> k ↦ tfs.k_buf · array<float64> v ↦ tfs.v_buf ·
+    array<float64> wq ↦ tf.wq · array<float64> wk ↦ tf.wk · array<float64> wv ↦ tf.wv · array<float64> wo ↦ tf.wo ·
+    array<float64> attn ↦ tfs.attn_buf · array<float64> ctx ↦ tfs.ctx_buf · array<float64> x1 ↦ tfs.x1_buf ·
+    array<float64> w1 ↦ tf.w1 · array<float64> b1 ↦ tf.b1 · array<float64> w2 ↦ tf.w2 · array<float64> b2 ↦ tf.b2 ·
+    array<float64> ff_h ↦ tfs.ff_h_buf · array<float64> x2 ↦ tfs.x2_buf ·
+    array<float64> w_out ↦ tf.w_out · array<float64> b_out ↦ tf.b_out · array<float64> logits ↦ tfs.logits_buf ·
+
+    // 1. Embeddings + Q, K, V projections
+    int64 t ↦ 0 ·
+    cycle t ≺ seq_len ⟦
+        int64 tok ↦ tokens[t] ·
+        int64 i ↦ 0 ·
+        cycle i ≺ dm ⟦
+            x[(t ⊗ dm) ⊕ i] ← tok_emb[(tok ⊗ dm) ⊕ i] ⊕ pos_emb[(t ⊗ dm) ⊕ i] ·
+            i ← i ⊕ 1 ·
+        ⟧
+        int64 c ↦ 0 ·
+        cycle c ≺ dm ⟦
+            float64 sq ↦ 0.0 · float64 sk ↦ 0.0 · float64 sv ↦ 0.0 ·
+            i ← 0 ·
+            cycle i ≺ dm ⟦
+                float64 xv ↦ x[(t ⊗ dm) ⊕ i] ·
+                int64 wi ↦ (i ⊗ dm) ⊕ c ·
+                sq ← sq ⊕ (xv ⊗ wq[wi]) ·
+                sk ← sk ⊕ (xv ⊗ wk[wi]) ·
+                sv ← sv ⊕ (xv ⊗ wv[wi]) ·
+                i ← i ⊕ 1 ·
+            ⟧
+            q[(t ⊗ dm) ⊕ c] ← sq ·
+            k[(t ⊗ dm) ⊕ c] ← sk ·
+            v[(t ⊗ dm) ⊕ c] ← sv ·
+            c ← c ⊕ 1 ·
+        ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+
+    // 2. Causal Multi-Head Attention
+    int64 h ↦ 0 ·
+    cycle h ≺ nh ⟦
+        int64 hoff ↦ h ⊗ dh ·
+        int64 abase_h ↦ h ⊗ seq_len ⊗ seq_len ·
+        t ← 0 ·
+        cycle t ≺ seq_len ⟦
+            float64 max_s ↦ 0.0 ⊖ 1000000000.0 ·
+            int64 j ↦ 0 ·
+            cycle j ≼ t ⟦
+                float64 dot ↦ 0.0 ·
+                int64 d ↦ 0 ·
+                cycle d ≺ dh ⟦
+                    dot ← dot ⊕ (q[(t ⊗ dm) ⊕ hoff ⊕ d] ⊗ k[(j ⊗ dm) ⊕ hoff ⊕ d]) ·
+                    d ← d ⊕ 1 ·
+                ⟧
+                float64 sc ↦ dot ⊗ inv_sqrt_dh ·
+                attn[abase_h ⊕ (t ⊗ seq_len) ⊕ j] ← sc ·
+                when sc ≻ max_s ⟦ max_s ← sc · ⟧
+                j ← j ⊕ 1 ·
+            ⟧
+            float64 sum_e ↦ 0.0 ·
+            j ← 0 ·
+            cycle j ≼ t ⟦
+                float64 ev ↦ nn_exp_f64⦅attn[abase_h ⊕ (t ⊗ seq_len) ⊕ j] ⊖ max_s⦆ ·
+                attn[abase_h ⊕ (t ⊗ seq_len) ⊕ j] ← ev ·
+                sum_e ← sum_e ⊕ ev ·
+                j ← j ⊕ 1 ·
+            ⟧
+            j ← 0 ·
+            cycle j ≼ t ⟦
+                attn[abase_h ⊕ (t ⊗ seq_len) ⊕ j] ← attn[abase_h ⊕ (t ⊗ seq_len) ⊕ j] ⊘ sum_e ·
+                j ← j ⊕ 1 ·
+            ⟧
+            int64 d ↦ 0 ·
+            cycle d ≺ dh ⟦
+                float64 acc ↦ 0.0 ·
+                j ← 0 ·
+                cycle j ≼ t ⟦
+                    acc ← acc ⊕ (attn[abase_h ⊕ (t ⊗ seq_len) ⊕ j] ⊗ v[(j ⊗ dm) ⊕ hoff ⊕ d]) ·
+                    j ← j ⊕ 1 ·
+                ⟧
+                ctx[(t ⊗ dm) ⊕ hoff ⊕ d] ← acc ·
+                d ← d ⊕ 1 ·
+            ⟧
+            t ← t ⊕ 1 ·
+        ⟧
+        h ← h ⊕ 1 ·
+    ⟧
+
+    // 3. Output Projection + Residual 1 + FFN + Residual 2 + LM Head
+    t ← 0 ·
+    cycle t ≺ seq_len ⟦
+        int64 c ↦ 0 ·
+        cycle c ≺ dm ⟦
+            float64 so ↦ 0.0 ·
+            int64 i ↦ 0 ·
+            cycle i ≺ dm ⟦
+                so ← so ⊕ (ctx[(t ⊗ dm) ⊕ i] ⊗ wo[(i ⊗ dm) ⊕ c]) ·
+                i ← i ⊕ 1 ·
+            ⟧
+            x1[(t ⊗ dm) ⊕ c] ← x[(t ⊗ dm) ⊕ c] ⊕ so ·
+            c ← c ⊕ 1 ·
+        ⟧
+        int64 f ↦ 0 ·
+        cycle f ≺ tf.d_ff ⟦
+            float64 sh ↦ b1[f] ·
+            int64 i ↦ 0 ·
+            cycle i ≺ dm ⟦
+                sh ← sh ⊕ (x1[(t ⊗ dm) ⊕ i] ⊗ w1[(i ⊗ tf.d_ff) ⊕ f]) ·
+                i ← i ⊕ 1 ·
+            ⟧
+            when sh ≺ 0.0 ⟦ sh ← 0.0 · ⟧
+            ff_h[(t ⊗ tf.d_ff) ⊕ f] ← sh ·
+            f ← f ⊕ 1 ·
+        ⟧
+        c ← 0 ·
+        cycle c ≺ dm ⟦
+            float64 sf ↦ b2[c] ·
+            f ← 0 ·
+            cycle f ≺ tf.d_ff ⟦
+                sf ← sf ⊕ (ff_h[(t ⊗ tf.d_ff) ⊕ f] ⊗ w2[(f ⊗ dm) ⊕ c]) ·
+                f ← f ⊕ 1 ·
+            ⟧
+            x2[(t ⊗ dm) ⊕ c] ← x1[(t ⊗ dm) ⊕ c] ⊕ sf ·
+            c ← c ⊕ 1 ·
+        ⟧
+        int64 vo ↦ 0 ·
+        cycle vo ≺ tf.vocab_size ⟦
+            float64 sl ↦ b_out[vo] ·
+            c ← 0 ·
+            cycle c ≺ dm ⟦
+                sl ← sl ⊕ (x2[(t ⊗ dm) ⊕ c] ⊗ w_out[(c ⊗ tf.vocab_size) ⊕ vo]) ·
+                c ← c ⊕ 1 ·
+            ⟧
+            logits[(t ⊗ tf.vocab_size) ⊕ vo] ← sl ·
+            vo ← vo ⊕ 1 ·
+        ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Backprop LM Head -> dx2, w_out, b_out; returns total CE loss (2-pass so w_out stays unmodified across t for dx2)
+process _tf_bwd_head⦅NativeTransformer tf ⸴ array<int64> targets ⸴ int64 seq_len ⸴ float64 lr⦆ → float64 ⟦
+    int64 dm ↦ tf.d_model ·
+    NativeTransformerScratch tfs ↦ tf.sc ·
+    array<float64> x2 ↦ tfs.x2_buf · array<float64> w_out ↦ tf.w_out · array<float64> b_out ↦ tf.b_out ·
+    array<float64> logits ↦ tfs.logits_buf · array<float64> dx2 ↦ tfs.dx2_buf · array<float64> dl ↦ tfs.dlogits ·
+    float64 tot_loss ↦ 0.0 ·
+    float64 inv_t ↦ 1.0 ⊘ (seq_len ⊗ 1.0) ·
+    // Pass 1: compute CE loss, overwrite logits[lbase..] with dlogits, and compute dx2
+    int64 t ↦ 0 ·
+    cycle t ≺ seq_len ⟦
+        int64 tgt ↦ targets[t] ·
+        int64 lbase ↦ t ⊗ tf.vocab_size ·
+        float64 max_l ↦ logits[lbase] ·
+        int64 vo ↦ 1 ·
+        cycle vo ≺ tf.vocab_size ⟦
+            when logits[lbase ⊕ vo] ≻ max_l ⟦ max_l ← logits[lbase ⊕ vo] · ⟧
+            vo ← vo ⊕ 1 ·
+        ⟧
+        float64 sum_e ↦ 0.0 ·
+        vo ← 0 ·
+        cycle vo ≺ tf.vocab_size ⟦
+            float64 ev ↦ nn_exp_f64⦅logits[lbase ⊕ vo] ⊖ max_l⦆ ·
+            dl[vo] ← ev ·
+            sum_e ← sum_e ⊕ ev ·
+            vo ← vo ⊕ 1 ·
+        ⟧
+        float64 pt ↦ dl[tgt] ⊘ sum_e ·
+        tot_loss ← tot_loss ⊖ nn_ln_f64⦅pt⦆ ·
+        vo ← 0 ·
+        cycle vo ≺ tf.vocab_size ⟦
+            float64 dv_l ↦ dl[vo] ⊘ sum_e ·
+            when vo == tgt ⟦ dv_l ← dv_l ⊖ 1.0 · ⟧
+            logits[lbase ⊕ vo] ← dv_l ⊗ inv_t ·
+            vo ← vo ⊕ 1 ·
+        ⟧
+        int64 c ↦ 0 ·
+        cycle c ≺ dm ⟦
+            float64 g ↦ 0.0 ·
+            vo ← 0 ·
+            cycle vo ≺ tf.vocab_size ⟦
+                g ← g ⊕ (logits[lbase ⊕ vo] ⊗ w_out[(c ⊗ tf.vocab_size) ⊕ vo]) ·
+                vo ← vo ⊕ 1 ·
+            ⟧
+            dx2[(t ⊗ dm) ⊕ c] ← g ·
+            c ← c ⊕ 1 ·
+        ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+    // Pass 2: update w_out and b_out using stored dlogits in logits[lbase..]
+    t ← 0 ·
+    cycle t ≺ seq_len ⟦
+        int64 lbase ↦ t ⊗ tf.vocab_size ·
+        int64 vo ↦ 0 ·
+        cycle vo ≺ tf.vocab_size ⟦
+            float64 dv_l ↦ logits[lbase ⊕ vo] ·
+            b_out[vo] ← b_out[vo] ⊖ (lr ⊗ dv_l) ·
+            int64 c ↦ 0 ·
+            cycle c ≺ dm ⟦
+                int64 woi ↦ (c ⊗ tf.vocab_size) ⊕ vo ·
+                w_out[woi] ← w_out[woi] ⊖ (lr ⊗ dv_l ⊗ x2[(t ⊗ dm) ⊕ c]) ·
+                c ← c ⊕ 1 ·
+            ⟧
+            vo ← vo ⊕ 1 ·
+        ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+    yield tot_loss ⊗ inv_t ·
+⟧
+
+// Backprop FFN + Residual 2 + Output Projection -> dx1, dctx, then update w1, b1, w2, b2, wo
+process _tf_bwd_ffn_wo⦅NativeTransformer tf ⸴ int64 seq_len ⸴ float64 lr⦆ → int64 ⟦
+    int64 dm ↦ tf.d_model ·
+    NativeTransformerScratch tfs ↦ tf.sc ·
+    array<float64> dx2 ↦ tfs.dx2_buf · array<float64> dh_b ↦ tfs.dh_buf · array<float64> dx1 ↦ tfs.dx1_buf ·
+    array<float64> ff_h ↦ tfs.ff_h_buf · array<float64> x1 ↦ tfs.x1_buf ·
+    array<float64> w1 ↦ tf.w1 · array<float64> b1 ↦ tf.b1 · array<float64> w2 ↦ tf.w2 · array<float64> b2 ↦ tf.b2 ·
+    array<float64> wo ↦ tf.wo · array<float64> ctx ↦ tfs.ctx_buf · array<float64> dctx ↦ tfs.dctx_buf ·
+    // Pass 1: compute dh_b, dx1, dctx across all t using unmodified weights
+    int64 t ↦ 0 ·
+    cycle t ≺ seq_len ⟦
+        int64 f ↦ 0 ·
+        cycle f ≺ tf.d_ff ⟦
+            float64 gh ↦ 0.0 ·
+            when ff_h[(t ⊗ tf.d_ff) ⊕ f] ≻ 0.0 ⟦
+                int64 c ↦ 0 ·
+                cycle c ≺ dm ⟦ gh ← gh ⊕ (dx2[(t ⊗ dm) ⊕ c] ⊗ w2[(f ⊗ dm) ⊕ c]) · c ← c ⊕ 1 · ⟧
+            ⟧
+            dh_b[(t ⊗ tf.d_ff) ⊕ f] ← gh ·
+            f ← f ⊕ 1 ·
+        ⟧
+        int64 c ↦ 0 ·
+        cycle c ≺ dm ⟦
+            float64 gx1 ↦ dx2[(t ⊗ dm) ⊕ c] ·
+            f ← 0 ·
+            cycle f ≺ tf.d_ff ⟦
+                gx1 ← gx1 ⊕ (dh_b[(t ⊗ tf.d_ff) ⊕ f] ⊗ w1[(c ⊗ tf.d_ff) ⊕ f]) ·
+                f ← f ⊕ 1 ·
+            ⟧
+            dx1[(t ⊗ dm) ⊕ c] ← gx1 ·
+            c ← c ⊕ 1 ·
+        ⟧
+        int64 i ↦ 0 ·
+        cycle i ≺ dm ⟦
+            float64 gc ↦ 0.0 ·
+            c ← 0 ·
+            cycle c ≺ dm ⟦ gc ← gc ⊕ (dx1[(t ⊗ dm) ⊕ c] ⊗ wo[(i ⊗ dm) ⊕ c]) · c ← c ⊕ 1 · ⟧
+            dctx[(t ⊗ dm) ⊕ i] ← gc ·
+            i ← i ⊕ 1 ·
+        ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+    // Pass 2: update b2, w2, b1, w1, wo
+    t ← 0 ·
+    cycle t ≺ seq_len ⟦
+        int64 c ↦ 0 ·
+        cycle c ≺ dm ⟦
+            b2[c] ← b2[c] ⊖ (lr ⊗ dx2[(t ⊗ dm) ⊕ c]) ·
+            int64 f ↦ 0 ·
+            cycle f ≺ tf.d_ff ⟦
+                int64 w2i ↦ (f ⊗ dm) ⊕ c ·
+                w2[w2i] ← w2[w2i] ⊖ (lr ⊗ dx2[(t ⊗ dm) ⊕ c] ⊗ ff_h[(t ⊗ tf.d_ff) ⊕ f]) ·
+                f ← f ⊕ 1 ·
+            ⟧
+            c ← c ⊕ 1 ·
+        ⟧
+        int64 f ↦ 0 ·
+        cycle f ≺ tf.d_ff ⟦
+            b1[f] ← b1[f] ⊖ (lr ⊗ dh_b[(t ⊗ tf.d_ff) ⊕ f]) ·
+            c ← 0 ·
+            cycle c ≺ dm ⟦
+                int64 w1i ↦ (c ⊗ tf.d_ff) ⊕ f ·
+                w1[w1i] ← w1[w1i] ⊖ (lr ⊗ dh_b[(t ⊗ tf.d_ff) ⊕ f] ⊗ x1[(t ⊗ dm) ⊕ c]) ·
+                c ← c ⊕ 1 ·
+            ⟧
+            f ← f ⊕ 1 ·
+        ⟧
+        c ← 0 ·
+        cycle c ≺ dm ⟦
+            int64 i ↦ 0 ·
+            cycle i ≺ dm ⟦
+                int64 woi2 ↦ (i ⊗ dm) ⊕ c ·
+                wo[woi2] ← wo[woi2] ⊖ (lr ⊗ dx1[(t ⊗ dm) ⊕ c] ⊗ ctx[(t ⊗ dm) ⊕ i]) ·
+                i ← i ⊕ 1 ·
+            ⟧
+            c ← c ⊕ 1 ·
+        ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Backprop Causal Multi-Head Attention -> dq, dk, dv
+process _tf_bwd_attn⦅NativeTransformer tf ⸴ int64 seq_len⦆ → int64 ⟦
+    int64 dm ↦ tf.d_model · int64 nh ↦ tf.n_heads · int64 dh ↦ dm ⊘ nh ·
+    float64 inv_sqrt_dh ↦ 1.0 ⊘ nn_sqrt_f64⦅dh ⊗ 1.0⦆ ·
+    NativeTransformerScratch tfs ↦ tf.sc ·
+    array<float64> q ↦ tfs.q_buf · array<float64> k ↦ tfs.k_buf · array<float64> v ↦ tfs.v_buf ·
+    array<float64> attn ↦ tfs.attn_buf · array<float64> dctx ↦ tfs.dctx_buf ·
+    array<float64> dq ↦ tfs.dq_buf · array<float64> dk ↦ tfs.dk_buf · array<float64> dv ↦ tfs.dv_buf ·
+    array<float64> datt ↦ tfs.d_attn_row ·
+    int64 h ↦ 0 ·
+    cycle h ≺ nh ⟦
+        int64 hoff ↦ h ⊗ dh ·
+        int64 abase_h ↦ h ⊗ seq_len ⊗ seq_len ·
+        int64 t ↦ 0 ·
+        cycle t ≺ seq_len ⟦
+            float64 dot_ad ↦ 0.0 ·
+            int64 j ↦ 0 ·
+            cycle j ≼ t ⟦
+                float64 da ↦ 0.0 ·
+                int64 d ↦ 0 ·
+                cycle d ≺ dh ⟦
+                    float64 dc_v ↦ dctx[(t ⊗ dm) ⊕ hoff ⊕ d] ·
+                    da ← da ⊕ (dc_v ⊗ v[(j ⊗ dm) ⊕ hoff ⊕ d]) ·
+                    dv[(j ⊗ dm) ⊕ hoff ⊕ d] ← dv[(j ⊗ dm) ⊕ hoff ⊕ d] ⊕ (attn[abase_h ⊕ (t ⊗ seq_len) ⊕ j] ⊗ dc_v) ·
+                    d ← d ⊕ 1 ·
+                ⟧
+                datt[j] ← da ·
+                dot_ad ← dot_ad ⊕ (attn[abase_h ⊕ (t ⊗ seq_len) ⊕ j] ⊗ da) ·
+                j ← j ⊕ 1 ·
+            ⟧
+            j ← 0 ·
+            cycle j ≼ t ⟦
+                float64 ds ↦ attn[abase_h ⊕ (t ⊗ seq_len) ⊕ j] ⊗ (datt[j] ⊖ dot_ad) ⊗ inv_sqrt_dh ·
+                int64 d ↦ 0 ·
+                cycle d ≺ dh ⟦
+                    dq[(t ⊗ dm) ⊕ hoff ⊕ d] ← dq[(t ⊗ dm) ⊕ hoff ⊕ d] ⊕ (ds ⊗ k[(j ⊗ dm) ⊕ hoff ⊕ d]) ·
+                    dk[(j ⊗ dm) ⊕ hoff ⊕ d] ← dk[(j ⊗ dm) ⊕ hoff ⊕ d] ⊕ (ds ⊗ q[(t ⊗ dm) ⊕ hoff ⊕ d]) ·
+                    d ← d ⊕ 1 ·
+                ⟧
+                j ← j ⊕ 1 ·
+            ⟧
+            t ← t ⊕ 1 ·
+        ⟧
+        h ← h ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Backprop Q, K, V -> tok_emb, pos_emb and update wq, wk, wv
+process _tf_bwd_qkv⦅NativeTransformer tf ⸴ array<int64> tokens ⸴ int64 seq_len ⸴ float64 lr⦆ → int64 ⟦
+    int64 dm ↦ tf.d_model ·
+    NativeTransformerScratch tfs ↦ tf.sc ·
+    array<float64> tok_emb ↦ tf.tok_emb · array<float64> pos_emb ↦ tf.pos_emb ·
+    array<float64> x ↦ tfs.x_buf · array<float64> dx1 ↦ tfs.dx1_buf ·
+    array<float64> dq ↦ tfs.dq_buf · array<float64> dk ↦ tfs.dk_buf · array<float64> dv ↦ tfs.dv_buf ·
+    array<float64> wq ↦ tf.wq · array<float64> wk ↦ tf.wk · array<float64> wv ↦ tf.wv ·
+    int64 t ↦ 0 ·
+    cycle t ≺ seq_len ⟦
+        int64 tok ↦ tokens[t] ·
+        int64 i ↦ 0 ·
+        cycle i ≺ dm ⟦
+            float64 gx ↦ dx1[(t ⊗ dm) ⊕ i] ·
+            int64 c ↦ 0 ·
+            cycle c ≺ dm ⟦
+                int64 wi ↦ (i ⊗ dm) ⊕ c ·
+                gx ← gx ⊕ (dq[(t ⊗ dm) ⊕ c] ⊗ wq[wi]) ⊕ (dk[(t ⊗ dm) ⊕ c] ⊗ wk[wi]) ⊕ (dv[(t ⊗ dm) ⊕ c] ⊗ wv[wi]) ·
+                c ← c ⊕ 1 ·
+            ⟧
+            tok_emb[(tok ⊗ dm) ⊕ i] ← tok_emb[(tok ⊗ dm) ⊕ i] ⊖ (lr ⊗ gx) ·
+            pos_emb[(t ⊗ dm) ⊕ i] ← pos_emb[(t ⊗ dm) ⊕ i] ⊖ (lr ⊗ gx) ·
+            i ← i ⊕ 1 ·
+        ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+    t ← 0 ·
+    cycle t ≺ seq_len ⟦
+        int64 c ↦ 0 ·
+        cycle c ≺ dm ⟦
+            int64 i ↦ 0 ·
+            cycle i ≺ dm ⟦
+                int64 wi ↦ (i ⊗ dm) ⊕ c ·
+                float64 xv ↦ x[(t ⊗ dm) ⊕ i] ·
+                wq[wi] ← wq[wi] ⊖ (lr ⊗ dq[(t ⊗ dm) ⊕ c] ⊗ xv) ·
+                wk[wi] ← wk[wi] ⊖ (lr ⊗ dk[(t ⊗ dm) ⊕ c] ⊗ xv) ·
+                wv[wi] ← wv[wi] ⊖ (lr ⊗ dv[(t ⊗ dm) ⊕ c] ⊗ xv) ·
+                i ← i ⊕ 1 ·
+            ⟧
+            c ← c ⊕ 1 ·
+        ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Full analytical Cross-Entropy backpropagation + SGD update over sequence
+process tf_train_seq_ce⦅NativeTransformer tf ⸴ array<int64> tokens ⸴ array<int64> targets ⸴ int64 seq_len ⸴ float64 lr⦆ → float64 ⟦
+    when tf_forward_seq⦅tf ⸴ tokens ⸴ seq_len⦆ ≠ 0 ⟦ yield 0.0 ⊖ 1.0 · ⟧
+    NativeTransformerScratch tfs ↦ tf.sc ·
+    array<float64> dx2 ↦ tfs.dx2_buf · array<float64> dx1 ↦ tfs.dx1_buf ·
+    array<float64> dq ↦ tfs.dq_buf · array<float64> dk ↦ tfs.dk_buf · array<float64> dv ↦ tfs.dv_buf ·
+    int64 z ↦ 0 ·
+    int64 n_z ↦ seq_len ⊗ tf.d_model ·
+    cycle z ≺ n_z ⟦
+        dx2[z] ← 0.0 · dx1[z] ← 0.0 · dq[z] ← 0.0 · dk[z] ← 0.0 · dv[z] ← 0.0 ·
+        z ← z ⊕ 1 ·
+    ⟧
+    float64 loss ↦ _tf_bwd_head⦅tf ⸴ targets ⸴ seq_len ⸴ lr⦆ ·
+    _tf_bwd_ffn_wo⦅tf ⸴ seq_len ⸴ lr⦆ ·
+    _tf_bwd_attn⦅tf ⸴ seq_len⦆ ·
+    _tf_bwd_qkv⦅tf ⸴ tokens ⸴ seq_len ⸴ lr⦆ ·
+    yield loss ·
+⟧

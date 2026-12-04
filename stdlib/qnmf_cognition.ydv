@@ -96,3 +96,51 @@ process skill_compose_macro⦅QnmfV4Fabric f ⸴ int64 slot_a ⸴ int64 slot_b �
     when st ≠ 0 ⟦ yield 0 ⊖ 3 · ⟧
     yield 2 ·
 ⟧
+
+// M116 Phase 0H: Multi-Hop Routed Recall with Prototype Cleanup Snap
+// Prevents linear noise amplification across 2-hop / 3-hop associative chains.
+process qnmf_multihop_recall_clean⦅QnmfV4Fabric f ⸴ array<float64> slot_keys ⸴ array<float64> protos ⸴ int64 n_protos ⸴ array<float64> q ⸴ int64 hops ⸴ array<float64> rec ⸴ array<float64> cur_q⦆ → int64 ⟦
+    int64 d ↦ f.dim ·
+    when d ≼ 0 ∨ f.num_slots ≼ 0 ∨ n_protos ≼ 0 ∨ hops ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ d ⟦ cur_q[i] ← q[i] · i ← i ⊕ 1 · ⟧
+    int64 last_idx ↦ 0 ⊖ 1 ·
+    int64 h ↦ 0 ·
+    cycle h ≺ hops ⟦
+        int64 s ↦ qnmf_v4_route_slot_by_key⦅f ⸴ cur_q ⸴ slot_keys⦆ ·
+        when s ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        when qnmf_v4_recall_slot⦅f ⸴ s ⸴ cur_q ⸴ rec⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        float64 nr ↦ 0.0 ·
+        i ← 0 ·
+        cycle i ≺ d ⟦ nr ← nr ⊕ (rec[i] ⊗ rec[i]) · i ← i ⊕ 1 · ⟧
+        when nr ≼ 0.000000000001 ⟦ yield 0 ⊖ 1 · ⟧
+        int64 best_p ↦ 0 ⊖ 1 ·
+        float64 best_sc ↦ 0.0 ⊖ 2.0 ·
+        int64 pi ↦ 0 ·
+        cycle pi ≺ n_protos ⟦
+            int64 pbase ↦ pi ⊗ d ·
+            float64 dot ↦ 0.0 ·
+            float64 np ↦ 0.0 ·
+            int64 k ↦ 0 ·
+            cycle k ≺ d ⟦
+                float64 pv ↦ protos[pbase ⊕ k] ·
+                dot ← dot ⊕ (rec[k] ⊗ pv) ·
+                np ← np ⊕ (pv ⊗ pv) ·
+                k ← k ⊕ 1 ·
+            ⟧
+            when np ≻ 0.000000000001 ⟦
+                float64 sc ↦ 0.0 ·
+                when dot ≺ 0.0 ⟦ sc ← 0.0 ⊖ ((dot ⊗ dot) ⊘ (nr ⊗ np)) · ⟧ otherwise ⟦ sc ← (dot ⊗ dot) ⊘ (nr ⊗ np) · ⟧
+                when sc ≻ best_sc ⟦ best_sc ← sc · best_p ← pi · ⟧
+            ⟧
+            pi ← pi ⊕ 1 ·
+        ⟧
+        when best_p ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        last_idx ← best_p ·
+        int64 bbase ↦ best_p ⊗ d ·
+        i ← 0 ·
+        cycle i ≺ d ⟦ cur_q[i] ← protos[bbase ⊕ i] · i ← i ⊕ 1 · ⟧
+        h ← h ⊕ 1 ·
+    ⟧
+    yield last_idx ·
+⟧

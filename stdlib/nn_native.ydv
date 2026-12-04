@@ -331,3 +331,182 @@ process mlp_load_checkpoint⦅NativeMLP m ⸴ text path⦆ → int64 ⟦
     VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
     yield 0 ·
 ⟧
+
+// M116 Phase 0H: Fast Math Helpers & Zero-Alloc MSE / Cross-Entropy Training Steps
+process nn_exp_f64⦅float64 x⦆ → float64 ⟦
+    float64 xc ↦ x ·
+    when xc ≻ 40.0 ⟦ xc ← 40.0 · ⟧
+    when xc ≺ (0.0 ⊖ 40.0) ⟦ xc ← 0.0 ⊖ 40.0 · ⟧
+    // Scale by 1/64, compute 8-term Taylor series, square 6 times
+    float64 xs ↦ xc ⊘ 64.0 ·
+    float64 term ↦ 1.0 ·
+    float64 sum ↦ 1.0 ·
+    int64 k ↦ 1 ·
+    cycle k ≼ 10 ⟦
+        term ← term ⊗ xs ⊘ (k ⊗ 1.0) ·
+        sum ← sum ⊕ term ·
+        k ← k ⊕ 1 ·
+    ⟧
+    int64 sq ↦ 0 ·
+    cycle sq ≺ 6 ⟦
+        sum ← sum ⊗ sum ·
+        sq ← sq ⊕ 1 ·
+    ⟧
+    yield sum ·
+⟧
+
+process nn_ln_f64⦅float64 x⦆ → float64 ⟦
+    when x ≼ 0.000000000000001 ⟦ yield 0.0 ⊖ 34.538776394910684 · ⟧
+    float64 v ↦ x ·
+    int64 k ↦ 0 ·
+    cycle v ≽ 2.0 ∧ k ≺ 64 ⟦ v ← v ⊗ 0.5 · k ← k ⊕ 1 · ⟧
+    cycle v ≺ 1.0 ∧ k ≻ (0 ⊖ 64) ⟦ v ← v ⊗ 2.0 · k ← k ⊖ 1 · ⟧
+    // ln(v) via atanh series: 2 * sum_{m=0..10} y^(2m+1) / (2m+1), y = (v-1)/(v+1)
+    float64 y ↦ (v ⊖ 1.0) ⊘ (v ⊕ 1.0) ·
+    float64 y2 ↦ y ⊗ y ·
+    float64 yp ↦ y ·
+    float64 s ↦ 0.0 ·
+    int64 m ↦ 0 ·
+    cycle m ≺ 12 ⟦
+        s ← s ⊕ (yp ⊘ ((2 ⊗ m ⊕ 1) ⊗ 1.0)) ·
+        yp ← yp ⊗ y2 ·
+        m ← m ⊕ 1 ·
+    ⟧
+    yield (2.0 ⊗ s) ⊕ ((k ⊗ 1.0) ⊗ 0.6931471805599453) ·
+⟧
+
+process nn_sqrt_f64⦅float64 x⦆ → float64 ⟦
+    when x ≼ 0.0 ⟦ yield 0.0 · ⟧
+    float64 prod ↦ x ·
+    float64 scale ↦ 1.0 ·
+    int64 r_it ↦ 0 ·
+    cycle prod ≽ 1.0 ∧ r_it ≺ 64 ⟦ prod ← prod ⊗ 0.25 · scale ← scale ⊗ 2.0 · r_it ← r_it ⊕ 1 · ⟧
+    r_it ← 0 ·
+    cycle prod ≺ 0.25 ∧ r_it ≺ 64 ⟦ prod ← prod ⊗ 4.0 · scale ← scale ⊗ 0.5 · r_it ← r_it ⊕ 1 · ⟧
+    float64 g ↦ 0.5 ⊗ (1.0 ⊕ prod) ·
+    int64 it ↦ 0 ·
+    cycle it ≺ 10 ⟦ g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) · it ← it ⊕ 1 · ⟧
+    yield g ⊗ scale ·
+⟧
+
+// Zero-alloc MSE step using caller-provided dy[out_dim] and dh[hid_dim] scratch buffers
+process mlp_train_step_buf⦅NativeMLP m ⸴ array<float64> x ⸴ array<float64> target ⸴ float64 lr ⸴ array<float64> dy ⸴ array<float64> dh⦆ → float64 ⟦
+    when m.in_dim ≼ 0 ∨ m.hid_dim ≼ 0 ∨ m.out_dim ≼ 0 ∨ lr ≼ 0.0 ⟦ yield 0.0 ⊖ 1.0 · ⟧
+    when mlp_forward⦅m ⸴ x⦆ ≠ 0 ⟦ yield 0.0 ⊖ 1.0 · ⟧
+    array<float64> w1 ↦ m.w1 · array<float64> b1 ↦ m.b1 · array<float64> ha ↦ m.h_act ·
+    array<float64> w2 ↦ m.w2 · array<float64> b2 ↦ m.b2 · array<float64> yp ↦ m.y_pred ·
+
+    float64 loss ↦ 0.0 ·
+    int64 k ↦ 0 ·
+    cycle k ≺ m.out_dim ⟦
+        float64 err ↦ yp[k] ⊖ target[k] ·
+        loss ← loss ⊕ (0.5 ⊗ err ⊗ err) ·
+        dy[k] ← err ·
+        k ← k ⊕ 1 ·
+    ⟧
+    int64 j ↦ 0 ·
+    cycle j ≺ m.hid_dim ⟦
+        float64 g ↦ 0.0 ·
+        when ha[j] ≻ 0.0 ⟦
+            int64 k2 ↦ 0 ·
+            cycle k2 ≺ m.out_dim ⟦
+                g ← g ⊕ (dy[k2] ⊗ w2[(j ⊗ m.out_dim) ⊕ k2]) ·
+                k2 ← k2 ⊕ 1 ·
+            ⟧
+        ⟧
+        dh[j] ← g ·
+        j ← j ⊕ 1 ·
+    ⟧
+    k ← 0 ·
+    cycle k ≺ m.out_dim ⟦
+        b2[k] ← b2[k] ⊖ (lr ⊗ dy[k]) ·
+        int64 j3 ↦ 0 ·
+        cycle j3 ≺ m.hid_dim ⟦
+            int64 widx2 ↦ (j3 ⊗ m.out_dim) ⊕ k ·
+            w2[widx2] ← w2[widx2] ⊖ (lr ⊗ dy[k] ⊗ ha[j3]) ·
+            j3 ← j3 ⊕ 1 ·
+        ⟧
+        k ← k ⊕ 1 ·
+    ⟧
+    j ← 0 ·
+    cycle j ≺ m.hid_dim ⟦
+        b1[j] ← b1[j] ⊖ (lr ⊗ dh[j]) ·
+        int64 i ↦ 0 ·
+        cycle i ≺ m.in_dim ⟦
+            int64 widx1 ↦ (i ⊗ m.hid_dim) ⊕ j ·
+            w1[widx1] ← w1[widx1] ⊖ (lr ⊗ dh[j] ⊗ x[i]) ·
+            i ← i ⊕ 1 ·
+        ⟧
+        j ← j ⊕ 1 ·
+    ⟧
+    yield loss ·
+⟧
+
+// Zero-alloc Softmax + Cross-Entropy step for Language Modeling / Classification
+process mlp_train_ce_step_buf⦅NativeMLP m ⸴ array<float64> x ⸴ int64 target_idx ⸴ float64 lr ⸴ array<float64> dy ⸴ array<float64> dh⦆ → float64 ⟦
+    when m.in_dim ≼ 0 ∨ m.hid_dim ≼ 0 ∨ m.out_dim ≼ 0 ∨ lr ≼ 0.0 ⟦ yield 0.0 ⊖ 1.0 · ⟧
+    when target_idx ≺ 0 ∨ target_idx ≽ m.out_dim ⟦ yield 0.0 ⊖ 1.0 · ⟧
+    when mlp_forward⦅m ⸴ x⦆ ≠ 0 ⟦ yield 0.0 ⊖ 1.0 · ⟧
+    array<float64> w1 ↦ m.w1 · array<float64> b1 ↦ m.b1 · array<float64> ha ↦ m.h_act ·
+    array<float64> w2 ↦ m.w2 · array<float64> b2 ↦ m.b2 · array<float64> yp ↦ m.y_pred ·
+
+    float64 max_l ↦ yp[0] ·
+    int64 k ↦ 1 ·
+    cycle k ≺ m.out_dim ⟦
+        when yp[k] ≻ max_l ⟦ max_l ← yp[k] · ⟧
+        k ← k ⊕ 1 ·
+    ⟧
+    float64 sum_e ↦ 0.0 ·
+    k ← 0 ·
+    cycle k ≺ m.out_dim ⟦
+        float64 ev ↦ nn_exp_f64⦅yp[k] ⊖ max_l⦆ ·
+        dy[k] ← ev ·
+        sum_e ← sum_e ⊕ ev ·
+        k ← k ⊕ 1 ·
+    ⟧
+    float64 pt ↦ dy[target_idx] ⊘ sum_e ·
+    float64 loss ↦ 0.0 ⊖ nn_ln_f64⦅pt⦆ ·
+    k ← 0 ·
+    cycle k ≺ m.out_dim ⟦
+        dy[k] ← dy[k] ⊘ sum_e ·
+        when k == target_idx ⟦ dy[k] ← dy[k] ⊖ 1.0 · ⟧
+        k ← k ⊕ 1 ·
+    ⟧
+
+    int64 j ↦ 0 ·
+    cycle j ≺ m.hid_dim ⟦
+        float64 g ↦ 0.0 ·
+        when ha[j] ≻ 0.0 ⟦
+            int64 k2 ↦ 0 ·
+            cycle k2 ≺ m.out_dim ⟦
+                g ← g ⊕ (dy[k2] ⊗ w2[(j ⊗ m.out_dim) ⊕ k2]) ·
+                k2 ← k2 ⊕ 1 ·
+            ⟧
+        ⟧
+        dh[j] ← g ·
+        j ← j ⊕ 1 ·
+    ⟧
+    k ← 0 ·
+    cycle k ≺ m.out_dim ⟦
+        b2[k] ← b2[k] ⊖ (lr ⊗ dy[k]) ·
+        int64 j3 ↦ 0 ·
+        cycle j3 ≺ m.hid_dim ⟦
+            int64 widx2 ↦ (j3 ⊗ m.out_dim) ⊕ k ·
+            w2[widx2] ← w2[widx2] ⊖ (lr ⊗ dy[k] ⊗ ha[j3]) ·
+            j3 ← j3 ⊕ 1 ·
+        ⟧
+        k ← k ⊕ 1 ·
+    ⟧
+    j ← 0 ·
+    cycle j ≺ m.hid_dim ⟦
+        b1[j] ← b1[j] ⊖ (lr ⊗ dh[j]) ·
+        int64 i ↦ 0 ·
+        cycle i ≺ m.in_dim ⟦
+            int64 widx1 ↦ (i ⊗ m.hid_dim) ⊕ j ·
+            w1[widx1] ← w1[widx1] ⊖ (lr ⊗ dh[j] ⊗ x[i]) ·
+            i ← i ⊕ 1 ·
+        ⟧
+        j ← j ⊕ 1 ·
+    ⟧
+    yield loss ·
+⟧
