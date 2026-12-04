@@ -1,7 +1,19 @@
 // stdlib/automem.ydv
-// M107-D: Automatic Memory Management (Reference-Counted + OOM/UAF/Double-Free/OOB Guarded Heap)
-// Uses an out-of-band descriptor table (32 bytes per slot) so VirtualFree genuinely unmaps freed payloads
-// while UAF, Double-Free, and OOB accesses are safely trapped without segfaulting.
+// M107-D / M116-0D: Automatic Memory Management (Reference-Counted + Tracing Cycle GC + Guarded Heap)
+//
+// Real Semantics of AutoHeap:
+//   - Explicit heap handle (`AutoHeap` record) allocated via `am_heap_new(max_bytes)` and
+//     explicitly destroyed via `am_heap_free(h)` (which VirtualFrees any remaining live
+//     payloads, `slot_table`, and `edge_table`).
+//   - Hybrid lifetime management:
+//       1) Explicit reference counting (`am_retain` / `am_release`; allocations start at refcnt = 1).
+//       2) Explicit tracing mark-and-sweep cycle collector (`am_gc_collect(h, roots_buf, n_roots)`)
+//          using caller-supplied root handles in `roots_buf` (`n_roots` x i64) and explicit
+//          object-graph edges registered via `am_link` / `am_unlink`. There is NO automatic
+//          stack scanning or implicit write barrier.
+//   - Out-of-band descriptor table (32 bytes per slot) so VirtualFree genuinely unmaps freed
+//     payloads while UAF, Double-Free, and OOB accesses are safely trapped without segfaulting.
+//
 // Slot descriptor (32 bytes):
 //   +0:  payload_ptr (i64)
 //   +8:  refcnt (i64)
@@ -43,12 +55,20 @@ process _am_get_u64⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
 ⟧
 
 process am_heap_new⦅int64 max_bytes⦆ → AutoHeap ⟦
+    int64 eff_max ↦ max_bytes ·
+    when eff_max ≺ 0 ⟦ eff_max ← 0 · ⟧
     int64 mslots ↦ 4096 ·
     int64 st ↦ VirtualAlloc⦅0 ⸴ mslots ⊗ 32 ⸴ 12288 ⸴ 4⦆ ·
     int64 medges ↦ 16384 ·
     int64 et ↦ VirtualAlloc⦅0 ⸴ medges ⊗ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when st ≡ 0 ∨ et ≡ 0 ⟦
+        when st ≠ 0 ⟦ VirtualFree⦅st ⸴ 0 ⸴ 32768⦆ · st ← 0 · ⟧
+        when et ≠ 0 ⟦ VirtualFree⦅et ⸴ 0 ⸴ 32768⦆ · et ← 0 · ⟧
+        mslots ← 0 ·
+        medges ← 0 ·
+    ⟧
     yield record_init AutoHeap ⟦
-        max_bytes ↦ max_bytes ⸴
+        max_bytes ↦ eff_max ⸴
         live_bytes ↦ 0 ⸴
         live_allocs ↦ 0 ⸴
         total_allocs ↦ 0 ⸴
@@ -66,14 +86,38 @@ process am_heap_new⦅int64 max_bytes⦆ → AutoHeap ⟦
     ⟧ ·
 ⟧
 
+// Internal helper: clear all edges incident to a 1-based handle in edge_table.
+process _am_clear_edges⦅AutoHeap h ⸴ int64 handle⦆ → int64 ⟦
+    when h.edge_table ≡ 0 ∨ h.edge_cnt ≼ 0 ∨ handle ≼ 0 ⟦ yield 0 · ⟧
+    int64 cleared ↦ 0 ·
+    int64 ej ↦ 0 ·
+    cycle ej ≺ h.edge_cnt ⟦
+        int64 eoj ↦ ej ⊗ 16 ·
+        int64 esj ↦ _am_get_u64⦅h.edge_table ⸴ eoj⦆ ·
+        int64 edj ↦ _am_get_u64⦅h.edge_table ⸴ eoj ⊕ 8⦆ ·
+        when esj ≡ handle ∨ edj ≡ handle ⟦
+            pe_set_u64⦅h.edge_table ⸴ eoj ⸴ 0⦆ ·
+            pe_set_u64⦅h.edge_table ⸴ eoj ⊕ 8 ⸴ 0⦆ ·
+            cleared ← cleared ⊕ 1 ·
+        ⟧
+        ej ← ej ⊕ 1 ·
+    ⟧
+    yield cleared ·
+⟧
+
 // Allocate nbytes; returns 1-based handle (>=1), or 0 on OOM/invalid size.
 process am_alloc⦅AutoHeap h ⸴ int64 nbytes⦆ → int64 ⟦
     when nbytes ≼ 0 ⟦ yield 0 · ⟧
-    when h.live_bytes ⊕ nbytes ≻ h.max_bytes ⟦
+    when h.slot_table ≡ 0 ∨ h.max_slots ≼ 0 ⟦
+        h.oom_rejects ← h.oom_rejects ⊕ 1 ·
+        yield 0 ·
+    ⟧
+    when h.max_bytes ≼ 0 ∨ h.live_bytes ≺ 0 ∨ h.live_bytes ≻ h.max_bytes ∨ nbytes ≻ (h.max_bytes ⊖ h.live_bytes) ⟦
         h.oom_rejects ← h.oom_rejects ⊕ 1 ·
         yield 0 ·
     ⟧
     int64 sid ↦ h.next_slot ·
+    int64 advance_next ↦ 1 ·
     when sid ≽ h.max_slots ⟦
         // Reclaim first freed slot
         int64 scan ↦ 0 ·
@@ -90,13 +134,15 @@ process am_alloc⦅AutoHeap h ⸴ int64 nbytes⦆ → int64 ⟦
             yield 0 ·
         ⟧
         sid ← found ·
-    ⟧ otherwise ⟦
-        h.next_slot ← sid ⊕ 1 ·
+        advance_next ← 0 ·
     ⟧
     int64 payload ↦ VirtualAlloc⦅0 ⸴ nbytes ⸴ 12288 ⸴ 4⦆ ·
     when payload ≡ 0 ⟦
         h.oom_rejects ← h.oom_rejects ⊕ 1 ·
         yield 0 ·
+    ⟧
+    when advance_next ≡ 1 ⟦
+        h.next_slot ← sid ⊕ 1 ·
     ⟧
     int64 soff ↦ sid ⊗ 32 ·
     pe_set_u64⦅h.slot_table ⸴ soff ⸴ payload⦆ ·
@@ -110,32 +156,44 @@ process am_alloc⦅AutoHeap h ⸴ int64 nbytes⦆ → int64 ⟦
 ⟧
 
 process am_retain⦅AutoHeap h ⸴ int64 handle⦆ → int64 ⟦
-    when handle ≼ 0 ∨ handle ≻ h.next_slot ⟦ h.uaf_traps ← h.uaf_traps ⊕ 1 · yield 0 ⊖ 1 · ⟧
+    when h.slot_table ≡ 0 ∨ handle ≼ 0 ∨ handle ≻ h.next_slot ⟦ h.uaf_traps ← h.uaf_traps ⊕ 1 · yield 0 ⊖ 1 · ⟧
     int64 soff ↦ (handle ⊖ 1) ⊗ 32 ·
     when _am_get_u64⦅h.slot_table ⸴ soff ⊕ 24⦆ ≠ 1 ⟦
         h.uaf_traps ← h.uaf_traps ⊕ 1 ·
         yield 0 ⊖ 1 ·
     ⟧
-    int64 rc ↦ _am_get_u64⦅h.slot_table ⸴ soff ⊕ 8⦆ ⊕ 1 ·
+    int64 cur_rc ↦ _am_get_u64⦅h.slot_table ⸴ soff ⊕ 8⦆ ·
+    when cur_rc ≺ 0 ∨ cur_rc ≡ 9223372036854775807 ⟦
+        h.uaf_traps ← h.uaf_traps ⊕ 1 ·
+        yield 0 ⊖ 1 ·
+    ⟧
+    int64 rc ↦ cur_rc ⊕ 1 ·
     pe_set_u64⦅h.slot_table ⸴ soff ⊕ 8 ⸴ rc⦆ ·
     yield rc ·
 ⟧
 
 process am_release⦅AutoHeap h ⸴ int64 handle⦆ → int64 ⟦
-    when handle ≼ 0 ∨ handle ≻ h.next_slot ⟦ h.double_free_traps ← h.double_free_traps ⊕ 1 · yield 0 ⊖ 2 · ⟧
+    when h.slot_table ≡ 0 ∨ handle ≼ 0 ∨ handle ≻ h.next_slot ⟦ h.double_free_traps ← h.double_free_traps ⊕ 1 · yield 0 ⊖ 2 · ⟧
     int64 soff ↦ (handle ⊖ 1) ⊗ 32 ·
     when _am_get_u64⦅h.slot_table ⸴ soff ⊕ 24⦆ ≠ 1 ⟦
         h.double_free_traps ← h.double_free_traps ⊕ 1 ·
         yield 0 ⊖ 2 ·
     ⟧
-    int64 rc ↦ _am_get_u64⦅h.slot_table ⸴ soff ⊕ 8⦆ ⊖ 1 ·
+    int64 cur_rc ↦ _am_get_u64⦅h.slot_table ⸴ soff ⊕ 8⦆ ·
+    when cur_rc ≼ 0 ⟦
+        h.double_free_traps ← h.double_free_traps ⊕ 1 ·
+        yield 0 ⊖ 2 ·
+    ⟧
+    int64 rc ↦ cur_rc ⊖ 1 ·
     pe_set_u64⦅h.slot_table ⸴ soff ⊕ 8 ⸴ rc⦆ ·
     when rc ≼ 0 ⟦
         int64 payload ↦ _am_get_u64⦅h.slot_table ⸴ soff⦆ ·
         int64 sz ↦ _am_get_u64⦅h.slot_table ⸴ soff ⊕ 16⦆ ·
         pe_set_u64⦅h.slot_table ⸴ soff ⊕ 24 ⸴ 0⦆ ·
+        pe_set_u64⦅h.slot_table ⸴ soff ⊕ 8 ⸴ 0⦆ ·
         pe_set_u64⦅h.slot_table ⸴ soff ⸴ 0⦆ ·
-        VirtualFree⦅payload ⸴ 0 ⸴ 32768⦆ ·
+        when payload ≠ 0 ⟦ VirtualFree⦅payload ⸴ 0 ⸴ 32768⦆ · ⟧
+        _am_clear_edges⦅h ⸴ handle⦆ ·
         h.live_bytes ← h.live_bytes ⊖ sz ·
         h.live_allocs ← h.live_allocs ⊖ 1 ·
         h.total_frees ← h.total_frees ⊕ 1 ·
@@ -145,41 +203,43 @@ process am_release⦅AutoHeap h ⸴ int64 handle⦆ → int64 ⟦
 ⟧
 
 process am_write_u64⦅AutoHeap h ⸴ int64 handle ⸴ int64 off ⸴ int64 val⦆ → int64 ⟦
-    when handle ≼ 0 ∨ handle ≻ h.next_slot ⟦ h.uaf_traps ← h.uaf_traps ⊕ 1 · yield 0 ⊖ 1 · ⟧
+    when h.slot_table ≡ 0 ∨ handle ≼ 0 ∨ handle ≻ h.next_slot ⟦ h.uaf_traps ← h.uaf_traps ⊕ 1 · yield 0 ⊖ 1 · ⟧
     int64 soff ↦ (handle ⊖ 1) ⊗ 32 ·
     when _am_get_u64⦅h.slot_table ⸴ soff ⊕ 24⦆ ≠ 1 ⟦
         h.uaf_traps ← h.uaf_traps ⊕ 1 ·
         yield 0 ⊖ 1 ·
     ⟧
     int64 sz ↦ _am_get_u64⦅h.slot_table ⸴ soff ⊕ 16⦆ ·
-    when off ≺ 0 ∨ (off ⊕ 8) ≻ sz ⟦
+    when off ≺ 0 ∨ sz ≺ 8 ∨ off ≻ (sz ⊖ 8) ⟦
         h.oob_traps ← h.oob_traps ⊕ 1 ·
         yield 0 ⊖ 3 ·
     ⟧
     int64 payload ↦ _am_get_u64⦅h.slot_table ⸴ soff⦆ ·
+    when payload ≡ 0 ⟦ h.uaf_traps ← h.uaf_traps ⊕ 1 · yield 0 ⊖ 1 · ⟧
     pe_set_u64⦅payload ⸴ off ⸴ val⦆ ·
     yield 0 ·
 ⟧
 
 process am_read_u64⦅AutoHeap h ⸴ int64 handle ⸴ int64 off⦆ → int64 ⟦
-    when handle ≼ 0 ∨ handle ≻ h.next_slot ⟦ h.uaf_traps ← h.uaf_traps ⊕ 1 · yield 0 ⊖ 1 · ⟧
+    when h.slot_table ≡ 0 ∨ handle ≼ 0 ∨ handle ≻ h.next_slot ⟦ h.uaf_traps ← h.uaf_traps ⊕ 1 · yield 0 ⊖ 1 · ⟧
     int64 soff ↦ (handle ⊖ 1) ⊗ 32 ·
     when _am_get_u64⦅h.slot_table ⸴ soff ⊕ 24⦆ ≠ 1 ⟦
         h.uaf_traps ← h.uaf_traps ⊕ 1 ·
         yield 0 ⊖ 1 ·
     ⟧
     int64 sz ↦ _am_get_u64⦅h.slot_table ⸴ soff ⊕ 16⦆ ·
-    when off ≺ 0 ∨ (off ⊕ 8) ≻ sz ⟦
+    when off ≺ 0 ∨ sz ≺ 8 ∨ off ≻ (sz ⊖ 8) ⟦
         h.oob_traps ← h.oob_traps ⊕ 1 ·
         yield 0 ⊖ 3 ·
     ⟧
     int64 payload ↦ _am_get_u64⦅h.slot_table ⸴ soff⦆ ·
+    when payload ≡ 0 ⟦ h.uaf_traps ← h.uaf_traps ⊕ 1 · yield 0 ⊖ 1 · ⟧
     yield _am_get_u64⦅payload ⸴ off⦆ ·
 ⟧
 
 // Internal helper: reclaim an ALIVE 0-based slot index and unmap its payload.
 process _am_reclaim_slot⦅AutoHeap h ⸴ int64 sid⦆ → int64 ⟦
-    when sid ≺ 0 ∨ sid ≽ h.next_slot ⟦ yield 0 · ⟧
+    when h.slot_table ≡ 0 ∨ sid ≺ 0 ∨ sid ≽ h.next_slot ⟦ yield 0 · ⟧
     int64 soff ↦ sid ⊗ 32 ·
     when _am_get_u64⦅h.slot_table ⸴ soff ⊕ 24⦆ ≠ 1 ⟦ yield 0 · ⟧
     int64 payload ↦ _am_get_u64⦅h.slot_table ⸴ soff⦆ ·
@@ -187,7 +247,8 @@ process _am_reclaim_slot⦅AutoHeap h ⸴ int64 sid⦆ → int64 ⟦
     pe_set_u64⦅h.slot_table ⸴ soff ⊕ 24 ⸴ 0⦆ ·
     pe_set_u64⦅h.slot_table ⸴ soff ⊕ 8 ⸴ 0⦆ ·
     pe_set_u64⦅h.slot_table ⸴ soff ⸴ 0⦆ ·
-    VirtualFree⦅payload ⸴ 0 ⸴ 32768⦆ ·
+    when payload ≠ 0 ⟦ VirtualFree⦅payload ⸴ 0 ⸴ 32768⦆ · ⟧
+    _am_clear_edges⦅h ⸴ sid ⊕ 1⦆ ·
     h.live_bytes ← h.live_bytes ⊖ sz ·
     h.live_allocs ← h.live_allocs ⊖ 1 ·
     h.total_frees ← h.total_frees ⊕ 1 ·
@@ -206,6 +267,7 @@ process am_cycle_reclaim_pair⦅AutoHeap h ⸴ int64 h1 ⸴ int64 h2⦆ → int6
 // Register a directed reference edge src -> dst between live AutoHeap handles.
 // Returns 0 on success, -1 on invalid/freed handle or edge-table capacity exceeded.
 process am_link⦅AutoHeap h ⸴ int64 src ⸴ int64 dst⦆ → int64 ⟦
+    when h.slot_table ≡ 0 ∨ h.edge_table ≡ 0 ∨ h.edge_cnt ≺ 0 ∨ h.max_edges ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when src ≼ 0 ∨ src ≻ h.next_slot ∨ dst ≼ 0 ∨ dst ≻ h.next_slot ⟦ yield 0 ⊖ 1 · ⟧
     when _am_get_u64⦅h.slot_table ⸴ ((src ⊖ 1) ⊗ 32) ⊕ 24⦆ ≠ 1 ⟦ yield 0 ⊖ 1 · ⟧
     when _am_get_u64⦅h.slot_table ⸴ ((dst ⊖ 1) ⊗ 32) ⊕ 24⦆ ≠ 1 ⟦ yield 0 ⊖ 1 · ⟧
@@ -232,6 +294,7 @@ process am_link⦅AutoHeap h ⸴ int64 src ⸴ int64 dst⦆ → int64 ⟦
 
 // Remove a directed reference edge src -> dst (returns 1 if removed, 0 if not found).
 process am_unlink⦅AutoHeap h ⸴ int64 src ⸴ int64 dst⦆ → int64 ⟦
+    when h.edge_table ≡ 0 ∨ h.edge_cnt ≼ 0 ∨ src ≼ 0 ∨ dst ≼ 0 ⟦ yield 0 · ⟧
     int64 i ↦ 0 ·
     cycle i ≺ h.edge_cnt ⟦
         int64 eo ↦ i ⊗ 16 ·
@@ -254,7 +317,7 @@ process am_gc_collect⦅AutoHeap h ⸴ int64 roots_buf ⸴ int64 n_roots⦆ → 
     when n_roots ≺ 0 ⟦ yield 0 ⊖ 2 · ⟧
     when n_roots ≻ 0 ∧ roots_buf ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
     when n_roots ≻ h.max_slots ⟦ yield 0 ⊖ 4 · ⟧
-    when h.slot_table ≡ 0 ∨ h.edge_table ≡ 0 ∨ h.next_slot ≺ 0 ∨ h.next_slot ≻ h.max_slots ∨ h.edge_cnt ≺ 0 ∨ h.edge_cnt ≻ h.max_edges ⟦
+    when h.slot_table ≡ 0 ∨ h.edge_table ≡ 0 ∨ h.max_slots ≼ 0 ∨ h.next_slot ≺ 0 ∨ h.next_slot ≻ h.max_slots ∨ h.edge_cnt ≺ 0 ∨ h.edge_cnt ≻ h.max_edges ⟦
         yield 0 ⊖ 5 ·
     ⟧
     int64 nslots ↦ h.next_slot ·
@@ -274,7 +337,7 @@ process am_gc_collect⦅AutoHeap h ⸴ int64 roots_buf ⸴ int64 n_roots⦆ → 
         when rh ≽ 1 ∧ rh ≼ nslots ⟦
             int64 rsid ↦ rh ⊖ 1 ·
             when _am_get_u64⦅h.slot_table ⸴ (rsid ⊗ 32) ⊕ 24⦆ ≡ 1 ⟦
-                when _am_get_u64⦅mark ⸴ rsid ⊗ 8⦆ ≡ 0 ⟦
+                when _am_get_u64⦅mark ⸴ rsid ⊗ 8⦆ ≡ 0 ∧ q_tail ≺ nslots ⟦
                     pe_set_u64⦅mark ⸴ rsid ⊗ 8 ⸴ 1⦆ ·
                     pe_set_u64⦅queue ⸴ q_tail ⊗ 8 ⸴ rh⦆ ·
                     q_tail ← q_tail ⊕ 1 ·
@@ -297,7 +360,7 @@ process am_gc_collect⦅AutoHeap h ⸴ int64 roots_buf ⸴ int64 n_roots⦆ → 
                 int64 dst ↦ _am_get_u64⦅h.edge_table ⸴ eo ⊕ 8⦆ ·
                 when dst ≽ 1 ∧ dst ≼ nslots ⟦
                     int64 dsid ↦ dst ⊖ 1 ·
-                    when _am_get_u64⦅h.slot_table ⸴ (dsid ⊗ 32) ⊕ 24⦆ ≡ 1 ∧ _am_get_u64⦅mark ⸴ dsid ⊗ 8⦆ ≡ 0 ⟦
+                    when _am_get_u64⦅h.slot_table ⸴ (dsid ⊗ 32) ⊕ 24⦆ ≡ 1 ∧ _am_get_u64⦅mark ⸴ dsid ⊗ 8⦆ ≡ 0 ∧ q_tail ≺ nslots ⟦
                         pe_set_u64⦅mark ⸴ dsid ⊗ 8 ⸴ 1⦆ ·
                         pe_set_u64⦅queue ⸴ q_tail ⊗ 8 ⸴ dst⦆ ·
                         q_tail ← q_tail ⊕ 1 ·
@@ -312,22 +375,36 @@ process am_gc_collect⦅AutoHeap h ⸴ int64 roots_buf ⸴ int64 n_roots⦆ → 
     cycle si ≺ nslots ⟦
         when _am_get_u64⦅h.slot_table ⸴ (si ⊗ 32) ⊕ 24⦆ ≡ 1 ∧ _am_get_u64⦅mark ⸴ si ⊗ 8⦆ ≡ 0 ⟦
             reclaimed ← reclaimed ⊕ _am_reclaim_slot⦅h ⸴ si⦆ ·
-            int64 dead_h ↦ si ⊕ 1 ·
-            int64 ej ↦ 0 ·
-            cycle ej ≺ h.edge_cnt ⟦
-                int64 eoj ↦ ej ⊗ 16 ·
-                int64 esj ↦ _am_get_u64⦅h.edge_table ⸴ eoj⦆ ·
-                int64 edj ↦ _am_get_u64⦅h.edge_table ⸴ eoj ⊕ 8⦆ ·
-                when esj ≡ dead_h ∨ edj ≡ dead_h ⟦
-                    pe_set_u64⦅h.edge_table ⸴ eoj ⸴ 0⦆ ·
-                    pe_set_u64⦅h.edge_table ⸴ eoj ⊕ 8 ⸴ 0⦆ ·
-                ⟧
-                ej ← ej ⊕ 1 ·
-            ⟧
         ⟧
         si ← si ⊕ 1 ·
     ⟧
     VirtualFree⦅mark ⸴ 0 ⸴ 32768⦆ ·
     VirtualFree⦅queue ⸴ 0 ⸴ 32768⦆ ·
+    yield reclaimed ·
+⟧
+
+// Destroy an AutoHeap, reclaiming all remaining live payloads and VirtualFreeing
+// the out-of-band slot_table and edge_table. Returns count of live allocations reclaimed.
+process am_heap_free⦅AutoHeap h⦆ → int64 ⟦
+    int64 reclaimed ↦ 0 ·
+    when h.slot_table ≠ 0 ∧ h.next_slot ≻ 0 ⟦
+        int64 si ↦ 0 ·
+        cycle si ≺ h.next_slot ⟦
+            reclaimed ← reclaimed ⊕ _am_reclaim_slot⦅h ⸴ si⦆ ·
+            si ← si ⊕ 1 ·
+        ⟧
+    ⟧
+    when h.slot_table ≠ 0 ⟦
+        VirtualFree⦅h.slot_table ⸴ 0 ⸴ 32768⦆ ·
+        h.slot_table ← 0 ·
+    ⟧
+    when h.edge_table ≠ 0 ⟦
+        VirtualFree⦅h.edge_table ⸴ 0 ⸴ 32768⦆ ·
+        h.edge_table ← 0 ·
+    ⟧
+    h.next_slot ← 0 ·
+    h.max_slots ← 0 ·
+    h.edge_cnt ← 0 ·
+    h.max_edges ← 0 ·
     yield reclaimed ·
 ⟧
