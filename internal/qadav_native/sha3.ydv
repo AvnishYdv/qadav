@@ -15,6 +15,17 @@ record Sha3Digest ⟦
     w3 ↦ int64 ·
 ⟧
 
+record Sha3_512Digest ⟦
+    w0 ↦ int64 ·
+    w1 ↦ int64 ·
+    w2 ↦ int64 ·
+    w3 ↦ int64 ·
+    w4 ↦ int64 ·
+    w5 ↦ int64 ·
+    w6 ↦ int64 ·
+    w7 ↦ int64 ·
+⟧
+
 // 64-bit Circular Left Shift (ROL64)
 process rol64⦅int64 a ⸴ int64 n⦆ → int64 ⟦
     int64 r ↦ a ·
@@ -36,6 +47,21 @@ process sha3_ct_compare⦅Sha3Digest a ⸴ Sha3Digest b⦆ → int64 ⟦
     int64 d2 ↦ a.w2 ^ b.w2 ·
     int64 d3 ↦ a.w3 ^ b.w3 ·
     int64 diff ↦ d0 | d1 | d2 | d3 ·
+    when diff ≡ 0 ⟦ yield 0 · ⟧
+    yield 1 ·
+⟧
+
+// Constant-Time 64-Byte Compare
+process sha3_512_ct_compare⦅Sha3_512Digest a ⸴ Sha3_512Digest b⦆ → int64 ⟦
+    int64 d0 ↦ a.w0 ^ b.w0 ·
+    int64 d1 ↦ a.w1 ^ b.w1 ·
+    int64 d2 ↦ a.w2 ^ b.w2 ·
+    int64 d3 ↦ a.w3 ^ b.w3 ·
+    int64 d4 ↦ a.w4 ^ b.w4 ·
+    int64 d5 ↦ a.w5 ^ b.w5 ·
+    int64 d6 ↦ a.w6 ^ b.w6 ·
+    int64 d7 ↦ a.w7 ^ b.w7 ·
+    int64 diff ↦ d0 | d1 | d2 | d3 | d4 | d5 | d6 | d7 ·
     when diff ≡ 0 ⟦ yield 0 · ⟧
     yield 1 ·
 ⟧
@@ -172,36 +198,37 @@ process keccak_f1600_buf⦅int64 st_buf⦆ → int64 ⟦
     yield 0 ·
 ⟧
 
-// Full FIPS-202 SHA3-256 Sponge (rate=136 bytes, domain=0x06, pad10*1)
-process sha3_256_bytes⦅int64 msg_ptr ⸴ int64 msg_len⦆ → Sha3Digest ⟦
-    int64 st_buf ↦ qadav_alloc⦅208⦆ ·
+// Shared FIPS-202 Sponge Absorb (domain=0x06, pad10*1)
+process _sha3_sponge_absorb⦅int64 msg_ptr ⸴ int64 msg_len ⸴ int64 rate_bytes ⸴ int64 st_buf⦆ → int64 ⟦
     int64 zi ↦ 0 ·
     cycle zi ≺ 200 ⟦ pe_set_u64⦅st_buf ⸴ zi ⸴ 0⦆ · zi ← zi ⊕ 8 · ⟧
     int64 blk ↦ qadav_alloc⦅144⦆ ·
+    int64 rate_lanes ↦ rate_bytes ⊘ 8 ·
+    int64 last_idx ↦ rate_bytes ⊖ 1 ·
 
     int64 pos ↦ 0 ·
     int64 done_abs ↦ 0 ·
     cycle done_abs ≡ 0 ⟦
         int64 bi ↦ 0 ·
-        cycle bi ≺ 136 ⟦ pe_set_byte⦅blk ⸴ bi ⸴ 0⦆ · bi ← bi ⊕ 1 · ⟧
+        cycle bi ≺ rate_bytes ⟦ pe_set_byte⦅blk ⸴ bi ⸴ 0⦆ · bi ← bi ⊕ 1 · ⟧
         int64 rem ↦ msg_len ⊖ pos ·
         int64 take ↦ rem ·
-        when take ≻ 136 ⟦ take ← 136 · ⟧
+        when take ≻ rate_bytes ⟦ take ← rate_bytes · ⟧
         int64 ci ↦ 0 ·
         cycle ci ≺ take ⟦
             pe_set_byte⦅blk ⸴ ci ⸴ pe_get_byte⦅msg_ptr ⸴ pos ⊕ ci⦆⦆ ·
             ci ← ci ⊕ 1 ·
         ⟧
-        when rem ≺ 136 ⟦
+        when rem ≺ rate_bytes ⟦
             pe_set_byte⦅blk ⸴ take ⸴ 6⦆ · // SHA3 domain suffix 0x06
-            int64 b135 ↦ pe_get_byte⦅blk ⸴ 135⦆ ·
-            pe_set_byte⦅blk ⸴ 135 ⸴ b135 ^ 128⦆ · // pad10*1 final bit 0x80
+            int64 blast ↦ pe_get_byte⦅blk ⸴ last_idx⦆ ·
+            pe_set_byte⦅blk ⸴ last_idx ⸴ blast ^ 128⦆ · // pad10*1 final bit 0x80
             done_abs ← 1 ·
         ⟧
         pos ← pos ⊕ take ·
 
         int64 li ↦ 0 ·
-        cycle li ≺ 17 ⟦
+        cycle li ≺ rate_lanes ⟦
             int64 lane ↦ atomic_add64⦅blk ⊕ (li ⊗ 8) ⸴ 0⦆ ·
             int64 old_s ↦ atomic_add64⦅st_buf ⊕ (li ⊗ 8) ⸴ 0⦆ ·
             pe_set_u64⦅st_buf ⸴ li ⊗ 8 ⸴ old_s ^ lane⦆ ·
@@ -209,11 +236,44 @@ process sha3_256_bytes⦅int64 msg_ptr ⸴ int64 msg_len⦆ → Sha3Digest ⟦
         ⟧
         keccak_f1600_buf⦅st_buf⦆ ·
     ⟧
+    yield 0 ·
+⟧
+
+// Full FIPS-202 SHA3-256 Sponge (rate=136 bytes, domain=0x06, pad10*1)
+process sha3_256_bytes⦅int64 msg_ptr ⸴ int64 msg_len⦆ → Sha3Digest ⟦
+    when msg_len ≺ 0 ∨ (msg_ptr ≡ 0 ∧ msg_len ≻ 0) ⟦
+        yield record_init Sha3Digest ⟦ w0 ↦ 0 ⸴ w1 ↦ 0 ⸴ w2 ↦ 0 ⸴ w3 ↦ 0 ⟧ ·
+    ⟧
+    int64 st_buf ↦ qadav_alloc⦅208⦆ ·
+    _sha3_sponge_absorb⦅msg_ptr ⸴ msg_len ⸴ 136 ⸴ st_buf⦆ ·
     Sha3Digest dig ↦ record_init Sha3Digest ⟦
         w0 ↦ atomic_add64⦅st_buf ⸴ 0⦆ ⸴
         w1 ↦ atomic_add64⦅st_buf ⊕ 8 ⸴ 0⦆ ⸴
         w2 ↦ atomic_add64⦅st_buf ⊕ 16 ⸴ 0⦆ ⸴
         w3 ↦ atomic_add64⦅st_buf ⊕ 24 ⸴ 0⦆
+    ⟧ ·
+    yield dig ·
+⟧
+
+// Full FIPS-202 SHA3-512 Sponge (rate=72 bytes, domain=0x06, pad10*1)
+process sha3_512_bytes⦅int64 msg_ptr ⸴ int64 msg_len⦆ → Sha3_512Digest ⟦
+    when msg_len ≺ 0 ∨ (msg_ptr ≡ 0 ∧ msg_len ≻ 0) ⟦
+        yield record_init Sha3_512Digest ⟦
+            w0 ↦ 0 ⸴ w1 ↦ 0 ⸴ w2 ↦ 0 ⸴ w3 ↦ 0 ⸴
+            w4 ↦ 0 ⸴ w5 ↦ 0 ⸴ w6 ↦ 0 ⸴ w7 ↦ 0
+        ⟧ ·
+    ⟧
+    int64 st_buf ↦ qadav_alloc⦅208⦆ ·
+    _sha3_sponge_absorb⦅msg_ptr ⸴ msg_len ⸴ 72 ⸴ st_buf⦆ ·
+    Sha3_512Digest dig ↦ record_init Sha3_512Digest ⟦
+        w0 ↦ atomic_add64⦅st_buf ⸴ 0⦆ ⸴
+        w1 ↦ atomic_add64⦅st_buf ⊕ 8 ⸴ 0⦆ ⸴
+        w2 ↦ atomic_add64⦅st_buf ⊕ 16 ⸴ 0⦆ ⸴
+        w3 ↦ atomic_add64⦅st_buf ⊕ 24 ⸴ 0⦆ ⸴
+        w4 ↦ atomic_add64⦅st_buf ⊕ 32 ⸴ 0⦆ ⸴
+        w5 ↦ atomic_add64⦅st_buf ⊕ 40 ⸴ 0⦆ ⸴
+        w6 ↦ atomic_add64⦅st_buf ⊕ 48 ⸴ 0⦆ ⸴
+        w7 ↦ atomic_add64⦅st_buf ⊕ 56 ⸴ 0⦆
     ⟧ ·
     yield dig ·
 ⟧

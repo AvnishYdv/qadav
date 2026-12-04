@@ -1,0 +1,41 @@
+﻿import avx2_ai;
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @GetTickCount64()
+process mk_f64(int64 n) -> array<float64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+process main() -> int64 {
+    int64 has_a = ai_has_avx2();
+    int64 n = 259;
+    array<float64> a = mk_f64(n);
+    array<float64> b = mk_f64(n);
+    int64 i = 0;
+    cycle i < n {
+        a[i] = (i * 0.01) - 1.0;
+        b[i] = (i * 0.02) + 0.5;
+        i = i + 1;
+    }
+    float64 d_sc = ai_dot_scalar_f64(a, b, n);
+    float64 d_ax = ai_dot_avx2_f64(a, b, n);
+    float64 diff = d_sc - d_ax; when diff < 0.0 { diff = 0.0 - diff; }
+    when diff > 0.000001 { yield 1; }
+
+    int64 t0 = GetTickCount64();
+    int64 r = 0;
+    cycle r < 10000 { ai_dot_avx2_f64(a, b, n); r = r + 1; }
+    int64 avx_ms = GetTickCount64() - t0;
+
+    int64 t1 = GetTickCount64();
+    r = 0;
+    cycle r < 10000 { ai_dot_scalar_f64(a, b, n); r = r + 1; }
+    int64 sc_ms = GetTickCount64() - t1;
+
+    emit "AVX2_IR has_avx2="; emit has_a;
+    emit " avx_10k_ms="; emit avx_ms; emit " sc_10k_ms="; emit sc_ms; emit "\n";
+    yield 42;
+}

@@ -6,6 +6,8 @@ declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
 declare i64 @ReadFile(i64, i64, i64, i64, i64)
 declare i64 @WriteFile(i64, i64, i64, i64, i64)
 declare i64 @CloseHandle(i64)
+declare i64 @GetFileSize(i64, i64)
+declare i64 @DeleteFileA(i64)
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
@@ -160,13 +162,62 @@ process _mlp_get_i64_le⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
     yield res ·
 ⟧
 
+process _mlp_put_u32_le⦅int64 buf ⸴ int64 off ⸴ int64 v⦆ → int64 ⟦
+    int64 i ↦ 0 · int64 cur ↦ v ·
+    cycle i ≺ 4 ⟦
+        pe_set_byte⦅buf ⸴ off ⊕ i ⸴ cur & 255⦆ ·
+        cur ← cur >> 8 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process _mlp_get_u32_le⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    int64 res ↦ 0 · int64 i ↦ 3 ·
+    cycle i ≽ 0 ⟦
+        res ← (res << 8) ⊕ pe_get_byte⦅buf ⸴ off ⊕ i⦆ ·
+        i ← i ⊖ 1 ·
+    ⟧
+    yield res ·
+⟧
+
+process _mlp_fnv1a_64⦅int64 buf ⸴ int64 len⦆ → int64 ⟦
+    int64 h ↦ 1469598103934665603 · int64 bi ↦ 0 ·
+    cycle bi ≺ len ⟦
+        h ← ((h ^ pe_get_byte⦅buf ⸴ bi⦆) ⊗ 1099511628211) & 9223372036854775807 ·
+        bi ← bi ⊕ 1 ·
+    ⟧
+    yield h ·
+⟧
+
+process _mlp_write_all_checked⦅int64 fpath ⸴ int64 buf ⸴ int64 tot_bytes⦆ → int64 ⟦
+    int64 fh ↦ CreateFileA⦅fpath ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    when fh ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 2 · ⟧
+    int64 wr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when wr ≡ 0 ⟦ CloseHandle⦅fh⦆ · yield 0 ⊖ 7 · ⟧
+    int64 wok ↦ WriteFile⦅fh ⸴ buf ⸴ tot_bytes ⸴ wr ⸴ 0⦆ ·
+    int64 wrote ↦ _mlp_get_u32_le⦅wr ⸴ 0⦆ ·
+    CloseHandle⦅fh⦆ ·
+    VirtualFree⦅wr ⸴ 0 ⸴ 32768⦆ ·
+    when wok ≡ 0 ∨ wrote ≠ tot_bytes ⟦ yield 0 ⊖ 2 · ⟧
+    yield 0 ·
+⟧
+
+// Error codes (< 0):
+//  -1 = invalid args/dims or missing/unreadable file, -2 = IO/write error or bad magic,
+//  -3 = FNV-1a corruption checksum mismatch, -4 = truncated/size mismatch/ReadFile error,
+//  -5 = unsupported checkpoint version, -6 = model dimension mismatch, -7 = OOM
 process mlp_save_checkpoint⦅NativeMLP m ⸴ text path⦆ → int64 ⟦
+    when m.in_dim ≼ 0 ∨ m.hid_dim ≼ 0 ∨ m.out_dim ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when m.in_dim ≻ 65536 ∨ m.hid_dim ≻ 65536 ∨ m.out_dim ≻ 65536 ⟦ yield 0 ⊖ 1 · ⟧
     int64 n_params ↦ (m.in_dim ⊗ m.hid_dim) ⊕ m.hid_dim ⊕ (m.hid_dim ⊗ m.out_dim) ⊕ m.out_dim ·
+    when n_params ≼ 0 ∨ n_params ≻ 16777216 ⟦ yield 0 ⊖ 1 · ⟧
     int64 tot_bytes ↦ 32 ⊕ (n_params ⊗ 8) ⊕ 8 ·
     int64 buf ↦ VirtualAlloc⦅0 ⸴ tot_bytes ⸴ 12288 ⸴ 4⦆ ·
-    when buf ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
-    // Magic "QMDL" = 0x4C444D51
-    _mlp_put_i64_le⦅buf ⸴ 0 ⸴ 1279544657⦆ ·
+    when buf ≡ 0 ⟦ yield 0 ⊖ 7 · ⟧
+    // Header: Magic "QMDL" (0x4C444D51) + version 1 + dims
+    _mlp_put_u32_le⦅buf ⸴ 0 ⸴ 1279544657⦆ ·
+    _mlp_put_u32_le⦅buf ⸴ 4 ⸴ 1⦆ ·
     _mlp_put_i64_le⦅buf ⸴ 8 ⸴ m.in_dim⦆ ·
     _mlp_put_i64_le⦅buf ⸴ 16 ⸴ m.hid_dim⦆ ·
     _mlp_put_i64_le⦅buf ⸴ 24 ⸴ m.out_dim⦆ ·
@@ -182,34 +233,67 @@ process mlp_save_checkpoint⦅NativeMLP m ⸴ text path⦆ → int64 ⟦
     cycle i ≺ m.out_dim ⟦ int64 q4 ↦ b2[i] ⊗ 1000000.0 · _mlp_put_i64_le⦅buf ⸴ pos ⸴ q4⦆ · pos ← pos ⊕ 8 · i ← i ⊕ 1 · ⟧
 
     // FNV-1a 64-bit integrity trailer
-    int64 h ↦ 1469598103934665603 · int64 bi ↦ 0 ·
-    cycle bi ≺ pos ⟦ h ← ((h ^ pe_get_byte⦅buf ⸴ bi⦆) ⊗ 1099511628211) & 9223372036854775807 · bi ← bi ⊕ 1 · ⟧
+    int64 h ↦ _mlp_fnv1a_64⦅buf ⸴ pos⦆ ·
     _mlp_put_i64_le⦅buf ⸴ pos ⸴ h⦆ ·
 
-    int64 fh ↦ CreateFileA⦅path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
-    when fh ≡ (0 ⊖ 1) ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 2 · ⟧
-    int64 wr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
-    WriteFile⦅fh ⸴ buf ⸴ tot_bytes ⸴ wr ⸴ 0⦆ ·
-    CloseHandle⦅fh⦆ ·
-    VirtualFree⦅wr ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
-    yield 0 ·
+    // Stage to <path>.tmp first so IO failure never corrupts an existing checkpoint
+    int64 tpath ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
+    when tpath ≡ 0 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 7 · ⟧
+    int64 pi ↦ 0 ·
+    cycle pe_get_byte⦅path ⸴ pi⦆ ≠ 0 ∧ pi ≺ 1000 ⟦
+        pe_set_byte⦅tpath ⸴ pi ⸴ pe_get_byte⦅path ⸴ pi⦆⦆ ·
+        pi ← pi ⊕ 1 ·
+    ⟧
+    when pi ≡ 0 ∨ pi ≽ 1000 ⟦ VirtualFree⦅tpath ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 1 · ⟧
+    pe_set_byte⦅tpath ⸴ pi ⸴ 46⦆ · pe_set_byte⦅tpath ⸴ pi ⊕ 1 ⸴ 116⦆ ·
+    pe_set_byte⦅tpath ⸴ pi ⊕ 2 ⸴ 109⦆ · pe_set_byte⦅tpath ⸴ pi ⊕ 3 ⸴ 112⦆ · pe_set_byte⦅tpath ⸴ pi ⊕ 4 ⸴ 0⦆ ·
+
+    int64 st_rc ↦ _mlp_write_all_checked⦅tpath ⸴ buf ⸴ tot_bytes⦆ ·
+    when st_rc ≠ 0 ⟦
+        DeleteFileA⦅tpath⦆ ·
+        VirtualFree⦅tpath ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+        yield st_rc ·
+    ⟧
+    int64 fin_rc ↦ _mlp_write_all_checked⦅path ⸴ buf ⸴ tot_bytes⦆ ·
+    DeleteFileA⦅tpath⦆ ·
+    VirtualFree⦅tpath ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+    yield fin_rc ·
 ⟧
 
 process mlp_load_checkpoint⦅NativeMLP m ⸴ text path⦆ → int64 ⟦
+    when m.in_dim ≼ 0 ∨ m.hid_dim ≼ 0 ∨ m.out_dim ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when m.in_dim ≻ 65536 ∨ m.hid_dim ≻ 65536 ∨ m.out_dim ≻ 65536 ⟦ yield 0 ⊖ 1 · ⟧
     int64 n_params ↦ (m.in_dim ⊗ m.hid_dim) ⊕ m.hid_dim ⊕ (m.hid_dim ⊗ m.out_dim) ⊕ m.out_dim ·
+    when n_params ≼ 0 ∨ n_params ≻ 16777216 ⟦ yield 0 ⊖ 1 · ⟧
     int64 tot_bytes ↦ 32 ⊕ (n_params ⊗ 8) ⊕ 8 ·
     int64 gen_rd ↦ 0 ⊖ 2147483648 ·
     int64 fh ↦ CreateFileA⦅path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
     when fh ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
+    int64 fsz ↦ GetFileSize⦅fh ⸴ 0⦆ ·
+    when fsz ≠ tot_bytes ⟦ CloseHandle⦅fh⦆ · yield 0 ⊖ 4 · ⟧
     int64 buf ↦ VirtualAlloc⦅0 ⸴ tot_bytes ⸴ 12288 ⸴ 4⦆ ·
     int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
-    ReadFile⦅fh ⸴ buf ⸴ tot_bytes ⸴ nr ⸴ 0⦆ · CloseHandle⦅fh⦆ ·
+    when buf ≡ 0 ∨ nr ≡ 0 ⟦
+        when buf ≠ 0 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · ⟧
+        when nr ≠ 0 ⟦ VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ · ⟧
+        CloseHandle⦅fh⦆ ·
+        yield 0 ⊖ 7 ·
+    ⟧
+    int64 rok ↦ ReadFile⦅fh ⸴ buf ⸴ tot_bytes ⸴ nr ⸴ 0⦆ ·
+    int64 got ↦ _mlp_get_u32_le⦅nr ⸴ 0⦆ ·
+    CloseHandle⦅fh⦆ ·
+    VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
+    when rok ≡ 0 ∨ got ≠ tot_bytes ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 4 · ⟧
 
-    when _mlp_get_i64_le⦅buf ⸴ 0⦆ ≠ 1279544657 ⟦ VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 2 · ⟧
+    when _mlp_get_u32_le⦅buf ⸴ 0⦆ ≠ 1279544657 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 2 · ⟧
+    when _mlp_get_u32_le⦅buf ⸴ 4⦆ ≠ 1 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 5 · ⟧
     int64 payload_end ↦ tot_bytes ⊖ 8 ·
-    int64 h ↦ 1469598103934665603 · int64 bi ↦ 0 ·
-    cycle bi ≺ payload_end ⟦ h ← ((h ^ pe_get_byte⦅buf ⸴ bi⦆) ⊗ 1099511628211) & 9223372036854775807 · bi ← bi ⊕ 1 · ⟧
-    when h ≠ _mlp_get_i64_le⦅buf ⸴ payload_end⦆ ⟦ VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 3 · ⟧
+    int64 h ↦ _mlp_fnv1a_64⦅buf ⸴ payload_end⦆ ·
+    when h ≠ _mlp_get_i64_le⦅buf ⸴ payload_end⦆ ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 3 · ⟧
+    int64 f_in ↦ _mlp_get_i64_le⦅buf ⸴ 8⦆ ·
+    int64 f_hid ↦ _mlp_get_i64_le⦅buf ⸴ 16⦆ ·
+    int64 f_out ↦ _mlp_get_i64_le⦅buf ⸴ 24⦆ ·
+    when f_in ≠ m.in_dim ∨ f_hid ≠ m.hid_dim ∨ f_out ≠ m.out_dim ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 6 · ⟧
 
     int64 pos ↦ 32 ·
     array<float64> w1 ↦ m.w1 · int64 i ↦ 0 ·
@@ -221,6 +305,6 @@ process mlp_load_checkpoint⦅NativeMLP m ⸴ text path⦆ → int64 ⟦
     array<float64> b2 ↦ m.b2 · i ← 0 ·
     cycle i ≺ m.out_dim ⟦ b2[i] ← (_mlp_get_i64_le⦅buf ⸴ pos⦆ ⊗ 1.0) ⊘ 1000000.0 · pos ← pos ⊕ 8 · i ← i ⊕ 1 · ⟧
 
-    VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
     yield 0 ·
 ⟧

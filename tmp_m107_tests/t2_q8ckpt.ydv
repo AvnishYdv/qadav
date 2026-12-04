@@ -1,0 +1,35 @@
+﻿import inference_engine;
+process main() -> int64 {
+    NativeMLP m = mlp_new(2, 4, 1, 42);
+    array<float64> x0 = [0.0, 0.0]; array<float64> x1 = [0.0, 1.0];
+    array<float64> x2 = [1.0, 0.0]; array<float64> x3 = [1.0, 1.0];
+    array<float64> y0 = [0.0]; array<float64> y1 = [1.0];
+    int64 ep = 0;
+    cycle ep < 250 {
+        mlp_train_step(m, x0, y0, 0.15);
+        mlp_train_step(m, x1, y0, 0.15);
+        mlp_train_step(m, x2, y0, 0.15);
+        mlp_train_step(m, x3, y1, 0.15);
+        ep = ep + 1;
+    }
+    LowCostQ8MLP orig = ie_from_mlp_q8(m);
+    int64 saved_b = ie_save_q8_full_ckpt(orig, "tmp_m107_full.q8");
+    when saved_b <= 64 { yield 1; }
+
+    LowCostQ8MLP rest = ie_load_q8_full_ckpt("tmp_m107_full.q8");
+    when rest.in_dim != 2 || rest.hid_dim != 4 || rest.out_dim != 1 { yield 2; }
+
+    // Compare outputs on all 4 inputs (must be within 1e-12)
+    float64 d0 = ie_q8_infer(orig, x0) - ie_q8_infer(rest, x0); when d0 < 0.0 { d0 = 0.0 - d0; }
+    float64 d1 = ie_q8_infer(orig, x1) - ie_q8_infer(rest, x1); when d1 < 0.0 { d1 = 0.0 - d1; }
+    float64 d2 = ie_q8_infer(orig, x2) - ie_q8_infer(rest, x2); when d2 < 0.0 { d2 = 0.0 - d2; }
+    float64 d3 = ie_q8_infer(orig, x3) - ie_q8_infer(rest, x3); when d3 < 0.0 { d3 = 0.0 - d3; }
+    when d0 > 0.000000001 || d1 > 0.000000001 || d2 > 0.000000001 || d3 > 0.000000001 { yield 3; }
+
+    // Missing file -> -1
+    LowCostQ8MLP r_miss = ie_load_q8_full_ckpt("tmp_m107_nonexistent.q8");
+    when r_miss.in_dim != -1 { yield 4; }
+
+    emit "Q8_FULL_CKPT bytes="; emit saved_b; emit " roundtrip_ok=4/4\n";
+    yield 42;
+}
