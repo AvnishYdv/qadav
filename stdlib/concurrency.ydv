@@ -145,6 +145,8 @@ process chan_create⦅int64 capacity⦆ → int64 ⟦
     pe_set_u64⦅ch ⸴ 8 ⸴ 0⦆ ·
     pe_set_u64⦅ch ⸴ 16 ⸴ 0⦆ ·
     pe_set_u64⦅ch ⸴ 24 ⸴ 0⦆ ·
+    pe_set_u64⦅ch ⸴ 32 ⸴ 0⦆ ·
+    pe_set_u64⦅ch ⸴ 40 ⸴ 1128812878⦆ ·
     int64 i ↦ 0 ·
     cycle i ≺ cap ⟦
         pe_set_u64⦅ch ⸴ 64 ⊕ (i ⊗ 16) ⸴ i⦆ ·
@@ -156,6 +158,15 @@ process chan_create⦅int64 capacity⦆ → int64 ⟦
 
 process chan_destroy⦅int64 ch⦆ → int64 ⟦
     when ch ≡ 0 ⟦ yield 0 · ⟧
+    when atomic_add64⦅ch ⊕ 40 ⸴ 0⦆ ≠ 1128812878 ⟦ yield 0 ⊖ 1 · ⟧
+    atomic_cas64⦅ch ⊕ 24 ⸴ 0 ⸴ 1⦆ ·
+    int64 wait_spins ↦ 0 ·
+    cycle wait_spins ≺ 1000000 ⟦
+        when atomic_add64⦅ch ⊕ 32 ⸴ 0⦆ ≼ 0 ⟦ break · ⟧
+        cpu_pause⦅⦆ ·
+        wait_spins ← wait_spins ⊕ 1 ·
+    ⟧
+    pe_set_u64⦅ch ⸴ 40 ⸴ 0⦆ ·
     int64 ok ↦ VirtualFree⦅ch ⸴ 0 ⸴ 32768⦆ ·
     yield ok ·
 ⟧
@@ -168,11 +179,13 @@ process chan_close⦅int64 ch⦆ → int64 ⟦
 
 process chan_send⦅int64 ch ⸴ int64 val⦆ → int64 ⟦
     when ch ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when atomic_add64⦅ch ⊕ 40 ⸴ 0⦆ ≠ 1128812878 ⟦ yield 0 ⊖ 1 · ⟧
+    atomic_add64⦅ch ⊕ 32 ⸴ 1⦆ ·
     int64 cap ↦ atomic_add64⦅ch ⸴ 0⦆ ·
-    when cap ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when cap ≼ 0 ⟦ atomic_add64⦅ch ⊕ 32 ⸴ 0 ⊖ 1⦆ · yield 0 ⊖ 1 · ⟧
     int64 spins ↦ 0 ·
     cycle spins ≺ 10000000 ⟦
-        when atomic_add64⦅ch ⊕ 24 ⸴ 0⦆ ≡ 1 ⟦ yield 0 ⊖ 1 · ⟧
+        when atomic_add64⦅ch ⊕ 24 ⸴ 0⦆ ≡ 1 ⟦ atomic_add64⦅ch ⊕ 32 ⸴ 0 ⊖ 1⦆ · yield 0 ⊖ 1 · ⟧
         int64 pos ↦ atomic_add64⦅ch ⊕ 8 ⸴ 0⦆ ·
         int64 idx ↦ chan_mpmc_slot_index⦅pos ⸴ cap⦆ ·
         int64 slot ↦ ch ⊕ 64 ⊕ (idx ⊗ 16) ·
@@ -183,6 +196,7 @@ process chan_send⦅int64 ch ⸴ int64 val⦆ → int64 ⟦
             when old_p ≡ pos ⟦
                 pe_set_u64⦅slot ⸴ 8 ⸴ val⦆ ·
                 pe_set_u64⦅slot ⸴ 0 ⸴ pos ⊕ 1⦆ ·
+                atomic_add64⦅ch ⊕ 32 ⸴ 0 ⊖ 1⦆ ·
                 yield 0 ·
             ⟧
         ⟧ otherwise ⟦
@@ -193,6 +207,7 @@ process chan_send⦅int64 ch ⸴ int64 val⦆ → int64 ⟦
         ⟧
         spins ← spins ⊕ 1 ·
     ⟧
+    atomic_add64⦅ch ⊕ 32 ⸴ 0 ⊖ 1⦆ ·
     yield 0 ⊖ 2 ·
 ⟧
 
@@ -225,8 +240,10 @@ process spin_unlock⦅int64 lock_ptr⦆ → int64 ⟦
 process chan_recv⦅int64 ch ⸴ int64 out_val_ptr⦆ → int64 ⟦
     when ch ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when out_val_ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when atomic_add64⦅ch ⊕ 40 ⸴ 0⦆ ≠ 1128812878 ⟦ yield 0 ⊖ 1 · ⟧
+    atomic_add64⦅ch ⊕ 32 ⸴ 1⦆ ·
     int64 cap ↦ atomic_add64⦅ch ⸴ 0⦆ ·
-    when cap ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when cap ≼ 0 ⟦ atomic_add64⦅ch ⊕ 32 ⸴ 0 ⊖ 1⦆ · yield 0 ⊖ 1 · ⟧
     int64 spins ↦ 0 ·
     cycle spins ≺ 10000000 ⟦
         int64 pos ↦ atomic_add64⦅ch ⊕ 16 ⸴ 0⦆ ·
@@ -240,17 +257,19 @@ process chan_recv⦅int64 ch ⸴ int64 out_val_ptr⦆ → int64 ⟦
                 int64 v ↦ atomic_add64⦅slot ⊕ 8 ⸴ 0⦆ ·
                 pe_set_u64⦅out_val_ptr ⸴ 0 ⸴ v⦆ ·
                 pe_set_u64⦅slot ⸴ 0 ⸴ pos ⊕ cap⦆ ·
+                atomic_add64⦅ch ⊕ 32 ⸴ 0 ⊖ 1⦆ ·
                 yield 0 ·
             ⟧
         ⟧ otherwise ⟦
             when diff ≺ 0 ⟦
-                when atomic_add64⦅ch ⊕ 24 ⸴ 0⦆ ≡ 1 ⟦ yield 0 ⊖ 1 · ⟧
+                when atomic_add64⦅ch ⊕ 24 ⸴ 0⦆ ≡ 1 ⟦ atomic_add64⦅ch ⊕ 32 ⸴ 0 ⊖ 1⦆ · yield 0 ⊖ 1 · ⟧
                 cpu_pause⦅⦆ ·
                 when (spins ⊖ (spins ⊘ 1024) ⊗ 1024) ≡ 1023 ⟦ Sleep⦅0⦆ · ⟧
             ⟧
         ⟧
         spins ← spins ⊕ 1 ·
     ⟧
+    atomic_add64⦅ch ⊕ 32 ⸴ 0 ⊖ 1⦆ ·
     yield 0 ⊖ 2 ·
 ⟧
 

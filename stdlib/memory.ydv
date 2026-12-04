@@ -4,11 +4,14 @@
 
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
-declare void @pe_set_byte(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @atomic_cas64(i64, i64, i64)
+declare void @cpu_pause()
 
 process mem_alloc_bytes⦅int64 size_bytes⦆ → int64 ⟦
-    when size_bytes ≼ 0 ⟦ yield 0 · ⟧
+    when size_bytes ≼ 0 ∨ size_bytes ≻ 9223372036854775792 ⟦ yield 0 · ⟧
     yield VirtualAlloc⦅0 ⸴ size_bytes ⸴ 12288 ⸴ 4⦆ ·
 ⟧
 
@@ -131,9 +134,16 @@ record SafeBuffer ⟦
 ⟧
 
 process sbuf_new⦅int64 cap⦆ → SafeBuffer ⟦
-    when cap ≼ 0 ⟦ yield record_init SafeBuffer ⟦ ptr ↦ 0 ⸴ cap ↦ 0 ⸴ magic ↦ 0 ⸴ freed ↦ 0 ⊖ 1 ⟧ · ⟧
-    int64 p ↦ VirtualAlloc⦅0 ⸴ cap ⸴ 12288 ⸴ 4⦆ ·
+    when cap ≼ 0 ∨ cap ≻ 9223372036854775792 ⟦ yield record_init SafeBuffer ⟦ ptr ↦ 0 ⸴ cap ↦ 0 ⸴ magic ↦ 0 ⸴ freed ↦ 0 ⊖ 1 ⟧ · ⟧
+    int64 total ↦ cap ⊕ 16 ·
+    when total ≺ cap ⟦ yield record_init SafeBuffer ⟦ ptr ↦ 0 ⸴ cap ↦ 0 ⸴ magic ↦ 0 ⸴ freed ↦ 0 ⊖ 1 ⟧ · ⟧
+    int64 p ↦ VirtualAlloc⦅0 ⸴ total ⸴ 12288 ⸴ 4⦆ ·
     when p ≡ 0 ⟦ yield record_init SafeBuffer ⟦ ptr ↦ 0 ⸴ cap ↦ 0 ⸴ magic ↦ 0 ⸴ freed ↦ 0 ⊖ 1 ⟧ · ⟧
+    int64 ci ↦ 0 ·
+    cycle ci ≺ 16 ⟦
+        pe_set_byte⦅p ⸴ cap ⊕ ci ⸴ 90⦆ ·
+        ci ← ci ⊕ 1 ·
+    ⟧
     yield record_init SafeBuffer ⟦ ptr ↦ p ⸴ cap ↦ cap ⸴ magic ↦ 1363301702 ⸴ freed ↦ 0 ⟧ ·
 ⟧
 
@@ -165,10 +175,270 @@ process sbuf_free⦅SafeBuffer b⦆ → int64 ⟦
     when b.magic ≠ 1363301702 ⟦ yield 0 ⊖ 1 · ⟧
     when b.freed ≡ 1 ∨ b.freed ≡ 2 ⟦ yield 0 ⊖ 2 · ⟧
     when b.freed ≠ 0 ∨ b.ptr ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 canary_bad ↦ 0 ·
+    int64 ci ↦ 0 ·
+    cycle ci ≺ 16 ⟦
+        when pe_get_byte⦅b.ptr ⸴ b.cap ⊕ ci⦆ ≠ 90 ⟦ canary_bad ← 1 · ⟧
+        ci ← ci ⊕ 1 ·
+    ⟧
     int64 ok ↦ VirtualFree⦅b.ptr ⸴ 0 ⸴ 32768⦆ ·
     b.ptr ← 0 ·
     b.cap ← 0 ·
     b.freed ← 1 ·
+    when canary_bad ≠ 0 ⟦ yield 0 ⊖ 4 · ⟧
     when ok ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
+    yield 0 ·
+⟧
+
+// ----------------------------------------------------------------------------
+// M120: MemTracker — Thread-Safe Out-of-Band Allocation Metadata & Redzones
+// Slot entry (48 bytes):
+//   +0:  user_ptr (int64)
+//   +8:  raw_base (int64)
+//   +16: size_bytes (int64)
+//   +24: alignment (int64)
+//   +32: state (1=LIVE, 2=FREED)
+//   +40: magic_tag (user_ptr ^ size_bytes ^ 1363231821)
+// ----------------------------------------------------------------------------
+record MemTracker ⟦
+    slots               ↦ int64 ·
+    count               ↦ int64 ·
+    max_slots           ↦ int64 ·
+    lock_ptr            ↦ int64 ·
+    live_allocs         ↦ int64 ·
+    live_bytes          ↦ int64 ·
+    peak_bytes          ↦ int64 ·
+    invalid_free_traps  ↦ int64 ·
+    double_free_traps   ↦ int64 ·
+    uaf_traps           ↦ int64 ·
+    oob_traps           ↦ int64 ·
+    redzone_traps       ↦ int64 ·
+    corrupt_traps       ↦ int64 ·
+    overflow_traps      ↦ int64 ·
+    align_traps         ↦ int64 ·
+⟧
+
+process _mt_get_u64⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    int64 res ↦ 0 · int64 mul ↦ 1 · int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        res ← res ⊕ (pe_get_byte⦅buf ⸴ off ⊕ i⦆ ⊗ mul) ·
+        mul ← mul ⊗ 256 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield res ·
+⟧
+
+process _mt_lock⦅MemTracker t⦆ → int64 ⟦
+    when t.lock_ptr ≡ 0 ⟦ yield 0 · ⟧
+    int64 spins ↦ 0 ·
+    cycle spins ≺ 10000000 ⟦
+        when atomic_cas64⦅t.lock_ptr ⸴ 0 ⸴ 1⦆ ≡ 0 ⟦ yield 0 · ⟧
+        cpu_pause⦅⦆ ·
+        spins ← spins ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process _mt_unlock⦅MemTracker t⦆ → int64 ⟦
+    when t.lock_ptr ≡ 0 ⟦ yield 0 · ⟧
+    atomic_cas64⦅t.lock_ptr ⸴ 1 ⸴ 0⦆ ·
+    yield 0 ·
+⟧
+
+process _mt_tag⦅int64 uptr ⸴ int64 sz⦆ → int64 ⟦
+    yield (uptr ^ sz) ^ 1363231821 ·
+⟧
+
+process mem_tracker_new⦅int64 max_slots⦆ → MemTracker ⟦
+    int64 m ↦ max_slots ·
+    when m ≺ 64 ⟦ m ← 64 · ⟧
+    when m ≻ 65536 ⟦ m ← 65536 · ⟧
+    int64 sbuf ↦ VirtualAlloc⦅0 ⸴ m ⊗ 48 ⸴ 12288 ⸴ 4⦆ ·
+    int64 lp ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    when lp ≠ 0 ⟦ pe_set_u64⦅lp ⸴ 0 ⸴ 0⦆ · ⟧
+    yield record_init MemTracker ⟦
+        slots ↦ sbuf ⸴ count ↦ 0 ⸴ max_slots ↦ m ⸴ lock_ptr ↦ lp ⸴
+        live_allocs ↦ 0 ⸴ live_bytes ↦ 0 ⸴ peak_bytes ↦ 0 ⸴
+        invalid_free_traps ↦ 0 ⸴ double_free_traps ↦ 0 ⸴ uaf_traps ↦ 0 ⸴
+        oob_traps ↦ 0 ⸴ redzone_traps ↦ 0 ⸴ corrupt_traps ↦ 0 ⸴
+        overflow_traps ↦ 0 ⸴ align_traps ↦ 0
+    ⟧ ·
+⟧
+
+process mem_alloc_tracked⦅MemTracker t ⸴ int64 size_bytes ⸴ int64 align⦆ → int64 ⟦
+    when t.slots ≡ 0 ⟦ yield 0 · ⟧
+    when size_bytes ≼ 0 ∨ size_bytes ≻ 4611686018427387904 ⟦
+        t.overflow_traps ← t.overflow_traps ⊕ 1 ·
+        yield 0 ·
+    ⟧
+    when align ≺ 8 ∨ align ≻ 4096 ∨ (align & (align ⊖ 1)) ≠ 0 ⟦
+        t.align_traps ← t.align_traps ⊕ 1 ·
+        yield 0 ·
+    ⟧
+    int64 front_pad ↦ align ·
+    when front_pad ≺ 16 ⟦ front_pad ← 16 · ⟧
+    int64 total ↦ front_pad ⊕ size_bytes ⊕ 16 ·
+    when total ≺ size_bytes ⟦
+        t.overflow_traps ← t.overflow_traps ⊕ 1 ·
+        yield 0 ·
+    ⟧
+    int64 raw ↦ VirtualAlloc⦅0 ⸴ total ⸴ 12288 ⸴ 4⦆ ·
+    when raw ≡ 0 ⟦ yield 0 · ⟧
+    int64 uptr ↦ raw ⊕ front_pad ·
+    int64 fi ↦ 0 ·
+    cycle fi ≺ 16 ⟦
+        pe_set_byte⦅uptr ⊖ 16 ⸴ fi ⸴ 165⦆ ·
+        pe_set_byte⦅uptr ⊕ size_bytes ⸴ fi ⸴ 90⦆ ·
+        fi ← fi ⊕ 1 ·
+    ⟧
+    _mt_lock⦅t⦆ ·
+    int64 idx ↦ 0 ⊖ 1 ·
+    when t.count ≺ t.max_slots ⟦
+        idx ← t.count ·
+        t.count ← t.count ⊕ 1 ·
+    ⟧ otherwise ⟦
+        int64 si ↦ 0 ·
+        cycle si ≺ t.max_slots ⟦
+            when _mt_get_u64⦅t.slots ⸴ (si ⊗ 48) ⊕ 32⦆ ≡ 2 ⟦
+                idx ← si ·
+                break ·
+            ⟧
+            si ← si ⊕ 1 ·
+        ⟧
+    ⟧
+    when idx ≺ 0 ⟦
+        _mt_unlock⦅t⦆ ·
+        VirtualFree⦅raw ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ·
+    ⟧
+    int64 off ↦ idx ⊗ 48 ·
+    pe_set_u64⦅t.slots ⸴ off ⸴ uptr⦆ ·
+    pe_set_u64⦅t.slots ⸴ off ⊕ 8 ⸴ raw⦆ ·
+    pe_set_u64⦅t.slots ⸴ off ⊕ 16 ⸴ size_bytes⦆ ·
+    pe_set_u64⦅t.slots ⸴ off ⊕ 24 ⸴ align⦆ ·
+    pe_set_u64⦅t.slots ⸴ off ⊕ 32 ⸴ 1⦆ ·
+    pe_set_u64⦅t.slots ⸴ off ⊕ 40 ⸴ _mt_tag⦅uptr ⸴ size_bytes⦆⦆ ·
+    t.live_allocs ← t.live_allocs ⊕ 1 ·
+    t.live_bytes ← t.live_bytes ⊕ size_bytes ·
+    when t.live_bytes ≻ t.peak_bytes ⟦ t.peak_bytes ← t.live_bytes · ⟧
+    _mt_unlock⦅t⦆ ·
+    yield uptr ·
+⟧
+
+process mem_free_tracked⦅MemTracker t ⸴ int64 uptr⦆ → int64 ⟦
+    when t.slots ≡ 0 ∨ uptr ≼ 0 ⟦
+        t.invalid_free_traps ← t.invalid_free_traps ⊕ 1 ·
+        yield 0 ⊖ 1 ·
+    ⟧
+    _mt_lock⦅t⦆ ·
+    int64 i ↦ t.count ⊖ 1 ·
+    int64 found ↦ 0 ⊖ 1 ·
+    cycle i ≽ 0 ⟦
+        when _mt_get_u64⦅t.slots ⸴ i ⊗ 48⦆ ≡ uptr ⟦
+            found ← i ·
+            break ·
+        ⟧
+        i ← i ⊖ 1 ·
+    ⟧
+    when found ≺ 0 ⟦
+        t.invalid_free_traps ← t.invalid_free_traps ⊕ 1 ·
+        _mt_unlock⦅t⦆ ·
+        yield 0 ⊖ 1 ·
+    ⟧
+    int64 off ↦ found ⊗ 48 ·
+    int64 raw ↦ _mt_get_u64⦅t.slots ⸴ off ⊕ 8⦆ ·
+    int64 sz ↦ _mt_get_u64⦅t.slots ⸴ off ⊕ 16⦆ ·
+    int64 st ↦ _mt_get_u64⦅t.slots ⸴ off ⊕ 32⦆ ·
+    int64 tag ↦ _mt_get_u64⦅t.slots ⸴ off ⊕ 40⦆ ·
+    when tag ≠ _mt_tag⦅uptr ⸴ sz⦆ ⟦
+        t.corrupt_traps ← t.corrupt_traps ⊕ 1 ·
+        _mt_unlock⦅t⦆ ·
+        yield 0 ⊖ 4 ·
+    ⟧
+    when st ≡ 2 ⟦
+        t.double_free_traps ← t.double_free_traps ⊕ 1 ·
+        _mt_unlock⦅t⦆ ·
+        yield 0 ⊖ 2 ·
+    ⟧
+    when st ≠ 1 ⟦
+        t.corrupt_traps ← t.corrupt_traps ⊕ 1 ·
+        _mt_unlock⦅t⦆ ·
+        yield 0 ⊖ 4 ·
+    ⟧
+    int64 rz_bad ↦ 0 ·
+    int64 ri ↦ 0 ·
+    cycle ri ≺ 16 ⟦
+        when pe_get_byte⦅uptr ⊖ 16 ⸴ ri⦆ ≠ 165 ⟦ rz_bad ← 1 · ⟧
+        when pe_get_byte⦅uptr ⊕ sz ⸴ ri⦆ ≠ 90 ⟦ rz_bad ← 1 · ⟧
+        ri ← ri ⊕ 1 ·
+    ⟧
+    pe_set_u64⦅t.slots ⸴ off ⊕ 32 ⸴ 2⦆ ·
+    t.live_allocs ← t.live_allocs ⊖ 1 ·
+    t.live_bytes ← t.live_bytes ⊖ sz ·
+    when rz_bad ≠ 0 ⟦ t.redzone_traps ← t.redzone_traps ⊕ 1 · ⟧
+    _mt_unlock⦅t⦆ ·
+    when raw ≠ 0 ⟦ VirtualFree⦅raw ⸴ 0 ⸴ 32768⦆ · ⟧
+    when rz_bad ≠ 0 ⟦ yield 0 ⊖ 5 · ⟧
+    yield 0 ·
+⟧
+
+process mem_check_access⦅MemTracker t ⸴ int64 ptr ⸴ int64 access_bytes⦆ → int64 ⟦
+    when t.slots ≡ 0 ∨ ptr ≼ 0 ∨ access_bytes ≼ 0 ⟦
+        t.oob_traps ← t.oob_traps ⊕ 1 ·
+        yield 0 ⊖ 1 ·
+    ⟧
+    _mt_lock⦅t⦆ ·
+    int64 i ↦ t.count ⊖ 1 ·
+    cycle i ≽ 0 ⟦
+        int64 off ↦ i ⊗ 48 ·
+        int64 up ↦ _mt_get_u64⦅t.slots ⸴ off⦆ ·
+        int64 sz ↦ _mt_get_u64⦅t.slots ⸴ off ⊕ 16⦆ ·
+        int64 st ↦ _mt_get_u64⦅t.slots ⸴ off ⊕ 32⦆ ·
+        int64 tag ↦ _mt_get_u64⦅t.slots ⸴ off ⊕ 40⦆ ·
+        when tag ≠ _mt_tag⦅up ⸴ sz⦆ ⟦
+            t.corrupt_traps ← t.corrupt_traps ⊕ 1 ·
+            _mt_unlock⦅t⦆ ·
+            yield 0 ⊖ 4 ·
+        ⟧
+        when ptr ≽ up ∧ ptr ≺ (up ⊕ sz) ⟦
+            when st ≡ 2 ⟦
+                t.uaf_traps ← t.uaf_traps ⊕ 1 ·
+                _mt_unlock⦅t⦆ ·
+                yield 0 ⊖ 3 ·
+            ⟧
+            when ptr ⊕ access_bytes ≻ up ⊕ sz ∨ ptr ⊕ access_bytes ≺ ptr ⟦
+                t.oob_traps ← t.oob_traps ⊕ 1 ·
+                _mt_unlock⦅t⦆ ·
+                yield 0 ⊖ 6 ·
+            ⟧
+            _mt_unlock⦅t⦆ ·
+            yield 0 ·
+        ⟧
+        i ← i ⊖ 1 ·
+    ⟧
+    t.oob_traps ← t.oob_traps ⊕ 1 ·
+    _mt_unlock⦅t⦆ ·
+    yield 0 ⊖ 1 ·
+⟧
+
+process mem_tracker_destroy⦅MemTracker t⦆ → int64 ⟦
+    when t.slots ≡ 0 ⟦ yield 0 · ⟧
+    _mt_lock⦅t⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ t.count ⟦
+        int64 off ↦ i ⊗ 48 ·
+        when _mt_get_u64⦅t.slots ⸴ off ⊕ 32⦆ ≡ 1 ⟦
+            int64 raw ↦ _mt_get_u64⦅t.slots ⸴ off ⊕ 8⦆ ·
+            when raw ≠ 0 ⟦ VirtualFree⦅raw ⸴ 0 ⸴ 32768⦆ · ⟧
+            pe_set_u64⦅t.slots ⸴ off ⊕ 32 ⸴ 2⦆ ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    t.live_allocs ← 0 ·
+    t.live_bytes ← 0 ·
+    VirtualFree⦅t.slots ⸴ 0 ⸴ 32768⦆ ·
+    t.slots ← 0 ·
+    _mt_unlock⦅t⦆ ·
+    when t.lock_ptr ≠ 0 ⟦ VirtualFree⦅t.lock_ptr ⸴ 0 ⸴ 32768⦆ · t.lock_ptr ← 0 · ⟧
     yield 0 ·
 ⟧

@@ -25,6 +25,8 @@ declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
+declare i64 @atomic_cas64(i64, i64, i64)
+declare void @cpu_pause()
 
 record AutoHeap ⟦
     max_bytes         ↦ int64 ·
@@ -42,6 +44,24 @@ record AutoHeap ⟦
     edge_table        ↦ int64 ·
     edge_cnt          ↦ int64 ·
     max_edges         ↦ int64 ·
+    lock_ptr          ↦ int64 ·
+⟧
+
+process _am_lock⦅AutoHeap h⦆ → int64 ⟦
+    when h.lock_ptr ≡ 0 ⟦ yield 0 · ⟧
+    int64 spins ↦ 0 ·
+    cycle spins ≺ 10000000 ⟦
+        when atomic_cas64⦅h.lock_ptr ⸴ 0 ⸴ 1⦆ ≡ 0 ⟦ yield 0 · ⟧
+        cpu_pause⦅⦆ ·
+        spins ← spins ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process _am_unlock⦅AutoHeap h⦆ → int64 ⟦
+    when h.lock_ptr ≡ 0 ⟦ yield 0 · ⟧
+    atomic_cas64⦅h.lock_ptr ⸴ 1 ⸴ 0⦆ ·
+    yield 0 ·
 ⟧
 
 process _am_get_u64⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
@@ -61,9 +81,12 @@ process am_heap_new⦅int64 max_bytes⦆ → AutoHeap ⟦
     int64 st ↦ VirtualAlloc⦅0 ⸴ mslots ⊗ 32 ⸴ 12288 ⸴ 4⦆ ·
     int64 medges ↦ 16384 ·
     int64 et ↦ VirtualAlloc⦅0 ⸴ medges ⊗ 16 ⸴ 12288 ⸴ 4⦆ ·
+    int64 lp ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    when lp ≠ 0 ⟦ pe_set_u64⦅lp ⸴ 0 ⸴ 0⦆ · ⟧
     when st ≡ 0 ∨ et ≡ 0 ⟦
         when st ≠ 0 ⟦ VirtualFree⦅st ⸴ 0 ⸴ 32768⦆ · st ← 0 · ⟧
         when et ≠ 0 ⟦ VirtualFree⦅et ⸴ 0 ⸴ 32768⦆ · et ← 0 · ⟧
+        when lp ≠ 0 ⟦ VirtualFree⦅lp ⸴ 0 ⸴ 32768⦆ · lp ← 0 · ⟧
         mslots ← 0 ·
         medges ← 0 ·
     ⟧
@@ -82,7 +105,8 @@ process am_heap_new⦅int64 max_bytes⦆ → AutoHeap ⟦
         max_slots ↦ mslots ⸴
         edge_table ↦ et ⸴
         edge_cnt ↦ 0 ⸴
-        max_edges ↦ medges
+        max_edges ↦ medges ⸴
+        lock_ptr ↦ lp
     ⟧ ·
 ⟧
 
@@ -108,12 +132,15 @@ process _am_clear_edges⦅AutoHeap h ⸴ int64 handle⦆ → int64 ⟦
 // Allocate nbytes; returns 1-based handle (>=1), or 0 on OOM/invalid size.
 process am_alloc⦅AutoHeap h ⸴ int64 nbytes⦆ → int64 ⟦
     when nbytes ≼ 0 ⟦ yield 0 · ⟧
+    _am_lock⦅h⦆ ·
     when h.slot_table ≡ 0 ∨ h.max_slots ≼ 0 ⟦
         h.oom_rejects ← h.oom_rejects ⊕ 1 ·
+        _am_unlock⦅h⦆ ·
         yield 0 ·
     ⟧
     when h.max_bytes ≼ 0 ∨ h.live_bytes ≺ 0 ∨ h.live_bytes ≻ h.max_bytes ∨ nbytes ≻ (h.max_bytes ⊖ h.live_bytes) ⟦
         h.oom_rejects ← h.oom_rejects ⊕ 1 ·
+        _am_unlock⦅h⦆ ·
         yield 0 ·
     ⟧
     int64 sid ↦ h.next_slot ·
@@ -131,6 +158,7 @@ process am_alloc⦅AutoHeap h ⸴ int64 nbytes⦆ → int64 ⟦
         ⟧
         when found ≺ 0 ⟦
             h.oom_rejects ← h.oom_rejects ⊕ 1 ·
+            _am_unlock⦅h⦆ ·
             yield 0 ·
         ⟧
         sid ← found ·
@@ -139,6 +167,7 @@ process am_alloc⦅AutoHeap h ⸴ int64 nbytes⦆ → int64 ⟦
     int64 payload ↦ VirtualAlloc⦅0 ⸴ nbytes ⸴ 12288 ⸴ 4⦆ ·
     when payload ≡ 0 ⟦
         h.oom_rejects ← h.oom_rejects ⊕ 1 ·
+        _am_unlock⦅h⦆ ·
         yield 0 ·
     ⟧
     when advance_next ≡ 1 ⟦
@@ -152,36 +181,44 @@ process am_alloc⦅AutoHeap h ⸴ int64 nbytes⦆ → int64 ⟦
     h.live_bytes ← h.live_bytes ⊕ nbytes ·
     h.live_allocs ← h.live_allocs ⊕ 1 ·
     h.total_allocs ← h.total_allocs ⊕ 1 ·
+    _am_unlock⦅h⦆ ·
     yield sid ⊕ 1 ·
 ⟧
 
 process am_retain⦅AutoHeap h ⸴ int64 handle⦆ → int64 ⟦
-    when h.slot_table ≡ 0 ∨ handle ≼ 0 ∨ handle ≻ h.next_slot ⟦ h.uaf_traps ← h.uaf_traps ⊕ 1 · yield 0 ⊖ 1 · ⟧
+    _am_lock⦅h⦆ ·
+    when h.slot_table ≡ 0 ∨ handle ≼ 0 ∨ handle ≻ h.next_slot ⟦ h.uaf_traps ← h.uaf_traps ⊕ 1 · _am_unlock⦅h⦆ · yield 0 ⊖ 1 · ⟧
     int64 soff ↦ (handle ⊖ 1) ⊗ 32 ·
     when _am_get_u64⦅h.slot_table ⸴ soff ⊕ 24⦆ ≠ 1 ⟦
         h.uaf_traps ← h.uaf_traps ⊕ 1 ·
+        _am_unlock⦅h⦆ ·
         yield 0 ⊖ 1 ·
     ⟧
     int64 cur_rc ↦ _am_get_u64⦅h.slot_table ⸴ soff ⊕ 8⦆ ·
     when cur_rc ≺ 0 ∨ cur_rc ≡ 9223372036854775807 ⟦
         h.uaf_traps ← h.uaf_traps ⊕ 1 ·
+        _am_unlock⦅h⦆ ·
         yield 0 ⊖ 1 ·
     ⟧
     int64 rc ↦ cur_rc ⊕ 1 ·
     pe_set_u64⦅h.slot_table ⸴ soff ⊕ 8 ⸴ rc⦆ ·
+    _am_unlock⦅h⦆ ·
     yield rc ·
 ⟧
 
 process am_release⦅AutoHeap h ⸴ int64 handle⦆ → int64 ⟦
-    when h.slot_table ≡ 0 ∨ handle ≼ 0 ∨ handle ≻ h.next_slot ⟦ h.double_free_traps ← h.double_free_traps ⊕ 1 · yield 0 ⊖ 2 · ⟧
+    _am_lock⦅h⦆ ·
+    when h.slot_table ≡ 0 ∨ handle ≼ 0 ∨ handle ≻ h.next_slot ⟦ h.double_free_traps ← h.double_free_traps ⊕ 1 · _am_unlock⦅h⦆ · yield 0 ⊖ 2 · ⟧
     int64 soff ↦ (handle ⊖ 1) ⊗ 32 ·
     when _am_get_u64⦅h.slot_table ⸴ soff ⊕ 24⦆ ≠ 1 ⟦
         h.double_free_traps ← h.double_free_traps ⊕ 1 ·
+        _am_unlock⦅h⦆ ·
         yield 0 ⊖ 2 ·
     ⟧
     int64 cur_rc ↦ _am_get_u64⦅h.slot_table ⸴ soff ⊕ 8⦆ ·
     when cur_rc ≼ 0 ⟦
         h.double_free_traps ← h.double_free_traps ⊕ 1 ·
+        _am_unlock⦅h⦆ ·
         yield 0 ⊖ 2 ·
     ⟧
     int64 rc ↦ cur_rc ⊖ 1 ·
@@ -197,8 +234,10 @@ process am_release⦅AutoHeap h ⸴ int64 handle⦆ → int64 ⟦
         h.live_bytes ← h.live_bytes ⊖ sz ·
         h.live_allocs ← h.live_allocs ⊖ 1 ·
         h.total_frees ← h.total_frees ⊕ 1 ·
+        _am_unlock⦅h⦆ ·
         yield 0 ·
     ⟧
+    _am_unlock⦅h⦆ ·
     yield rc ·
 ⟧
 
@@ -406,5 +445,9 @@ process am_heap_free⦅AutoHeap h⦆ → int64 ⟦
     h.max_slots ← 0 ·
     h.edge_cnt ← 0 ·
     h.max_edges ← 0 ·
+    when h.lock_ptr ≠ 0 ⟦
+        VirtualFree⦅h.lock_ptr ⸴ 0 ⸴ 32768⦆ ·
+        h.lock_ptr ← 0 ·
+    ⟧
     yield reclaimed ·
 ⟧
