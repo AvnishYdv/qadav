@@ -324,6 +324,82 @@ process main() -> int64 {
 }
 '@
 
+# 4c. Combined Multi-Worker CreateThread (2 distinct worker functions + timeout + exit codes)
+Invoke-RuntimeCase -Name "P0D_04c_DualWorker_CreateThread_Combined" -ExpectedExit 0 -Code @'
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @CreateThread(i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeThread(i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @Sleep(i64)
+declare i64 @atomic_add64(i64, i64)
+declare i64 @atomic_cas64(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+
+process worker_add(int64 ctx_ptr) -> int64 {
+    int64 cnt_ptr = atomic_add64(ctx_ptr, 0);
+    int64 cas_ptr = atomic_add64(ctx_ptr + 8, 0);
+    int64 i = 0;
+    cycle i < 2500 {
+        atomic_add64(cnt_ptr, 1);
+        int64 done = 0;
+        cycle done == 0 {
+            int64 cur = atomic_add64(cas_ptr, 0);
+            when atomic_cas64(cas_ptr, cur, cur + 1) == cur { done = 1; }
+        }
+        i = i + 1;
+    }
+    yield 42;
+}
+
+process slow_worker(int64 arg) -> int64 {
+    Sleep(100);
+    yield 9;
+}
+
+process main() -> int64 {
+    int64 shared = VirtualAlloc(0, 64, 12288, 4);
+    int64 cnt_ptr = shared;
+    int64 cas_ptr = shared + 8;
+    int64 ctx = shared + 16;
+    pe_set_u64(ctx, 0, cnt_ptr);
+    pe_set_u64(ctx, 8, cas_ptr);
+
+    int64 tid_buf = VirtualAlloc(0, 16, 12288, 4);
+    int64 code_buf = VirtualAlloc(0, 16, 12288, 4);
+    int64 h1 = CreateThread(0, 0, fn_addr(worker_add), ctx, 0, tid_buf);
+    int64 h2 = CreateThread(0, 0, fn_addr(worker_add), ctx, 0, tid_buf);
+    int64 hs = CreateThread(0, 0, fn_addr(slow_worker), 0, 0, tid_buf);
+    when h1 == 0 || h2 == 0 || hs == 0 { yield 1; }
+
+    when WaitForSingleObject(hs, 10) != 258 { yield 2; }
+    when WaitForSingleObject(h1, 10000) != 0 { yield 3; }
+    when WaitForSingleObject(h2, 10000) != 0 { yield 4; }
+    when WaitForSingleObject(hs, 5000) != 0 { yield 5; }
+
+    GetExitCodeThread(h1, code_buf);
+    when pe_get_byte(code_buf, 0) != 42 { yield 6; }
+    GetExitCodeThread(h2, code_buf);
+    when pe_get_byte(code_buf, 0) != 42 { yield 7; }
+    GetExitCodeThread(hs, code_buf);
+    when pe_get_byte(code_buf, 0) != 9 { yield 8; }
+
+    CloseHandle(h1);
+    CloseHandle(h2);
+    CloseHandle(hs);
+
+    when atomic_add64(cnt_ptr, 0) != 5000 || atomic_add64(cas_ptr, 0) != 5000 { yield 9; }
+
+    VirtualFree(code_buf, 0, 32768);
+    VirtualFree(tid_buf, 0, 32768);
+    VirtualFree(shared, 0, 32768);
+    emit "P0D_04c_OK dual_workers=5000 timeout=258";
+    yield 0;
+}
+'@
+
 # 5. Direct stdlib/concurrency.ydv test (expects exit 1 per concurrency.ydv main)
 Invoke-RuntimeCase -Name "P0D_05_Stdlib_Concurrency_Direct" -ExpectedExit 1 -Code (Get-Content (Join-Path $StdlibDir "concurrency.ydv") -Raw -Encoding UTF8)
 
