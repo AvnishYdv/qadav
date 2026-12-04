@@ -29,11 +29,19 @@ record QnmfCompactQ8 ⟦
 ⟧
 
 process qnmf_q8_from_v4⦅QnmfV4Fabric f⦆ → QnmfCompactQ8 ⟦
+    when f.dim ≼ 0 ∨ f.dim ≻ 4096 ∨ f.num_slots ≼ 0 ∨ f.num_slots ≻ 1024 ⟦
+        array<float64> esc ↦ _q4_alloc_f64_arr⦅1⦆ ·
+        array<int64> esu ↦ _q4_alloc_i64_arr⦅1⦆ ·
+        yield record_init QnmfCompactQ8 ⟦ dim ↦ 0 ⊖ 1 ⸴ num_slots ↦ 0 ⸴ q_mats ↦ 0 ⸴ scales ↦ esc ⸴ slot_used ↦ esu ⸴ bytes_used ↦ 0 ⟧ ·
+    ⟧
     int64 dd ↦ f.dim ⊗ f.dim ·
     int64 tot_b ↦ f.num_slots ⊗ dd ·
     int64 qm ↦ VirtualAlloc⦅0 ⸴ tot_b ⊕ 64 ⸴ 12288 ⸴ 4⦆ ·
     array<float64> sc ↦ _q4_alloc_f64_arr⦅f.num_slots⦆ ·
     array<int64> su ↦ _q4_alloc_i64_arr⦅f.num_slots⦆ ·
+    when qm ≡ 0 ⟦
+        yield record_init QnmfCompactQ8 ⟦ dim ↦ 0 ⊖ 1 ⸴ num_slots ↦ 0 ⸴ q_mats ↦ 0 ⸴ scales ↦ sc ⸴ slot_used ↦ su ⸴ bytes_used ↦ 0 ⟧ ·
+    ⟧
     array<float64> fm ↦ f.mats ·
     array<int64> fl ↦ f.slot_load ·
 
@@ -41,7 +49,7 @@ process qnmf_q8_from_v4⦅QnmfV4Fabric f⦆ → QnmfCompactQ8 ⟦
     cycle s ≺ f.num_slots ⟦
         su[s] ← fl[s] ·
         int64 base ↦ s ⊗ dd ·
-        float64 mx ↦ 0.000001 ·
+        float64 mx ↦ 0.0 ·
         int64 i ↦ 0 ·
         cycle i ≺ dd ⟦
             float64 v ↦ fm[base ⊕ i] ·
@@ -49,15 +57,24 @@ process qnmf_q8_from_v4⦅QnmfV4Fabric f⦆ → QnmfCompactQ8 ⟦
             when v ≻ mx ⟦ mx ← v · ⟧
             i ← i ⊕ 1 ·
         ⟧
-        float64 s_sc ↦ mx ⊘ 127.0 ·
+        float64 s_sc ↦ 1.0 ·
+        int64 is_zero ↦ 1 ·
+        when mx ≽ 0.000000000001 ⟦
+            s_sc ← mx ⊘ 127.0 ·
+            is_zero ← 0 ·
+        ⟧
         sc[s] ← s_sc ·
         i ← 0 ·
         cycle i ≺ dd ⟦
-            float64 qf ↦ fm[base ⊕ i] ⊘ s_sc ·
             int64 qi ↦ 0 ·
-            when qf ≽ 0.0 ⟦ qi ← qf ⊕ 0.5 · ⟧ otherwise ⟦ qi ← qf ⊖ 0.5 · ⟧
-            when qi ≻ 127 ⟦ qi ← 127 · ⟧
-            when qi ≺ 0 ⊖ 127 ⟦ qi ← 0 ⊖ 127 · ⟧
+            when is_zero ≡ 0 ⟦
+                float64 qf ↦ fm[base ⊕ i] ⊘ s_sc ·
+                when qf ≻ 127.0 ⟦ qf ← 127.0 · ⟧
+                when qf ≺ (0.0 ⊖ 127.0) ⟦ qf ← 0.0 ⊖ 127.0 · ⟧
+                when qf ≽ 0.0 ⟦ qi ← qf ⊕ 0.5 · ⟧ otherwise ⟦ qi ← qf ⊖ 0.5 · ⟧
+                when qi ≻ 127 ⟦ qi ← 127 · ⟧
+                when qi ≺ 0 ⊖ 127 ⟦ qi ← 0 ⊖ 127 · ⟧
+            ⟧
             int64 ub ↦ qi · when ub ≺ 0 ⟦ ub ← 256 ⊕ ub · ⟧
             pe_set_byte⦅qm ⸴ base ⊕ i ⸴ ub⦆ ·
             i ← i ⊕ 1 ·
@@ -75,6 +92,7 @@ process qnmf_q8_from_v4⦅QnmfV4Fabric f⦆ → QnmfCompactQ8 ⟦
 ⟧
 
 process qnmf_q8_recall_slot⦅QnmfCompactQ8 qf ⸴ int64 slot ⸴ array<float64> q ⸴ array<float64> out⦆ → int64 ⟦
+    when qf.dim ≼ 0 ∨ qf.num_slots ≼ 0 ∨ qf.q_mats ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when slot ≺ 0 ∨ slot ≽ qf.num_slots ⟦ yield 0 ⊖ 1 · ⟧
     int64 d ↦ qf.dim ·
     int64 base ↦ slot ⊗ d ⊗ d ·
@@ -156,6 +174,7 @@ process qnmf_q8_save_persistent⦅QnmfCompactQ8 qf ⸴ text path⦆ → int64 �
         pe_set_byte⦅tpath ⸴ pi ⸴ pe_get_byte⦅path ⸴ pi⦆⦆ ·
         pi ← pi ⊕ 1 ·
     ⟧
+    when pi ≡ 0 ∨ pi ≽ 1000 ⟦ VirtualFree⦅tpath ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 1 · ⟧
     pe_set_byte⦅tpath ⸴ pi ⸴ 46⦆ · pe_set_byte⦅tpath ⸴ pi ⊕ 1 ⸴ 116⦆ ·
     pe_set_byte⦅tpath ⸴ pi ⊕ 2 ⸴ 109⦆ · pe_set_byte⦅tpath ⸴ pi ⊕ 3 ⸴ 112⦆ · pe_set_byte⦅tpath ⸴ pi ⊕ 4 ⸴ 0⦆ ·
     int64 bw ↦ VirtualAlloc⦅0 ⸴ 8 ⸴ 12288 ⸴ 4⦆ ·

@@ -24,7 +24,7 @@ record LowCostQ8MLP ⟦
 ⟧
 
 process _ie_quantize_f64_to_i8⦅array<float64> src ⸴ int64 n ⸴ int64 dst_bytes⦆ → float64 ⟦
-    float64 max_abs ↦ 0.000001 ·
+    float64 max_abs ↦ 0.0 ·
     int64 i ↦ 0 ·
     cycle i ≺ n ⟦
         float64 v ↦ src[i] ·
@@ -32,14 +32,23 @@ process _ie_quantize_f64_to_i8⦅array<float64> src ⸴ int64 n ⸴ int64 dst_by
         when v ≻ max_abs ⟦ max_abs ← v · ⟧
         i ← i ⊕ 1 ·
     ⟧
-    float64 sc ↦ max_abs ⊘ 127.0 ·
+    float64 sc ↦ 1.0 ·
+    int64 is_zero ↦ 1 ·
+    when max_abs ≽ 0.000000000001 ⟦
+        sc ← max_abs ⊘ 127.0 ·
+        is_zero ← 0 ·
+    ⟧
     i ← 0 ·
     cycle i ≺ n ⟦
-        float64 qf ↦ src[i] ⊘ sc ·
         int64 qi ↦ 0 ·
-        when qf ≽ 0.0 ⟦ qi ← qf ⊕ 0.5 · ⟧ otherwise ⟦ qi ← qf ⊖ 0.5 · ⟧
-        when qi ≻ 127 ⟦ qi ← 127 · ⟧
-        when qi ≺ 0 ⊖ 127 ⟦ qi ← 0 ⊖ 127 · ⟧
+        when is_zero ≡ 0 ⟦
+            float64 qf ↦ src[i] ⊘ sc ·
+            when qf ≻ 127.0 ⟦ qf ← 127.0 · ⟧
+            when qf ≺ (0.0 ⊖ 127.0) ⟦ qf ← 0.0 ⊖ 127.0 · ⟧
+            when qf ≽ 0.0 ⟦ qi ← qf ⊕ 0.5 · ⟧ otherwise ⟦ qi ← qf ⊖ 0.5 · ⟧
+            when qi ≻ 127 ⟦ qi ← 127 · ⟧
+            when qi ≺ 0 ⊖ 127 ⟦ qi ← 0 ⊖ 127 · ⟧
+        ⟧
         int64 ub ↦ qi ·
         when ub ≺ 0 ⟦ ub ← 256 ⊕ ub · ⟧
         pe_set_byte⦅dst_bytes ⸴ i ⸴ ub⦆ ·
@@ -54,12 +63,28 @@ process _ie_read_i8_f64⦅int64 buf ⸴ int64 idx⦆ → float64 ⟦
     yield b ⊗ 1.0 ·
 ⟧
 
+process _ie_err_q8_mlp⦅int64 err_code⦆ → LowCostQ8MLP ⟦
+    ArenaPlan empty_ap ↦ mem_arena_new⦅64⦆ ·
+    array<float64> eb ↦ mem_arena_alloc_f64⦅empty_ap ⸴ 1⦆ ·
+    yield record_init LowCostQ8MLP ⟦
+        in_dim ↦ err_code ⸴ hid_dim ↦ 0 ⸴ out_dim ↦ 0 ⸴
+        q_w1 ↦ 0 ⸴ scale1 ↦ 0.0 ⸴ b1 ↦ eb ⸴
+        q_w2 ↦ 0 ⸴ scale2 ↦ 0.0 ⸴ b2 ↦ eb ⸴
+        h_buf ↦ eb ⸴ arena ↦ empty_ap
+    ⟧ ·
+⟧
+
 // Build an arena-backed Q8 quantized model from a trained NativeMLP
 process ie_from_mlp_q8⦅NativeMLP m⦆ → LowCostQ8MLP ⟦
+    when m.in_dim ≼ 0 ∨ m.in_dim ≻ 65536 ∨ m.hid_dim ≼ 0 ∨ m.hid_dim ≻ 65536 ∨ m.out_dim ≼ 0 ∨ m.out_dim ≻ 65536 ⟦
+        yield _ie_err_q8_mlp⦅0 ⊖ 1⦆ ·
+    ⟧
     int64 n1 ↦ m.in_dim ⊗ m.hid_dim ·
     int64 n2 ↦ m.hid_dim ⊗ m.out_dim ·
     int64 slab_bytes ↦ mem_plan_arena_bytes⦅3 ⸴ m.hid_dim ⊕ m.out_dim⦆ ⊕ mem_align16⦅n1 ⊕ n2 ⊕ 64⦆ ·
+    when slab_bytes ≼ 0 ⟦ yield _ie_err_q8_mlp⦅0 ⊖ 1⦆ · ⟧
     ArenaPlan ap ↦ mem_arena_new⦅slab_bytes⦆ ·
+    when ap.base_ptr ≡ 0 ⟦ yield _ie_err_q8_mlp⦅0 ⊖ 9⦆ · ⟧
     int64 qw1 ↦ ap.base_ptr ⊕ ap.offset ·
     ap.offset ← ap.offset ⊕ mem_align16⦅n1 ⊕ 16⦆ ·
     int64 qw2 ↦ ap.base_ptr ⊕ ap.offset ·
@@ -95,6 +120,7 @@ process ie_from_mlp_q8⦅NativeMLP m⦆ → LowCostQ8MLP ⟦
 
 // Fused Q8 Linear + ReLU + Output inference (single-pass, zero heap allocs)
 process ie_q8_infer⦅LowCostQ8MLP qm ⸴ array<float64> x⦆ → float64 ⟦
+    when qm.in_dim ≼ 0 ∨ qm.hid_dim ≼ 0 ∨ qm.out_dim ≼ 0 ∨ qm.q_w1 ≡ 0 ∨ qm.q_w2 ≡ 0 ⟦ yield 0.0 · ⟧
     array<float64> h ↦ qm.h_buf ·
     array<float64> b1 ↦ qm.b1 ·
     array<float64> b2 ↦ qm.b2 ·
@@ -115,7 +141,7 @@ process ie_q8_infer⦅LowCostQ8MLP qm ⸴ array<float64> x⦆ → float64 ⟦
     float64 out ↦ 0.0 ·
     j ← 0 ·
     cycle j ≺ qm.hid_dim ⟦
-        out ← out ⊕ (h[j] ⊗ _ie_read_i8_f64⦅qm.q_w2 ⸴ j⦆) ·
+        out ← out ⊕ (h[j] ⊗ _ie_read_i8_f64⦅qm.q_w2 ⸴ j ⊗ qm.out_dim⦆) ·
         j ← j ⊕ 1 ·
     ⟧
     yield (out ⊗ qm.scale2) ⊕ b2[0] ·
@@ -123,6 +149,7 @@ process ie_q8_infer⦅LowCostQ8MLP qm ⸴ array<float64> x⦆ → float64 ⟦
 
 // Sparse zero-skipping inference over NativeMLP (skips |x[i]| < eps)
 process ie_sparse_infer⦅NativeMLP m ⸴ array<float64> x ⸴ float64 eps⦆ → float64 ⟦
+    when m.in_dim ≼ 0 ∨ m.hid_dim ≼ 0 ∨ m.out_dim ≼ 0 ⟦ yield 0.0 · ⟧
     array<float64> w1 ↦ m.w1 ·
     array<float64> b1 ↦ m.b1 ·
     array<float64> w2 ↦ m.w2 ·
@@ -148,7 +175,7 @@ process ie_sparse_infer⦅NativeMLP m ⸴ array<float64> x ⸴ float64 eps⦆ �
     float64 out ↦ b2[0] ·
     j ← 0 ·
     cycle j ≺ m.hid_dim ⟦
-        when h[j] ≽ eps ⟦ out ← out ⊕ (h[j] ⊗ w2[j]) · ⟧
+        when h[j] ≽ eps ⟦ out ← out ⊕ (h[j] ⊗ w2[j ⊗ m.out_dim]) · ⟧
         j ← j ⊕ 1 ·
     ⟧
     yield out ·
@@ -217,6 +244,8 @@ process _ie_write_f64_at⦅int64 buf ⸴ int64 off ⸴ float64 val⦆ → int64 
         pe_set_byte⦅buf ⸴ off ⊕ i ⸴ pe_get_byte⦅dp ⸴ i⦆⦆ ·
         i ← i ⊕ 1 ·
     ⟧
+    VirtualFree⦅dp ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅tmp ⸴ 0 ⸴ 32768⦆ ·
     yield 0 ·
 ⟧
 
@@ -228,7 +257,10 @@ process _ie_read_f64_at⦅int64 buf ⸴ int64 off⦆ → float64 ⟦
         pe_set_byte⦅dp ⸴ i ⸴ pe_get_byte⦅buf ⸴ off ⊕ i⦆⦆ ·
         i ← i ⊕ 1 ·
     ⟧
-    yield tmp[0] ·
+    float64 res ↦ tmp[0] ·
+    VirtualFree⦅dp ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅tmp ⸴ 0 ⸴ 32768⦆ ·
+    yield res ·
 ⟧
 
 process _ie_fnv1a_ckpt⦅int64 buf ⸴ int64 tot⦆ → int64 ⟦
@@ -245,12 +277,19 @@ process _ie_fnv1a_ckpt⦅int64 buf ⸴ int64 tot⦆ → int64 ⟦
 ⟧
 
 process ie_save_q8_full_ckpt⦅LowCostQ8MLP qm ⸴ text path⦆ → int64 ⟦
+    when qm.in_dim ≼ 0 ∨ qm.in_dim ≻ 65536 ∨ qm.hid_dim ≼ 0 ∨ qm.hid_dim ≻ 65536 ∨ qm.out_dim ≼ 0 ∨ qm.out_dim ≻ 65536 ⟦ yield 0 ⊖ 1 · ⟧
+    when qm.q_w1 ≡ 0 ∨ qm.q_w2 ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 ok_sc ↦ 0 ·
+    when qm.scale1 ≻ 0.0 ∧ qm.scale1 ≺ 1000000000000.0 ∧ qm.scale2 ≻ 0.0 ∧ qm.scale2 ≺ 1000000000000.0 ⟦ ok_sc ← 1 · ⟧
+    when ok_sc ≡ 0 ⟦ yield 0 ⊖ 4 · ⟧
     int64 n1 ↦ qm.in_dim ⊗ qm.hid_dim ·
     int64 n2 ↦ qm.hid_dim ⊗ qm.out_dim ·
     int64 b1_b ↦ qm.hid_dim ⊗ 8 ·
     int64 b2_b ↦ qm.out_dim ⊗ 8 ·
     int64 tot ↦ 64 ⊕ n1 ⊕ n2 ⊕ b1_b ⊕ b2_b ·
+    when tot ≻ 1048576 ⟦ yield 0 ⊖ 1 · ⟧
     int64 buf ↦ VirtualAlloc⦅0 ⸴ tot ⊕ 64 ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
     pe_set_u64⦅buf ⸴ 0 ⸴ 61921600385357⦆ ·
     pe_set_u64⦅buf ⸴ 8 ⸴ 1⦆ ·
     pe_set_u64⦅buf ⸴ 16 ⸴ qm.in_dim⦆ ·
@@ -277,60 +316,110 @@ process ie_save_q8_full_ckpt⦅LowCostQ8MLP qm ⸴ text path⦆ → int64 ⟦
     int64 csum ↦ _ie_fnv1a_ckpt⦅buf ⸴ tot⦆ ·
     pe_set_u64⦅buf ⸴ 56 ⸴ csum⦆ ·
 
-    int64 h ↦ CreateFileA⦅path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
-    when h ≡ 0 ⊖ 1 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 1 · ⟧
+    // Stage to <path>.tmp first so serialization/IO failure never corrupts an existing checkpoint
+    int64 tpath ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
+    when tpath ≡ 0 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 3 · ⟧
+    int64 pi ↦ 0 ·
+    cycle pe_get_byte⦅path ⸴ pi⦆ ≠ 0 ∧ pi ≺ 1000 ⟦
+        pe_set_byte⦅tpath ⸴ pi ⸴ pe_get_byte⦅path ⸴ pi⦆⦆ ·
+        pi ← pi ⊕ 1 ·
+    ⟧
+    when pi ≡ 0 ∨ pi ≽ 1000 ⟦ VirtualFree⦅tpath ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 1 · ⟧
+    pe_set_byte⦅tpath ⸴ pi ⸴ 46⦆ · pe_set_byte⦅tpath ⸴ pi ⊕ 1 ⸴ 116⦆ ·
+    pe_set_byte⦅tpath ⸴ pi ⊕ 2 ⸴ 109⦆ · pe_set_byte⦅tpath ⸴ pi ⊕ 3 ⸴ 112⦆ · pe_set_byte⦅tpath ⸴ pi ⊕ 4 ⸴ 0⦆ ·
     int64 bw ↦ VirtualAlloc⦅0 ⸴ 8 ⸴ 12288 ⸴ 4⦆ ·
+    when bw ≡ 0 ⟦ VirtualFree⦅tpath ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 3 · ⟧
+
+    int64 ht ↦ CreateFileA⦅tpath ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    when ht ≡ 0 ⊖ 1 ⟦ VirtualFree⦅bw ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅tpath ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 1 · ⟧
+    int64 tok ↦ WriteFile⦅ht ⸴ buf ⸴ tot ⸴ bw ⸴ 0⦆ ·
+    int64 twrote ↦ _ie_get_u64_le⦅bw ⸴ 0⦆ ·
+    CloseHandle⦅ht⦆ ·
+    when tok ≡ 0 ∨ twrote ≠ tot ⟦
+        DeleteFileA⦅tpath⦆ ·
+        VirtualFree⦅bw ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅tpath ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ⊖ 2 ·
+    ⟧
+
+    int64 h ↦ CreateFileA⦅path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    when h ≡ 0 ⊖ 1 ⟦
+        DeleteFileA⦅tpath⦆ ·
+        VirtualFree⦅bw ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅tpath ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ⊖ 1 ·
+    ⟧
+    pe_set_u64⦅bw ⸴ 0 ⸴ 0⦆ ·
     int64 ok ↦ WriteFile⦅h ⸴ buf ⸴ tot ⸴ bw ⸴ 0⦆ ·
+    int64 wrote ↦ _ie_get_u64_le⦅bw ⸴ 0⦆ ·
     CloseHandle⦅h⦆ ·
+    DeleteFileA⦅tpath⦆ ·
     VirtualFree⦅bw ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅tpath ⸴ 0 ⸴ 32768⦆ ·
     VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
-    when ok ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    when ok ≡ 0 ∨ wrote ≠ tot ⟦ yield 0 ⊖ 2 · ⟧
     yield tot ·
 ⟧
 
-// Returns valid LowCostQ8MLP on success, or LowCostQ8MLP with in_dim <= 0 (error code: -1 IO, -2 magic/ver, -3 trunc, -4 checksum)
+// Returns valid LowCostQ8MLP on success, or LowCostQ8MLP with in_dim <= 0 (error code: -1 IO, -2 magic/ver/scale, -3 trunc/bounds, -4 checksum, -9 OOM)
 process ie_load_q8_full_ckpt⦅text path⦆ → LowCostQ8MLP ⟦
-    ArenaPlan empty_ap ↦ mem_arena_new⦅64⦆ ·
-    array<float64> eb ↦ mem_arena_alloc_f64⦅empty_ap ⸴ 1⦆ ·
     int64 h ↦ CreateFileA⦅path ⸴ 2147483648 ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
-    when h ≡ 0 ⊖ 1 ⟦
-        yield record_init LowCostQ8MLP ⟦ in_dim ↦ 0 ⊖ 1 ⸴ hid_dim ↦ 0 ⸴ out_dim ↦ 0 ⸴ q_w1 ↦ 0 ⸴ scale1 ↦ 0.0 ⸴ b1 ↦ eb ⸴ q_w2 ↦ 0 ⸴ scale2 ↦ 0.0 ⸴ b2 ↦ eb ⸴ h_buf ↦ eb ⸴ arena ↦ empty_ap ⟧ ·
-    ⟧
-    int64 buf ↦ VirtualAlloc⦅0 ⸴ 1048576 ⸴ 12288 ⸴ 4⦆ ·
+    when h ≡ 0 ⊖ 1 ⟦ yield _ie_err_q8_mlp⦅0 ⊖ 1⦆ · ⟧
+    int64 fsz ↦ GetFileSize⦅h ⸴ 0⦆ ·
+    when fsz ≺ 64 ∨ fsz ≻ 1048576 ⟦ CloseHandle⦅h⦆ · yield _ie_err_q8_mlp⦅0 ⊖ 3⦆ · ⟧
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ 1048584 ⸴ 12288 ⸴ 4⦆ ·
     int64 br ↦ VirtualAlloc⦅0 ⸴ 8 ⸴ 12288 ⸴ 4⦆ ·
-    int64 ok ↦ ReadFile⦅h ⸴ buf ⸴ 1048576 ⸴ br ⸴ 0⦆ ·
+    when buf ≡ 0 ∨ br ≡ 0 ⟦
+        when buf ≠ 0 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · ⟧
+        when br ≠ 0 ⟦ VirtualFree⦅br ⸴ 0 ⸴ 32768⦆ · ⟧
+        CloseHandle⦅h⦆ ·
+        yield _ie_err_q8_mlp⦅0 ⊖ 9⦆ ·
+    ⟧
+    int64 ok ↦ ReadFile⦅h ⸴ buf ⸴ 1048580 ⸴ br ⸴ 0⦆ ·
     CloseHandle⦅h⦆ ·
     int64 got ↦ _ie_get_u64_le⦅br ⸴ 0⦆ ·
     VirtualFree⦅br ⸴ 0 ⸴ 32768⦆ ·
-    when ok ≡ 0 ∨ got ≺ 64 ⟦
+    when ok ≡ 0 ∨ got ≺ 64 ∨ got ≻ 1048576 ⟦
         VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
-        yield record_init LowCostQ8MLP ⟦ in_dim ↦ 0 ⊖ 3 ⸴ hid_dim ↦ 0 ⸴ out_dim ↦ 0 ⸴ q_w1 ↦ 0 ⸴ scale1 ↦ 0.0 ⸴ b1 ↦ eb ⸴ q_w2 ↦ 0 ⸴ scale2 ↦ 0.0 ⸴ b2 ↦ eb ⸴ h_buf ↦ eb ⸴ arena ↦ empty_ap ⟧ ·
+        yield _ie_err_q8_mlp⦅0 ⊖ 3⦆ ·
     ⟧
     when _ie_get_u64_le⦅buf ⸴ 0⦆ ≠ 61921600385357 ∨ _ie_get_u64_le⦅buf ⸴ 8⦆ ≠ 1 ⟦
         VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
-        yield record_init LowCostQ8MLP ⟦ in_dim ↦ 0 ⊖ 2 ⸴ hid_dim ↦ 0 ⸴ out_dim ↦ 0 ⸴ q_w1 ↦ 0 ⸴ scale1 ↦ 0.0 ⸴ b1 ↦ eb ⸴ q_w2 ↦ 0 ⸴ scale2 ↦ 0.0 ⸴ b2 ↦ eb ⸴ h_buf ↦ eb ⸴ arena ↦ empty_ap ⟧ ·
+        yield _ie_err_q8_mlp⦅0 ⊖ 2⦆ ·
     ⟧
     int64 in_d ↦ _ie_get_u64_le⦅buf ⸴ 16⦆ ·
     int64 hid_d ↦ _ie_get_u64_le⦅buf ⸴ 24⦆ ·
     int64 out_d ↦ _ie_get_u64_le⦅buf ⸴ 32⦆ ·
+    when in_d ≼ 0 ∨ in_d ≻ 65536 ∨ hid_d ≼ 0 ∨ hid_d ≻ 65536 ∨ out_d ≼ 0 ∨ out_d ≻ 65536 ⟦
+        VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+        yield _ie_err_q8_mlp⦅0 ⊖ 3⦆ ·
+    ⟧
     int64 n1 ↦ in_d ⊗ hid_d ·
     int64 n2 ↦ hid_d ⊗ out_d ·
     int64 need ↦ 64 ⊕ n1 ⊕ n2 ⊕ (hid_d ⊗ 8) ⊕ (out_d ⊗ 8) ·
-    when in_d ≼ 0 ∨ hid_d ≼ 0 ∨ out_d ≼ 0 ∨ got ≠ need ⟦
+    when need ≻ 1048576 ∨ got ≠ need ⟦
         VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
-        yield record_init LowCostQ8MLP ⟦ in_dim ↦ 0 ⊖ 3 ⸴ hid_dim ↦ 0 ⸴ out_dim ↦ 0 ⸴ q_w1 ↦ 0 ⸴ scale1 ↦ 0.0 ⸴ b1 ↦ eb ⸴ q_w2 ↦ 0 ⸴ scale2 ↦ 0.0 ⸴ b2 ↦ eb ⸴ h_buf ↦ eb ⸴ arena ↦ empty_ap ⟧ ·
+        yield _ie_err_q8_mlp⦅0 ⊖ 3⦆ ·
     ⟧
     int64 stored_csum ↦ _ie_get_u64_le⦅buf ⸴ 56⦆ ·
     int64 calc_csum ↦ _ie_fnv1a_ckpt⦅buf ⸴ need⦆ ·
     when stored_csum ≠ calc_csum ⟦
         VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
-        yield record_init LowCostQ8MLP ⟦ in_dim ↦ 0 ⊖ 4 ⸴ hid_dim ↦ 0 ⸴ out_dim ↦ 0 ⸴ q_w1 ↦ 0 ⸴ scale1 ↦ 0.0 ⸴ b1 ↦ eb ⸴ q_w2 ↦ 0 ⸴ scale2 ↦ 0.0 ⸴ b2 ↦ eb ⸴ h_buf ↦ eb ⸴ arena ↦ empty_ap ⟧ ·
+        yield _ie_err_q8_mlp⦅0 ⊖ 4⦆ ·
     ⟧
 
     float64 sc1 ↦ _ie_read_f64_at⦅buf ⸴ 40⦆ ·
     float64 sc2 ↦ _ie_read_f64_at⦅buf ⸴ 48⦆ ·
+    int64 ok_sc ↦ 0 ·
+    when sc1 ≻ 0.0 ∧ sc1 ≺ 1000000000000.0 ∧ sc2 ≻ 0.0 ∧ sc2 ≺ 1000000000000.0 ⟦ ok_sc ← 1 · ⟧
+    when ok_sc ≡ 0 ⟦
+        VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+        yield _ie_err_q8_mlp⦅0 ⊖ 2⦆ ·
+    ⟧
     int64 slab_bytes ↦ mem_plan_arena_bytes⦅3 ⸴ hid_d ⊕ out_d⦆ ⊕ mem_align16⦅n1 ⊕ n2 ⊕ 64⦆ ·
     ArenaPlan ap ↦ mem_arena_new⦅slab_bytes⦆ ·
+    when ap.base_ptr ≡ 0 ⟦
+        VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+        yield _ie_err_q8_mlp⦅0 ⊖ 9⦆ ·
+    ⟧
     int64 qw1 ↦ ap.base_ptr ⊕ ap.offset · ap.offset ← ap.offset ⊕ mem_align16⦅n1 ⊕ 16⦆ ·
     int64 qw2 ↦ ap.base_ptr ⊕ ap.offset · ap.offset ← ap.offset ⊕ mem_align16⦅n2 ⊕ 16⦆ ·
     array<float64> qb1 ↦ mem_arena_alloc_f64⦅ap ⸴ hid_d⦆ ·
@@ -351,7 +440,6 @@ process ie_load_q8_full_ckpt⦅text path⦆ → LowCostQ8MLP ⟦
     cycle i ≺ out_d ⟦ qb2[i] ← _ie_read_f64_at⦅buf ⸴ pos ⊕ (i ⊗ 8)⦆ · i ← i ⊕ 1 · ⟧
 
     VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
-    mem_arena_free⦅empty_ap⦆ ·
     yield record_init LowCostQ8MLP ⟦
         in_dim ↦ in_d ⸴ hid_dim ↦ hid_d ⸴ out_dim ↦ out_d ⸴
         q_w1 ↦ qw1 ⸴ scale1 ↦ sc1 ⸴ b1 ↦ qb1 ⸴
@@ -413,8 +501,8 @@ process ie_accum_microbatch⦅NativeMLP m ⸴ GradAccumState ga ⸴ array<float6
     int64 k ↦ 0 ·
     cycle k ≺ m.out_dim ⟦
         float64 err ↦ yp[k] ⊖ target[k] ·
-        loss ← loss ⊕ (err ⊗ err) ·
-        d_out[k] ← 2.0 ⊗ err ·
+        loss ← loss ⊕ (0.5 ⊗ err ⊗ err) ·
+        d_out[k] ← err ·
         k ← k ⊕ 1 ·
     ⟧
     // Accumulate layer 2 gradients (do NOT touch m.w2 or m.b2)
