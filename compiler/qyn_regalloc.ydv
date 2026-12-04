@@ -42,6 +42,14 @@ process regalloc_run⦅IRModule m ⸴ int64 max_regs⦆ → RegAllocResult ⟦
     when max_regs ≻ 5 ⟦ max_regs ← 5 · ⟧
     when max_regs ≺ 1 ⟦ max_regs ← 1 · ⟧
     int64 n ↦ m.vreg_cnt ·
+    when n ≻ 16384 ∨ n ≺ 0 ⟦
+        yield record_init RegAllocResult ⟦
+            vreg_reg ↦ 0 ⸴
+            vreg_spill ↦ 0 ⸴
+            spill_cnt ↦ 0 ⊖ 1 ⸴
+            peak_live ↦ 0
+        ⟧ ·
+    ⟧
     int64 iv_start ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
     int64 iv_end ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
     int64 v_reg ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
@@ -653,18 +661,26 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                 ⟧
             ⟧
             when flg ≡ 0 ∨ flg ≡ 3 ⟦
-                // Load args 0..3 from [rsp+160+k*8] -> RCX, RDX, R8, R9
+                // Load args 0..3 from [rsp+arg_stage_off+k*8] -> RCX/RDX/R8/R9 and XMM0..XMM3
                 when s2 ≻ 0 ⟦
-                    pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 139⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 140⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 36⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 4 ⸴ arg_stage_off⦆ · p ← p ⊕ 8 ·
+                    pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 139⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 140⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 36⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 4 ⸴ arg_stage_off⦆ ·
+                    pe_set_byte⦅code_buf ⸴ p ⊕ 8 ⸴ 242⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 9 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 10 ⸴ 16⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 11 ⸴ 132⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 12 ⸴ 36⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 13 ⸴ arg_stage_off⦆ ·
+                    p ← p ⊕ 17 ·
                 ⟧
                 when s2 ≻ 1 ⟦
-                    pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 139⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 148⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 36⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 4 ⸴ arg_stage_off ⊕ 8⦆ · p ← p ⊕ 8 ·
+                    pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 139⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 148⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 36⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 4 ⸴ arg_stage_off ⊕ 8⦆ ·
+                    pe_set_byte⦅code_buf ⸴ p ⊕ 8 ⸴ 242⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 9 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 10 ⸴ 16⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 11 ⸴ 140⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 12 ⸴ 36⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 13 ⸴ arg_stage_off ⊕ 8⦆ ·
+                    p ← p ⊕ 17 ·
                 ⟧
                 when s2 ≻ 2 ⟦
-                    pe_set_byte⦅code_buf ⸴ p ⸴ 76⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 139⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 132⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 36⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 4 ⸴ arg_stage_off ⊕ 16⦆ · p ← p ⊕ 8 ·
+                    pe_set_byte⦅code_buf ⸴ p ⸴ 76⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 139⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 132⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 36⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 4 ⸴ arg_stage_off ⊕ 16⦆ ·
+                    pe_set_byte⦅code_buf ⸴ p ⊕ 8 ⸴ 242⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 9 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 10 ⸴ 16⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 11 ⸴ 148⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 12 ⸴ 36⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 13 ⸴ arg_stage_off ⊕ 16⦆ ·
+                    p ← p ⊕ 17 ·
                 ⟧
                 when s2 ≻ 3 ⟦
-                    pe_set_byte⦅code_buf ⸴ p ⸴ 76⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 139⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 140⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 36⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 4 ⸴ arg_stage_off ⊕ 24⦆ · p ← p ⊕ 8 ·
+                    pe_set_byte⦅code_buf ⸴ p ⸴ 76⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 139⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 140⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 36⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 4 ⸴ arg_stage_off ⊕ 24⦆ ·
+                    pe_set_byte⦅code_buf ⸴ p ⊕ 8 ⸴ 242⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 9 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 10 ⸴ 16⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 11 ⸴ 156⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 12 ⸴ 36⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 13 ⸴ arg_stage_off ⊕ 24⦆ ·
+                    p ← p ⊕ 17 ·
                 ⟧
                 // Copy stack args 4..nargs-1 to [rsp + 32 + (k-4)*8]
                 int64 ak ↦ 4 ·
