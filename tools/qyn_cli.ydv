@@ -31,9 +31,18 @@ process _qcli_parse⦅int64 cmd ⸴ int64 a1 ⸴ int64 a2⦆ → int64 ⟦
         when cnt ≡ 1 ⟦ dst ← a1 · ⟧
         when cnt ≡ 2 ⟦ dst ← a2 · ⟧
         int64 k ↦ 0 ·
-        cycle pe_get_byte⦅cmd ⸴ i⦆ ≻ 32 ⟦
-            when dst ≠ 0 ∧ k ≺ 250 ⟦ pe_set_byte⦅dst ⸴ k ⸴ pe_get_byte⦅cmd ⸴ i⦆⦆ · k ← k ⊕ 1 · ⟧
+        when pe_get_byte⦅cmd ⸴ i⦆ ≡ 34 ⟦
             i ← i ⊕ 1 ·
+            cycle pe_get_byte⦅cmd ⸴ i⦆ ≠ 0 ∧ pe_get_byte⦅cmd ⸴ i⦆ ≠ 34 ⟦
+                when dst ≠ 0 ∧ k ≺ 250 ⟦ pe_set_byte⦅dst ⸴ k ⸴ pe_get_byte⦅cmd ⸴ i⦆⦆ · k ← k ⊕ 1 · ⟧
+                i ← i ⊕ 1 ·
+            ⟧
+            when pe_get_byte⦅cmd ⸴ i⦆ ≡ 34 ⟦ i ← i ⊕ 1 · ⟧
+        ⟧ otherwise ⟦
+            cycle pe_get_byte⦅cmd ⸴ i⦆ ≻ 32 ⟦
+                when dst ≠ 0 ∧ k ≺ 250 ⟦ pe_set_byte⦅dst ⸴ k ⸴ pe_get_byte⦅cmd ⸴ i⦆⦆ · k ← k ⊕ 1 · ⟧
+                i ← i ⊕ 1 ·
+            ⟧
         ⟧
         when dst ≠ 0 ⟦ pe_set_byte⦅dst ⸴ k ⸴ 0⦆ · ⟧
         cnt ← cnt ⊕ 1 ·
@@ -47,12 +56,14 @@ process _qcli_exec⦅int64 cmdline⦆ → int64 ⟦
     pe_set_u32⦅si ⸴ 0 ⸴ 104⦆ ·
     int64 ok ↦ CreateProcessA⦅0 ⸴ cmdline ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ si ⸴ pi⦆ ·
     when ok ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
-    int64 hp ↦ pe_get_byte⦅pi ⸴ 0⦆ ⊕ (pe_get_byte⦅pi ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 3⦆ ⊗ 16777216) ·
+    int64 hp ↦ pe_get_byte⦅pi ⸴ 0⦆ ⊕ (pe_get_byte⦅pi ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 3⦆ ⊗ 16777216) ⊕ ((pe_get_byte⦅pi ⸴ 4⦆ ⊕ (pe_get_byte⦅pi ⸴ 5⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 6⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 7⦆ ⊗ 16777216)) ⊗ 4294967296) ·
+    int64 ht ↦ pe_get_byte⦅pi ⸴ 8⦆ ⊕ (pe_get_byte⦅pi ⸴ 9⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 10⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 11⦆ ⊗ 16777216) ⊕ ((pe_get_byte⦅pi ⸴ 12⦆ ⊕ (pe_get_byte⦅pi ⸴ 13⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 14⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 15⦆ ⊗ 16777216)) ⊗ 4294967296) ·
     WaitForSingleObject⦅hp ⸴ 30000⦆ ·
     int64 ec ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
     GetExitCodeProcess⦅hp ⸴ ec⦆ ·
     CloseHandle⦅hp⦆ ·
-    yield pe_get_byte⦅ec ⸴ 0⦆ ⊕ (pe_get_byte⦅ec ⸴ 1⦆ ⊗ 256) ·
+    CloseHandle⦅ht⦆ ·
+    yield pe_get_byte⦅ec ⸴ 0⦆ ⊕ (pe_get_byte⦅ec ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅ec ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅ec ⸴ 3⦆ ⊗ 16777216) ·
 ⟧
 
 process _qcli_cat⦅int64 dst ⸴ int64 pos ⸴ int64 src⦆ → int64 ⟦
@@ -60,6 +71,18 @@ process _qcli_cat⦅int64 dst ⸴ int64 pos ⸴ int64 src⦆ → int64 ⟦
     cycle pe_get_byte⦅src ⸴ i⦆ ≠ 0 ⟦ pe_set_byte⦅dst ⸴ pos ⊕ i ⸴ pe_get_byte⦅src ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
     pe_set_byte⦅dst ⸴ pos ⊕ i ⸴ 0⦆ ·
     yield pos ⊕ i ·
+⟧
+
+process _qcli_run_compiler⦅int64 cl ⸴ int64 args_suffix⦆ → int64 ⟦
+    int64 p ↦ _qcli_cat⦅cl ⸴ 0 ⸴ "bin\\qyn_native.exe "⦆ ·
+    _qcli_cat⦅cl ⸴ p ⸴ args_suffix⦆ ·
+    int64 rc ↦ _qcli_exec⦅cl⦆ ·
+    when rc ≽ 0 ⟦ yield rc · ⟧
+    p ← _qcli_cat⦅cl ⸴ 0 ⸴ "qyn_native.exe "⦆ ·
+    _qcli_cat⦅cl ⸴ p ⸴ args_suffix⦆ ·
+    rc ← _qcli_exec⦅cl⦆ ·
+    when rc ≺ 0 ⟦ emit "[qyn_cli] ERROR: Could not launch qyn_native.exe\n" · yield 2 · ⟧
+    yield rc ·
 ⟧
 
 process main⦅⦆ → int64 ⟦
@@ -78,24 +101,27 @@ process main⦅⦆ → int64 ⟦
     ⟧
     when argc ≺ 3 ⟦ emit "Missing <file.ydv>\n" · yield 1 · ⟧
     int64 cl ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
+    int64 suf ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
     when _qcli_eq⦅a1 ⸴ "check"⦆ ≡ 1 ⟦
-        int64 p ↦ _qcli_cat⦅cl ⸴ 0 ⸴ "bin\\qyn_native.exe --check "⦆ ·
-        _qcli_cat⦅cl ⸴ p ⸴ a2⦆ ·
-        yield _qcli_exec⦅cl⦆ ·
+        int64 p ↦ _qcli_cat⦅suf ⸴ 0 ⸴ "--check "⦆ ·
+        _qcli_cat⦅suf ⸴ p ⸴ a2⦆ ·
+        yield _qcli_run_compiler⦅cl ⸴ suf⦆ ·
     ⟧
     when _qcli_eq⦅a1 ⸴ "build"⦆ ≡ 1 ⟦
-        int64 p2 ↦ _qcli_cat⦅cl ⸴ 0 ⸴ "bin\\qyn_native.exe "⦆ ·
-        p2 ← _qcli_cat⦅cl ⸴ p2 ⸴ a2⦆ ·
-        _qcli_cat⦅cl ⸴ p2 ⸴ " -o qyn_out.exe"⦆ ·
-        yield _qcli_exec⦅cl⦆ ·
+        int64 p2 ↦ _qcli_cat⦅suf ⸴ 0 ⸴ a2⦆ ·
+        _qcli_cat⦅suf ⸴ p2 ⸴ " -o qyn_out.exe"⦆ ·
+        yield _qcli_run_compiler⦅cl ⸴ suf⦆ ·
     ⟧
     when _qcli_eq⦅a1 ⸴ "run"⦆ ≡ 1 ⟦
-        int64 p3 ↦ _qcli_cat⦅cl ⸴ 0 ⸴ "bin\\qyn_native.exe "⦆ ·
-        p3 ← _qcli_cat⦅cl ⸴ p3 ⸴ a2⦆ ·
-        _qcli_cat⦅cl ⸴ p3 ⸴ " -o qyn_out.exe"⦆ ·
-        int64 brc ↦ _qcli_exec⦅cl⦆ ·
+        int64 p3 ↦ _qcli_cat⦅suf ⸴ 0 ⸴ a2⦆ ·
+        _qcli_cat⦅suf ⸴ p3 ⸴ " -o qyn_out.exe"⦆ ·
+        int64 brc ↦ _qcli_run_compiler⦅cl ⸴ suf⦆ ·
         when brc ≠ 0 ⟦ yield brc · ⟧
-        yield _qcli_exec⦅"qyn_out.exe"⦆ ·
+        _qcli_cat⦅cl ⸴ 0 ⸴ "qyn_out.exe"⦆ ·
+        int64 rrc ↦ _qcli_exec⦅cl⦆ ·
+        when rrc ≺ 0 ⟦ emit "[qyn_cli] ERROR: Could not launch qyn_out.exe\n" · yield 2 · ⟧
+        yield rrc ·
     ⟧
+    emit "Usage: qyn_cli <build|run|check|doctor> [file.ydv]\n" ·
     yield 1 ·
 ⟧

@@ -90,11 +90,16 @@ process main⦅⦆ → int64 ⟦
                 qp ← _dbg_append_i64⦅qdbg ⸴ qp ⸴ line⦆ ·
                 qp ← _dbg_append_cstr⦅qdbg ⸴ qp ⸴ " name="⦆ ·
                 int64 j ↦ i ⊕ 8 ·
-                cycle j ≺ sz ∧ pe_get_byte⦅sbuf ⸴ j⦆ ≠ 40 ∧ pe_get_byte⦅sbuf ⸴ j⦆ ≠ 10 ⟦
-                    pe_set_byte⦅qdbg ⸴ qp ⸴ pe_get_byte⦅sbuf ⸴ j⦆⦆ · qp ← qp ⊕ 1 · j ← j ⊕ 1 ·
+                cycle j ≺ sz ∧ pe_get_byte⦅sbuf ⸴ j⦆ ≡ 32 ⟦ j ← j ⊕ 1 · ⟧
+                int64 nlen ↦ 0 ·
+                cycle j ≺ sz ⟦
+                    int64 ch ↦ pe_get_byte⦅sbuf ⸴ j⦆ ·
+                    when (ch ≽ 97 ∧ ch ≼ 122) ∨ (ch ≽ 65 ∧ ch ≼ 90) ∨ (ch ≽ 48 ∧ ch ≼ 57) ∨ ch ≡ 95 ⟦
+                        pe_set_byte⦅qdbg ⸴ qp ⸴ ch⦆ · qp ← qp ⊕ 1 · nlen ← nlen ⊕ 1 · j ← j ⊕ 1 ·
+                    ⟧ otherwise ⟦ break · ⟧
                 ⟧
                 pe_set_byte⦅qdbg ⸴ qp ⸴ 10⦆ · qp ← qp ⊕ 1 ·
-                sym_cnt ← sym_cnt ⊕ 1 ·
+                when nlen ≻ 0 ⟦ sym_cnt ← sym_cnt ⊕ 1 · ⟧
                 i ← j ·
             ⟧ otherwise ⟦ i ← i ⊕ 1 · ⟧
         ⟧
@@ -108,15 +113,23 @@ process main⦅⦆ → int64 ⟦
     pe_set_u32⦅si ⸴ 0 ⸴ 104⦆ ·
     int64 ok ↦ CreateProcessA⦅0 ⸴ exe_path ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ si ⸴ pi⦆ ·
     when ok ≡ 0 ⟦ emit "[QDBG] Failed to launch target\n" · yield 3 · ⟧
-    int64 hproc ↦ pe_get_byte⦅pi ⸴ 0⦆ ⊕ (pe_get_byte⦅pi ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 3⦆ ⊗ 16777216) ·
+    int64 hproc ↦ pe_get_byte⦅pi ⸴ 0⦆ ⊕ (pe_get_byte⦅pi ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 3⦆ ⊗ 16777216) ⊕ ((pe_get_byte⦅pi ⸴ 4⦆ ⊕ (pe_get_byte⦅pi ⸴ 5⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 6⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 7⦆ ⊗ 16777216)) ⊗ 4294967296) ·
+    int64 hthr ↦ pe_get_byte⦅pi ⸴ 8⦆ ⊕ (pe_get_byte⦅pi ⸴ 9⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 10⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 11⦆ ⊗ 16777216) ⊕ ((pe_get_byte⦅pi ⸴ 12⦆ ⊕ (pe_get_byte⦅pi ⸴ 13⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 14⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 15⦆ ⊗ 16777216)) ⊗ 4294967296) ·
     WaitForSingleObject⦅hproc ⸴ 10000⦆ ·
     int64 ec ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
     GetExitCodeProcess⦅hproc ⸴ ec⦆ ·
     int64 rc ↦ pe_get_byte⦅ec ⸴ 0⦆ ⊕ (pe_get_byte⦅ec ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅ec ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅ec ⸴ 3⦆ ⊗ 16777216) ·
     CloseHandle⦅hproc⦆ ·
+    CloseHandle⦅hthr⦆ ·
 
     emit "[QDBG] symbols=" · emit sym_cnt · emit " exit_code=" · emit rc ·
     when rc ≡ 99 ⟦ emit " trap=ARRAY_BOUNDS_OOB\n" · ⟧
-    otherwise ⟦ when rc ≡ 0 ⟦ emit " status=OK\n" · ⟧ otherwise ⟦ emit " status=NONZERO\n" · ⟧ ⟧
+    otherwise ⟦
+        when rc ≡ 3221225477 ⟦ emit " trap=ACCESS_VIOLATION\n" · ⟧
+        otherwise ⟦
+            when rc ≡ 3221225620 ⟦ emit " trap=DIVIDE_BY_ZERO\n" · ⟧
+            otherwise ⟦ when rc ≡ 0 ⟦ emit " status=OK\n" · ⟧ otherwise ⟦ emit " status=NONZERO\n" · ⟧ ⟧
+        ⟧
+    ⟧
     yield 0 ·
 ⟧

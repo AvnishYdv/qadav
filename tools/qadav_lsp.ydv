@@ -137,6 +137,9 @@ process _lsp_index_symbols⦅int64 doc ⸴ int64 dlen ⸴ int64 sym_buf⦆ → i
             when matched ≡ 0 ∧ i ⊕ 7 ≺ dlen ∧ pe_get_byte⦅doc ⸴ i⦆ ≡ 114 ∧ pe_get_byte⦅doc ⸴ i ⊕ 1⦆ ≡ 101 ∧ pe_get_byte⦅doc ⸴ i ⊕ 2⦆ ≡ 99 ∧ pe_get_byte⦅doc ⸴ i ⊕ 3⦆ ≡ 111 ∧ pe_get_byte⦅doc ⸴ i ⊕ 4⦆ ≡ 114 ∧ pe_get_byte⦅doc ⸴ i ⊕ 5⦆ ≡ 100 ∧ pe_get_byte⦅doc ⸴ i ⊕ 6⦆ ≡ 32 ⟦
                 matched ← 1 · kind ← 23 · kw_len ← 7 ·
             ⟧
+            when matched ≡ 0 ∧ i ⊕ 8 ≺ dlen ∧ pe_get_byte⦅doc ⸴ i⦆ ≡ 118 ∧ pe_get_byte⦅doc ⸴ i ⊕ 1⦆ ≡ 97 ∧ pe_get_byte⦅doc ⸴ i ⊕ 2⦆ ≡ 114 ∧ pe_get_byte⦅doc ⸴ i ⊕ 3⦆ ≡ 105 ∧ pe_get_byte⦅doc ⸴ i ⊕ 4⦆ ≡ 97 ∧ pe_get_byte⦅doc ⸴ i ⊕ 5⦆ ≡ 110 ∧ pe_get_byte⦅doc ⸴ i ⊕ 6⦆ ≡ 116 ∧ pe_get_byte⦅doc ⸴ i ⊕ 7⦆ ≡ 32 ⟦
+                matched ← 1 · kind ← 22 · kw_len ← 8 ·
+            ⟧
             when matched ≡ 1 ⟦
                 int64 j ↦ i ⊕ kw_len ·
                 cycle j ≺ dlen ∧ pe_get_byte⦅doc ⸴ j⦆ ≡ 32 ⟦ j ← j ⊕ 1 · ⟧
@@ -159,27 +162,100 @@ process _lsp_index_symbols⦅int64 doc ⸴ int64 dlen ⸴ int64 sym_buf⦆ → i
     yield cnt ·
 ⟧
 
-// Run bin\qyn_native.exe --check on synced document and return compiler exit code
-process _lsp_run_compiler_check⦅int64 doc ⸴ int64 dlen⦆ → int64 ⟦
+// Run qyn_native.exe --check on synced document; returns 0=ok, >0=compiler exit code, -1=compiler not found
+process _lsp_run_compiler_check⦅int64 doc ⸴ int64 dlen ⸴ int64 err_buf ⸴ int64 line_out⦆ → int64 ⟦
+    pe_set_byte⦅err_buf ⸴ 0 ⸴ 0⦆ ·
+    pe_set_u64⦅line_out ⸴ 0 ⸴ 0⦆ ·
     int64 h ↦ CreateFileA⦅"_qadav_lsp_chk.ydv" ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
-    when h ≡ (0 ⊖ 1) ⟦ yield 0 · ⟧
+    when h ≡ (0 ⊖ 1) ⟦
+        _lsp_append_cstr⦅err_buf ⸴ 0 ⸴ "Failed to write temporary check file"⦆ ·
+        pe_set_byte⦅err_buf ⸴ 36 ⸴ 0⦆ ·
+        yield 0 ⊖ 1 ·
+    ⟧
     int64 wr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
     WriteFile⦅h ⸴ doc ⸴ dlen ⸴ wr ⸴ 0⦆ ·
     CloseHandle⦅h⦆ ·
+
+    int64 sa ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u32⦅sa ⸴ 0 ⸴ 24⦆ ·
+    pe_set_u64⦅sa ⸴ 8 ⸴ 0⦆ ·
+    pe_set_u32⦅sa ⸴ 16 ⸴ 1⦆ ·
+    int64 h_err ↦ CreateFileA⦅"_qadav_lsp_err.txt" ⸴ 1073741824 ⸴ 3 ⸴ sa ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+
     int64 si ↦ VirtualAlloc⦅0 ⸴ 128 ⸴ 12288 ⸴ 4⦆ ·
     int64 pi ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
     pe_set_u32⦅si ⸴ 0 ⸴ 104⦆ ·
-    int64 ok ↦ CreateProcessA⦅0 ⸴ "bin\\qyn_native.exe --check _qadav_lsp_chk.ydv" ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 134217728 ⸴ 0 ⸴ 0 ⸴ si ⸴ pi⦆ ·
-    int64 rc ↦ 0 ·
+    int64 inh ↦ 0 ·
+    when h_err ≠ (0 ⊖ 1) ⟦
+        pe_set_u32⦅si ⸴ 60 ⸴ 256⦆ ·
+        pe_set_u64⦅si ⸴ 88 ⸴ h_err⦆ ·
+        pe_set_u64⦅si ⸴ 96 ⸴ h_err⦆ ·
+        inh ← 1 ·
+    ⟧
+
+    int64 cl ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
+    int64 cp ↦ _lsp_append_cstr⦅cl ⸴ 0 ⸴ "bin\\qyn_native.exe --check _qadav_lsp_chk.ydv"⦆ ·
+    pe_set_byte⦅cl ⸴ cp ⸴ 0⦆ ·
+    int64 ok ↦ CreateProcessA⦅0 ⸴ cl ⸴ 0 ⸴ 0 ⸴ inh ⸴ 134217728 ⸴ 0 ⸴ 0 ⸴ si ⸴ pi⦆ ·
+    when ok ≡ 0 ⟦
+        cp ← _lsp_append_cstr⦅cl ⸴ 0 ⸴ "qyn_native.exe --check _qadav_lsp_chk.ydv"⦆ ·
+        pe_set_byte⦅cl ⸴ cp ⸴ 0⦆ ·
+        ok ← CreateProcessA⦅0 ⸴ cl ⸴ 0 ⸴ 0 ⸴ inh ⸴ 134217728 ⸴ 0 ⸴ 0 ⸴ si ⸴ pi⦆ ·
+    ⟧
+    when h_err ≠ (0 ⊖ 1) ⟦ CloseHandle⦅h_err⦆ · ⟧
+
+    int64 rc ↦ 0 ⊖ 1 ·
     when ok ≠ 0 ⟦
         int64 hproc ↦ pe_get_byte⦅pi ⸴ 0⦆ ⊕ (pe_get_byte⦅pi ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 3⦆ ⊗ 16777216) ⊕ ((pe_get_byte⦅pi ⸴ 4⦆ ⊕ (pe_get_byte⦅pi ⸴ 5⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 6⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 7⦆ ⊗ 16777216)) ⊗ 4294967296) ·
+        int64 hthr ↦ pe_get_byte⦅pi ⸴ 8⦆ ⊕ (pe_get_byte⦅pi ⸴ 9⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 10⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 11⦆ ⊗ 16777216) ⊕ ((pe_get_byte⦅pi ⸴ 12⦆ ⊕ (pe_get_byte⦅pi ⸴ 13⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 14⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 15⦆ ⊗ 16777216)) ⊗ 4294967296) ·
         WaitForSingleObject⦅hproc ⸴ 5000⦆ ·
         int64 ec ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
         GetExitCodeProcess⦅hproc ⸴ ec⦆ ·
-        rc ← pe_get_byte⦅ec ⸴ 0⦆ ⊕ (pe_get_byte⦅ec ⸴ 1⦆ ⊗ 256) ·
+        rc ← pe_get_byte⦅ec ⸴ 0⦆ ⊕ (pe_get_byte⦅ec ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅ec ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅ec ⸴ 3⦆ ⊗ 16777216) ·
         CloseHandle⦅hproc⦆ ·
+        CloseHandle⦅hthr⦆ ·
+    ⟧ otherwise ⟦
+        int64 ep ↦ _lsp_append_cstr⦅err_buf ⸴ 0 ⸴ "Compiler not found (qyn_native.exe)"⦆ ·
+        pe_set_byte⦅err_buf ⸴ ep ⸴ 0⦆ ·
+    ⟧
+
+    when rc ≻ 0 ⟦
+        int64 gen_rd ↦ 0 ⊖ 2147483648 ·
+        int64 hr ↦ CreateFileA⦅"_qadav_lsp_err.txt" ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+        when hr ≠ (0 ⊖ 1) ⟦
+            int64 nr2 ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+            int64 rbuf ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+            pe_set_u32⦅nr2 ⸴ 0 ⸴ 0⦆ ·
+            ReadFile⦅hr ⸴ rbuf ⸴ 500 ⸴ nr2 ⸴ 0⦆ ·
+            CloseHandle⦅hr⦆ ·
+            int64 rlen ↦ pe_get_byte⦅nr2 ⸴ 0⦆ ⊕ (pe_get_byte⦅nr2 ⸴ 1⦆ ⊗ 256) ·
+            int64 lp ↦ _lsp_find_sub⦅rbuf ⸴ rlen ⸴ "line "⦆ ·
+            when lp ≽ 0 ⟦
+                int64 li ↦ lp ⊕ 5 · int64 lnum ↦ 0 ·
+                cycle li ≺ rlen ∧ pe_get_byte⦅rbuf ⸴ li⦆ ≽ 48 ∧ pe_get_byte⦅rbuf ⸴ li⦆ ≼ 57 ⟦
+                    lnum ← (lnum ⊗ 10) ⊕ (pe_get_byte⦅rbuf ⸴ li⦆ ⊖ 48) · li ← li ⊕ 1 ·
+                ⟧
+                when lnum ≻ 0 ⟦ pe_set_u64⦅line_out ⸴ 0 ⸴ lnum ⊖ 1⦆ · ⟧
+            ⟧
+            int64 ei ↦ 0 · int64 eo ↦ 0 ·
+            cycle ei ≺ rlen ∧ eo ≺ 480 ⟦
+                int64 ch ↦ pe_get_byte⦅rbuf ⸴ ei⦆ ·
+                when ch ≡ 34 ⟦ ch ← 39 · ⟧
+                when ch ≡ 92 ⟦ ch ← 47 · ⟧
+                when ch ≺ 32 ∨ ch ≡ 96 ⟦ ch ← 32 · ⟧
+                pe_set_byte⦅err_buf ⸴ eo ⸴ ch⦆ ·
+                eo ← eo ⊕ 1 · ei ← ei ⊕ 1 ·
+            ⟧
+            cycle eo ≻ 0 ∧ pe_get_byte⦅err_buf ⸴ eo ⊖ 1⦆ ≡ 32 ⟦ eo ← eo ⊖ 1 · ⟧
+            pe_set_byte⦅err_buf ⸴ eo ⸴ 0⦆ ·
+        ⟧
+        when _lsp_cstr_len⦅err_buf⦆ ≡ 0 ⟦
+            int64 ep2 ↦ _lsp_append_cstr⦅err_buf ⸴ 0 ⸴ "Qadav compiler check failed"⦆ ·
+            pe_set_byte⦅err_buf ⸴ ep2 ⸴ 0⦆ ·
+        ⟧
     ⟧
     DeleteFileA⦅"_qadav_lsp_chk.ydv"⦆ ·
+    DeleteFileA⦅"_qadav_lsp_err.txt"⦆ ·
     yield rc ·
 ⟧
 
@@ -192,10 +268,12 @@ process main⦅⦆ → int64 ⟦
     int64 uri ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
     int64 sym_buf ↦ VirtualAlloc⦅0 ⸴ 8192 ⸴ 12288 ⸴ 4⦆ ·
     int64 out ↦ VirtualAlloc⦅0 ⸴ 16384 ⸴ 12288 ⸴ 4⦆ ·
+    int64 ch_b ↦ VirtualAlloc⦅0 ⸴ 8 ⸴ 12288 ⸴ 4⦆ ·
+    int64 err_buf ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
+    int64 line_out ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
     int64 dlen ↦ 0 · int64 sym_cnt ↦ 0 · int64 raw_len ↦ 0 ·
 
     cycle 1 ≡ 1 ⟦
-        int64 ch_b ↦ VirtualAlloc⦅0 ⸴ 8 ⸴ 12288 ⸴ 4⦆ ·
         // Read header until \r\n\r\n
         raw_len ← 0 ·
         int64 got_hdr ↦ 0 ·
@@ -241,13 +319,20 @@ process main⦅⦆ → int64 ⟦
             when dl ≽ 0 ⟦
                 dlen ← dl ·
                 sym_cnt ← _lsp_index_symbols⦅doc ⸴ dlen ⸴ sym_buf⦆ ·
-                int64 chk_rc ↦ _lsp_run_compiler_check⦅doc ⸴ dlen⦆ ·
+                int64 chk_rc ↦ _lsp_run_compiler_check⦅doc ⸴ dlen ⸴ err_buf ⸴ line_out⦆ ·
                 op ← _lsp_append_cstr⦅out ⸴ 0 ⸴ "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\""⦆ ·
                 op ← _lsp_append_bytes⦅out ⸴ op ⸴ uri ⸴ _lsp_cstr_len⦅uri⦆⦆ ·
                 when chk_rc ≡ 0 ⟦
                     op ← _lsp_append_cstr⦅out ⸴ op ⸴ "\",\"diagnostics\":[]}}"⦆ ·
                 ⟧ otherwise ⟦
-                    op ← _lsp_append_cstr⦅out ⸴ op ⸴ "\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":1}},\"severity\":1,\"source\":\"qyn_native\",\"message\":\"Qadav compiler check failed (code="⦆ ·
+                    int64 dline ↦ pe_get_byte⦅line_out ⸴ 0⦆ ⊕ (pe_get_byte⦅line_out ⸴ 1⦆ ⊗ 256) ·
+                    op ← _lsp_append_cstr⦅out ⸴ op ⸴ "\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":"⦆ ·
+                    op ← _lsp_append_i64⦅out ⸴ op ⸴ dline⦆ ·
+                    op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"character\":0},\"end\":{\"line\":"⦆ ·
+                    op ← _lsp_append_i64⦅out ⸴ op ⸴ dline⦆ ·
+                    op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"character\":1}},\"severity\":1,\"source\":\"qyn_native\",\"message\":\""⦆ ·
+                    op ← _lsp_append_bytes⦅out ⸴ op ⸴ err_buf ⸴ _lsp_cstr_len⦅err_buf⦆⦆ ·
+                    op ← _lsp_append_cstr⦅out ⸴ op ⸴ " (code="⦆ ·
                     op ← _lsp_append_i64⦅out ⸴ op ⸴ chk_rc⦆ ·
                     op ← _lsp_append_cstr⦅out ⸴ op ⸴ ")\"}]}}"⦆ ·
                 ⟧

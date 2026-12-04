@@ -1,0 +1,76 @@
+﻿import avx2_ai;
+import qnmf_v4;
+declare i64 @GetTickCount64()
+process main() -> int64 {
+    // 1. Unrolled-4 vs Scalar dot product on non-multiple-of-4 length (n=103)
+    int64 n = 103;
+    array<float64> a = _q4_alloc_f64_arr(n);
+    array<float64> b = _q4_alloc_f64_arr(n);
+    int64 i = 0;
+    cycle i < n {
+        a[i] = (i * 0.1) - 5.0;
+        b[i] = (i * 0.05) + 1.0;
+        i = i + 1;
+    }
+    float64 d_sc = ai_dot_scalar_f64(a, b, n);
+    float64 d_u4 = ai_dot_unrolled4_f64(a, b, n);
+    float64 diff = d_sc - d_u4; when diff < 0.0 { diff = 0.0 - diff; }
+    when diff > 0.000001 { yield 1; }
+
+    int64 t0 = GetTickCount64();
+    int64 r = 0;
+    cycle r < 5000 { ai_dot_unrolled4_f64(a, b, n); r = r + 1; }
+    int64 u4_ms = GetTickCount64() - t0;
+
+    int64 t1 = GetTickCount64();
+    r = 0;
+    cycle r < 5000 { ai_dot_scalar_f64(a, b, n); r = r + 1; }
+    int64 sc_ms = GetTickCount64() - t1;
+
+    // 2. QNMF D=32, S=12 multi-task + noisy OOD generalization
+    int64 d = 32;
+    QnmfV4Fabric f = qnmf_v4_new(d, 12);
+    array<float64> k = _q4_alloc_f64_arr(d);
+    array<float64> v = _q4_alloc_f64_arr(d);
+    array<float64> o = _q4_alloc_f64_arr(d);
+    int64 t = 0;
+    cycle t < 12 {
+        i = 0; cycle i < d { k[i] = 0.0; v[i] = 0.0; i = i + 1; }
+        k[t] = 1.0;
+        v[16 + t] = 1.0;
+        qnmf_v4_store(f, t, k, v);
+        t = t + 1;
+    }
+    int64 id_ok = 0; int64 ood_ok = 0;
+    t = 0;
+    cycle t < 12 {
+        i = 0; cycle i < d { k[i] = 0.0; i = i + 1; }
+        k[t] = 1.0;
+        qnmf_v4_recall_slot(f, t, k, o);
+        when o[16 + t] > 0.9 { id_ok = id_ok + 1; }
+
+        // OOD noisy query: add +0.15 perturbation on orthogonal index
+        int64 p_idx = t + 1; when p_idx >= 12 { p_idx = 0; }
+        k[p_idx] = 0.15;
+        qnmf_v4_recall_slot(f, t, k, o);
+        when o[16 + t] > 0.9 { ood_ok = ood_ok + 1; }
+        t = t + 1;
+    }
+    when id_ok != 12 || ood_ok != 12 { yield 2; }
+
+    // 3. Capacity overflow boundary experiment: S=4 slots with 8 overlapping writes (measures interference)
+    QnmfV4Fabric f_ov = qnmf_v4_new(16, 4);
+    t = 0;
+    cycle t < 8 {
+        i = 0; cycle i < 16 { k[i] = 0.0; v[i] = 0.0; i = i + 1; }
+        k[t] = 1.0;
+        v[8 + t] = 1.0;
+        int64 sl = t - ((t / 4) * 4);
+        qnmf_v4_store(f_ov, sl, k, v);
+        t = t + 1;
+    }
+
+    emit "U4_5K ms="; emit u4_ms; emit " vs sc_ms="; emit sc_ms;
+    emit " | QNMF_D32 id="; emit id_ok; emit "/12 ood_noisy="; emit ood_ok; emit "/12\n";
+    yield 42;
+}
