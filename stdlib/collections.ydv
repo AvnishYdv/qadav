@@ -39,6 +39,9 @@ process vec_calc_growth⦅int64 current_cap⦆ → int64 ⟦
     when current_cap ≼ 4 ⟦
         yield 8 ·
     ⟧
+    when current_cap ≻ 4611686018427387903 ⟦
+        yield 9223372036854775807 ·
+    ⟧
     int64 doubled ↦ current_cap ⊗ 2 ·
     yield doubled ·
 ⟧
@@ -93,8 +96,11 @@ process sb_calc_growth⦅int64 needed_len ⸴ int64 current_cap⦆ → int64 ⟦
     when new_cap ≼ 16 ⟦
         new_cap ← 16 ·
     ⟧
-    cycle new_cap ≺ needed_len ⟦
+    cycle new_cap ≺ needed_len ∧ new_cap ≺ 4611686018427387904 ⟦
         new_cap ← new_cap ⊗ 2 ·
+    ⟧
+    when new_cap ≺ needed_len ⟦
+        yield 9223372036854775807 ·
     ⟧
     yield new_cap ·
 ⟧
@@ -122,6 +128,7 @@ process sb_advance_len⦅int64 current_len ⸴ int64 added_len⦆ → int64 ⟦
 
 // Fibonacci Hashing for uniform key distribution: (key * 2654435761) % bucket_count
 process map_hash_key⦅int64 key ⸴ int64 bucket_count⦆ → int64 ⟦
+    when bucket_count ≼ 0 ⟦ yield 0 · ⟧
     int64 phi_prime ↦ 2654435761 ·
     int64 prod ↦ key ⊗ phi_prime ·
     when prod ≺ 0 ⟦
@@ -129,14 +136,17 @@ process map_hash_key⦅int64 key ⸴ int64 bucket_count⦆ → int64 ⟦
     ⟧
     int64 h ↦ prod ⊘ bucket_count ·
     int64 rem ↦ prod ⊖ h ⊗ bucket_count ·
+    when rem ≺ 0 ⟦ rem ← rem ⊕ bucket_count · ⟧
     yield rem ·
 ⟧
 
 // Linear probing offset for collision resolution: (hash + attempt) % bucket_count
 process map_probe_linear⦅int64 base_hash ⸴ int64 attempt ⸴ int64 bucket_count⦆ → int64 ⟦
+    when bucket_count ≼ 0 ⟦ yield 0 · ⟧
     int64 slot ↦ base_hash ⊕ attempt ·
     int64 div ↦ slot ⊘ bucket_count ·
     int64 rem ↦ slot ⊖ div ⊗ bucket_count ·
+    when rem ≺ 0 ⟦ rem ← rem ⊕ bucket_count · ⟧
     yield rem ·
 ⟧
 
@@ -163,6 +173,9 @@ process map_needs_rehash⦅int64 size ⸴ int64 capacity⦆ → int64 ⟦
 process map_grow_buckets⦅int64 current_cap⦆ → int64 ⟦
     when current_cap ≼ 8 ⟦
         yield 16 ·
+    ⟧
+    when current_cap ≻ 4611686018427387903 ⟦
+        yield 9223372036854775807 ·
     ⟧
     int64 doubled ↦ current_cap ⊗ 2 ·
     yield doubled ·

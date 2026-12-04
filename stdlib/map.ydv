@@ -6,6 +6,16 @@ import option ·
 
 declare i64 @pe_get_byte(i64, i64)
 
+process _map_is_null⦅int64 p⦆ → int64 ⟦
+    when p ≡ 0 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process _map_ptr_eq⦅int64 a ⸴ int64 b⦆ → int64 ⟦
+    when a ≡ b ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
 record Map<K ⸴ V> ⟦
     keys   ↦ array<K> ·
     vals   ↦ array<V> ·
@@ -16,10 +26,13 @@ record Map<K ⸴ V> ⟦
 ⟧
 
 process _map_hash_key<K>⦅K key ⸴ int64 cap⦆ → int64 ⟦
+    when cap ≼ 0 ⟦ yield 0 · ⟧
     int64 h ↦ key ⊗ 2654435761 ·
     when h ≺ 0 ⟦ h ← 0 ⊖ h · ⟧
     int64 q ↦ h ⊘ cap ·
-    yield h ⊖ (q ⊗ cap) ·
+    int64 rem ↦ h ⊖ (q ⊗ cap) ·
+    when rem ≺ 0 ⟦ rem ← rem ⊕ cap · ⟧
+    yield rem ·
 ⟧
 
 process map_new<K ⸴ V>⦅⦆ → Map<K ⸴ V> ⟦
@@ -74,6 +87,7 @@ process _map_rehash<K: comparable ⸴ V>⦅Map<K ⸴ V> m⦆ → int64 ⟦
 ⟧
 
 process map_put<K: comparable ⸴ V>⦅Map<K ⸴ V> m ⸴ K key ⸴ V val⦆ → int64 ⟦
+    when m.cap ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 used ↦ (m.len ⊕ m.tomb) ⊗ 10 ·
     when used ≽ (m.cap ⊗ 7) ⟦
         _map_rehash<K ⸴ V>⦅m⦆ ·
@@ -114,6 +128,7 @@ process map_put<K: comparable ⸴ V>⦅Map<K ⸴ V> m ⸴ K key ⸴ V val⦆ →
 ⟧
 
 process map_get<K: comparable ⸴ V>⦅Map<K ⸴ V> m ⸴ K key⦆ → Option<V> ⟦
+    when m.cap ≼ 0 ⟦ yield variant_init Option<V> ⦅ None ⦆ · ⟧
     int64 cap ↦ m.cap ·
     array<K> ks ↦ m.keys ·
     array<V> vs ↦ m.vals ·
@@ -137,6 +152,7 @@ process map_has<K: comparable ⸴ V>⦅Map<K ⸴ V> m ⸴ K key⦆ → int64 ⟦
 ⟧
 
 process map_remove<K: comparable ⸴ V>⦅Map<K ⸴ V> m ⸴ K key⦆ → int64 ⟦
+    when m.cap ≼ 0 ⟦ yield 0 · ⟧
     int64 cap ↦ m.cap ·
     array<K> ks ↦ m.keys ·
     array<int64> st ↦ m.states ·
@@ -169,6 +185,7 @@ record TextMap<V> ⟦
 ⟧
 
 process _tmap_hash⦅text s ⸴ int64 cap⦆ → int64 ⟦
+    when cap ≼ 0 ∨ _map_is_null⦅s⦆ ≡ 1 ⟦ yield 0 · ⟧
     int64 h ↦ 2166136261 ·
     int64 i ↦ 0 ·
     cycle i ≺ 4096 ⟦
@@ -179,10 +196,14 @@ process _tmap_hash⦅text s ⸴ int64 cap⦆ → int64 ⟦
         i ← i ⊕ 1 ·
     ⟧
     int64 q ↦ h ⊘ cap ·
-    yield h ⊖ (q ⊗ cap) ·
+    int64 rem ↦ h ⊖ (q ⊗ cap) ·
+    when rem ≺ 0 ⟦ rem ← rem ⊕ cap · ⟧
+    yield rem ·
 ⟧
 
 process _tmap_eq⦅text a ⸴ text b⦆ → int64 ⟦
+    when _map_ptr_eq⦅a ⸴ b⦆ ≡ 1 ⟦ yield 1 · ⟧
+    when _map_is_null⦅a⦆ ≡ 1 ∨ _map_is_null⦅b⦆ ≡ 1 ⟦ yield 0 · ⟧
     int64 i ↦ 0 ·
     cycle i ≺ 65536 ⟦
         int64 ba ↦ pe_get_byte⦅a ⸴ i⦆ ·
@@ -209,25 +230,71 @@ process tmap_new<V>⦅⦆ → TextMap<V> ⟦
     yield record_init TextMap<V> ⟦ keys ↦ ks ⸴ vals ↦ vs ⸴ states ↦ st ⸴ len ↦ 0 ⸴ tomb ↦ 0 ⸴ cap ↦ cap ⟧ ·
 ⟧
 
+process _tmap_rehash<V>⦅TextMap<V> m⦆ → int64 ⟦
+    int64 old_cap ↦ m.cap ·
+    array<text> old_ks ↦ m.keys ·
+    array<V> old_vs ↦ m.vals ·
+    array<int64> old_st ↦ m.states ·
+    int64 new_cap ↦ old_cap ⊗ 2 ·
+    array<text> n_ks ↦ [] ·
+    array<V> n_vs ↦ [] ·
+    array<int64> n_st ↦ [] ·
+    int64 i ↦ 0 ·
+    cycle i ≺ new_cap ⟦
+        arr_push⦅n_ks ⸴ ""⦆ ·
+        arr_push⦅n_vs ⸴ 0⦆ ·
+        arr_push⦅n_st ⸴ 0⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    m.keys ← n_ks ·
+    m.vals ← n_vs ·
+    m.states ← n_st ·
+    m.cap ← new_cap ·
+    m.len ← 0 ·
+    m.tomb ← 0 ·
+    int64 j ↦ 0 ·
+    cycle j ≺ old_cap ⟦
+        when old_st[j] ≡ 1 ⟦
+            tmap_put<V>⦅m ⸴ old_ks[j] ⸴ old_vs[j]⦆ ·
+        ⟧
+        j ← j ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
 process tmap_put<V>⦅TextMap<V> m ⸴ text key ⸴ V val⦆ → int64 ⟦
+    when m.cap ≼ 0 ∨ _map_is_null⦅key⦆ ≡ 1 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 used ↦ (m.len ⊕ m.tomb) ⊗ 10 ·
+    when used ≽ (m.cap ⊗ 7) ⟦
+        _tmap_rehash<V>⦅m⦆ ·
+    ⟧
     int64 cap ↦ m.cap ·
     array<text> ks ↦ m.keys ·
     array<V> vs ↦ m.vals ·
     array<int64> st ↦ m.states ·
     int64 idx ↦ _tmap_hash⦅key ⸴ cap⦆ ·
+    int64 first_tomb ↦ 0 ⊖ 1 ·
     int64 step ↦ 0 ·
     cycle step ≺ cap ⟦
         int64 s ↦ st[idx] ·
         when s ≡ 0 ⟦
-            ks[idx] ← key ·
-            vs[idx] ← val ·
-            st[idx] ← 1 ·
+            int64 ins ↦ idx ·
+            when first_tomb ≽ 0 ⟦
+                ins ← first_tomb ·
+                m.tomb ← m.tomb ⊖ 1 ·
+            ⟧
+            ks[ins] ← key ·
+            vs[ins] ← val ·
+            st[ins] ← 1 ·
             m.len ← m.len ⊕ 1 ·
             yield 1 ·
         ⟧
         when s ≡ 1 ∧ _tmap_eq⦅ks[idx] ⸴ key⦆ ≡ 1 ⟦
             vs[idx] ← val ·
             yield 0 ·
+        ⟧
+        when s ≡ 2 ∧ first_tomb ≺ 0 ⟦
+            first_tomb ← idx ·
         ⟧
         idx ← idx ⊕ 1 ·
         when idx ≽ cap ⟦ idx ← 0 · ⟧
@@ -237,6 +304,7 @@ process tmap_put<V>⦅TextMap<V> m ⸴ text key ⸴ V val⦆ → int64 ⟦
 ⟧
 
 process tmap_get<V>⦅TextMap<V> m ⸴ text key⦆ → Option<V> ⟦
+    when m.cap ≼ 0 ∨ _map_is_null⦅key⦆ ≡ 1 ⟦ yield variant_init Option<V> ⦅ None ⦆ · ⟧
     int64 cap ↦ m.cap ·
     array<text> ks ↦ m.keys ·
     array<V> vs ↦ m.vals ·

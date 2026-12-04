@@ -2,9 +2,22 @@
 // Qadav Standard Library: Expanded String & UTF-8 Foundation
 // Pure Qadav Source — Zero C, Zero Go, Zero Python
 
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+
+process _str_is_null⦅int64 p⦆ → int64 ⟦
+    when p ≡ 0 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process _str_ptr_eq⦅int64 a ⸴ int64 b⦆ → int64 ⟦
+    when a ≡ b ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
 
 process str_byte_len⦅text s⦆ → int64 ⟦
+    when _str_is_null⦅s⦆ ≡ 1 ⟦ yield 0 · ⟧
     int64 i ↦ 0 ·
     cycle i ≺ 1048576 ⟦
         int64 b ↦ pe_get_byte⦅s ⸴ i⦆ ·
@@ -15,6 +28,7 @@ process str_byte_len⦅text s⦆ → int64 ⟦
 ⟧
 
 process utf8_is_valid⦅text s⦆ → int64 ⟦
+    when _str_is_null⦅s⦆ ≡ 1 ⟦ yield 0 · ⟧
     int64 i ↦ 0 ·
     cycle i ≺ 1048576 ⟦
         int64 b0 ↦ pe_get_byte⦅s ⸴ i⦆ ·
@@ -23,25 +37,31 @@ process utf8_is_valid⦅text s⦆ → int64 ⟦
             i ← i ⊕ 1 ·
         ⟧ otherwise ⟦
             when b0 ≽ 194 ∧ b0 ≼ 223 ⟦
+                when i ⊕ 1 ≽ 1048576 ⟦ yield 0 · ⟧
                 int64 b1 ↦ pe_get_byte⦅s ⸴ i ⊕ 1⦆ ·
                 when b1 ≺ 128 ∨ b1 ≻ 191 ⟦ yield 0 · ⟧
                 i ← i ⊕ 2 ·
             ⟧ otherwise ⟦
                 when b0 ≽ 224 ∧ b0 ≼ 239 ⟦
+                    when i ⊕ 2 ≽ 1048576 ⟦ yield 0 · ⟧
                     int64 b1_3 ↦ pe_get_byte⦅s ⸴ i ⊕ 1⦆ ·
-                    int64 b2_3 ↦ pe_get_byte⦅s ⸴ i ⊕ 2⦆ ·
-                    when b1_3 ≺ 128 ∨ b1_3 ≻ 191 ∨ b2_3 ≺ 128 ∨ b2_3 ≻ 191 ⟦ yield 0 · ⟧
+                    when b1_3 ≺ 128 ∨ b1_3 ≻ 191 ⟦ yield 0 · ⟧
                     when b0 ≡ 224 ∧ b1_3 ≺ 160 ⟦ yield 0 · ⟧
                     when b0 ≡ 237 ∧ b1_3 ≻ 159 ⟦ yield 0 · ⟧
+                    int64 b2_3 ↦ pe_get_byte⦅s ⸴ i ⊕ 2⦆ ·
+                    when b2_3 ≺ 128 ∨ b2_3 ≻ 191 ⟦ yield 0 · ⟧
                     i ← i ⊕ 3 ·
                 ⟧ otherwise ⟦
                     when b0 ≽ 240 ∧ b0 ≼ 244 ⟦
+                        when i ⊕ 3 ≽ 1048576 ⟦ yield 0 · ⟧
                         int64 b1_4 ↦ pe_get_byte⦅s ⸴ i ⊕ 1⦆ ·
-                        int64 b2_4 ↦ pe_get_byte⦅s ⸴ i ⊕ 2⦆ ·
-                        int64 b3_4 ↦ pe_get_byte⦅s ⸴ i ⊕ 3⦆ ·
-                        when b1_4 ≺ 128 ∨ b1_4 ≻ 191 ∨ b2_4 ≺ 128 ∨ b2_4 ≻ 191 ∨ b3_4 ≺ 128 ∨ b3_4 ≻ 191 ⟦ yield 0 · ⟧
+                        when b1_4 ≺ 128 ∨ b1_4 ≻ 191 ⟦ yield 0 · ⟧
                         when b0 ≡ 240 ∧ b1_4 ≺ 144 ⟦ yield 0 · ⟧
                         when b0 ≡ 244 ∧ b1_4 ≻ 143 ⟦ yield 0 · ⟧
+                        int64 b2_4 ↦ pe_get_byte⦅s ⸴ i ⊕ 2⦆ ·
+                        when b2_4 ≺ 128 ∨ b2_4 ≻ 191 ⟦ yield 0 · ⟧
+                        int64 b3_4 ↦ pe_get_byte⦅s ⸴ i ⊕ 3⦆ ·
+                        when b3_4 ≺ 128 ∨ b3_4 ≻ 191 ⟦ yield 0 · ⟧
                         i ← i ⊕ 4 ·
                     ⟧ otherwise ⟦
                         yield 0 ·
@@ -54,6 +74,7 @@ process utf8_is_valid⦅text s⦆ → int64 ⟦
 ⟧
 
 process utf8_char_count⦅text s⦆ → int64 ⟦
+    when _str_is_null⦅s⦆ ≡ 1 ⟦ yield 0 · ⟧
     int64 i ↦ 0 ·
     int64 cnt ↦ 0 ·
     cycle i ≺ 1048576 ⟦
@@ -69,7 +90,7 @@ process utf8_char_count⦅text s⦆ → int64 ⟦
 ⟧
 
 process utf8_char_to_byte_offset⦅text s ⸴ int64 char_idx⦆ → int64 ⟦
-    when char_idx ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when _str_is_null⦅s⦆ ≡ 1 ∨ char_idx ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 i ↦ 0 ·
     int64 c ↦ 0 ·
     cycle i ≺ 1048576 ⟦
@@ -88,6 +109,7 @@ process utf8_char_to_byte_offset⦅text s ⸴ int64 char_idx⦆ → int64 ⟦
 ⟧
 
 process str_starts_with⦅text s ⸴ text prefix⦆ → int64 ⟦
+    when _str_is_null⦅s⦆ ≡ 1 ∨ _str_is_null⦅prefix⦆ ≡ 1 ⟦ yield 0 · ⟧
     int64 i ↦ 0 ·
     cycle i ≺ 1048576 ⟦
         int64 pb ↦ pe_get_byte⦅prefix ⸴ i⦆ ·
@@ -100,35 +122,53 @@ process str_starts_with⦅text s ⸴ text prefix⦆ → int64 ⟦
 ⟧
 
 process text_concat⦅text a ⸴ text b⦆ → text ⟦
-    yield a ⊕ b ·
+    int64 la ↦ str_byte_len⦅a⦆ ·
+    int64 lb ↦ str_byte_len⦅b⦆ ·
+    int64 total ↦ la ⊕ lb ·
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ total ⊕ 1 ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ⟦ yield "" · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ la ⟦
+        pe_set_byte⦅buf ⸴ i ⸴ pe_get_byte⦅a ⸴ i⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    int64 j ↦ 0 ·
+    cycle j ≺ lb ⟦
+        pe_set_byte⦅buf ⸴ la ⊕ j ⸴ pe_get_byte⦅b ⸴ j⦆⦆ ·
+        j ← j ⊕ 1 ·
+    ⟧
+    pe_set_byte⦅buf ⸴ total ⸴ 0⦆ ·
+    yield buf ·
 ⟧
 
 process text_equals⦅text a ⸴ text b⦆ → logic ⟦
-    when a ≡ b ⟦
-        yield affirm ·
+    when _str_ptr_eq⦅a ⸴ b⦆ ≡ 1 ⟦ yield affirm · ⟧
+    when _str_is_null⦅a⦆ ≡ 1 ∨ _str_is_null⦅b⦆ ≡ 1 ⟦ yield deny · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ 1048576 ⟦
+        int64 ba ↦ pe_get_byte⦅a ⸴ i⦆ ·
+        int64 bb ↦ pe_get_byte⦅b ⸴ i⦆ ·
+        when ba ≠ bb ⟦ yield deny · ⟧
+        when ba ≡ 0 ⟦ yield affirm · ⟧
+        i ← i ⊕ 1 ·
     ⟧
     yield deny ·
 ⟧
 
 process is_empty_text⦅text s⦆ → logic ⟦
-    when s ≡ "" ⟦
-        yield affirm ·
-    ⟧
+    when _str_is_null⦅s⦆ ≡ 1 ⟦ yield affirm · ⟧
+    when pe_get_byte⦅s ⸴ 0⦆ ≡ 0 ⟦ yield affirm · ⟧
     yield deny ·
 ⟧
 
 process text_not_equals⦅text a ⸴ text b⦆ → logic ⟦
-    when a ≠ b ⟦
-        yield affirm ·
-    ⟧
-    yield deny ·
+    when text_equals⦅a ⸴ b⦆ ≡ affirm ⟦ yield deny · ⟧
+    yield affirm ·
 ⟧
 
 process is_not_empty_text⦅text s⦆ → logic ⟦
-    when s ≠ "" ⟦
-        yield affirm ·
-    ⟧
-    yield deny ·
+    when is_empty_text⦅s⦆ ≡ affirm ⟦ yield deny · ⟧
+    yield affirm ·
 ⟧
 
 // ============================================================================

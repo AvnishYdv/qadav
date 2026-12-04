@@ -15,6 +15,9 @@ process sqrt2⦅⦆ → float64 ⟦
 ⟧
 
 process abs_f64⦅float64 x⦆ → float64 ⟦
+    when x ≡ 0.0 ⟦
+        yield 0.0 ·
+    ⟧
     when x ≺ 0.0 ⟦
         yield ⊖x ·
     ⟧
@@ -56,6 +59,8 @@ process clamp_f64⦅float64 x ⸴ float64 low ⸴ float64 high⦆ → float64 �
 ⟧
 
 process lerp_f64⦅float64 a ⸴ float64 b ⸴ float64 t⦆ → float64 ⟦
+    when t ≡ 0.0 ⟦ yield a · ⟧
+    when t ≡ 1.0 ⟦ yield b · ⟧
     float64 diff ↦ b ⊖ a ·
     float64 scaled ↦ diff ⊗ t ·
     yield a ⊕ scaled ·
@@ -66,6 +71,10 @@ process lerp_f64⦅float64 a ⸴ float64 b ⸴ float64 t⦆ → float64 ⟦
 // ============================================================================
 
 process abs_i64⦅int64 x⦆ → int64 ⟦
+    int64 imin ↦ (0 ⊖ 9223372036854775807) ⊖ 1 ·
+    when x ≡ imin ⟦
+        yield 9223372036854775807 ·
+    ⟧
     when x ≺ 0 ⟦
         yield 0 ⊖ x ·
     ⟧
@@ -97,21 +106,50 @@ process clamp_i64⦅int64 x ⸴ int64 low ⸴ int64 high⦆ → int64 ⟦
 ⟧
 
 process pow_i64⦅int64 base ⸴ int64 exp⦆ → int64 ⟦
-    when exp ≼ 0 ⟦
+    when exp ≡ 0 ⟦
         yield 1 ·
     ⟧
+    when exp ≺ 0 ⟦
+        when base ≡ 1 ⟦ yield 1 · ⟧
+        when base ≡ (0 ⊖ 1) ⟦
+            when (exp & 1) ≡ 0 ⟦ yield 1 · ⟧
+            yield 0 ⊖ 1 ·
+        ⟧
+        yield 0 ·
+    ⟧
     int64 res ↦ 1 ·
-    int64 i ↦ 0 ·
-    cycle i ≺ exp ⟦
-        res ← res ⊗ base ·
-        i ← i ⊕ 1 ·
+    int64 b ↦ base ·
+    int64 e ↦ exp ·
+    cycle e ≻ 0 ⟦
+        when (e & 1) ≠ 0 ⟦
+            res ← res ⊗ b ·
+        ⟧
+        e ← e ⊘ 2 ·
+        when e ≻ 0 ⟦
+            b ← b ⊗ b ·
+        ⟧
     ⟧
     yield res ·
 ⟧
 
 process gcd_i64⦅int64 a ⸴ int64 b⦆ → int64 ⟦
+    int64 imin ↦ (0 ⊖ 9223372036854775807) ⊖ 1 ·
     int64 x ↦ a ·
     int64 y ↦ b ·
+    when y ≡ 0 ⟦
+        when x ≡ imin ⟦ yield 9223372036854775807 · ⟧
+        when x ≺ 0 ⟦ yield 0 ⊖ x · ⟧
+        yield x ·
+    ⟧
+    when x ≡ imin ⟦
+        int64 qm ↦ x ⊘ y ·
+        x ← x ⊖ (qm ⊗ y) ·
+    ⟧
+    when y ≡ imin ⟦
+        when x ≡ 0 ⟦ yield 9223372036854775807 · ⟧
+        int64 qy ↦ y ⊘ x ·
+        y ← y ⊖ (qy ⊗ x) ·
+    ⟧
     when x ≺ 0 ⟦ x ← 0 ⊖ x · ⟧
     when y ≺ 0 ⟦ y ← 0 ⊖ y · ⟧
     cycle y ≻ 0 ⟦
@@ -129,7 +167,7 @@ process is_prime_i64⦅int64 n⦆ → int64 ⟦
     int64 div2 ↦ n ⊘ 2 ·
     when n ≡ div2 ⊗ 2 ⟦ yield 0 · ⟧
     int64 d ↦ 3 ·
-    cycle d ⊗ d ≼ n ⟦
+    cycle d ≼ (n ⊘ d) ⟦
         int64 q ↦ n ⊘ d ·
         when n ≡ q ⊗ d ⟦ yield 0 · ⟧
         d ← d ⊕ 2 ·
