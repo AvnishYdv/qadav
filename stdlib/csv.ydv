@@ -1,39 +1,78 @@
 // stdlib/csv.ydv
-// Qadav Standard Library: Pure-Qadav CSV & Delimited Record Utilities (M99)
+// Qadav Standard Library: Pure-Qadav CSV & Delimited Record Utilities (M99, hardened M116)
 
 declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 
-process csv_count_fields⦅text line⦆ → int64 ⟦
-    int64 cnt ↦ 1 ·
+process _csv_is_null⦅int64 p⦆ → int64 ⟦
+    when p ≡ 0 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process csv_count_fields_delim⦅text line ⸴ int64 delim⦆ → int64 ⟦
+    when _csv_is_null⦅line⦆ ≠ 0 ⟦ yield 0 · ⟧
     int64 i ↦ 0 ·
     int64 ch ↦ pe_get_byte⦅line ⸴ i⦆ ·
-    when ch ≡ 0 ⟦ yield 0 · ⟧
+    when ch ≡ 0 ∨ ch ≡ 10 ∨ ch ≡ 13 ⟦ yield 0 · ⟧
+    int64 cnt ↦ 1 ·
+    int64 in_q ↦ 0 ·
     cycle ch ≠ 0 ⟦
-        when ch ≡ 44 ⟦ cnt ← cnt ⊕ 1 · ⟧
+        when ch ≡ 34 ⟦
+            when in_q ≡ 1 ⟦
+                when pe_get_byte⦅line ⸴ i ⊕ 1⦆ ≡ 34 ⟦
+                    i ← i ⊕ 1 ·
+                ⟧ otherwise ⟦
+                    in_q ← 0 ·
+                ⟧
+            ⟧ otherwise ⟦
+                in_q ← 1 ·
+            ⟧
+        ⟧ otherwise ⟦
+            when in_q ≡ 0 ∧ (ch ≡ 10 ∨ ch ≡ 13) ⟦ break · ⟧
+            when in_q ≡ 0 ∧ ch ≡ delim ⟦ cnt ← cnt ⊕ 1 · ⟧
+        ⟧
         i ← i ⊕ 1 ·
         ch ← pe_get_byte⦅line ⸴ i⦆ ·
     ⟧
     yield cnt ·
 ⟧
 
+process csv_count_fields⦅text line⦆ → int64 ⟦
+    yield csv_count_fields_delim⦅line ⸴ 44⦆ ·
+⟧
+
 process csv_parse_int_field⦅text line ⸴ int64 target_col⦆ → int64 ⟦
+    when _csv_is_null⦅line⦆ ≠ 0 ∨ target_col ≺ 0 ⟦ yield 0 · ⟧
     int64 col ↦ 0 ·
     int64 i ↦ 0 ·
     int64 val ↦ 0 ·
     int64 neg ↦ 0 ·
+    int64 in_q ↦ 0 ·
     int64 ch ↦ pe_get_byte⦅line ⸴ i⦆ ·
     cycle ch ≠ 0 ⟦
-        when ch ≡ 44 ⟦
-            when col ≡ target_col ⟦ break · ⟧
-            col ← col ⊕ 1 ·
-        ⟧ otherwise ⟦
-            when col ≡ target_col ⟦
-                when ch ≡ 45 ⟦
-                    neg ← 1 ·
+        when ch ≡ 34 ⟦
+            when in_q ≡ 1 ⟦
+                when pe_get_byte⦅line ⸴ i ⊕ 1⦆ ≡ 34 ⟦
+                    i ← i ⊕ 1 ·
                 ⟧ otherwise ⟦
-                    when ch ≽ 48 ∧ ch ≼ 57 ⟦
-                        val ← (val ⊗ 10) ⊕ (ch ⊖ 48) ·
+                    in_q ← 0 ·
+                ⟧
+            ⟧ otherwise ⟦
+                in_q ← 1 ·
+            ⟧
+        ⟧ otherwise ⟦
+            when in_q ≡ 0 ∧ (ch ≡ 10 ∨ ch ≡ 13) ⟦ break · ⟧
+            when in_q ≡ 0 ∧ ch ≡ 44 ⟦
+                when col ≡ target_col ⟦ break · ⟧
+                col ← col ⊕ 1 ·
+            ⟧ otherwise ⟦
+                when col ≡ target_col ⟦
+                    when ch ≡ 45 ⟦
+                        neg ← 1 ·
+                    ⟧ otherwise ⟦
+                        when ch ≽ 48 ∧ ch ≼ 57 ⟦
+                            val ← (val ⊗ 10) ⊕ (ch ⊖ 48) ·
+                        ⟧
                     ⟧
                 ⟧
             ⟧
@@ -45,9 +84,17 @@ process csv_parse_int_field⦅text line ⸴ int64 target_col⦆ → int64 ⟦
     yield val ·
 ⟧
 
-// M116: Parse string field (supports quoted "a,b" fields) into out_buf, returns written length
-process csv_parse_str_field⦅text line ⸴ int64 target_col ⸴ int64 out_buf ⸴ int64 max_bytes⦆ → int64 ⟦
-    when out_buf ≡ 0 ∨ max_bytes ≼ 1 ⟦ yield 0 ⊖ 1 · ⟧
+// M116: Parse string field (supports quoted fields, escaped "" quotes, custom delimiter, \r\n) into out_buf
+process csv_parse_str_field_delim⦅text line ⸴ int64 target_col ⸴ int64 delim ⸴ int64 out_buf ⸴ int64 max_bytes⦆ → int64 ⟦
+    when out_buf ≡ 0 ∨ max_bytes ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when _csv_is_null⦅line⦆ ≠ 0 ∨ target_col ≺ 0 ⟦
+        pe_set_byte⦅out_buf ⸴ 0 ⸴ 0⦆ ·
+        yield 0 ⊖ 1 ·
+    ⟧
+    when max_bytes ≡ 1 ⟦
+        pe_set_byte⦅out_buf ⸴ 0 ⸴ 0⦆ ·
+        yield 0 ·
+    ⟧
     int64 col ↦ 0 ·
     int64 i ↦ 0 ·
     int64 w ↦ 0 ·
@@ -55,9 +102,22 @@ process csv_parse_str_field⦅text line ⸴ int64 target_col ⸴ int64 out_buf �
     int64 ch ↦ pe_get_byte⦅line ⸴ i⦆ ·
     cycle ch ≠ 0 ⟦
         when ch ≡ 34 ⟦
-            when in_q ≡ 0 ⟦ in_q ← 1 · ⟧ otherwise ⟦ in_q ← 0 · ⟧
+            when in_q ≡ 1 ⟦
+                when pe_get_byte⦅line ⸴ i ⊕ 1⦆ ≡ 34 ⟦
+                    when col ≡ target_col ∧ w ⊕ 1 ≺ max_bytes ⟦
+                        pe_set_byte⦅out_buf ⸴ w ⸴ 34⦆ ·
+                        w ← w ⊕ 1 ·
+                    ⟧
+                    i ← i ⊕ 1 ·
+                ⟧ otherwise ⟦
+                    in_q ← 0 ·
+                ⟧
+            ⟧ otherwise ⟦
+                in_q ← 1 ·
+            ⟧
         ⟧ otherwise ⟦
-            when ch ≡ 44 ∧ in_q ≡ 0 ⟦
+            when in_q ≡ 0 ∧ (ch ≡ 10 ∨ ch ≡ 13) ⟦ break · ⟧
+            when in_q ≡ 0 ∧ ch ≡ delim ⟦
                 when col ≡ target_col ⟦ break · ⟧
                 col ← col ⊕ 1 ·
             ⟧ otherwise ⟦
@@ -74,9 +134,132 @@ process csv_parse_str_field⦅text line ⸴ int64 target_col ⸴ int64 out_buf �
     yield w ·
 ⟧
 
+process csv_parse_str_field⦅text line ⸴ int64 target_col ⸴ int64 out_buf ⸴ int64 max_bytes⦆ → int64 ⟦
+    yield csv_parse_str_field_delim⦅line ⸴ target_col ⸴ 44 ⸴ out_buf ⸴ max_bytes⦆ ·
+⟧
+
+// Advance pos past current row (handles quoted \n and \r\n); returns next row start or -1 at EOF
+process csv_next_row⦅text data ⸴ int64 pos⦆ → int64 ⟦
+    when _csv_is_null⦅data⦆ ≠ 0 ∨ pos ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 i ↦ pos ·
+    int64 in_q ↦ 0 ·
+    int64 ch ↦ pe_get_byte⦅data ⸴ i⦆ ·
+    when ch ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    cycle ch ≠ 0 ⟦
+        when ch ≡ 34 ⟦
+            when in_q ≡ 1 ⟦
+                when pe_get_byte⦅data ⸴ i ⊕ 1⦆ ≡ 34 ⟦
+                    i ← i ⊕ 1 ·
+                ⟧ otherwise ⟦
+                    in_q ← 0 ·
+                ⟧
+            ⟧ otherwise ⟦
+                in_q ← 1 ·
+            ⟧
+        ⟧ otherwise ⟦
+            when in_q ≡ 0 ∧ ch ≡ 13 ⟦
+                i ← i ⊕ 1 ·
+                when pe_get_byte⦅data ⸴ i⦆ ≡ 10 ⟦ i ← i ⊕ 1 · ⟧
+                break ·
+            ⟧
+            when in_q ≡ 0 ∧ ch ≡ 10 ⟦
+                i ← i ⊕ 1 ·
+                break ·
+            ⟧
+        ⟧
+        i ← i ⊕ 1 ·
+        ch ← pe_get_byte⦅data ⸴ i⦆ ·
+    ⟧
+    when pe_get_byte⦅data ⸴ i⦆ ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    yield i ·
+⟧
+
+// M116: Write a single CSV field (auto-quotes if field contains delim, ", \n, or \r; escapes " as "").
+// Returns updated buffer position, or -1 on error/overflow.
+process csv_write_field⦅int64 out_buf ⸴ int64 pos ⸴ int64 max_bytes ⸴ text field ⸴ int64 delim⦆ → int64 ⟦
+    when out_buf ≡ 0 ∨ pos ≺ 0 ∨ max_bytes ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when pos ≽ max_bytes ⟦ yield 0 ⊖ 1 · ⟧
+    when _csv_is_null⦅field⦆ ≠ 0 ⟦
+        pe_set_byte⦅out_buf ⸴ pos ⸴ 0⦆ ·
+        yield pos ·
+    ⟧
+    int64 needs_q ↦ 0 ·
+    int64 i ↦ 0 ·
+    cycle 1 ≡ 1 ⟦
+        int64 c ↦ pe_get_byte⦅field ⸴ i⦆ ·
+        when c ≡ 0 ⟦ break · ⟧
+        when c ≡ delim ∨ c ≡ 34 ∨ c ≡ 10 ∨ c ≡ 13 ⟦
+            needs_q ← 1 ·
+            break ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    int64 p ↦ pos ·
+    when needs_q ≠ 0 ⟦
+        when p ⊕ 1 ≽ max_bytes ⟦ yield 0 ⊖ 1 · ⟧
+        pe_set_byte⦅out_buf ⸴ p ⸴ 34⦆ ·
+        p ← p ⊕ 1 ·
+        i ← 0 ·
+        cycle 1 ≡ 1 ⟦
+            int64 c2 ↦ pe_get_byte⦅field ⸴ i⦆ ·
+            when c2 ≡ 0 ⟦ break · ⟧
+            when c2 ≡ 34 ⟦
+                when p ⊕ 2 ≽ max_bytes ⟦ yield 0 ⊖ 1 · ⟧
+                pe_set_byte⦅out_buf ⸴ p ⸴ 34⦆ ·
+                pe_set_byte⦅out_buf ⸴ p ⊕ 1 ⸴ 34⦆ ·
+                p ← p ⊕ 2 ·
+            ⟧ otherwise ⟦
+                when p ⊕ 1 ≽ max_bytes ⟦ yield 0 ⊖ 1 · ⟧
+                pe_set_byte⦅out_buf ⸴ p ⸴ c2⦆ ·
+                p ← p ⊕ 1 ·
+            ⟧
+            i ← i ⊕ 1 ·
+        ⟧
+        when p ⊕ 1 ≽ max_bytes ⟦ yield 0 ⊖ 1 · ⟧
+        pe_set_byte⦅out_buf ⸴ p ⸴ 34⦆ ·
+        p ← p ⊕ 1 ·
+    ⟧ otherwise ⟦
+        i ← 0 ·
+        cycle 1 ≡ 1 ⟦
+            int64 c3 ↦ pe_get_byte⦅field ⸴ i⦆ ·
+            when c3 ≡ 0 ⟦ break · ⟧
+            when p ⊕ 1 ≽ max_bytes ⟦ yield 0 ⊖ 1 · ⟧
+            pe_set_byte⦅out_buf ⸴ p ⸴ c3⦆ ·
+            p ← p ⊕ 1 ·
+            i ← i ⊕ 1 ·
+        ⟧
+    ⟧
+    pe_set_byte⦅out_buf ⸴ p ⸴ 0⦆ ·
+    yield p ·
+⟧
+
+process csv_write_delim⦅int64 out_buf ⸴ int64 pos ⸴ int64 max_bytes ⸴ int64 delim⦆ → int64 ⟦
+    when out_buf ≡ 0 ∨ pos ≺ 0 ∨ pos ⊕ 1 ≽ max_bytes ⟦ yield 0 ⊖ 1 · ⟧
+    pe_set_byte⦅out_buf ⸴ pos ⸴ delim⦆ ·
+    pe_set_byte⦅out_buf ⸴ pos ⊕ 1 ⸴ 0⦆ ·
+    yield pos ⊕ 1 ·
+⟧
+
+process csv_write_newline⦅int64 out_buf ⸴ int64 pos ⸴ int64 max_bytes ⸴ int64 use_crlf⦆ → int64 ⟦
+    when out_buf ≡ 0 ∨ pos ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 p ↦ pos ·
+    when use_crlf ≠ 0 ⟦
+        when p ⊕ 2 ≽ max_bytes ⟦ yield 0 ⊖ 1 · ⟧
+        pe_set_byte⦅out_buf ⸴ p ⸴ 13⦆ ·
+        pe_set_byte⦅out_buf ⸴ p ⊕ 1 ⸴ 10⦆ ·
+        p ← p ⊕ 2 ·
+    ⟧ otherwise ⟦
+        when p ⊕ 1 ≽ max_bytes ⟦ yield 0 ⊖ 1 · ⟧
+        pe_set_byte⦅out_buf ⸴ p ⸴ 10⦆ ·
+        p ← p ⊕ 1 ·
+    ⟧
+    pe_set_byte⦅out_buf ⸴ p ⸴ 0⦆ ·
+    yield p ·
+⟧
+
 // M116: Serialize array<int64> as comma-separated CSV row into out_buf
 process csv_write_i64_row⦅array<int64> vals ⸴ int64 n_cols ⸴ int64 out_buf ⸴ int64 max_bytes⦆ → int64 ⟦
-    when out_buf ≡ 0 ∨ max_bytes ≺ 4 ⟦ yield 0 ⊖ 1 · ⟧
+    when out_buf ≡ 0 ∨ max_bytes ≺ 4 ∨ n_cols ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 pos ↦ 0 ·
     int64 c ↦ 0 ·
     cycle c ≺ n_cols ⟦

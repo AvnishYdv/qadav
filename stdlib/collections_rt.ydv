@@ -13,6 +13,11 @@ declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
 
+process _col_is_null⦅int64 p⦆ → int64 ⟦
+    when p ≡ 0 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
 process _col_get_i64⦅int64 p ⸴ int64 idx⦆ → int64 ⟦
     int64 off ↦ idx ⊗ 8 ·
     int64 lo ↦ pe_get_byte⦅p ⸴ off⦆ ⊕ (pe_get_byte⦅p ⸴ off ⊕ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅p ⸴ off ⊕ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅p ⸴ off ⊕ 3⦆ ⊗ 16777216) ·
@@ -43,7 +48,7 @@ process queue_len⦅Queue_i64 q⦆ → int64 ⟦ yield q.len · ⟧
 process queue_cap⦅Queue_i64 q⦆ → int64 ⟦ yield q.cap · ⟧
 
 process queue_push⦅Queue_i64 q ⸴ int64 val⦆ → int64 ⟦
-    when q.freed ≠ 0 ∨ q.buf ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when q.freed ≠ 0 ∨ q.buf ≡ 0 ∨ q.cap ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when q.len ≽ q.cap ⟦
         int64 new_cap ↦ q.cap ⊗ 2 ·
         int64 nbuf ↦ VirtualAlloc⦅0 ⸴ new_cap ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
@@ -119,7 +124,7 @@ process stack_new⦅int64 init_cap⦆ → Stack_i64 ⟦
 process stack_len⦅Stack_i64 s⦆ → int64 ⟦ yield s.len · ⟧
 
 process stack_push⦅Stack_i64 s ⸴ int64 val⦆ → int64 ⟦
-    when s.freed ≠ 0 ∨ s.buf ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when s.freed ≠ 0 ∨ s.buf ≡ 0 ∨ s.cap ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when s.len ≽ s.cap ⟦
         int64 new_cap ↦ s.cap ⊗ 2 ·
         int64 nbuf ↦ VirtualAlloc⦅0 ⸴ new_cap ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
@@ -212,6 +217,7 @@ process sb_append_byte⦅StrBuilder sb ⸴ int64 b⦆ → int64 ⟦
 ⟧
 
 process sb_append_cstr⦅StrBuilder sb ⸴ text s⦆ → int64 ⟦
+    when sb.freed ≠ 0 ∨ sb.buf ≡ 0 ∨ _col_is_null⦅s⦆ ≡ 1 ⟦ yield 0 ⊖ 1 · ⟧
     int64 slen ↦ 0 ·
     cycle pe_get_byte⦅s ⸴ slen⦆ ≠ 0 ⟦ slen ← slen ⊕ 1 · ⟧
     when _sb_ensure⦅sb ⸴ sb.len ⊕ slen⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
@@ -226,13 +232,17 @@ process sb_append_cstr⦅StrBuilder sb ⸴ text s⦆ → int64 ⟦
 ⟧
 
 process sb_append_i64⦅StrBuilder sb ⸴ int64 v⦆ → int64 ⟦
+    when sb.freed ≠ 0 ∨ sb.buf ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when v ≡ 0 ⟦ yield sb_append_byte⦅sb ⸴ 48⦆ · ⟧
+    int64 imin ↦ (0 ⊖ 9223372036854775807) ⊖ 1 ·
+    when v ≡ imin ⟦ yield sb_append_cstr⦅sb ⸴ "-9223372036854775808"⦆ · ⟧
     int64 n ↦ v ·
     when n ≺ 0 ⟦
         when sb_append_byte⦅sb ⸴ 45⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
         n ← 0 ⊖ n ·
     ⟧
     int64 tmp ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    when tmp ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
     int64 dcnt ↦ 0 ·
     cycle n ≻ 0 ⟦
         int64 q ↦ n ⊘ 10 ·

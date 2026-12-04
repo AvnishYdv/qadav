@@ -1,5 +1,5 @@
 // stdlib/filesystem.ydv
-// Qadav Standard Library: Native Win32 File I/O Utilities (M92)
+// Qadav Standard Library: Native Win32 File I/O Utilities (M92, hardened M116)
 
 declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
 declare i64 @ReadFile(i64, i64, i64, i64, i64)
@@ -13,7 +13,19 @@ declare i64 @VirtualFree(i64, i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
 
+process _fs_is_null⦅int64 p⦆ → int64 ⟦
+    when p ≡ 0 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process _fs_invalid_path⦅text path⦆ → int64 ⟦
+    when _fs_is_null⦅path⦆ ≠ 0 ⟦ yield 1 · ⟧
+    when pe_get_byte⦅path ⸴ 0⦆ ≡ 0 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
 process fs_exists⦅text path⦆ → int64 ⟦
+    when _fs_invalid_path⦅path⦆ ≠ 0 ⟦ yield 0 · ⟧
     int64 gen_rd ↦ 0 ⊖ 2147483648 ·
     int64 h ↦ CreateFileA⦅path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ (0 ⊖ 1) ⟦ yield 0 · ⟧
@@ -21,19 +33,94 @@ process fs_exists⦅text path⦆ → int64 ⟦
     yield 1 ·
 ⟧
 
+// mode: 0 = read existing, 1 = write create/truncate, 2 = read/write open or create
+process fs_open⦅text path ⸴ int64 mode⦆ → int64 ⟦
+    when _fs_invalid_path⦅path⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 access ↦ 0 ·
+    int64 share ↦ 0 ·
+    int64 disp ↦ 0 ·
+    when mode ≡ 0 ⟦
+        access ← 0 ⊖ 2147483648 ·
+        share ← 1 ·
+        disp ← 3 ·
+    ⟧ otherwise ⟦
+        when mode ≡ 1 ⟦
+            access ← 1073741824 ·
+            share ← 0 ·
+            disp ← 2 ·
+        ⟧ otherwise ⟦
+            when mode ≡ 2 ⟦
+                access ← 0 ⊖ 1073741824 ·
+                share ← 0 ·
+                disp ← 4 ·
+            ⟧ otherwise ⟦
+                yield 0 ⊖ 1 ·
+            ⟧
+        ⟧
+    ⟧
+    yield CreateFileA⦅path ⸴ access ⸴ share ⸴ 0 ⸴ disp ⸴ 128 ⸴ 0⦆ ·
+⟧
+
+process fs_close⦅int64 handle⦆ → int64 ⟦
+    when handle ≡ 0 ∨ handle ≡ (0 ⊖ 1) ⟦ yield 0 · ⟧
+    yield CloseHandle⦅handle⦆ ·
+⟧
+
+process fs_read⦅int64 handle ⸴ int64 buf ⸴ int64 len⦆ → int64 ⟦
+    when handle ≡ 0 ∨ handle ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
+    when buf ≡ 0 ∨ len ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when len ≡ 0 ⟦ yield 0 · ⟧
+    int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when nr ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    pe_set_byte⦅nr ⸴ 0 ⸴ 0⦆ ·
+    pe_set_byte⦅nr ⸴ 1 ⸴ 0⦆ ·
+    pe_set_byte⦅nr ⸴ 2 ⸴ 0⦆ ·
+    pe_set_byte⦅nr ⸴ 3 ⸴ 0⦆ ·
+    int64 ok ↦ ReadFile⦅handle ⸴ buf ⸴ len ⸴ nr ⸴ 0⦆ ·
+    int64 nread ↦ pe_get_byte⦅nr ⸴ 0⦆ ⊕ (pe_get_byte⦅nr ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅nr ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅nr ⸴ 3⦆ ⊗ 16777216) ·
+    VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
+    when ok ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    yield nread ·
+⟧
+
+process fs_write⦅int64 handle ⸴ int64 buf ⸴ int64 len⦆ → int64 ⟦
+    when handle ≡ 0 ∨ handle ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
+    when buf ≡ 0 ∨ len ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when len ≡ 0 ⟦ yield 0 · ⟧
+    int64 nw ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when nw ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    pe_set_byte⦅nw ⸴ 0 ⸴ 0⦆ ·
+    pe_set_byte⦅nw ⸴ 1 ⸴ 0⦆ ·
+    pe_set_byte⦅nw ⸴ 2 ⸴ 0⦆ ·
+    pe_set_byte⦅nw ⸴ 3 ⸴ 0⦆ ·
+    int64 ok ↦ WriteFile⦅handle ⸴ buf ⸴ len ⸴ nw ⸴ 0⦆ ·
+    int64 nwritten ↦ pe_get_byte⦅nw ⸴ 0⦆ ⊕ (pe_get_byte⦅nw ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅nw ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅nw ⸴ 3⦆ ⊗ 16777216) ·
+    VirtualFree⦅nw ⸴ 0 ⸴ 32768⦆ ·
+    when ok ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    yield nwritten ·
+⟧
+
 process fs_write_text⦅text path ⸴ text content⦆ → int64 ⟦
+    when _fs_invalid_path⦅path⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when _fs_is_null⦅content⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 h ↦ CreateFileA⦅path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
     int64 slen ↦ 0 ·
     cycle pe_get_byte⦅content ⸴ slen⦆ ≠ 0 ⟦ slen ← slen ⊕ 1 · ⟧
     int64 wr_ptr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
-    WriteFile⦅h ⸴ content ⸴ slen ⸴ wr_ptr ⸴ 0⦆ ·
+    when wr_ptr ≡ 0 ⟦
+        CloseHandle⦅h⦆ ·
+        yield 0 ⊖ 2 ·
+    ⟧
+    int64 ok ↦ WriteFile⦅h ⸴ content ⸴ slen ⸴ wr_ptr ⸴ 0⦆ ·
     VirtualFree⦅wr_ptr ⸴ 0 ⸴ 32768⦆ ·
     CloseHandle⦅h⦆ ·
+    when ok ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
     yield slen ·
 ⟧
 
 process fs_read_text⦅text path⦆ → text ⟦
+    when _fs_invalid_path⦅path⦆ ≠ 0 ⟦ yield "" · ⟧
     int64 gen_rd ↦ 0 ⊖ 2147483648 ·
     int64 h ↦ CreateFileA⦅path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ (0 ⊖ 1) ⟦ yield "" · ⟧
@@ -43,36 +130,58 @@ process fs_read_text⦅text path⦆ → text ⟦
         yield "" ·
     ⟧
     int64 buf ↦ VirtualAlloc⦅0 ⸴ sz ⊕ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ⟦
+        CloseHandle⦅h⦆ ·
+        yield "" ·
+    ⟧
     int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
-    ReadFile⦅h ⸴ buf ⸴ sz ⸴ nr ⸴ 0⦆ ·
+    when nr ≡ 0 ⟦
+        VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+        CloseHandle⦅h⦆ ·
+        yield "" ·
+    ⟧
+    int64 ok ↦ ReadFile⦅h ⸴ buf ⸴ sz ⸴ nr ⸴ 0⦆ ·
     VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
     CloseHandle⦅h⦆ ·
+    when ok ≡ 0 ⟦
+        VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+        yield "" ·
+    ⟧
     pe_set_byte⦅buf ⸴ sz ⸴ 0⦆ ·
     yield buf ·
 ⟧
 
 process fs_delete⦅text path⦆ → int64 ⟦
+    when _fs_invalid_path⦅path⦆ ≠ 0 ⟦ yield 0 · ⟧
     yield DeleteFileA⦅path⦆ ·
 ⟧
 
 process fs_mkdir⦅text path⦆ → int64 ⟦
+    when _fs_invalid_path⦅path⦆ ≠ 0 ⟦ yield 0 · ⟧
     yield CreateDirectoryA⦅path ⸴ 0⦆ ·
 ⟧
 
 process fs_size⦅text path⦆ → int64 ⟦
+    when _fs_invalid_path⦅path⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 gen_rd ↦ 0 ⊖ 2147483648 ·
     int64 h ↦ CreateFileA⦅path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
     int64 sz ↦ GetFileSize⦅h ⸴ 0⦆ ·
     CloseHandle⦅h⦆ ·
+    when sz ≡ 4294967295 ⟦ yield 0 ⊖ 1 · ⟧
     yield sz ·
 ⟧
 
 process fs_write_bytes⦅text path ⸴ int64 buf ⸴ int64 len⦆ → int64 ⟦
+    when _fs_invalid_path⦅path⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when buf ≡ 0 ∨ len ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 h ↦ CreateFileA⦅path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
     int64 wr_ptr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when wr_ptr ≡ 0 ⟦
+        CloseHandle⦅h⦆ ·
+        yield 0 ⊖ 2 ·
+    ⟧
     int64 ok ↦ WriteFile⦅h ⸴ buf ⸴ len ⸴ wr_ptr ⸴ 0⦆ ·
     CloseHandle⦅h⦆ ·
     VirtualFree⦅wr_ptr ⸴ 0 ⸴ 32768⦆ ·
@@ -81,13 +190,21 @@ process fs_write_bytes⦅text path ⸴ int64 buf ⸴ int64 len⦆ → int64 ⟦
 ⟧
 
 process fs_read_bytes⦅text path ⸴ int64 max_bytes ⸴ int64 out_len_ptr⦆ → int64 ⟦
+    when _fs_invalid_path⦅path⦆ ≠ 0 ⟦ yield 0 · ⟧
+    when max_bytes ≼ 0 ⟦ yield 0 · ⟧
     int64 gen_rd ↦ 0 ⊖ 2147483648 ·
     int64 h ↦ CreateFileA⦅path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ (0 ⊖ 1) ⟦ yield 0 · ⟧
     int64 sz ↦ GetFileSize⦅h ⸴ 0⦆ ·
     when sz ≼ 0 ∨ sz ≻ max_bytes ⟦ CloseHandle⦅h⦆ · yield 0 · ⟧
     int64 buf ↦ VirtualAlloc⦅0 ⸴ sz ⊕ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ⟦ CloseHandle⦅h⦆ · yield 0 · ⟧
     int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when nr ≡ 0 ⟦
+        VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+        CloseHandle⦅h⦆ ·
+        yield 0 ·
+    ⟧
     int64 ok ↦ ReadFile⦅h ⸴ buf ⸴ sz ⸴ nr ⸴ 0⦆ ·
     CloseHandle⦅h⦆ ·
     VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
