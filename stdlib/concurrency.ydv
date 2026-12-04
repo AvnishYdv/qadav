@@ -62,6 +62,7 @@ process lock_release⦅int64 lock_state⦆ → int64 ⟦
 
 // Compute next slot index with ring buffer wrapping: (idx + 1) % capacity
 process chan_next_slot⦅int64 current_idx ⸴ int64 capacity⦆ → int64 ⟦
+    when capacity ≼ 0 ⟦ yield 0 · ⟧
     int64 next_raw ↦ current_idx ⊕ 1 ·
     int64 div ↦ next_raw ⊘ capacity ·
     int64 rem ↦ next_raw ⊖ div ⊗ capacity ·
@@ -70,6 +71,7 @@ process chan_next_slot⦅int64 current_idx ⸴ int64 capacity⦆ → int64 ⟦
 
 // Channel element count: (head - tail + capacity) % capacity
 process chan_count⦅int64 head ⸴ int64 tail ⸴ int64 capacity⦆ → int64 ⟦
+    when capacity ≼ 0 ⟦ yield 0 · ⟧
     int64 diff ↦ head ⊖ tail ·
     int64 sum ↦ diff ⊕ capacity ·
     int64 div ↦ sum ⊘ capacity ·
@@ -113,6 +115,7 @@ process chan_mpmc_can_dequeue⦅int64 slot_turn ⸴ int64 pos⦆ → int64 ⟦
 
 // MPMC slot index: pos % capacity
 process chan_mpmc_slot_index⦅int64 pos ⸴ int64 capacity⦆ → int64 ⟦
+    when capacity ≼ 0 ⟦ yield 0 · ⟧
     int64 div ↦ pos ⊘ capacity ·
     int64 idx ↦ pos ⊖ div ⊗ capacity ·
     yield idx ·
@@ -122,6 +125,7 @@ process chan_mpmc_slot_index⦅int64 pos ⸴ int64 capacity⦆ → int64 ⟦
 // Runtime MPMC Bounded Ring-Buffer Channel (Hardware Atomics)
 // ============================================================================
 declare i64 @qadav_alloc(i64)
+declare i64 @VirtualFree(i64, i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
 declare i64 @atomic_add64(i64, i64)
 declare i64 @atomic_cas64(i64, i64, i64)
@@ -129,10 +133,14 @@ declare void @cpu_pause()
 declare void @Sleep(i64)
 
 process chan_create⦅int64 capacity⦆ → int64 ⟦
+    when capacity ≼ 0 ⟦ yield 0 · ⟧
     int64 cap ↦ capacity ·
     when cap ≺ 2 ⟦ cap ← 2 · ⟧
+    // Bound capacity to prevent int64 byte-size overflow (64 + cap * 16) and OOM
+    when cap ≻ 67108864 ⟦ yield 0 · ⟧
     int64 bytes ↦ 64 ⊕ (cap ⊗ 16) ·
     int64 ch ↦ qadav_alloc⦅bytes⦆ ·
+    when ch ≡ 0 ⟦ yield 0 · ⟧
     pe_set_u64⦅ch ⸴ 0 ⸴ cap⦆ ·
     pe_set_u64⦅ch ⸴ 8 ⸴ 0⦆ ·
     pe_set_u64⦅ch ⸴ 16 ⸴ 0⦆ ·
@@ -146,13 +154,22 @@ process chan_create⦅int64 capacity⦆ → int64 ⟦
     yield ch ·
 ⟧
 
+process chan_destroy⦅int64 ch⦆ → int64 ⟦
+    when ch ≡ 0 ⟦ yield 0 · ⟧
+    int64 ok ↦ VirtualFree⦅ch ⸴ 0 ⸴ 32768⦆ ·
+    yield ok ·
+⟧
+
 process chan_close⦅int64 ch⦆ → int64 ⟦
-    pe_set_u64⦅ch ⸴ 24 ⸴ 1⦆ ·
+    when ch ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    atomic_cas64⦅ch ⊕ 24 ⸴ 0 ⸴ 1⦆ ·
     yield 0 ·
 ⟧
 
 process chan_send⦅int64 ch ⸴ int64 val⦆ → int64 ⟦
+    when ch ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 cap ↦ atomic_add64⦅ch ⸴ 0⦆ ·
+    when cap ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 spins ↦ 0 ·
     cycle spins ≺ 10000000 ⟦
         when atomic_add64⦅ch ⊕ 24 ⸴ 0⦆ ≡ 1 ⟦ yield 0 ⊖ 1 · ⟧
@@ -181,28 +198,35 @@ process chan_send⦅int64 ch ⸴ int64 val⦆ → int64 ⟦
 
 // Real hardware-atomic SpinLock mutex (ptr points to 8-byte aligned int64, 0=unlocked, 1=locked)
 process spin_try_lock⦅int64 lock_ptr⦆ → int64 ⟦
+    when lock_ptr ≡ 0 ⟦ yield 0 · ⟧
     int64 prev ↦ atomic_cas64⦅lock_ptr ⸴ 0 ⸴ 1⦆ ·
     when prev ≡ 0 ⟦ yield 1 · ⟧
     yield 0 ·
 ⟧
 
 process spin_lock⦅int64 lock_ptr⦆ → int64 ⟦
+    when lock_ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 spins ↦ 0 ·
     cycle spins ≺ 10000000 ⟦
         when atomic_cas64⦅lock_ptr ⸴ 0 ⸴ 1⦆ ≡ 0 ⟦ yield 0 · ⟧
         cpu_pause⦅⦆ ·
+        when (spins ⊖ (spins ⊘ 1024) ⊗ 1024) ≡ 1023 ⟦ Sleep⦅0⦆ · ⟧
         spins ← spins ⊕ 1 ·
     ⟧
     yield 0 ⊖ 1 ·
 ⟧
 
 process spin_unlock⦅int64 lock_ptr⦆ → int64 ⟦
-    pe_set_u64⦅lock_ptr ⸴ 0 ⸴ 0⦆ ·
+    when lock_ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    atomic_cas64⦅lock_ptr ⸴ 1 ⸴ 0⦆ ·
     yield 0 ·
 ⟧
 
 process chan_recv⦅int64 ch ⸴ int64 out_val_ptr⦆ → int64 ⟦
+    when ch ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when out_val_ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 cap ↦ atomic_add64⦅ch ⸴ 0⦆ ·
+    when cap ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 spins ↦ 0 ·
     cycle spins ≺ 10000000 ⟦
         int64 pos ↦ atomic_add64⦅ch ⊕ 16 ⸴ 0⦆ ·
