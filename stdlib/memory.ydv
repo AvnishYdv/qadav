@@ -13,12 +13,14 @@ process mem_alloc_bytes⦅int64 size_bytes⦆ → int64 ⟦
 ⟧
 
 process mem_free_bytes⦅int64 ptr⦆ → int64 ⟦
-    when ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when ptr ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     yield VirtualFree⦅ptr ⸴ 0 ⸴ 32768⦆ ·
 ⟧
 
 process mem_zero⦅int64 ptr ⸴ int64 len⦆ → int64 ⟦
-    when ptr ≡ 0 ∨ len ≼ 0 ⟦ yield 0 · ⟧
+    when ptr ≼ 0 ∨ len ≼ 0 ⟦ yield 0 · ⟧
+    int64 end_ptr ↦ ptr ⊕ len ·
+    when end_ptr ≺ ptr ⟦ yield 0 · ⟧
     int64 i ↦ 0 ·
     cycle i ≺ len ⟦
         pe_set_byte⦅ptr ⸴ i ⸴ 0⦆ ·
@@ -28,7 +30,19 @@ process mem_zero⦅int64 ptr ⸴ int64 len⦆ → int64 ⟦
 ⟧
 
 process mem_copy⦅int64 dst ⸴ int64 src ⸴ int64 len⦆ → int64 ⟦
-    when dst ≡ 0 ∨ src ≡ 0 ∨ len ≼ 0 ⟦ yield 0 · ⟧
+    when dst ≼ 0 ∨ src ≼ 0 ∨ len ≼ 0 ⟦ yield 0 · ⟧
+    int64 dst_end ↦ dst ⊕ len ·
+    int64 src_end ↦ src ⊕ len ·
+    when dst_end ≺ dst ∨ src_end ≺ src ⟦ yield 0 · ⟧
+    when dst ≡ src ⟦ yield len · ⟧
+    when dst ≻ src ∧ dst ≺ src_end ⟦
+        int64 j ↦ len ⊖ 1 ·
+        cycle j ≽ 0 ⟦
+            pe_set_byte⦅dst ⸴ j ⸴ pe_get_byte⦅src ⸴ j⦆⦆ ·
+            j ← j ⊖ 1 ·
+        ⟧
+        yield len ·
+    ⟧
     int64 i ↦ 0 ·
     cycle i ≺ len ⟦
         pe_set_byte⦅dst ⸴ i ⸴ pe_get_byte⦅src ⸴ i⦆⦆ ·
@@ -52,10 +66,13 @@ record QRegion ⟦
 ⟧
 
 process region_new⦅int64 cap_bytes⦆ → QRegion ⟦
-    when cap_bytes ≼ 0 ⟦
+    when cap_bytes ≼ 0 ∨ cap_bytes ≻ 9223372036854775792 ⟦
         yield record_init QRegion ⟦ base_ptr ↦ 0 ⸴ capacity ↦ 0 ⸴ offset ↦ 0 ⸴ peak_used ↦ 0 ⸴ alloc_count ↦ 0 ⸴ reset_count ↦ 0 ⸴ is_freed ↦ 0 ⊖ 1 ⟧ ·
     ⟧
     int64 aligned_cap ↦ ((cap_bytes ⊕ 15) ⊘ 16) ⊗ 16 ·
+    when aligned_cap ≼ 0 ∨ aligned_cap ≺ cap_bytes ⟦
+        yield record_init QRegion ⟦ base_ptr ↦ 0 ⸴ capacity ↦ 0 ⸴ offset ↦ 0 ⸴ peak_used ↦ 0 ⸴ alloc_count ↦ 0 ⸴ reset_count ↦ 0 ⸴ is_freed ↦ 0 ⊖ 1 ⟧ ·
+    ⟧
     int64 p ↦ VirtualAlloc⦅0 ⸴ aligned_cap ⸴ 12288 ⸴ 4⦆ ·
     when p ≡ 0 ⟦
         yield record_init QRegion ⟦ base_ptr ↦ 0 ⸴ capacity ↦ 0 ⸴ offset ↦ 0 ⸴ peak_used ↦ 0 ⸴ alloc_count ↦ 0 ⸴ reset_count ↦ 0 ⸴ is_freed ↦ 0 ⊖ 1 ⟧ ·
@@ -64,11 +81,13 @@ process region_new⦅int64 cap_bytes⦆ → QRegion ⟦
 ⟧
 
 process region_alloc⦅QRegion r ⸴ int64 size_bytes⦆ → int64 ⟦
-    when r.is_freed ≠ 0 ∨ r.base_ptr ≡ 0 ∨ size_bytes ≼ 0 ⟦ yield 0 · ⟧
+    when r.is_freed ≠ 0 ∨ r.base_ptr ≼ 0 ∨ r.capacity ≼ 0 ∨ r.offset ≺ 0 ∨ size_bytes ≼ 0 ∨ size_bytes ≻ 9223372036854775792 ⟦ yield 0 · ⟧
     int64 aligned_sz ↦ ((size_bytes ⊕ 15) ⊘ 16) ⊗ 16 ·
+    when aligned_sz ≼ 0 ∨ aligned_sz ≺ size_bytes ⟦ yield 0 · ⟧
     int64 next_off ↦ r.offset ⊕ aligned_sz ·
     when next_off ≻ r.capacity ∨ next_off ≺ r.offset ⟦ yield 0 · ⟧
     int64 ptr ↦ r.base_ptr ⊕ r.offset ·
+    when ptr ≺ r.base_ptr ⟦ yield 0 · ⟧
     r.offset ← next_off ·
     r.alloc_count ← r.alloc_count ⊕ 1 ·
     when next_off ≻ r.peak_used ⟦ r.peak_used ← next_off · ⟧
@@ -76,7 +95,7 @@ process region_alloc⦅QRegion r ⸴ int64 size_bytes⦆ → int64 ⟦
 ⟧
 
 process region_reset⦅QRegion r⦆ → int64 ⟦
-    when r.is_freed ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when r.is_freed ≠ 0 ∨ r.base_ptr ≼ 0 ∨ r.capacity ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     r.offset ← 0 ·
     r.alloc_count ← 0 ·
     r.reset_count ← r.reset_count ⊕ 1 ·
@@ -85,9 +104,10 @@ process region_reset⦅QRegion r⦆ → int64 ⟦
 
 process region_destroy⦅QRegion r⦆ → int64 ⟦
     when r.is_freed ≡ 1 ⟦ yield 0 ⊖ 2 · ⟧
-    when r.is_freed ≠ 0 ∨ r.base_ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when r.is_freed ≠ 0 ∨ r.base_ptr ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 ok ↦ VirtualFree⦅r.base_ptr ⸴ 0 ⸴ 32768⦆ ·
     r.base_ptr ← 0 ·
+    r.capacity ← 0 ·
     r.offset ← 0 ·
     r.is_freed ← 1 ·
     when ok ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
@@ -95,7 +115,7 @@ process region_destroy⦅QRegion r⦆ → int64 ⟦
 ⟧
 
 process region_live_bytes⦅QRegion r⦆ → int64 ⟦
-    when r.is_freed ≠ 0 ⟦ yield 0 · ⟧
+    when r.is_freed ≠ 0 ∨ r.base_ptr ≼ 0 ∨ r.offset ≺ 0 ⟦ yield 0 · ⟧
     yield r.offset ·
 ⟧
 
@@ -111,28 +131,28 @@ record SafeBuffer ⟦
 ⟧
 
 process sbuf_new⦅int64 cap⦆ → SafeBuffer ⟦
-    when cap ≼ 0 ⟦ yield record_init SafeBuffer ⟦ ptr ↦ 0 ⸴ cap ↦ 0 ⸴ magic ↦ 0 ⸴ freed ↦ 1 ⟧ · ⟧
+    when cap ≼ 0 ⟦ yield record_init SafeBuffer ⟦ ptr ↦ 0 ⸴ cap ↦ 0 ⸴ magic ↦ 0 ⸴ freed ↦ 0 ⊖ 1 ⟧ · ⟧
     int64 p ↦ VirtualAlloc⦅0 ⸴ cap ⸴ 12288 ⸴ 4⦆ ·
-    when p ≡ 0 ⟦ yield record_init SafeBuffer ⟦ ptr ↦ 0 ⸴ cap ↦ 0 ⸴ magic ↦ 0 ⸴ freed ↦ 1 ⟧ · ⟧
+    when p ≡ 0 ⟦ yield record_init SafeBuffer ⟦ ptr ↦ 0 ⸴ cap ↦ 0 ⸴ magic ↦ 0 ⸴ freed ↦ 0 ⊖ 1 ⟧ · ⟧
     yield record_init SafeBuffer ⟦ ptr ↦ p ⸴ cap ↦ cap ⸴ magic ↦ 1363301702 ⸴ freed ↦ 0 ⟧ ·
 ⟧
 
 process sbuf_get_byte⦅SafeBuffer b ⸴ int64 idx⦆ → int64 ⟦
-    when b.freed ≠ 0 ∨ b.magic ≠ 1363301702 ∨ b.ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when b.freed ≠ 0 ∨ b.magic ≠ 1363301702 ∨ b.ptr ≼ 0 ∨ b.cap ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when idx ≺ 0 ∨ idx ≽ b.cap ⟦ yield 0 ⊖ 1 · ⟧
     yield pe_get_byte⦅b.ptr ⸴ idx⦆ ·
 ⟧
 
 process sbuf_set_byte⦅SafeBuffer b ⸴ int64 idx ⸴ int64 val⦆ → int64 ⟦
-    when b.freed ≠ 0 ∨ b.magic ≠ 1363301702 ∨ b.ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when b.freed ≠ 0 ∨ b.magic ≠ 1363301702 ∨ b.ptr ≼ 0 ∨ b.cap ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when idx ≺ 0 ∨ idx ≽ b.cap ⟦ yield 0 ⊖ 1 · ⟧
     pe_set_byte⦅b.ptr ⸴ idx ⸴ val⦆ ·
     yield 0 ·
 ⟧
 
 process sbuf_transfer⦅SafeBuffer src⦆ → SafeBuffer ⟦
-    when src.freed ≠ 0 ∨ src.magic ≠ 1363301702 ∨ src.ptr ≡ 0 ⟦
-        yield record_init SafeBuffer ⟦ ptr ↦ 0 ⸴ cap ↦ 0 ⸴ magic ↦ 0 ⸴ freed ↦ 1 ⟧ ·
+    when src.freed ≠ 0 ∨ src.magic ≠ 1363301702 ∨ src.ptr ≼ 0 ∨ src.cap ≼ 0 ⟦
+        yield record_init SafeBuffer ⟦ ptr ↦ 0 ⸴ cap ↦ 0 ⸴ magic ↦ 0 ⸴ freed ↦ 0 ⊖ 1 ⟧ ·
     ⟧
     SafeBuffer dst ↦ record_init SafeBuffer ⟦ ptr ↦ src.ptr ⸴ cap ↦ src.cap ⸴ magic ↦ 1363301702 ⸴ freed ↦ 0 ⟧ ·
     src.ptr ← 0 ·
@@ -142,8 +162,9 @@ process sbuf_transfer⦅SafeBuffer src⦆ → SafeBuffer ⟦
 ⟧
 
 process sbuf_free⦅SafeBuffer b⦆ → int64 ⟦
+    when b.magic ≠ 1363301702 ⟦ yield 0 ⊖ 1 · ⟧
     when b.freed ≡ 1 ∨ b.freed ≡ 2 ⟦ yield 0 ⊖ 2 · ⟧
-    when b.magic ≠ 1363301702 ∨ b.ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when b.freed ≠ 0 ∨ b.ptr ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 ok ↦ VirtualFree⦅b.ptr ⸴ 0 ⸴ 32768⦆ ·
     b.ptr ← 0 ·
     b.cap ← 0 ·
