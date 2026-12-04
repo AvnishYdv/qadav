@@ -2,6 +2,7 @@
 // Qadav Standard Library: Pure-Qadav CSV & Delimited Record Utilities (M99)
 
 declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
 
 process csv_count_fields⦅text line⦆ → int64 ⟦
     int64 cnt ↦ 1 ·
@@ -42,4 +43,77 @@ process csv_parse_int_field⦅text line ⸴ int64 target_col⦆ → int64 ⟦
     ⟧
     when neg ≡ 1 ⟦ yield 0 ⊖ val · ⟧
     yield val ·
+⟧
+
+// M116: Parse string field (supports quoted "a,b" fields) into out_buf, returns written length
+process csv_parse_str_field⦅text line ⸴ int64 target_col ⸴ int64 out_buf ⸴ int64 max_bytes⦆ → int64 ⟦
+    when out_buf ≡ 0 ∨ max_bytes ≼ 1 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 col ↦ 0 ·
+    int64 i ↦ 0 ·
+    int64 w ↦ 0 ·
+    int64 in_q ↦ 0 ·
+    int64 ch ↦ pe_get_byte⦅line ⸴ i⦆ ·
+    cycle ch ≠ 0 ⟦
+        when ch ≡ 34 ⟦
+            when in_q ≡ 0 ⟦ in_q ← 1 · ⟧ otherwise ⟦ in_q ← 0 · ⟧
+        ⟧ otherwise ⟦
+            when ch ≡ 44 ∧ in_q ≡ 0 ⟦
+                when col ≡ target_col ⟦ break · ⟧
+                col ← col ⊕ 1 ·
+            ⟧ otherwise ⟦
+                when col ≡ target_col ∧ w ⊕ 1 ≺ max_bytes ⟦
+                    pe_set_byte⦅out_buf ⸴ w ⸴ ch⦆ ·
+                    w ← w ⊕ 1 ·
+                ⟧
+            ⟧
+        ⟧
+        i ← i ⊕ 1 ·
+        ch ← pe_get_byte⦅line ⸴ i⦆ ·
+    ⟧
+    pe_set_byte⦅out_buf ⸴ w ⸴ 0⦆ ·
+    yield w ·
+⟧
+
+// M116: Serialize array<int64> as comma-separated CSV row into out_buf
+process csv_write_i64_row⦅array<int64> vals ⸴ int64 n_cols ⸴ int64 out_buf ⸴ int64 max_bytes⦆ → int64 ⟦
+    when out_buf ≡ 0 ∨ max_bytes ≺ 4 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 pos ↦ 0 ·
+    int64 c ↦ 0 ·
+    cycle c ≺ n_cols ⟦
+        when c ≻ 0 ∧ pos ⊕ 1 ≺ max_bytes ⟦
+            pe_set_byte⦅out_buf ⸴ pos ⸴ 44⦆ ·
+            pos ← pos ⊕ 1 ·
+        ⟧
+        int64 v ↦ vals[c] ·
+        when v ≺ 0 ∧ pos ⊕ 1 ≺ max_bytes ⟦
+            pe_set_byte⦅out_buf ⸴ pos ⸴ 45⦆ ·
+            pos ← pos ⊕ 1 ·
+            v ← 0 ⊖ v ·
+        ⟧
+        when v ≡ 0 ⟦
+            when pos ⊕ 1 ≺ max_bytes ⟦ pe_set_byte⦅out_buf ⸴ pos ⸴ 48⦆ · pos ← pos ⊕ 1 · ⟧
+        ⟧ otherwise ⟦
+            int64 rev_start ↦ pos ·
+            cycle v ≻ 0 ∧ pos ⊕ 1 ≺ max_bytes ⟦
+                int64 q ↦ v ⊘ 10 ·
+                int64 rem ↦ v ⊖ (q ⊗ 10) ·
+                pe_set_byte⦅out_buf ⸴ pos ⸴ 48 ⊕ rem⦆ ·
+                pos ← pos ⊕ 1 ·
+                v ← q ·
+            ⟧
+            int64 lo ↦ rev_start ·
+            int64 hi ↦ pos ⊖ 1 ·
+            cycle lo ≺ hi ⟦
+                int64 tmp ↦ pe_get_byte⦅out_buf ⸴ lo⦆ ·
+                pe_set_byte⦅out_buf ⸴ lo ⸴ pe_get_byte⦅out_buf ⸴ hi⦆⦆ ·
+                pe_set_byte⦅out_buf ⸴ hi ⸴ tmp⦆ ·
+                lo ← lo ⊕ 1 ·
+                hi ← hi ⊖ 1 ·
+            ⟧
+        ⟧
+        c ← c ⊕ 1 ·
+    ⟧
+    when pos ⊕ 1 ≺ max_bytes ⟦ pe_set_byte⦅out_buf ⸴ pos ⸴ 10⦆ · pos ← pos ⊕ 1 · ⟧
+    pe_set_byte⦅out_buf ⸴ pos ⸴ 0⦆ ·
+    yield pos ·
 ⟧

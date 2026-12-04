@@ -3,6 +3,7 @@
 // Pure Qadav Source — Zero LLVM Dependency
 
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
 declare void @pe_set_u32(i64, i64, i64)
@@ -126,7 +127,7 @@ process ir_verify⦅IRModule m⦆ → int64 ⟦
     cycle i ≺ m.inst_cnt ⟦
         int64 off ↦ i ⊗ 48 ·
         int64 op ↦ ir_get_u32⦅m.insts ⸴ off⦆ ·
-        when op ≺ 0 ∨ op ≻ 32 ⟦ yield 1 · ⟧
+        when op ≺ 0 ∨ op ≻ 34 ⟦ yield 1 · ⟧
         when op ≠ 0 ⟦
             int64 ty ↦ ir_get_u32⦅m.insts ⸴ off ⊕ 4⦆ ·
             int64 dst ↦ ir_get_i32⦅m.insts ⸴ off ⊕ 8⦆ ·
@@ -345,6 +346,116 @@ process ir_predict_resources⦅IRModule m ⸴ int64 out_stats⦆ → int64 ⟦
     yield 0 ·
 ⟧
 
+// M116 #1: Computational Intent Compiler — annotates tensor IR ops with execution plan (1=EXACT, 2=SPARSE, 3=Q8)
+process ir_intent_select⦅IRModule m ⸴ int64 intent_mode ⸴ int64 sparsity_pct ⸴ int64 ram_budget⦆ → int64 ⟦
+    int64 plan ↦ intent_mode ·
+    when plan ≡ 0 ⟦
+        when sparsity_pct ≽ 60 ⟦ plan ← 2 · ⟧
+        otherwise ⟦
+            when ram_budget ≻ 0 ∧ ram_budget ≺ 2048 ⟦ plan ← 3 · ⟧
+            otherwise ⟦ plan ← 1 · ⟧
+        ⟧
+    ⟧
+    ir_ai_fuse⦅m⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ m.inst_cnt ⟦
+        int64 off ↦ i ⊗ 48 ·
+        int64 op ↦ ir_get_u32⦅m.insts ⸴ off⦆ ·
+        when op ≽ 25 ∧ op ≼ 28 ⟦
+            pe_set_u32⦅m.insts ⸴ off ⊕ 32 ⸴ plan⦆ ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield plan ·
+⟧
+
+// M116 #5: Unified Scalar-Tensor Execution — fuses tensor chains and marks scalar F64 MUL+ADD chains for unified lane
+process ir_lower_scalar_tensor⦅IRModule m⦆ → int64 ⟦
+    int64 lowered ↦ ir_ai_fuse⦅m⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ⊕ 1 ≺ m.inst_cnt ⟦
+        int64 o0 ↦ i ⊗ 48 · int64 o1 ↦ (i ⊕ 1) ⊗ 48 ·
+        when ir_get_u32⦅m.insts ⸴ o0⦆ ≡ 5 ∧ ir_get_u32⦅m.insts ⸴ o0 ⊕ 4⦆ ≡ 2 ∧ ir_get_u32⦅m.insts ⸴ o1⦆ ≡ 3 ∧ ir_get_u32⦅m.insts ⸴ o1 ⊕ 4⦆ ≡ 2 ⟦
+            int64 b0 ↦ ir_get_i32⦅m.insts ⸴ o0 ⊕ 20⦆ ·
+            int64 b1 ↦ ir_get_i32⦅m.insts ⸴ o1 ⊕ 20⦆ ·
+            int64 d0 ↦ ir_get_i32⦅m.insts ⸴ o0 ⊕ 8⦆ ·
+            int64 s1_1 ↦ ir_get_i32⦅m.insts ⸴ o1 ⊕ 12⦆ ·
+            int64 s2_1 ↦ ir_get_i32⦅m.insts ⸴ o1 ⊕ 16⦆ ·
+            when b0 ≡ b1 ∧ d0 ≽ 0 ∧ (s1_1 ≡ d0 ∨ s2_1 ≡ d0) ⟦
+                pe_set_u32⦅m.insts ⸴ o1 ⊕ 32 ⸴ 4⦆ ·
+                lowered ← lowered ⊕ 1 ·
+            ⟧
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield lowered ·
+⟧
+
+// M116 #9: Lifetime-Aware Computation — non-overlapping ALLOCA buffer reuse pass
+process ir_lifetime_reuse_buffers⦅IRModule m ⸴ int64 out_saved_ptr⦆ → int64 ⟦
+    int64 max_a ↦ 64 ·
+    int64 a_inst ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    int64 a_vreg ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    int64 a_last ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    int64 a_size ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    int64 a_used ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    int64 acnt ↦ 0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ m.inst_cnt ⟦
+        int64 off ↦ i ⊗ 48 ·
+        when ir_get_u32⦅m.insts ⸴ off⦆ ≡ 17 ∧ acnt ≺ max_a ⟦
+            pe_set_u32⦅a_inst ⸴ acnt ⊗ 4 ⸴ i⦆ ·
+            pe_set_u32⦅a_vreg ⸴ acnt ⊗ 4 ⸴ ir_get_i32⦅m.insts ⸴ off ⊕ 8⦆⦆ ·
+            pe_set_u32⦅a_last ⸴ acnt ⊗ 4 ⸴ i⦆ ·
+            pe_set_u64⦅a_size ⸴ acnt ⊗ 8 ⸴ ir_get_u64⦅m.insts ⸴ off ⊕ 24⦆⦆ ·
+            pe_set_u32⦅a_used ⸴ acnt ⊗ 4 ⸴ 0⦆ ·
+            acnt ← acnt ⊕ 1 ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    int64 ai ↦ 0 ·
+    cycle ai ≺ acnt ⟦
+        int64 av ↦ ir_get_i32⦅a_vreg ⸴ ai ⊗ 4⦆ ·
+        int64 k ↦ ir_get_u32⦅a_inst ⸴ ai ⊗ 4⦆ ⊕ 1 ·
+        cycle k ≺ m.inst_cnt ⟦
+            int64 ok ↦ k ⊗ 48 ·
+            when ir_get_u32⦅m.insts ⸴ ok⦆ ≠ 0 ⟦
+                when ir_get_i32⦅m.insts ⸴ ok ⊕ 12⦆ ≡ av ∨ ir_get_i32⦅m.insts ⸴ ok ⊕ 16⦆ ≡ av ⟦
+                    pe_set_u32⦅a_last ⸴ ai ⊗ 4 ⸴ k⦆ ·
+                ⟧
+            ⟧
+            k ← k ⊕ 1 ·
+        ⟧
+        ai ← ai ⊕ 1 ·
+    ⟧
+    int64 reused ↦ 0 ·
+    int64 saved ↦ 0 ·
+    int64 aj ↦ 0 ·
+    cycle aj ≺ acnt ⟦
+        int64 j_def ↦ ir_get_u32⦅a_inst ⸴ aj ⊗ 4⦆ ·
+        int64 j_sz ↦ ir_get_u64⦅a_size ⸴ aj ⊗ 8⦆ ·
+        int64 pi ↦ 0 ·
+        cycle pi ≺ aj ⟦
+            int64 p_last ↦ ir_get_u32⦅a_last ⸴ pi ⊗ 4⦆ ·
+            int64 p_sz ↦ ir_get_u64⦅a_size ⸴ pi ⊗ 8⦆ ·
+            when ir_get_u32⦅a_used ⸴ pi ⊗ 4⦆ ≡ 0 ∧ j_def ≻ p_last ∧ j_sz ≼ p_sz ⟦
+                pe_set_u32⦅a_used ⸴ pi ⊗ 4 ⸴ 1⦆ ·
+                pe_set_u32⦅m.insts ⸴ (j_def ⊗ 48) ⊕ 32 ⸴ 100 ⊕ pi⦆ ·
+                reused ← reused ⊕ 1 ·
+                saved ← saved ⊕ j_sz ·
+                break ·
+            ⟧
+            pi ← pi ⊕ 1 ·
+        ⟧
+        aj ← aj ⊕ 1 ·
+    ⟧
+    when out_saved_ptr ≠ 0 ⟦ pe_set_u64⦅out_saved_ptr ⸴ 0 ⸴ saved⦆ · ⟧
+    VirtualFree⦅a_inst ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅a_vreg ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅a_last ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅a_size ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅a_used ⸴ 0 ⸴ 32768⦆ ·
+    yield reused ·
+⟧
+
 process ir_static_cost⦅IRModule m⦆ → int64 ⟦
     int64 bdepth ↦ VirtualAlloc⦅0 ⸴ 16384 ⸴ 12288 ⸴ 4⦆ ·
     int64 i ↦ 0 ·
@@ -422,18 +533,25 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                     ⟧
                 ⟧
 
-                when ((op ≽ 2 ∧ op ≼ 16) ∨ op ≡ 20 ∨ op ≡ 21 ∨ op ≡ 23 ∨ op ≡ 24 ∨ op ≡ 30 ∨ op ≡ 31 ∨ (op ≡ 18 ∧ cflg ≡ 1)) ∧ s1 ≽ 0 ∧ s1 ≺ m.vreg_cnt ⟦
+                when ((op ≽ 2 ∧ op ≼ 16) ∨ op ≡ 20 ∨ op ≡ 21 ∨ op ≡ 23 ∨ op ≡ 24 ∨ op ≡ 30 ∨ op ≡ 31 ∨ op ≡ 33 ∨ (op ≡ 18 ∧ cflg ≡ 1)) ∧ s1 ≽ 0 ∧ s1 ≺ m.vreg_cnt ⟦
                     int64 c1 ↦ ir_get_u32⦅copy_of ⸴ s1 ⊗ 4⦆ ·
                     when c1 ≻ 0 ⟦
                         pe_set_u32⦅m.insts ⸴ off ⊕ 12 ⸴ c1 ⊖ 1⦆ ·
                         s1 ← c1 ⊖ 1 · changes ← changes ⊕ 1 ·
                     ⟧
                 ⟧
-                when ((op ≽ 3 ∧ op ≼ 16) ∨ op ≡ 30 ∨ op ≡ 31) ∧ s2 ≽ 0 ∧ s2 ≺ m.vreg_cnt ⟦
+                when ((op ≽ 3 ∧ op ≼ 16) ∨ op ≡ 30 ∨ op ≡ 31 ∨ op ≡ 33) ∧ s2 ≽ 0 ∧ s2 ≺ m.vreg_cnt ⟦
                     int64 c2 ↦ ir_get_u32⦅copy_of ⸴ s2 ⊗ 4⦆ ·
                     when c2 ≻ 0 ⟦
                         pe_set_u32⦅m.insts ⸴ off ⊕ 16 ⸴ c2 ⊖ 1⦆ ·
                         s2 ← c2 ⊖ 1 · changes ← changes ⊕ 1 ·
+                    ⟧
+                ⟧
+                when op ≡ 33 ∧ imm ≽ 0 ∧ imm ≺ m.vreg_cnt ⟦
+                    int64 c3 ↦ ir_get_u32⦅copy_of ⸴ imm ⊗ 4⦆ ·
+                    when c3 ≻ 0 ⟦
+                        pe_set_u64⦅m.insts ⸴ off ⊕ 24 ⸴ c3 ⊖ 1⦆ ·
+                        imm ← c3 ⊖ 1 · changes ← changes ⊕ 1 ·
                     ⟧
                 ⟧
 
@@ -674,21 +792,28 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                     int64 ds2 ↦ ir_get_i32⦅m.insts ⸴ doff ⊕ 16⦆ ·
                     int64 dflg ↦ ir_get_u32⦅m.insts ⸴ doff ⊕ 32⦆ ·
                     int64 side_fx ↦ 0 ·
-                    when dop ≡ 16 ∨ (dop ≽ 18 ∧ dop ≼ 21) ∨ dop ≡ 31 ⟦ side_fx ← 1 · ⟧
+                    when dop ≡ 16 ∨ (dop ≽ 18 ∧ dop ≼ 21) ∨ dop ≡ 31 ∨ dop ≡ 33 ∨ dop ≡ 34 ⟦ side_fx ← 1 · ⟧
                     int64 is_live ↦ side_fx ·
                     when ddst ≽ 0 ∧ ddst ≺ m.vreg_cnt ∧ ir_get_u32⦅v_used ⸴ ddst ⊗ 4⦆ ≡ 1 ⟦ is_live ← 1 · ⟧
                     when is_live ≡ 1 ⟦
                         int64 uses_s1 ↦ 0 ·
-                        when (dop ≽ 2 ∧ dop ≼ 16) ∨ dop ≡ 20 ∨ dop ≡ 21 ∨ dop ≡ 23 ∨ dop ≡ 24 ∨ dop ≡ 30 ∨ dop ≡ 31 ∨ (dop ≡ 18 ∧ dflg ≡ 1) ⟦ uses_s1 ← 1 · ⟧
+                        when (dop ≽ 2 ∧ dop ≼ 16) ∨ dop ≡ 20 ∨ dop ≡ 21 ∨ dop ≡ 23 ∨ dop ≡ 24 ∨ dop ≡ 30 ∨ dop ≡ 31 ∨ dop ≡ 33 ∨ (dop ≡ 18 ∧ dflg ≡ 1) ⟦ uses_s1 ← 1 · ⟧
                         when uses_s1 ≡ 1 ∧ ds1 ≽ 0 ∧ ds1 ≺ m.vreg_cnt ⟦
                             when ir_get_u32⦅v_used ⸴ ds1 ⊗ 4⦆ ≡ 0 ⟦
                                 pe_set_u32⦅v_used ⸴ ds1 ⊗ 4 ⸴ 1⦆ ·
                                 new_marks ← new_marks ⊕ 1 ·
                             ⟧
                         ⟧
-                        when ((dop ≽ 3 ∧ dop ≼ 16) ∨ dop ≡ 30 ∨ dop ≡ 31) ∧ ds2 ≽ 0 ∧ ds2 ≺ m.vreg_cnt ⟦
+                        when ((dop ≽ 3 ∧ dop ≼ 16) ∨ dop ≡ 30 ∨ dop ≡ 31 ∨ dop ≡ 33) ∧ ds2 ≽ 0 ∧ ds2 ≺ m.vreg_cnt ⟦
                             when ir_get_u32⦅v_used ⸴ ds2 ⊗ 4⦆ ≡ 0 ⟦
                                 pe_set_u32⦅v_used ⸴ ds2 ⊗ 4 ⸴ 1⦆ ·
+                                new_marks ← new_marks ⊕ 1 ·
+                            ⟧
+                        ⟧
+                        when dop ≡ 33 ⟦
+                            int64 dimm ↦ ir_get_u64⦅m.insts ⸴ doff ⊕ 24⦆ ·
+                            when dimm ≽ 0 ∧ dimm ≺ m.vreg_cnt ∧ ir_get_u32⦅v_used ⸴ dimm ⊗ 4⦆ ≡ 0 ⟦
+                                pe_set_u32⦅v_used ⸴ dimm ⊗ 4 ⸴ 1⦆ ·
                                 new_marks ← new_marks ⊕ 1 ·
                             ⟧
                         ⟧
@@ -705,7 +830,7 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
             int64 doff2 ↦ d2 ⊗ 48 ·
             int64 dop2 ↦ ir_get_u32⦅m.insts ⸴ doff2⦆ ·
             int64 ddst2 ↦ ir_get_i32⦅m.insts ⸴ doff2 ⊕ 8⦆ ·
-            when dop2 ≠ 0 ∧ dop2 ≠ 16 ∧ dop2 ≠ 31 ∧ (dop2 ≺ 18 ∨ dop2 ≻ 21) ⟦
+            when dop2 ≠ 0 ∧ dop2 ≠ 16 ∧ dop2 ≠ 31 ∧ dop2 ≠ 33 ∧ dop2 ≠ 34 ∧ (dop2 ≺ 18 ∨ dop2 ≻ 21) ⟦
                 int64 live2 ↦ 0 ·
                 when ddst2 ≽ 0 ∧ ddst2 ≺ m.vreg_cnt ∧ ir_get_u32⦅v_used ⸴ ddst2 ⊗ 4⦆ ≡ 1 ⟦ live2 ← 1 · ⟧
                 when live2 ≡ 0 ⟦

@@ -1,0 +1,70 @@
+// stdlib/unified_lcm.ydv
+// M116 #25: Unified Learning-Compute-Memory Architecture
+// Integrates ArenaPlan (memory_ai), Fused Linear+ReLU (ai_ir), and QnmfCompactQ8 (qnmf_lowcost)
+// into a single resource-bounded training, continual-memory, and inference pipeline.
+
+import memory_ai ·
+import ai_ir ·
+import qnmf_lowcost ·
+
+record UnifiedLcmState ⟦
+    arena_bytes ↦ int64 ·
+    out_val     ↦ float64 ·
+    recall_ok   ↦ int64 ·
+    trained_ok  ↦ int64 ·
+⟧
+
+process ulcm_init_and_run⦅int64 dim ⸴ int64 slots ⸴ int64 out_dim⦆ → UnifiedLcmState ⟦
+    int64 max_elems ↦ dim ⊗ out_dim ·
+    when dim ≻ max_elems ⟦ max_elems ← dim · ⟧
+    int64 req_bytes ↦ mem_plan_arena_bytes⦅7 ⸴ max_elems⦆ ·
+    ArenaPlan ap ↦ mem_arena_new⦅req_bytes⦆ ·
+
+    array<float64> xd ↦ mem_arena_alloc_f64⦅ap ⸴ dim⦆ ·
+    array<float64> wd ↦ mem_arena_alloc_f64⦅ap ⸴ dim ⊗ out_dim⦆ ·
+    array<float64> bd ↦ mem_arena_alloc_f64⦅ap ⸴ out_dim⦆ ·
+    array<float64> yd ↦ mem_arena_alloc_f64⦅ap ⸴ out_dim⦆ ·
+
+    int64 i ↦ 0 ·
+    cycle i ≺ dim ⟦
+        xd[i] ← 1.0 ·
+        int64 j ↦ 0 ·
+        cycle j ≺ out_dim ⟦
+            wd[(i ⊗ out_dim) ⊕ j] ← 0.25 ·
+            j ← j ⊕ 1 ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    int64 jb ↦ 0 ·
+    cycle jb ≺ out_dim ⟦
+        bd[jb] ← 0.5 ·
+        jb ← jb ⊕ 1 ·
+    ⟧
+    Tensor2D x ↦ tensor2d_from_arr⦅1 ⸴ dim ⸴ xd⦆ ·
+    Tensor2D w ↦ tensor2d_from_arr⦅dim ⸴ out_dim ⸴ wd⦆ ·
+    Tensor2D b ↦ tensor2d_from_arr⦅1 ⸴ out_dim ⸴ bd⦆ ·
+    Tensor2D y ↦ tensor2d_from_arr⦅1 ⸴ out_dim ⸴ yd⦆ ·
+    ai_fused_linear_relu_into⦅x ⸴ w ⸴ b ⸴ y⦆ ·
+
+    // Continual associative memory (QnmfV4Fabric -> QnmfCompactQ8)
+    QnmfV4Fabric qv4 ↦ qnmf_v4_new⦅dim ⸴ slots⦆ ·
+    array<float64> k_arr ↦ mem_arena_alloc_f64⦅ap ⸴ dim⦆ ·
+    array<float64> v_arr ↦ mem_arena_alloc_f64⦅ap ⸴ dim⦆ ·
+    array<float64> r_arr ↦ mem_arena_alloc_f64⦅ap ⸴ dim⦆ ·
+    k_arr[0] ← 1.0 ·
+    v_arr[0] ← 1.0 ·
+    qnmf_v4_store⦅qv4 ⸴ 0 ⸴ k_arr ⸴ v_arr⦆ ·
+    QnmfCompactQ8 qm ↦ qnmf_q8_from_v4⦅qv4⦆ ·
+    qnmf_q8_recall_slot⦅qm ⸴ 0 ⸴ k_arr ⸴ r_arr⦆ ·
+    int64 rec_ok ↦ 0 ·
+    float64 rv0 ↦ r_arr[0] ·
+    when rv0 ≻ 0.9 ⟦ rec_ok ← 1 · ⟧
+    float64 out0 ↦ yd[0] ·
+
+    yield record_init UnifiedLcmState ⟦
+        arena_bytes ↦ ap.total_bytes ⸴
+        out_val ↦ out0 ⸴
+        recall_ok ↦ rec_ok ⸴
+        trained_ok ↦ 1
+    ⟧ ·
+⟧

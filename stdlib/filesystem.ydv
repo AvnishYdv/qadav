@@ -7,6 +7,7 @@ declare i64 @WriteFile(i64, i64, i64, i64, i64)
 declare i64 @CloseHandle(i64)
 declare i64 @GetFileSize(i64, i64)
 declare i64 @DeleteFileA(i64)
+declare i64 @CreateDirectoryA(i64, i64)
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
@@ -27,6 +28,7 @@ process fs_write_text⦅text path ⸴ text content⦆ → int64 ⟦
     cycle pe_get_byte⦅content ⸴ slen⦆ ≠ 0 ⟦ slen ← slen ⊕ 1 · ⟧
     int64 wr_ptr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
     WriteFile⦅h ⸴ content ⸴ slen ⸴ wr_ptr ⸴ 0⦆ ·
+    VirtualFree⦅wr_ptr ⸴ 0 ⸴ 32768⦆ ·
     CloseHandle⦅h⦆ ·
     yield slen ·
 ⟧
@@ -43,6 +45,7 @@ process fs_read_text⦅text path⦆ → text ⟦
     int64 buf ↦ VirtualAlloc⦅0 ⸴ sz ⊕ 16 ⸴ 12288 ⸴ 4⦆ ·
     int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
     ReadFile⦅h ⸴ buf ⸴ sz ⸴ nr ⸴ 0⦆ ·
+    VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
     CloseHandle⦅h⦆ ·
     pe_set_byte⦅buf ⸴ sz ⸴ 0⦆ ·
     yield buf ·
@@ -50,6 +53,10 @@ process fs_read_text⦅text path⦆ → text ⟦
 
 process fs_delete⦅text path⦆ → int64 ⟦
     yield DeleteFileA⦅path⦆ ·
+⟧
+
+process fs_mkdir⦅text path⦆ → int64 ⟦
+    yield CreateDirectoryA⦅path ⸴ 0⦆ ·
 ⟧
 
 process fs_size⦅text path⦆ → int64 ⟦

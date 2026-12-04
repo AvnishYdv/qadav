@@ -179,6 +179,28 @@ process chan_send⦅int64 ch ⸴ int64 val⦆ → int64 ⟦
     yield 0 ⊖ 2 ·
 ⟧
 
+// Real hardware-atomic SpinLock mutex (ptr points to 8-byte aligned int64, 0=unlocked, 1=locked)
+process spin_try_lock⦅int64 lock_ptr⦆ → int64 ⟦
+    int64 prev ↦ atomic_cas64⦅lock_ptr ⸴ 0 ⸴ 1⦆ ·
+    when prev ≡ 0 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process spin_lock⦅int64 lock_ptr⦆ → int64 ⟦
+    int64 spins ↦ 0 ·
+    cycle spins ≺ 10000000 ⟦
+        when atomic_cas64⦅lock_ptr ⸴ 0 ⸴ 1⦆ ≡ 0 ⟦ yield 0 · ⟧
+        cpu_pause⦅⦆ ·
+        spins ← spins ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process spin_unlock⦅int64 lock_ptr⦆ → int64 ⟦
+    pe_set_u64⦅lock_ptr ⸴ 0 ⸴ 0⦆ ·
+    yield 0 ·
+⟧
+
 process chan_recv⦅int64 ch ⸴ int64 out_val_ptr⦆ → int64 ⟦
     int64 cap ↦ atomic_add64⦅ch ⸴ 0⦆ ·
     int64 spins ↦ 0 ·

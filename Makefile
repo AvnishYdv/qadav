@@ -11,7 +11,7 @@ LEGACY_BINARY     = bin/qyn.exe
 LEGACY_LSP_BINARY = bin/qyn-lsp.exe
 GOFLAGS           =
 
-.PHONY: all build bootstrap test test-m115 test-m110 test-m109 test-m108 test-m107 test-m106 test-m105 test-m104 test-m103 test-m102 test-m101 test-m100 test-m99 test-m98 test-m97 test-m96 test-m95 test-m94 test-m92 test-qnmf ci clean clean-all \
+.PHONY: all build bootstrap test test-m116 test-m115 test-m110 test-m109 test-m108 test-m107 test-m106 test-m105 test-m104 test-m103 test-m102 test-m101 test-m100 test-m99 test-m98 test-m97 test-m96 test-m95 test-m94 test-m92 test-qnmf ci clean clean-all \
         legacy-go-build legacy-go-lsp legacy-go-test legacy-go-fmt legacy-go-lint
 
 all: build
@@ -20,6 +20,9 @@ build: bootstrap
 
 bootstrap:
 	powershell -ExecutionPolicy Bypass -File scripts/bootstrap.ps1
+
+test-m116:
+	powershell -ExecutionPolicy Bypass -File scripts/test_m116_phase0a.ps1
 
 test-m115:
 	powershell -ExecutionPolicy Bypass -File scripts/test_m115_v1_release_audit.ps1

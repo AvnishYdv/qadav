@@ -4,6 +4,7 @@
 // from real QPU hardware (unavailable on CPU-only host).
 
 import quantum_ai ·
+import memory_ai ·
 
 record QNeutralCircuit ⟦
     n_qubits           ↦ int64 ·
@@ -39,4 +40,60 @@ process qneutral_plan⦅int64 n_qubits ⸴ int64 non_clifford_gates ⸴ int64 al
         est_ram_bytes ↦ ram_b ⸴
         is_hardware_qpu ↦ 0
     ⟧ ·
+⟧
+
+// M116 #18: Hybrid Classical-Quantum IR Executable Dispatch (is_hardware_qpu = 0)
+// op: 1=Hadamard(q0), 2=PauliX(q0), 3=CNOT(q0, q1)
+// out_probs: receives 2^n_qubits float64 probabilities (for exec_mode == 1 or 2, n_qubits <= 8)
+process qneutral_exec_circuit⦅QNeutralCircuit c ⸴ array<int64> gate_ops ⸴ array<int64> gate_q0 ⸴ array<int64> gate_q1 ⸴ int64 n_gates ⸴ array<float64> out_probs⦆ → int64 ⟦
+    when c.exec_mode ≺ 0 ∨ c.is_hardware_qpu ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when c.n_qubits ≼ 0 ∨ c.n_qubits ≻ 8 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 n_amp ↦ 1 ·
+    int64 qi ↦ 0 ·
+    cycle qi ≺ c.n_qubits ⟦ n_amp ← n_amp ⊗ 2 · qi ← qi ⊕ 1 · ⟧
+    array<float64> amp ↦ _mem_alloc_f64_arr⦅n_amp⦆ ·
+    amp[0] ← 1.0 ·
+    float64 inv_sqrt2 ↦ 0.7071067811865475 ·
+    int64 gi ↦ 0 ·
+    cycle gi ≺ n_gates ⟦
+        int64 gop ↦ gate_ops[gi] ·
+        int64 q0 ↦ gate_q0[gi] ·
+        int64 q1 ↦ gate_q1[gi] ·
+        int64 m0 ↦ 1 ·
+        int64 k0 ↦ 0 ·
+        cycle k0 ≺ q0 ⟦ m0 ← m0 ⊗ 2 · k0 ← k0 ⊕ 1 · ⟧
+        int64 m1 ↦ 1 ·
+        int64 k1 ↦ 0 ·
+        cycle k1 ≺ q1 ⟦ m1 ← m1 ⊗ 2 · k1 ← k1 ⊕ 1 · ⟧
+        int64 s ↦ 0 ·
+        cycle s ≺ n_amp ⟦
+            when gop ≡ 1 ∧ (s & m0) ≡ 0 ⟦
+                int64 s1 ↦ s ⊕ m0 ·
+                float64 a0 ↦ amp[s] ·
+                float64 a1 ↦ amp[s1] ·
+                amp[s] ← (a0 ⊕ a1) ⊗ inv_sqrt2 ·
+                amp[s1] ← (a0 ⊖ a1) ⊗ inv_sqrt2 ·
+            ⟧
+            when gop ≡ 2 ∧ (s & m0) ≡ 0 ⟦
+                int64 sx ↦ s ⊕ m0 ·
+                float64 tx ↦ amp[s] ·
+                amp[s] ← amp[sx] ·
+                amp[sx] ← tx ·
+            ⟧
+            when gop ≡ 3 ∧ (s & m0) ≠ 0 ∧ (s & m1) ≡ 0 ⟦
+                int64 sc ↦ s ⊕ m1 ·
+                float64 tc ↦ amp[s] ·
+                amp[s] ← amp[sc] ·
+                amp[sc] ← tc ·
+            ⟧
+            s ← s ⊕ 1 ·
+        ⟧
+        gi ← gi ⊕ 1 ·
+    ⟧
+    int64 pi ↦ 0 ·
+    cycle pi ≺ n_amp ⟦
+        out_probs[pi] ← amp[pi] ⊗ amp[pi] ·
+        pi ← pi ⊕ 1 ·
+    ⟧
+    yield c.exec_mode ·
 ⟧
