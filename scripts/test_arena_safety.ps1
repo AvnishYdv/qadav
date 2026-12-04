@@ -1,4 +1,4 @@
-﻿# scripts/test_arena_safety.ps1
+# scripts/test_arena_safety.ps1
 # Pure-Qadav Arena Memory Safety, Alignment, UAF & Double-Destroy Suite via qyn_native.exe --ir-backend
 $ErrorActionPreference = "Stop"
 $rootDir = (Get-Item $PSScriptRoot).Parent.FullName

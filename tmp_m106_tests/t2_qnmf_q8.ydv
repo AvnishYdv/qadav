@@ -1,0 +1,50 @@
+﻿import qnmf_lowcost;
+process eval_qnmf_seed(int64 seed) -> int64 {
+    int64 d = 16;
+    QnmfV4Fabric f = qnmf_v4_new(d, 8);
+    array<float64> k = _q4_alloc_f64_arr(d);
+    array<float64> v = _q4_alloc_f64_arr(d);
+    array<float64> o = _q4_alloc_f64_arr(d);
+    int64 t = 0;
+    cycle t < 4 {
+        int64 i = 0;
+        cycle i < d { k[i] = 0.0; v[i] = 0.0; i = i + 1; }
+        int64 ki = (t + (seed - ((seed / 4) * 4)));
+        ki = ki - ((ki / 4) * 4);
+        k[ki] = 1.0;
+        v[4 + ki] = 1.0;
+        qnmf_v4_store(f, t, k, v);
+        t = t + 1;
+    }
+    QnmfCompactQ8 qf = qnmf_q8_from_v4(f);
+    int64 ret = 0;
+    t = 0;
+    cycle t < 4 {
+        int64 i = 0;
+        cycle i < d { k[i] = 0.0; i = i + 1; }
+        int64 ki = (t + (seed - ((seed / 4) * 4)));
+        ki = ki - ((ki / 4) * 4);
+        k[ki] = 1.0;
+        qnmf_q8_recall_slot(qf, t, k, o);
+        when o[4 + ki] > 0.85 { ret = ret + 1; }
+        t = t + 1;
+    }
+    when seed == 42 {
+        int64 f64_bytes = f.num_slots * f.dim * f.dim * 8;
+        emit "QNMF_Q8 f64_B="; emit f64_bytes; emit " q8_B="; emit qf.bytes_used; emit "\n";
+    }
+    yield ret;
+}
+process main() -> int64 {
+    array<int64> seeds = [42, 123, 999, 2026, 7777];
+    int64 i = 0; int64 tot = 0;
+    cycle i < 5 {
+        int64 r = eval_qnmf_seed(seeds[i]);
+        emit "QNMF_Q8_SEED "; emit seeds[i]; emit " RetA="; emit r; emit "/4\n";
+        when r != 4 { yield 1; }
+        tot = tot + r;
+        i = i + 1;
+    }
+    when tot != 20 { yield 2; }
+    yield 42;
+}

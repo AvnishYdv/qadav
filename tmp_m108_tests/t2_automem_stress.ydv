@@ -1,0 +1,35 @@
+﻿import automem;
+declare i64 @GetTickCount64()
+process main() -> int64 {
+    AutoHeap h = am_heap_new(65536);
+
+    // 1. Cyclic reference pair: h1 -> h2, h2 -> h1, then cycle_reclaim_pair reclaims both
+    int64 h1 = am_alloc(h, 32);
+    int64 h2 = am_alloc(h, 32);
+    am_write_u64(h, h1, 0, h2);
+    am_write_u64(h, h2, 0, h1);
+    am_retain(h, h1);
+    am_retain(h, h2);
+    when h.live_allocs != 2 { yield 1; }
+    int64 rec = am_cycle_reclaim_pair(h, h1, h2);
+    when rec != 2 || h.live_allocs != 0 || h.live_bytes != 0 { yield 2; }
+
+    // 2. 5,000-cycle long-running alloc/retain/release stress (zero leak, zero growth)
+    int64 t0 = GetTickCount64();
+    int64 i = 0;
+    cycle i < 5000 {
+        int64 p = am_alloc(h, 128);
+        when p == 0 { yield 3; }
+        am_write_u64(h, p, 0, i);
+        am_retain(h, p);
+        am_release(h, p);
+        am_release(h, p);
+        i = i + 1;
+    }
+    int64 dt = GetTickCount64() - t0;
+    when h.live_allocs != 0 || h.live_bytes != 0 || h.total_allocs != 5002 || h.total_frees != 5002 { yield 4; }
+
+    emit "AUTOMEM_STRESS cycles=5000 ms="; emit dt;
+    emit " cycle_reclaimed="; emit rec; emit " live=0/0\n";
+    yield 42;
+}

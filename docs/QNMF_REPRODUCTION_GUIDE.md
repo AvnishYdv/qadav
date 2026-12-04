@@ -29,3 +29,4 @@ powershell -ExecutionPolicy Bypass -File scripts/bench_m116_phase0h.ps1
   - 5-seed `N=64` noisy retrieval: `98.1%` vs `85.0%` (`QNMF-Orig`).
   - 5-seed 2-hop / 3-hop: `100.0% / 100.0%` vs `85.0% / 77.5%` (`QNMF-Orig`).
   - 5-seed LM (`seq=16, vocab=8`): `NativeTransformer` `58.8%` vs `NativeMLP-CE` `50.0%`.
+

@@ -40,3 +40,4 @@ Also in batch context-scaling (`scripts/bench_m116_phase0h.ps1`):
 - **Where 10× is NOT achieved:**
   1. **Causal Autoregressive Language Modeling:** QNMF does not yet perform learned multi-token causal sequence mixing comparable to `NativeTransformer` (`58.75%` vs `21.0%` Phase 0F), so a raw latency speedup on associative recall cannot be claimed as a 10× LM speedup.
   2. **Tiny Context (`N=16`):** At `N=16`, `O(N^2)` is tiny and overhead dominates (`<15 ms` timer floor).
+

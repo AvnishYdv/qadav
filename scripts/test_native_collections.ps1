@@ -1,4 +1,4 @@
-﻿# scripts/test_native_collections.ps1
+# scripts/test_native_collections.ps1
 # Pure-Qadav Native Collections (Vector, HashMap, RingBuffer) Suite via qyn_native.exe --ir-backend
 $ErrorActionPreference = "Stop"
 $rootDir = (Get-Item $PSScriptRoot).Parent.FullName

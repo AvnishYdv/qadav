@@ -1,4 +1,4 @@
-﻿# scripts/test_native_concurrency.ps1
+# scripts/test_native_concurrency.ps1
 # Pure-Qadav Native Concurrency, Atomics, SpinLock & Channel Suite via qyn_native.exe --ir-backend
 $ErrorActionPreference = "Stop"
 $rootDir = (Get-Item $PSScriptRoot).Parent.FullName

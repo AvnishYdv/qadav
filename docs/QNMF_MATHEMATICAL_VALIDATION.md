@@ -38,3 +38,4 @@ Formula: $g_{\text{FD}} = \frac{\mathcal{L}(\theta + \epsilon) - \mathcal{L}(\th
 
 - `NativeTransformer` 5-seed LM training (`30` epochs, `lr=0.08`): CE loss drops `2.076 -> 1.899` (mean across 5 seeds), and all 12 parameter groups (`tok_emb, pos_emb, wq, wk, wv, wo, w1, b1, w2, b2, w_out, b_out`) participate in the forward/backward pass and receive non-zero updates verified by FD.
 - `QnmfV4Fabric`: `qnmf_v4_delta_update` reduces noisy MSE `0.336588 -> 0.003784` (`0/8 -> 8/8`).
+

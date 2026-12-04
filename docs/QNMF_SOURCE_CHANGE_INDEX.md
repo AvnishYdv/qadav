@@ -12,3 +12,4 @@
 | [stdlib/transformer_native.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/transformer_native.ydv) | Track 4 (Transformer Baseline) | `NativeTransformer`, `NativeTransformerScratch`, `tf_new`, `tf_param_count`, `tf_forward_seq`, `tf_train_seq_ce`, `_tf_bwd_head`, `_tf_bwd_ffn_wo`, `_tf_bwd_attn`, `_tf_bwd_qkv` | Fair pure-`.ydv` causal Multi-Head Self-Attention + FFN + Residual + LM Head Transformer with exact 2-pass analytical backprop (`FD err = 0` at `1e-9`) |
 | [scripts/test_m116_phase0h_math.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m116_phase0h_math.ps1) | Verification | — | Finite-difference (`<1e-9`) & Q8-fast parity verification |
 | [scripts/bench_m116_phase0h.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/bench_m116_phase0h.ps1) | Benchmark | — | Multi-scale (`N=16..256`), 5-seed controlled capability & fused kernel benchmark |
+

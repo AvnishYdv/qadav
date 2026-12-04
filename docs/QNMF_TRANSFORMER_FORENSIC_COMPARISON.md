@@ -50,3 +50,4 @@
    - **Fix (`qnmf_q8_make_word_view` + `qnmf_q8_recall_slot_fast`):** Zero-copy 64-bit word view loads 8 `int8` weights per array read with pre-quantized integer dot-product (`1.29x` faster on `D=32` matvec, `0.000538` max diff).
 4. **Where Transformer STILL wins honestly:**
    - On **causal sequence language modeling** where positional history (`i%2`) disambiguates next tokens, `NativeTransformer` (`58.75%`) beats `NativeMLP-CE` (`50.0%`) and `QNMF` (`21.0%` in Phase 0F), because `QnmfV4Fabric` is a key-value associative memory rather than a causal sequence token mixer!
+

@@ -30,3 +30,4 @@ This document strictly separates: **(1) Existing Verified Capabilities**, **(2) 
 - Differentiable end-to-end backprop through `qnmf_v4_route_slot_by_key` + `M_s` fast-weights for language modeling.
 - AVX2-accelerated `VPDPBUSD` / `VPMADDWD` Q8 dot-product lowering in `compiler/qyn_regalloc.ydv`.
 - Multi-threaded batch slot evaluation once the single-binary dual-worker `CreateThread` `0xC0000005` runtime bug is resolved.
+
