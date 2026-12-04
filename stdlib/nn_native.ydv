@@ -15,9 +15,13 @@ declare void @pe_set_byte(i64, i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
 
 process _nn_alloc_f64_arr⦅int64 n⦆ → array<float64> ⟦
+    int64 safe_n ↦ n ·
+    when safe_n ≺ 0 ⟦ safe_n ← 0 · ⟧
+    int64 alloc_n ↦ safe_n ·
+    when alloc_n ≼ 0 ⟦ alloc_n ← 1 · ⟧
     int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
-    int64 data ↦ VirtualAlloc⦅0 ⸴ (n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
-    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ · pe_set_u64⦅hdr ⸴ 8 ⸴ n⦆ · pe_set_u64⦅hdr ⸴ 16 ⸴ n⦆ ·
+    int64 data ↦ VirtualAlloc⦅0 ⸴ (alloc_n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ · pe_set_u64⦅hdr ⸴ 8 ⸴ safe_n⦆ · pe_set_u64⦅hdr ⸴ 16 ⸴ safe_n⦆ ·
     yield hdr ·
 ⟧
 
@@ -34,6 +38,12 @@ record NativeMLP ⟦
 ⟧
 
 process mlp_new⦅int64 in_d ⸴ int64 hid_d ⸴ int64 out_d ⸴ int64 seed⦆ → NativeMLP ⟦
+    when in_d ≼ 0 ∨ hid_d ≼ 0 ∨ out_d ≼ 0 ∨ in_d ≻ 65536 ∨ hid_d ≻ 65536 ∨ out_d ≻ 65536 ⟦
+        array<float64> ew1 ↦ _nn_alloc_f64_arr⦅1⦆ · array<float64> eb1 ↦ _nn_alloc_f64_arr⦅1⦆ ·
+        array<float64> ew2 ↦ _nn_alloc_f64_arr⦅1⦆ · array<float64> eb2 ↦ _nn_alloc_f64_arr⦅1⦆ ·
+        array<float64> eha ↦ _nn_alloc_f64_arr⦅1⦆ · array<float64> eyp ↦ _nn_alloc_f64_arr⦅1⦆ ·
+        yield record_init NativeMLP ⟦ in_dim ↦ 0 ⸴ hid_dim ↦ 0 ⸴ out_dim ↦ 0 ⸴ w1 ↦ ew1 ⸴ b1 ↦ eb1 ⸴ w2 ↦ ew2 ⸴ b2 ↦ eb2 ⸴ h_act ↦ eha ⸴ y_pred ↦ eyp ⟧ ·
+    ⟧
     array<float64> w1 ↦ _nn_alloc_f64_arr⦅in_d ⊗ hid_d⦆ · array<float64> b1 ↦ _nn_alloc_f64_arr⦅hid_d⦆ ·
     array<float64> w2 ↦ _nn_alloc_f64_arr⦅hid_d ⊗ out_d⦆ · array<float64> b2 ↦ _nn_alloc_f64_arr⦅out_d⦆ ·
     array<float64> ha ↦ _nn_alloc_f64_arr⦅hid_d⦆ · array<float64> yp ↦ _nn_alloc_f64_arr⦅out_d⦆ ·
@@ -54,6 +64,7 @@ process mlp_new⦅int64 in_d ⸴ int64 hid_d ⸴ int64 out_d ⸴ int64 seed⦆ �
 ⟧
 
 process mlp_forward⦅NativeMLP m ⸴ array<float64> x⦆ → int64 ⟦
+    when m.in_dim ≼ 0 ∨ m.hid_dim ≼ 0 ∨ m.out_dim ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     array<float64> w1 ↦ m.w1 · array<float64> b1 ↦ m.b1 · array<float64> ha ↦ m.h_act ·
     array<float64> w2 ↦ m.w2 · array<float64> b2 ↦ m.b2 · array<float64> yp ↦ m.y_pred ·
     int64 j ↦ 0 ·
@@ -82,14 +93,19 @@ process mlp_forward⦅NativeMLP m ⸴ array<float64> x⦆ → int64 ⟦
     yield 0 ·
 ⟧
 
-// Single-sample forward + exact MSE backprop + SGD update; returns sample squared error
+// Single-sample forward + exact MSE backprop + SGD update; returns sample squared error (or -1.0 on invalid args)
 process mlp_train_step⦅NativeMLP m ⸴ array<float64> x ⸴ array<float64> target ⸴ float64 lr⦆ → float64 ⟦
-    mlp_forward⦅m ⸴ x⦆ ·
+    when m.in_dim ≼ 0 ∨ m.hid_dim ≼ 0 ∨ m.out_dim ≼ 0 ∨ lr ≼ 0.0 ⟦ yield 0.0 ⊖ 1.0 · ⟧
+    int64 fwd_rc ↦ mlp_forward⦅m ⸴ x⦆ ·
+    when fwd_rc ≠ 0 ⟦ yield 0.0 ⊖ 1.0 · ⟧
     array<float64> w1 ↦ m.w1 · array<float64> b1 ↦ m.b1 · array<float64> ha ↦ m.h_act ·
     array<float64> w2 ↦ m.w2 · array<float64> b2 ↦ m.b2 · array<float64> yp ↦ m.y_pred ·
 
     float64 loss ↦ 0.0 ·
-    array<float64> dy ↦ _nn_alloc_f64_arr⦅m.out_dim⦆ ·
+    int64 dy_hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 dy_data ↦ VirtualAlloc⦅0 ⸴ (m.out_dim ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅dy_hdr ⸴ 0 ⸴ dy_data⦆ · pe_set_u64⦅dy_hdr ⸴ 8 ⸴ m.out_dim⦆ · pe_set_u64⦅dy_hdr ⸴ 16 ⸴ m.out_dim⦆ ·
+    array<float64> dy ↦ dy_hdr ·
     int64 k ↦ 0 ·
     cycle k ≺ m.out_dim ⟦
         float64 err ↦ yp[k] ⊖ target[k] ·
@@ -99,7 +115,10 @@ process mlp_train_step⦅NativeMLP m ⸴ array<float64> x ⸴ array<float64> tar
     ⟧
 
     // Hidden gradient dh[j] = (ha[j] > 0 ? sum_k dy[k] * w2[j,k] : 0)
-    array<float64> dh ↦ _nn_alloc_f64_arr⦅m.hid_dim⦆ ·
+    int64 dh_hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 dh_data ↦ VirtualAlloc⦅0 ⸴ (m.hid_dim ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅dh_hdr ⸴ 0 ⸴ dh_data⦆ · pe_set_u64⦅dh_hdr ⸴ 8 ⸴ m.hid_dim⦆ · pe_set_u64⦅dh_hdr ⸴ 16 ⸴ m.hid_dim⦆ ·
+    array<float64> dh ↦ dh_hdr ·
     int64 j ↦ 0 ·
     cycle j ≺ m.hid_dim ⟦
         float64 g ↦ 0.0 ·
@@ -139,6 +158,10 @@ process mlp_train_step⦅NativeMLP m ⸴ array<float64> x ⸴ array<float64> tar
         ⟧
         j ← j ⊕ 1 ·
     ⟧
+    VirtualFree⦅dy_data ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅dy_hdr ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅dh_data ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅dh_hdr ⸴ 0 ⸴ 32768⦆ ·
     yield loss ·
 ⟧
 
