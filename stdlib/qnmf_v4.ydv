@@ -7,16 +7,24 @@ declare i64 @VirtualFree(i64, i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
 
 process _q4_alloc_f64_arr⦅int64 n⦆ → array<float64> ⟦
+    int64 cnt ↦ n ·
+    when cnt ≺ 0 ⟦ cnt ← 0 · ⟧
     int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
-    int64 data ↦ VirtualAlloc⦅0 ⸴ (n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
-    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ · pe_set_u64⦅hdr ⸴ 8 ⸴ n⦆ · pe_set_u64⦅hdr ⸴ 16 ⸴ n⦆ ·
+    when hdr == 0 ⟦ yield hdr · ⟧
+    int64 data ↦ VirtualAlloc⦅0 ⸴ (cnt ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    when data == 0 ⟦ VirtualFree⦅hdr ⸴ 0 ⸴ 32768⦆ · int64 z ↦ 0 · yield z · ⟧
+    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ · pe_set_u64⦅hdr ⸴ 8 ⸴ cnt⦆ · pe_set_u64⦅hdr ⸴ 16 ⸴ cnt⦆ ·
     yield hdr ·
 ⟧
 
 process _q4_alloc_i64_arr⦅int64 n⦆ → array<int64> ⟦
+    int64 cnt ↦ n ·
+    when cnt ≺ 0 ⟦ cnt ← 0 · ⟧
     int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
-    int64 data ↦ VirtualAlloc⦅0 ⸴ (n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
-    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ · pe_set_u64⦅hdr ⸴ 8 ⸴ n⦆ · pe_set_u64⦅hdr ⸴ 16 ⸴ n⦆ ·
+    when hdr == 0 ⟦ yield hdr · ⟧
+    int64 data ↦ VirtualAlloc⦅0 ⸴ (cnt ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    when data == 0 ⟦ VirtualFree⦅hdr ⸴ 0 ⸴ 32768⦆ · int64 z ↦ 0 · yield z · ⟧
+    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ · pe_set_u64⦅hdr ⸴ 8 ⸴ cnt⦆ · pe_set_u64⦅hdr ⸴ 16 ⸴ cnt⦆ ·
     yield hdr ·
 ⟧
 
@@ -29,13 +37,31 @@ record QnmfV4Fabric ⟦
 ⟧
 
 process qnmf_v4_new⦅int64 d ⸴ int64 s⦆ → QnmfV4Fabric ⟦
-    array<float64> m ↦ _q4_alloc_f64_arr⦅s ⊗ d ⊗ d⦆ ·
+    int64 valid ↦ 1 ·
+    when d ≼ 0 ∨ s ≼ 0 ⟦ valid ← 0 · ⟧
+    int64 dd ↦ 0 ·
+    int64 total ↦ 0 ·
+    when valid == 1 ⟦
+        dd ← d ⊗ d ·
+        when (dd ⊘ d) ≠ d ⟦ valid ← 0 · ⟧
+    ⟧
+    when valid == 1 ⟦
+        total ← s ⊗ dd ·
+        when (total ⊘ dd) ≠ s ∨ total ≻ 134217728 ⟦ valid ← 0 · ⟧
+    ⟧
+    when valid == 0 ⟦
+        array<float64> m0 ↦ _q4_alloc_f64_arr⦅0⦆ ·
+        array<int64> sl0 ↦ _q4_alloc_i64_arr⦅0⦆ ·
+        yield record_init QnmfV4Fabric ⟦ dim ↦ 0 ⸴ num_slots ↦ 0 ⸴ mats ↦ m0 ⸴ slot_load ↦ sl0 ⸴ total_hits ↦ 0 ⟧ ·
+    ⟧
+    array<float64> m ↦ _q4_alloc_f64_arr⦅total⦆ ·
     array<int64> sl ↦ _q4_alloc_i64_arr⦅s⦆ ·
     yield record_init QnmfV4Fabric ⟦ dim ↦ d ⸴ num_slots ↦ s ⸴ mats ↦ m ⸴ slot_load ↦ sl ⸴ total_hits ↦ 0 ⟧ ·
 ⟧
 
 // Pick least-loaded slot (load-balanced routing minimizing interference)
 process qnmf_v4_select_slot⦅QnmfV4Fabric f⦆ → int64 ⟦
+    when f.num_slots ≼ 0 ∨ f.dim ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     array<int64> sl ↦ f.slot_load ·
     int64 best_s ↦ 0 ·
     int64 best_l ↦ sl[0] ·
@@ -50,14 +76,19 @@ process qnmf_v4_select_slot⦅QnmfV4Fabric f⦆ → int64 ⟦
 // Gram-Schmidt Residual Consolidation: M_s <- M_s + ((v - M_s * k) / ||k||^2) * k^T
 process qnmf_v4_store⦅QnmfV4Fabric f ⸴ int64 slot ⸴ array<float64> k ⸴ array<float64> v⦆ → int64 ⟦
     int64 d ↦ f.dim ·
-    when slot ≺ 0 ∨ slot ≽ f.num_slots ⟦ yield 0 ⊖ 1 · ⟧
+    when d ≼ 0 ∨ f.num_slots ≼ 0 ∨ slot ≺ 0 ∨ slot ≽ f.num_slots ⟦ yield 0 ⊖ 1 · ⟧
     array<float64> m ↦ f.mats ·
     int64 base ↦ slot ⊗ d ⊗ d ·
 
     float64 knorm2 ↦ 0.0 ·
+    float64 vsum ↦ 0.0 ·
     int64 j ↦ 0 ·
-    cycle j ≺ d ⟦ knorm2 ← knorm2 ⊕ (k[j] ⊗ k[j]) · j ← j ⊕ 1 · ⟧
-    when knorm2 ≼ 0.000001 ⟦ yield 0 ⊖ 2 · ⟧
+    cycle j ≺ d ⟦
+        knorm2 ← knorm2 ⊕ (k[j] ⊗ k[j]) ·
+        vsum ← vsum ⊕ v[j] ·
+        j ← j ⊕ 1 ·
+    ⟧
+    when knorm2 ≼ 0.000001 ∨ knorm2 ≠ knorm2 ∨ vsum ≠ vsum ⟦ yield 0 ⊖ 2 · ⟧
 
     int64 r ↦ 0 ·
     cycle r ≺ d ⟦
@@ -81,10 +112,50 @@ process qnmf_v4_store⦅QnmfV4Fabric f ⸴ int64 slot ⸴ array<float64> k ⸴ a
     yield 0 ·
 ⟧
 
+// Normalized Delta-Rule Associative Update: M_s <- M_s + lr * ((target - M_s * k) / ||k||^2) * k^T
+process qnmf_v4_delta_update⦅QnmfV4Fabric f ⸴ int64 slot ⸴ array<float64> k ⸴ array<float64> target ⸴ float64 lr⦆ → int64 ⟦
+    int64 d ↦ f.dim ·
+    when d ≼ 0 ∨ f.num_slots ≼ 0 ∨ slot ≺ 0 ∨ slot ≽ f.num_slots ⟦ yield 0 ⊖ 1 · ⟧
+    when lr ≼ 0.0 ∨ lr ≻ 2.0 ∨ lr ≠ lr ⟦ yield 0 ⊖ 3 · ⟧
+    array<float64> m ↦ f.mats ·
+    int64 base ↦ slot ⊗ d ⊗ d ·
+
+    float64 knorm2 ↦ 0.0 ·
+    float64 tsum ↦ 0.0 ·
+    int64 j ↦ 0 ·
+    cycle j ≺ d ⟦
+        knorm2 ← knorm2 ⊕ (k[j] ⊗ k[j]) ·
+        tsum ← tsum ⊕ target[j] ·
+        j ← j ⊕ 1 ·
+    ⟧
+    when knorm2 ≼ 0.000001 ∨ knorm2 ≠ knorm2 ∨ tsum ≠ tsum ⟦ yield 0 ⊖ 2 · ⟧
+
+    int64 r ↦ 0 ·
+    cycle r ≺ d ⟦
+        float64 pred ↦ 0.0 ·
+        int64 c ↦ 0 ·
+        cycle c ≺ d ⟦
+            pred ← pred ⊕ (m[base ⊕ (r ⊗ d) ⊕ c] ⊗ k[c]) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        float64 res ↦ lr ⊗ ((target[r] ⊖ pred) ⊘ knorm2) ·
+        c ← 0 ·
+        cycle c ≺ d ⟦
+            int64 idx ↦ base ⊕ (r ⊗ d) ⊕ c ·
+            m[idx] ← m[idx] ⊕ (res ⊗ k[c]) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        r ← r ⊕ 1 ·
+    ⟧
+    array<int64> sl ↦ f.slot_load ·
+    sl[slot] ← sl[slot] ⊕ 1 ·
+    yield 0 ·
+⟧
+
 // Recall from specific slot into out[0..d-1]
 process qnmf_v4_recall_slot⦅QnmfV4Fabric f ⸴ int64 slot ⸴ array<float64> q ⸴ array<float64> out⦆ → int64 ⟦
     int64 d ↦ f.dim ·
-    when slot ≺ 0 ∨ slot ≽ f.num_slots ⟦ yield 0 ⊖ 1 · ⟧
+    when d ≼ 0 ∨ f.num_slots ≼ 0 ∨ slot ≺ 0 ∨ slot ≽ f.num_slots ⟦ yield 0 ⊖ 1 · ⟧
     array<float64> m ↦ f.mats ·
     int64 base ↦ slot ⊗ d ⊗ d ·
     int64 r ↦ 0 ·
@@ -104,6 +175,7 @@ process qnmf_v4_recall_slot⦅QnmfV4Fabric f ⸴ int64 slot ⸴ array<float64> q
 
 // Cosine similarity between vectors a and b of length d
 process qnmf_v4_cosine⦅array<float64> a ⸴ array<float64> b ⸴ int64 d⦆ → float64 ⟦
+    when d ≼ 0 ⟦ yield 0.0 · ⟧
     float64 dot ↦ 0.0 · float64 na ↦ 0.0 · float64 nb ↦ 0.0 ·
     int64 i ↦ 0 ·
     cycle i ≺ d ⟦
@@ -112,34 +184,55 @@ process qnmf_v4_cosine⦅array<float64> a ⸴ array<float64> b ⸴ int64 d⦆ �
         nb ← nb ⊕ (b[i] ⊗ b[i]) ·
         i ← i ⊕ 1 ·
     ⟧
-    when na ≼ 0.000001 ∨ nb ≼ 0.000001 ⟦ yield 0.0 · ⟧
-    // Approximate sqrt via 8 Newton steps on (na * nb)
+    when na ≼ 0.000000000001 ∨ nb ≼ 0.000000000001 ∨ na ≠ na ∨ nb ≠ nb ∨ dot ≠ dot ⟦ yield 0.0 · ⟧
+    // Range-reduced Newton-Raphson sqrt on (na * nb)
     float64 prod ↦ na ⊗ nb ·
-    float64 g ↦ prod ·
-    when g ≺ 1.0 ⟦ g ← 1.0 · ⟧
+    float64 scale ↦ 1.0 ·
+    int64 r_it ↦ 0 ·
+    cycle prod ≽ 1.0 ∧ r_it ≺ 64 ⟦
+        prod ← prod ⊗ 0.25 ·
+        scale ← scale ⊗ 2.0 ·
+        r_it ← r_it ⊕ 1 ·
+    ⟧
+    r_it ← 0 ·
+    cycle prod ≺ 0.25 ∧ r_it ≺ 64 ⟦
+        prod ← prod ⊗ 4.0 ·
+        scale ← scale ⊗ 0.5 ·
+        r_it ← r_it ⊕ 1 ·
+    ⟧
+    float64 g ↦ 0.5 ⊗ (1.0 ⊕ prod) ·
     int64 it ↦ 0 ·
-    cycle it ≺ 12 ⟦
+    cycle it ≺ 10 ⟦
         g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) ·
         it ← it ⊕ 1 ·
     ⟧
-    yield dot ⊘ g ·
+    float64 denom ↦ g ⊗ scale ·
+    when denom ≼ 0.0 ∨ denom ≠ denom ⟦ yield 0.0 · ⟧
+    float64 res ↦ dot ⊘ denom ·
+    when res ≻ 1.0 ⟦ res ← 1.0 · ⟧
+    when res ≺ (0.0 ⊖ 1.0) ⟦ res ← 0.0 ⊖ 1.0 · ⟧
+    yield res ·
 ⟧
 
 // Search all slots for best-matching prototype with margin abstention:
 // Returns prototype index 0..n_protos-1, or -1 (ABSTAIN) if best_sim < min_sim or (best_sim - second_sim) < min_margin
 process qnmf_v4_query_best⦅QnmfV4Fabric f ⸴ array<float64> q ⸴ array<float64> protos ⸴ int64 n_protos ⸴ float64 min_sim ⸴ float64 min_margin⦆ → int64 ⟦
     int64 d ↦ f.dim ·
+    when d ≼ 0 ∨ f.num_slots ≼ 0 ∨ n_protos ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when min_sim ≠ min_sim ∨ min_margin ≠ min_margin ⟦ yield 0 ⊖ 1 · ⟧
     array<float64> rec ↦ _q4_alloc_f64_arr⦅d⦆ ·
     array<float64> pbuf ↦ _q4_alloc_f64_arr⦅d⦆ ·
 
     float64 best_sim ↦ 0.0 ⊖ 2.0 ·
     float64 second_sim ↦ 0.0 ⊖ 2.0 ·
     int64 best_idx ↦ 0 ⊖ 1 ·
+    int64 any_active ↦ 0 ·
 
     int64 s ↦ 0 ·
     cycle s ≺ f.num_slots ⟦
         array<int64> sl ↦ f.slot_load ·
         when sl[s] ≻ 0 ⟦
+            any_active ← 1 ·
             qnmf_v4_recall_slot⦅f ⸴ s ⸴ q ⸴ rec⦆ ·
             int64 pi ↦ 0 ·
             cycle pi ≺ n_protos ⟦
@@ -157,6 +250,7 @@ process qnmf_v4_query_best⦅QnmfV4Fabric f ⸴ array<float64> q ⸴ array<float
         ⟧
         s ← s ⊕ 1 ·
     ⟧
+    when any_active == 0 ∨ best_idx ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when best_sim ≺ min_sim ⟦ yield 0 ⊖ 1 · ⟧
     when (best_sim ⊖ second_sim) ≺ min_margin ⟦ yield 0 ⊖ 1 · ⟧
     yield best_idx ·

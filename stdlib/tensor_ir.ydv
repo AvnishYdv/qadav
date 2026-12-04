@@ -9,32 +9,48 @@ record Tensor2D ⟦
 ⟧
 
 process tensor2d_from_arr⦅int64 r ⸴ int64 c ⸴ array<float64> buf⦆ → Tensor2D ⟦
-    when r ≼ 0 ∨ c ≼ 0 ⟦ yield record_init Tensor2D ⟦ rows ↦ 0 ⸴ cols ↦ 0 ⸴ data ↦ buf ⟧ · ⟧
+    int64 p_buf ↦ buf ·
+    when p_buf ≡ 0 ∨ r ≼ 0 ∨ c ≼ 0 ⟦ yield record_init Tensor2D ⟦ rows ↦ 0 ⸴ cols ↦ 0 ⸴ data ↦ buf ⟧ · ⟧
+    when r ≻ (1152921504606846974 ⊘ c) ⟦ yield record_init Tensor2D ⟦ rows ↦ 0 ⸴ cols ↦ 0 ⸴ data ↦ buf ⟧ · ⟧
     when arr_len⦅buf⦆ ≠ (r ⊗ c) ⟦ yield record_init Tensor2D ⟦ rows ↦ 0 ⸴ cols ↦ 0 ⸴ data ↦ buf ⟧ · ⟧
     yield record_init Tensor2D ⟦ rows ↦ r ⸴ cols ↦ c ⸴ data ↦ buf ⟧ ·
 ⟧
 
 process tensor2d_get⦅Tensor2D t ⸴ int64 r ⸴ int64 c⦆ → float64 ⟦
+    int64 p_d ↦ t.data ·
+    when t.rows ≼ 0 ∨ t.cols ≼ 0 ∨ p_d ≡ 0 ⟦ yield 0.0 · ⟧
+    when r ≺ 0 ∨ r ≽ t.rows ∨ c ≺ 0 ∨ c ≽ t.cols ⟦ yield 0.0 · ⟧
     array<float64> d ↦ t.data ·
     int64 idx ↦ (r ⊗ t.cols) ⊕ c ·
+    when idx ≺ 0 ∨ idx ≽ arr_len⦅d⦆ ⟦ yield 0.0 · ⟧
     yield d[idx] ·
 ⟧
 
 process tensor2d_set⦅Tensor2D t ⸴ int64 r ⸴ int64 c ⸴ float64 val⦆ → int64 ⟦
+    int64 p_d ↦ t.data ·
+    when t.rows ≼ 0 ∨ t.cols ≼ 0 ∨ p_d ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when r ≺ 0 ∨ r ≽ t.rows ∨ c ≺ 0 ∨ c ≽ t.cols ⟦ yield 0 ⊖ 1 · ⟧
     array<float64> d ↦ t.data ·
     int64 idx ↦ (r ⊗ t.cols) ⊕ c ·
+    when idx ≺ 0 ∨ idx ≽ arr_len⦅d⦆ ⟦ yield 0 ⊖ 1 · ⟧
     d[idx] ← val ·
     yield 0 ·
 ⟧
 
 process tensor2d_add_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D out⦆ → int64 ⟦
+    when a.rows ≼ 0 ∨ a.cols ≼ 0 ∨ b.rows ≼ 0 ∨ b.cols ≼ 0 ∨ out.rows ≼ 0 ∨ out.cols ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when a.rows ≠ b.rows ∨ a.cols ≠ b.cols ⟦ yield 0 ⊖ 1 · ⟧
     when out.rows ≠ a.rows ∨ out.cols ≠ a.cols ⟦ yield 0 ⊖ 2 · ⟧
+    int64 pa ↦ a.data ·
+    int64 pb ↦ b.data ·
+    int64 pc ↦ out.data ·
+    when pa ≡ 0 ∨ pb ≡ 0 ∨ pc ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
+    when a.rows ≻ (1152921504606846974 ⊘ a.cols) ⟦ yield 0 ⊖ 3 · ⟧
     int64 total ↦ a.rows ⊗ a.cols ·
     array<float64> da ↦ a.data ·
     array<float64> db ↦ b.data ·
     array<float64> dc ↦ out.data ·
+    when arr_len⦅da⦆ ≺ total ∨ arr_len⦅db⦆ ≺ total ∨ arr_len⦅dc⦆ ≺ total ⟦ yield 0 ⊖ 3 · ⟧
     int64 i ↦ 0 ·
     cycle i ≺ total ⟦
         dc[i] ← da[i] ⊕ db[i] ·
@@ -44,11 +60,17 @@ process tensor2d_add_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D out⦆ → in
 ⟧
 
 process tensor2d_matmul_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D out⦆ → int64 ⟦
+    when a.rows ≼ 0 ∨ a.cols ≼ 0 ∨ b.rows ≼ 0 ∨ b.cols ≼ 0 ∨ out.rows ≼ 0 ∨ out.cols ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when a.cols ≠ b.rows ⟦ yield 0 ⊖ 1 · ⟧
     when out.rows ≠ a.rows ∨ out.cols ≠ b.cols ⟦ yield 0 ⊖ 2 · ⟧
+    int64 pa ↦ a.data ·
+    int64 pb ↦ b.data ·
+    int64 pc ↦ out.data ·
+    when pa ≡ 0 ∨ pb ≡ 0 ∨ pc ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
     array<float64> da ↦ a.data ·
     array<float64> db ↦ b.data ·
     array<float64> dc ↦ out.data ·
+    when arr_len⦅da⦆ ≺ (a.rows ⊗ a.cols) ∨ arr_len⦅db⦆ ≺ (b.rows ⊗ b.cols) ∨ arr_len⦅dc⦆ ≺ (out.rows ⊗ out.cols) ⟦ yield 0 ⊖ 3 · ⟧
     int64 r ↦ 0 ·
     cycle r ≺ a.rows ⟦
         int64 c ↦ 0 ·

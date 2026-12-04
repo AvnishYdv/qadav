@@ -11,6 +11,7 @@ import nn_native ·
 // Computes hidden layer; if max hidden activation is below tau_low, abstains (-1) without full output pass;
 // if >= tau_low, completes output pass and returns 0 or 1.
 process nn_adaptive_infer⦅NativeMLP m ⸴ array<float64> x ⸴ float64 tau_low⦆ → int64 ⟦
+    when m.in_dim ≼ 0 ∨ m.hid_dim ≼ 0 ∨ m.out_dim ≼ 0 ∨ tau_low ≠ tau_low ⟦ yield 0 ⊖ 1 · ⟧
     array<float64> w1 ↦ m.w1 ·
     array<float64> b1 ↦ m.b1 ·
     array<float64> w2 ↦ m.w2 ·
@@ -26,6 +27,7 @@ process nn_adaptive_infer⦅NativeMLP m ⸴ array<float64> x ⸴ float64 tau_low
             s ← s ⊕ (x[i] ⊗ w1[wi]) ·
             i ← i ⊕ 1 ·
         ⟧
+        when s ≠ s ⟦ yield 0 ⊖ 1 · ⟧
         when s ≺ 0.0 ⟦ s ← 0.0 · ⟧
         h[j] ← s ·
         when s ≻ max_h ⟦ max_h ← s · ⟧
@@ -35,9 +37,10 @@ process nn_adaptive_infer⦅NativeMLP m ⸴ array<float64> x ⸴ float64 tau_low
     float64 out ↦ b2[0] ·
     j ← 0 ·
     cycle j ≺ m.hid_dim ⟦
-        out ← out ⊕ (h[j] ⊗ w2[j]) ·
+        out ← out ⊕ (h[j] ⊗ w2[j ⊗ m.out_dim]) ·
         j ← j ⊕ 1 ·
     ⟧
+    when out ≠ out ⟦ yield 0 ⊖ 1 · ⟧
     when out ≽ 0.5 ⟦ yield 1 · ⟧
     yield 0 ·
 ⟧
@@ -45,6 +48,7 @@ process nn_adaptive_infer⦅NativeMLP m ⸴ array<float64> x ⸴ float64 tau_low
 // #12 Multi-Scale Associative Learning:
 // Coarse pass over first D/2 dims checks slot energy; fine pass over full D dims recalls best slot.
 process qnmf_multiscale_recall⦅QnmfV4Fabric f ⸴ array<float64> keys_flat ⸴ array<float64> q ⸴ array<float64> out_v⦆ → int64 ⟦
+    when f.dim ≼ 0 ∨ f.num_slots ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 half_d ↦ f.dim ⊘ 2 ·
     when half_d ≺ 1 ⟦ half_d ← 1 · ⟧
     int64 best_s ↦ 0 ⊖ 1 ·
@@ -83,10 +87,12 @@ process qnmf_multiscale_recall⦅QnmfV4Fabric f ⸴ array<float64> keys_flat ⸴
 // #13 Compositional Skill Synthesis:
 // Chains skill A (slot_a: k_start -> mid) and skill B (slot_b: mid -> goal) and compiles a direct macro-skill into dst_slot.
 process skill_compose_macro⦅QnmfV4Fabric f ⸴ int64 slot_a ⸴ int64 slot_b ⸴ array<float64> k_start ⸴ int64 dst_slot⦆ → int64 ⟦
+    when f.dim ≼ 0 ∨ f.num_slots ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     array<float64> mid ↦ _q4_alloc_f64_arr⦅f.dim⦆ ·
     array<float64> goal ↦ _q4_alloc_f64_arr⦅f.dim⦆ ·
     when qnmf_v4_recall_slot⦅f ⸴ slot_a ⸴ k_start ⸴ mid⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when qnmf_v4_recall_slot⦅f ⸴ slot_b ⸴ mid ⸴ goal⦆ ≠ 0 ⟦ yield 0 ⊖ 2 · ⟧
-    qnmf_v4_store⦅f ⸴ dst_slot ⸴ k_start ⸴ goal⦆ ·
+    int64 st ↦ qnmf_v4_store⦅f ⸴ dst_slot ⸴ k_start ⸴ goal⦆ ·
+    when st ≠ 0 ⟦ yield 0 ⊖ 3 · ⟧
     yield 2 ·
 ⟧

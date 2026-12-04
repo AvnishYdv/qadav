@@ -9,8 +9,14 @@ declare i64 @VirtualFree(i64, i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
 
 process _ai_alloc_i64_arr⦅int64 n⦆ → array<int64> ⟦
+    when n ≺ 0 ∨ n ≻ 1152921504606846974 ⟦ yield 0 · ⟧
     int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    when hdr ≡ 0 ⟦ yield 0 · ⟧
     int64 data ↦ VirtualAlloc⦅0 ⸴ (n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    when data ≡ 0 ⟦
+        VirtualFree⦅hdr ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ·
+    ⟧
     pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ ·
     pe_set_u64⦅hdr ⸴ 8 ⸴ n⦆ ·
     pe_set_u64⦅hdr ⸴ 16 ⸴ n⦆ ·
@@ -20,13 +26,20 @@ process _ai_alloc_i64_arr⦅int64 n⦆ → array<int64> ⟦
 // Fused Linear + Bias + ReLU: out[i, j] = max(0.0, sum_k(A[i, k] * B[k, j]) + bias[0, j])
 // Eliminates intermediate matmul & add tensor buffers in a single cache-friendly pass.
 process ai_fused_linear_relu_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D bias ⸴ Tensor2D out⦆ → int64 ⟦
+    when a.rows ≼ 0 ∨ a.cols ≼ 0 ∨ b.rows ≼ 0 ∨ b.cols ≼ 0 ∨ out.rows ≼ 0 ∨ out.cols ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when a.cols ≠ b.rows ⟦ yield 0 ⊖ 1 · ⟧
     when out.rows ≠ a.rows ∨ out.cols ≠ b.cols ⟦ yield 0 ⊖ 2 · ⟧
-    when bias.cols ≠ b.cols ⟦ yield 0 ⊖ 3 · ⟧
+    when bias.rows ≼ 0 ∨ bias.cols ≠ b.cols ⟦ yield 0 ⊖ 3 · ⟧
+    int64 pa ↦ a.data ·
+    int64 pb ↦ b.data ·
+    int64 pbi ↦ bias.data ·
+    int64 pc ↦ out.data ·
+    when pa ≡ 0 ∨ pb ≡ 0 ∨ pbi ≡ 0 ∨ pc ≡ 0 ⟦ yield 0 ⊖ 4 · ⟧
     array<float64> da ↦ a.data ·
     array<float64> db ↦ b.data ·
     array<float64> dbi ↦ bias.data ·
     array<float64> dc ↦ out.data ·
+    when arr_len⦅da⦆ ≺ (a.rows ⊗ a.cols) ∨ arr_len⦅db⦆ ≺ (b.rows ⊗ b.cols) ∨ arr_len⦅dbi⦆ ≺ b.cols ∨ arr_len⦅dc⦆ ≺ (out.rows ⊗ out.cols) ⟦ yield 0 ⊖ 4 · ⟧
     int64 r ↦ 0 ·
     cycle r ≺ a.rows ⟦
         int64 c ↦ 0 ·
@@ -52,11 +65,24 @@ process ai_fused_linear_relu_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D bias 
 
 // Unfused equivalent (for exact differential & fusion-speedup verification)
 process ai_unfused_linear_relu_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D bias ⸴ Tensor2D tmp1 ⸴ Tensor2D tmp2 ⸴ Tensor2D out⦆ → int64 ⟦
-    when tensor2d_matmul_into⦅a ⸴ b ⸴ tmp1⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when a.rows ≼ 0 ∨ a.cols ≼ 0 ∨ b.rows ≼ 0 ∨ b.cols ≼ 0 ∨ a.cols ≠ b.rows ⟦ yield 0 ⊖ 1 · ⟧
+    when out.rows ≠ a.rows ∨ out.cols ≠ b.cols ⟦ yield 0 ⊖ 2 · ⟧
+    when tmp1.rows ≠ a.rows ∨ tmp1.cols ≠ b.cols ∨ tmp2.rows ≠ a.rows ∨ tmp2.cols ≠ b.cols ⟦ yield 0 ⊖ 2 · ⟧
+    when bias.rows ≼ 0 ∨ bias.cols ≠ b.cols ⟦ yield 0 ⊖ 3 · ⟧
+    int64 pa ↦ a.data ·
+    int64 pb ↦ b.data ·
+    int64 pbi ↦ bias.data ·
+    int64 pt1 ↦ tmp1.data ·
+    int64 pt2 ↦ tmp2.data ·
+    int64 pc ↦ out.data ·
+    when pa ≡ 0 ∨ pb ≡ 0 ∨ pbi ≡ 0 ∨ pt1 ≡ 0 ∨ pt2 ≡ 0 ∨ pc ≡ 0 ⟦ yield 0 ⊖ 4 · ⟧
     array<float64> t1 ↦ tmp1.data ·
     array<float64> t2 ↦ tmp2.data ·
     array<float64> dbi ↦ bias.data ·
     array<float64> dc ↦ out.data ·
+    int64 tot ↦ out.rows ⊗ out.cols ·
+    when arr_len⦅t2⦆ ≺ tot ∨ arr_len⦅dbi⦆ ≺ b.cols ∨ arr_len⦅dc⦆ ≺ tot ⟦ yield 0 ⊖ 4 · ⟧
+    when tensor2d_matmul_into⦅a ⸴ b ⸴ tmp1⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 r ↦ 0 ·
     cycle r ≺ tmp1.rows ⟦
         int64 c ↦ 0 ·
@@ -68,7 +94,6 @@ process ai_unfused_linear_relu_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D bia
         r ← r ⊕ 1 ·
     ⟧
     int64 i ↦ 0 ·
-    int64 tot ↦ out.rows ⊗ out.cols ·
     cycle i ≺ tot ⟦
         float64 v ↦ t2[i] ·
         when v ≺ 0.0 ⟦ v ← 0.0 · ⟧
@@ -87,8 +112,19 @@ record QuantTensorQ8 ⟦
 ⟧
 
 process ai_quantize_q8⦅Tensor2D t⦆ → QuantTensorQ8 ⟦
+    array<int64> zero_q ↦ 0 ·
+    int64 pd ↦ t.data ·
+    when t.rows ≼ 0 ∨ t.cols ≼ 0 ∨ pd ≡ 0 ⟦
+        yield record_init QuantTensorQ8 ⟦ rows ↦ 0 ⸴ cols ↦ 0 ⸴ scale ↦ 1.0 ⸴ qdata ↦ zero_q ⟧ ·
+    ⟧
+    when t.rows ≻ (1152921504606846974 ⊘ t.cols) ⟦
+        yield record_init QuantTensorQ8 ⟦ rows ↦ 0 ⸴ cols ↦ 0 ⸴ scale ↦ 1.0 ⸴ qdata ↦ zero_q ⟧ ·
+    ⟧
     int64 tot ↦ t.rows ⊗ t.cols ·
     array<float64> d ↦ t.data ·
+    when arr_len⦅d⦆ ≺ tot ⟦
+        yield record_init QuantTensorQ8 ⟦ rows ↦ 0 ⸴ cols ↦ 0 ⸴ scale ↦ 1.0 ⸴ qdata ↦ zero_q ⟧ ·
+    ⟧
     float64 max_a ↦ 0.0 ·
     int64 i ↦ 0 ·
     cycle i ≺ tot ⟦
@@ -100,6 +136,10 @@ process ai_quantize_q8⦅Tensor2D t⦆ → QuantTensorQ8 ⟦
     float64 sc ↦ max_a ⊘ 127.0 ·
     when sc ≼ 0.0 ⟦ sc ← 1.0 · ⟧
     array<int64> q ↦ _ai_alloc_i64_arr⦅tot⦆ ·
+    int64 pq ↦ q ·
+    when pq ≡ 0 ⟦
+        yield record_init QuantTensorQ8 ⟦ rows ↦ 0 ⸴ cols ↦ 0 ⸴ scale ↦ 1.0 ⸴ qdata ↦ zero_q ⟧ ·
+    ⟧
     i ← 0 ·
     cycle i ≺ tot ⟦
         float64 scaled ↦ d[i] ⊘ sc ·
@@ -115,10 +155,17 @@ process ai_quantize_q8⦅Tensor2D t⦆ → QuantTensorQ8 ⟦
 
 // Quantized INT8xINT8 -> Float64 MatMul
 process ai_q8_matmul_into⦅QuantTensorQ8 a ⸴ QuantTensorQ8 b ⸴ Tensor2D out⦆ → int64 ⟦
+    when a.rows ≼ 0 ∨ a.cols ≼ 0 ∨ b.rows ≼ 0 ∨ b.cols ≼ 0 ∨ out.rows ≼ 0 ∨ out.cols ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when a.cols ≠ b.rows ∨ out.rows ≠ a.rows ∨ out.cols ≠ b.cols ⟦ yield 0 ⊖ 1 · ⟧
+    when a.scale ≼ 0.0 ∨ b.scale ≼ 0.0 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 pqa ↦ a.qdata ·
+    int64 pqb ↦ b.qdata ·
+    int64 pc ↦ out.data ·
+    when pqa ≡ 0 ∨ pqb ≡ 0 ∨ pc ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
     array<int64> qa ↦ a.qdata ·
     array<int64> qb ↦ b.qdata ·
     array<float64> dc ↦ out.data ·
+    when arr_len⦅qa⦆ ≺ (a.rows ⊗ a.cols) ∨ arr_len⦅qb⦆ ≺ (b.rows ⊗ b.cols) ∨ arr_len⦅dc⦆ ≺ (out.rows ⊗ out.cols) ⟦ yield 0 ⊖ 3 · ⟧
     float64 joint_sc ↦ a.scale ⊗ b.scale ·
     int64 r ↦ 0 ·
     cycle r ≺ a.rows ⟦
@@ -140,10 +187,17 @@ process ai_q8_matmul_into⦅QuantTensorQ8 a ⸴ QuantTensorQ8 b ⸴ Tensor2D out
 
 // Sparse Thresholded MatMul (skips zero/near-zero weights |w| <= eps)
 process ai_sparse_matmul_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D out ⸴ float64 eps⦆ → int64 ⟦
+    when a.rows ≼ 0 ∨ a.cols ≼ 0 ∨ b.rows ≼ 0 ∨ b.cols ≼ 0 ∨ out.rows ≼ 0 ∨ out.cols ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when a.cols ≠ b.rows ∨ out.rows ≠ a.rows ∨ out.cols ≠ b.cols ⟦ yield 0 ⊖ 1 · ⟧
+    when eps ≺ 0.0 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 pa ↦ a.data ·
+    int64 pb ↦ b.data ·
+    int64 pc ↦ out.data ·
+    when pa ≡ 0 ∨ pb ≡ 0 ∨ pc ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
     array<float64> da ↦ a.data ·
     array<float64> db ↦ b.data ·
     array<float64> dc ↦ out.data ·
+    when arr_len⦅da⦆ ≺ (a.rows ⊗ a.cols) ∨ arr_len⦅db⦆ ≺ (b.rows ⊗ b.cols) ∨ arr_len⦅dc⦆ ≺ (out.rows ⊗ out.cols) ⟦ yield 0 ⊖ 3 · ⟧
     int64 skipped ↦ 0 ·
     int64 r ↦ 0 ·
     cycle r ≺ a.rows ⟦

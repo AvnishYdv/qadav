@@ -8,11 +8,15 @@
 import ai_ir ·
 
 process _qi_alloc_f64_arr⦅int64 n⦆ → array<float64> ⟦
+    int64 safe_n ↦ n ·
+    when safe_n ≺ 0 ⟦ safe_n ← 0 · ⟧
+    int64 alloc_n ↦ safe_n ·
+    when alloc_n ≼ 0 ⟦ alloc_n ← 1 · ⟧
     int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
-    int64 data ↦ VirtualAlloc⦅0 ⸴ (n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    int64 data ↦ VirtualAlloc⦅0 ⸴ (alloc_n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
     pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ ·
-    pe_set_u64⦅hdr ⸴ 8 ⸴ n⦆ ·
-    pe_set_u64⦅hdr ⸴ 16 ⸴ n⦆ ·
+    pe_set_u64⦅hdr ⸴ 8 ⸴ safe_n⦆ ·
+    pe_set_u64⦅hdr ⸴ 16 ⸴ safe_n⦆ ·
     yield hdr ·
 ⟧
 
@@ -21,6 +25,7 @@ process _qi_alloc_f64_arr⦅int64 n⦆ → array<float64> ⟦
 process qi_rank1_compress⦅Tensor2D w ⸴ array<float64> u_out ⸴ array<float64> v_out ⸴ int64 iters⦆ → int64 ⟦
     int64 m ↦ w.rows ·
     int64 n ↦ w.cols ·
+    when m ≼ 0 ∨ n ≼ 0 ∨ iters ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     array<float64> dw ↦ w.data ·
     int64 j ↦ 0 ·
     cycle j ≺ n ⟦ v_out[j] ← 1.0 · j ← j ⊕ 1 · ⟧
@@ -28,7 +33,7 @@ process qi_rank1_compress⦅Tensor2D w ⸴ array<float64> u_out ⸴ array<float6
     cycle it ≺ iters ⟦
         // u = W * v
         int64 r ↦ 0 ·
-        float64 unorm2 ↦ 0.0 ·
+        float64 max_u ↦ 0.0 ·
         cycle r ≺ m ⟦
             float64 acc ↦ 0.0 ·
             int64 c ↦ 0 ·
@@ -38,15 +43,25 @@ process qi_rank1_compress⦅Tensor2D w ⸴ array<float64> u_out ⸴ array<float6
                 c ← c ⊕ 1 ·
             ⟧
             u_out[r] ← acc ·
-            unorm2 ← unorm2 ⊕ (acc ⊗ acc) ·
+            float64 a_acc ↦ acc ·
+            when a_acc ≺ 0.0 ⟦ a_acc ← 0.0 ⊖ a_acc · ⟧
+            when a_acc ≻ max_u ⟦ max_u ← a_acc · ⟧
             r ← r ⊕ 1 ·
         ⟧
-        when unorm2 ≻ 0.0000001 ⟦
-            // Normalize u by L1/max-abs proxy or sqrt via Newton-Raphson (5 steps)
+        when max_u ≻ 0.000000000000000001 ⟦
+            // Pre-scale by max_u so unorm2 is in [1.0, m], avoiding overflow and slow Newton-Raphson halving
+            float64 unorm2 ↦ 0.0 ·
+            r ← 0 ·
+            cycle r ≺ m ⟦
+                float64 u_s ↦ u_out[r] ⊘ max_u ·
+                u_out[r] ← u_s ·
+                unorm2 ← unorm2 ⊕ (u_s ⊗ u_s) ·
+                r ← r ⊕ 1 ·
+            ⟧
             float64 sq ↦ unorm2 ·
             int64 ns ↦ 0 ·
-            cycle ns ≺ 8 ⟦
-                when sq ≻ 0.0000001 ⟦ sq ← 0.5 ⊗ (sq ⊕ (unorm2 ⊘ sq)) · ⟧
+            cycle ns ≺ 16 ⟦
+                when sq ≻ 0.000000000000000001 ⟦ sq ← 0.5 ⊗ (sq ⊕ (unorm2 ⊘ sq)) · ⟧
                 ns ← ns ⊕ 1 ·
             ⟧
             r ← 0 ·
@@ -71,6 +86,7 @@ process qi_rank1_compress⦅Tensor2D w ⸴ array<float64> u_out ⸴ array<float6
 ⟧
 
 process qi_rank1_mse⦅Tensor2D w ⸴ array<float64> u ⸴ array<float64> v⦆ → float64 ⟦
+    when w.rows ≼ 0 ∨ w.cols ≼ 0 ⟦ yield 0.0 ⊖ 1.0 · ⟧
     array<float64> dw ↦ w.data ·
     float64 err2 ↦ 0.0 ·
     int64 r ↦ 0 ·
@@ -90,6 +106,7 @@ process qi_rank1_mse⦅Tensor2D w ⸴ array<float64> u ⸴ array<float64> v⦆ �
 // #17 Tensor-Network Execution Planning:
 // For A(d0 x d1) * B(d1 x d2) * C(d2 x d3), returns 0 if (AB)C is cheaper, 1 if A(BC) is cheaper.
 process tn_plan_chain_3⦅int64 d0 ⸴ int64 d1 ⸴ int64 d2 ⸴ int64 d3⦆ → int64 ⟦
+    when d0 ≼ 0 ∨ d1 ≼ 0 ∨ d2 ≼ 0 ∨ d3 ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 cost_ab_c ↦ (d0 ⊗ d1 ⊗ d2) ⊕ (d0 ⊗ d2 ⊗ d3) ·
     int64 cost_a_bc ↦ (d1 ⊗ d2 ⊗ d3) ⊕ (d0 ⊗ d1 ⊗ d3) ·
     when cost_a_bc ≺ cost_ab_c ⟦ yield 1 · ⟧
@@ -97,6 +114,8 @@ process tn_plan_chain_3⦅int64 d0 ⸴ int64 d1 ⸴ int64 d2 ⸴ int64 d3⦆ →
 ⟧
 
 process tn_exec_chain_3_planned⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D c ⸴ Tensor2D out⦆ → int64 ⟦
+    when a.rows ≼ 0 ∨ a.cols ≼ 0 ∨ b.rows ≼ 0 ∨ b.cols ≼ 0 ∨ c.rows ≼ 0 ∨ c.cols ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when a.cols ≠ b.rows ∨ b.cols ≠ c.rows ∨ out.rows ≠ a.rows ∨ out.cols ≠ c.cols ⟦ yield 0 ⊖ 1 · ⟧
     int64 order ↦ tn_plan_chain_3⦅a.rows ⸴ a.cols ⸴ b.cols ⸴ c.cols⦆ ·
     when order ≡ 0 ⟦
         array<float64> dt ↦ _qi_alloc_f64_arr⦅a.rows ⊗ b.cols⦆ ·
@@ -115,7 +134,7 @@ process tn_exec_chain_3_planned⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D c ⸴ T
 // #18 Hybrid Classical-Quantum IR Boundary Check:
 // Returns 1=Clifford Tableau (O(n^2)), 2=Classical Statevector (<= 24 qubits), -1=Exceeds Classical RAM ceiling.
 process hcq_boundary_check⦅int64 n_qubits ⸴ int64 non_clifford_gates⦆ → int64 ⟦
-    when n_qubits ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when n_qubits ≼ 0 ∨ non_clifford_gates ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when non_clifford_gates ≡ 0 ∧ n_qubits ≼ 1024 ⟦ yield 1 · ⟧
     when n_qubits ≼ 24 ⟦ yield 2 · ⟧
     yield 0 ⊖ 1 ·
@@ -123,10 +142,12 @@ process hcq_boundary_check⦅int64 n_qubits ⸴ int64 non_clifford_gates⦆ → 
 
 // #19 Probabilistic Computational State (mean + variance propagation for y = w^T x + b)
 process prob_linear_propagate⦅array<float64> mu_x ⸴ array<float64> var_x ⸴ array<float64> w ⸴ float64 bias ⸴ int64 n ⸴ array<float64> out_mu_var⦆ → int64 ⟦
+    when n ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     float64 mu ↦ bias ·
     float64 vr ↦ 0.0 ·
     int64 i ↦ 0 ·
     cycle i ≺ n ⟦
+        when var_x[i] ≺ 0.0 ⟦ yield 0 ⊖ 1 · ⟧
         mu ← mu ⊕ (w[i] ⊗ mu_x[i]) ·
         vr ← vr ⊕ (w[i] ⊗ w[i] ⊗ var_x[i]) ·
         i ← i ⊕ 1 ·

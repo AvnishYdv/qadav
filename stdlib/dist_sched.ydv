@@ -12,6 +12,13 @@ import ai_ir ·
 // Keeps only gradients with |g[i]| >= thresh for network transmit, storing remainder in residual err_fb[i].
 // Returns count of transmitted non-zero entries.
 process dist_topk_sparsify⦅array<float64> grad ⸴ array<float64> err_fb ⸴ array<float64> tx_out ⸴ int64 n ⸴ float64 thresh⦆ → int64 ⟦
+    when n ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when thresh ≺ 0.0 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 pg ↦ grad ·
+    int64 pe ↦ err_fb ·
+    int64 pt ↦ tx_out ·
+    when pg ≡ 0 ∨ pe ≡ 0 ∨ pt ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
+    when arr_len⦅grad⦆ ≺ n ∨ arr_len⦅err_fb⦆ ≺ n ∨ arr_len⦅tx_out⦆ ≺ n ⟦ yield 0 ⊖ 4 · ⟧
     int64 sent ↦ 0 ·
     int64 i ↦ 0 ·
     cycle i ≺ n ⟦
@@ -33,21 +40,31 @@ process dist_topk_sparsify⦅array<float64> grad ⸴ array<float64> err_fb ⸴ a
 // #22 Fault-Tolerant Computational Continuity:
 // Saves NativeMLP + epoch index to path; ft_ckpt_resume verifies checksum & restores weights.
 process ft_ckpt_save⦅NativeMLP m ⸴ int64 epoch ⸴ text path⦆ → int64 ⟦
+    int64 pp ↦ path ·
+    when epoch ≺ 0 ∨ pp ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     yield mlp_save_checkpoint⦅m ⸴ path⦆ ·
 ⟧
 
 process ft_ckpt_resume⦅NativeMLP m ⸴ text path⦆ → int64 ⟦
+    int64 pp ↦ path ·
+    when pp ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     yield mlp_load_checkpoint⦅m ⸴ path⦆ ·
 ⟧
 
 // #23 Adaptive Workload Decomposition:
 // Partitions total_rows across n_workers proportionally to worker_weights[w], storing start/end in out_bounds[2*w..2*w+1].
 process sched_decompose_rows⦅int64 total_rows ⸴ int64 n_workers ⸴ array<int64> worker_weights ⸴ array<int64> out_bounds⦆ → int64 ⟦
-    when n_workers ≼ 0 ∨ total_rows ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when n_workers ≼ 0 ∨ total_rows ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 pw ↦ worker_weights ·
+    int64 po ↦ out_bounds ·
+    when pw ≡ 0 ∨ po ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
+    when arr_len⦅worker_weights⦆ ≺ n_workers ∨ arr_len⦅out_bounds⦆ ≺ (n_workers ⊗ 2) ⟦ yield 0 ⊖ 3 · ⟧
     int64 wsum ↦ 0 ·
     int64 w ↦ 0 ·
     cycle w ≺ n_workers ⟦
-        wsum ← wsum ⊕ worker_weights[w] ·
+        int64 ww ↦ worker_weights[w] ·
+        when ww ≺ 0 ⟦ yield 0 ⊖ 2 · ⟧
+        wsum ← wsum ⊕ ww ·
         w ← w ⊕ 1 ·
     ⟧
     when wsum ≼ 0 ⟦ yield 0 ⊖ 2 · ⟧
@@ -70,12 +87,25 @@ process sched_decompose_rows⦅int64 total_rows ⸴ int64 n_workers ⸴ array<in
 // Measures probe_iters of fused vs unfused to pick faster kernel at runtime.
 // Note: Tested in M105 ablation to measure whether probe overhead exceeds savings on small workloads.
 process sched_online_probe_dispatch⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D bias ⸴ Tensor2D tmp1 ⸴ Tensor2D out ⸴ int64 probe_iters⦆ → int64 ⟦
+    when probe_iters ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when a.rows ≼ 0 ∨ a.cols ≼ 0 ∨ b.rows ≼ 0 ∨ b.cols ≼ 0 ∨ a.cols ≠ b.rows ⟦ yield 0 ⊖ 2 · ⟧
+    when out.rows ≠ a.rows ∨ out.cols ≠ b.cols ⟦ yield 0 ⊖ 2 · ⟧
+    when bias.rows ≼ 0 ∨ bias.cols ≠ b.cols ⟦ yield 0 ⊖ 2 · ⟧
+    when tmp1.rows ≠ a.rows ∨ tmp1.cols ≠ b.cols ⟦ yield 0 ⊖ 2 · ⟧
+    int64 pa ↦ a.data ·
+    int64 pb ↦ b.data ·
+    int64 pbi ↦ bias.data ·
+    int64 pt1 ↦ tmp1.data ·
+    int64 pc ↦ out.data ·
+    when pa ≡ 0 ∨ pb ≡ 0 ∨ pbi ≡ 0 ∨ pt1 ≡ 0 ∨ pc ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
     int64 t0 ↦ GetTickCount64⦅⦆ ·
     int64 i ↦ 0 ·
     cycle i ≺ probe_iters ⟦ ai_fused_linear_relu_into⦅a ⸴ b ⸴ bias ⸴ out⦆ · i ← i ⊕ 1 · ⟧
     int64 tf ↦ GetTickCount64⦅⦆ ⊖ t0 ·
 
     array<float64> dt2 ↦ _nn_alloc_f64_arr⦅tmp1.rows ⊗ tmp1.cols⦆ ·
+    int64 pdt2 ↦ dt2 ·
+    when pdt2 ≡ 0 ⟦ yield 0 ⊖ 4 · ⟧
     Tensor2D tmp2 ↦ tensor2d_from_arr⦅tmp1.rows ⸴ tmp1.cols ⸴ dt2⦆ ·
     int64 t1 ↦ GetTickCount64⦅⦆ ·
     i ← 0 ·
