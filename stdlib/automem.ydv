@@ -242,38 +242,47 @@ process am_release⦅AutoHeap h ⸴ int64 handle⦆ → int64 ⟦
 ⟧
 
 process am_write_u64⦅AutoHeap h ⸴ int64 handle ⸴ int64 off ⸴ int64 val⦆ → int64 ⟦
-    when h.slot_table ≡ 0 ∨ handle ≼ 0 ∨ handle ≻ h.next_slot ⟦ h.uaf_traps ← h.uaf_traps ⊕ 1 · yield 0 ⊖ 1 · ⟧
+    _am_lock⦅h⦆ ·
+    when h.slot_table ≡ 0 ∨ handle ≼ 0 ∨ handle ≻ h.next_slot ⟦ h.uaf_traps ← h.uaf_traps ⊕ 1 · _am_unlock⦅h⦆ · yield 0 ⊖ 1 · ⟧
     int64 soff ↦ (handle ⊖ 1) ⊗ 32 ·
     when _am_get_u64⦅h.slot_table ⸴ soff ⊕ 24⦆ ≠ 1 ⟦
         h.uaf_traps ← h.uaf_traps ⊕ 1 ·
+        _am_unlock⦅h⦆ ·
         yield 0 ⊖ 1 ·
     ⟧
     int64 sz ↦ _am_get_u64⦅h.slot_table ⸴ soff ⊕ 16⦆ ·
     when off ≺ 0 ∨ sz ≺ 8 ∨ off ≻ (sz ⊖ 8) ⟦
         h.oob_traps ← h.oob_traps ⊕ 1 ·
+        _am_unlock⦅h⦆ ·
         yield 0 ⊖ 3 ·
     ⟧
     int64 payload ↦ _am_get_u64⦅h.slot_table ⸴ soff⦆ ·
-    when payload ≡ 0 ⟦ h.uaf_traps ← h.uaf_traps ⊕ 1 · yield 0 ⊖ 1 · ⟧
+    when payload ≡ 0 ⟦ h.uaf_traps ← h.uaf_traps ⊕ 1 · _am_unlock⦅h⦆ · yield 0 ⊖ 1 · ⟧
     pe_set_u64⦅payload ⸴ off ⸴ val⦆ ·
+    _am_unlock⦅h⦆ ·
     yield 0 ·
 ⟧
 
 process am_read_u64⦅AutoHeap h ⸴ int64 handle ⸴ int64 off⦆ → int64 ⟦
-    when h.slot_table ≡ 0 ∨ handle ≼ 0 ∨ handle ≻ h.next_slot ⟦ h.uaf_traps ← h.uaf_traps ⊕ 1 · yield 0 ⊖ 1 · ⟧
+    _am_lock⦅h⦆ ·
+    when h.slot_table ≡ 0 ∨ handle ≼ 0 ∨ handle ≻ h.next_slot ⟦ h.uaf_traps ← h.uaf_traps ⊕ 1 · _am_unlock⦅h⦆ · yield 0 ⊖ 1 · ⟧
     int64 soff ↦ (handle ⊖ 1) ⊗ 32 ·
     when _am_get_u64⦅h.slot_table ⸴ soff ⊕ 24⦆ ≠ 1 ⟦
         h.uaf_traps ← h.uaf_traps ⊕ 1 ·
+        _am_unlock⦅h⦆ ·
         yield 0 ⊖ 1 ·
     ⟧
     int64 sz ↦ _am_get_u64⦅h.slot_table ⸴ soff ⊕ 16⦆ ·
     when off ≺ 0 ∨ sz ≺ 8 ∨ off ≻ (sz ⊖ 8) ⟦
         h.oob_traps ← h.oob_traps ⊕ 1 ·
+        _am_unlock⦅h⦆ ·
         yield 0 ⊖ 3 ·
     ⟧
     int64 payload ↦ _am_get_u64⦅h.slot_table ⸴ soff⦆ ·
-    when payload ≡ 0 ⟦ h.uaf_traps ← h.uaf_traps ⊕ 1 · yield 0 ⊖ 1 · ⟧
-    yield _am_get_u64⦅payload ⸴ off⦆ ·
+    when payload ≡ 0 ⟦ h.uaf_traps ← h.uaf_traps ⊕ 1 · _am_unlock⦅h⦆ · yield 0 ⊖ 1 · ⟧
+    int64 res_v ↦ _am_get_u64⦅payload ⸴ off⦆ ·
+    _am_unlock⦅h⦆ ·
+    yield res_v ·
 ⟧
 
 // Internal helper: reclaim an ALIVE 0-based slot index and unmap its payload.
@@ -306,44 +315,49 @@ process am_cycle_reclaim_pair⦅AutoHeap h ⸴ int64 h1 ⸴ int64 h2⦆ → int6
 // Register a directed reference edge src -> dst between live AutoHeap handles.
 // Returns 0 on success, -1 on invalid/freed handle or edge-table capacity exceeded.
 process am_link⦅AutoHeap h ⸴ int64 src ⸴ int64 dst⦆ → int64 ⟦
-    when h.slot_table ≡ 0 ∨ h.edge_table ≡ 0 ∨ h.edge_cnt ≺ 0 ∨ h.max_edges ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
-    when src ≼ 0 ∨ src ≻ h.next_slot ∨ dst ≼ 0 ∨ dst ≻ h.next_slot ⟦ yield 0 ⊖ 1 · ⟧
-    when _am_get_u64⦅h.slot_table ⸴ ((src ⊖ 1) ⊗ 32) ⊕ 24⦆ ≠ 1 ⟦ yield 0 ⊖ 1 · ⟧
-    when _am_get_u64⦅h.slot_table ⸴ ((dst ⊖ 1) ⊗ 32) ⊕ 24⦆ ≠ 1 ⟦ yield 0 ⊖ 1 · ⟧
+    _am_lock⦅h⦆ ·
+    when h.slot_table ≡ 0 ∨ h.edge_table ≡ 0 ∨ h.edge_cnt ≺ 0 ∨ h.max_edges ≼ 0 ⟦ _am_unlock⦅h⦆ · yield 0 ⊖ 1 · ⟧
+    when src ≼ 0 ∨ src ≻ h.next_slot ∨ dst ≼ 0 ∨ dst ≻ h.next_slot ⟦ _am_unlock⦅h⦆ · yield 0 ⊖ 1 · ⟧
+    when _am_get_u64⦅h.slot_table ⸴ ((src ⊖ 1) ⊗ 32) ⊕ 24⦆ ≠ 1 ⟦ _am_unlock⦅h⦆ · yield 0 ⊖ 1 · ⟧
+    when _am_get_u64⦅h.slot_table ⸴ ((dst ⊖ 1) ⊗ 32) ⊕ 24⦆ ≠ 1 ⟦ _am_unlock⦅h⦆ · yield 0 ⊖ 1 · ⟧
     int64 free_idx ↦ 0 ⊖ 1 ·
     int64 i ↦ 0 ·
     cycle i ≺ h.edge_cnt ⟦
         int64 eo ↦ i ⊗ 16 ·
         int64 es ↦ _am_get_u64⦅h.edge_table ⸴ eo⦆ ·
         int64 ed ↦ _am_get_u64⦅h.edge_table ⸴ eo ⊕ 8⦆ ·
-        when es ≡ src ∧ ed ≡ dst ⟦ yield 0 · ⟧
+        when es ≡ src ∧ ed ≡ dst ⟦ _am_unlock⦅h⦆ · yield 0 · ⟧
         when es ≡ 0 ∧ free_idx ≺ 0 ⟦ free_idx ← i · ⟧
         i ← i ⊕ 1 ·
     ⟧
     when free_idx ≺ 0 ⟦
-        when h.edge_cnt ≽ h.max_edges ⟦ yield 0 ⊖ 1 · ⟧
+        when h.edge_cnt ≽ h.max_edges ⟦ _am_unlock⦅h⦆ · yield 0 ⊖ 1 · ⟧
         free_idx ← h.edge_cnt ·
         h.edge_cnt ← h.edge_cnt ⊕ 1 ·
     ⟧
     int64 woff ↦ free_idx ⊗ 16 ·
     pe_set_u64⦅h.edge_table ⸴ woff ⸴ src⦆ ·
     pe_set_u64⦅h.edge_table ⸴ woff ⊕ 8 ⸴ dst⦆ ·
+    _am_unlock⦅h⦆ ·
     yield 0 ·
 ⟧
 
 // Remove a directed reference edge src -> dst (returns 1 if removed, 0 if not found).
 process am_unlink⦅AutoHeap h ⸴ int64 src ⸴ int64 dst⦆ → int64 ⟦
-    when h.edge_table ≡ 0 ∨ h.edge_cnt ≼ 0 ∨ src ≼ 0 ∨ dst ≼ 0 ⟦ yield 0 · ⟧
+    _am_lock⦅h⦆ ·
+    when h.edge_table ≡ 0 ∨ h.edge_cnt ≼ 0 ∨ src ≼ 0 ∨ dst ≼ 0 ⟦ _am_unlock⦅h⦆ · yield 0 · ⟧
     int64 i ↦ 0 ·
     cycle i ≺ h.edge_cnt ⟦
         int64 eo ↦ i ⊗ 16 ·
         when _am_get_u64⦅h.edge_table ⸴ eo⦆ ≡ src ∧ _am_get_u64⦅h.edge_table ⸴ eo ⊕ 8⦆ ≡ dst ⟦
             pe_set_u64⦅h.edge_table ⸴ eo ⸴ 0⦆ ·
             pe_set_u64⦅h.edge_table ⸴ eo ⊕ 8 ⸴ 0⦆ ·
+            _am_unlock⦅h⦆ ·
             yield 1 ·
         ⟧
         i ← i ⊕ 1 ·
     ⟧
+    _am_unlock⦅h⦆ ·
     yield 0 ·
 ⟧
 
@@ -353,19 +367,22 @@ process am_unlink⦅AutoHeap h ⸴ int64 src ⸴ int64 dst⦆ → int64 ⟦
 // Error codes: -1=OOM, -2=negative n_roots, -3=null roots_buf with n_roots>0,
 //              -4=n_roots exceeds max_slots, -5=corrupted/missing heap metadata
 process am_gc_collect⦅AutoHeap h ⸴ int64 roots_buf ⸴ int64 n_roots⦆ → int64 ⟦
-    when n_roots ≺ 0 ⟦ yield 0 ⊖ 2 · ⟧
-    when n_roots ≻ 0 ∧ roots_buf ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
-    when n_roots ≻ h.max_slots ⟦ yield 0 ⊖ 4 · ⟧
+    _am_lock⦅h⦆ ·
+    when n_roots ≺ 0 ⟦ _am_unlock⦅h⦆ · yield 0 ⊖ 2 · ⟧
+    when n_roots ≻ 0 ∧ roots_buf ≡ 0 ⟦ _am_unlock⦅h⦆ · yield 0 ⊖ 3 · ⟧
+    when n_roots ≻ h.max_slots ⟦ _am_unlock⦅h⦆ · yield 0 ⊖ 4 · ⟧
     when h.slot_table ≡ 0 ∨ h.edge_table ≡ 0 ∨ h.max_slots ≼ 0 ∨ h.next_slot ≺ 0 ∨ h.next_slot ≻ h.max_slots ∨ h.edge_cnt ≺ 0 ∨ h.edge_cnt ≻ h.max_edges ⟦
+        _am_unlock⦅h⦆ ·
         yield 0 ⊖ 5 ·
     ⟧
     int64 nslots ↦ h.next_slot ·
-    when nslots ≡ 0 ⟦ yield 0 · ⟧
+    when nslots ≡ 0 ⟦ _am_unlock⦅h⦆ · yield 0 · ⟧
     int64 mark ↦ VirtualAlloc⦅0 ⸴ nslots ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
     int64 queue ↦ VirtualAlloc⦅0 ⸴ nslots ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
     when mark ≡ 0 ∨ queue ≡ 0 ⟦
         when mark ≠ 0 ⟦ VirtualFree⦅mark ⸴ 0 ⸴ 32768⦆ · ⟧
         when queue ≠ 0 ⟦ VirtualFree⦅queue ⸴ 0 ⸴ 32768⦆ · ⟧
+        _am_unlock⦅h⦆ ·
         yield 0 ⊖ 1 ·
     ⟧
     int64 q_head ↦ 0 ·
@@ -419,6 +436,7 @@ process am_gc_collect⦅AutoHeap h ⸴ int64 roots_buf ⸴ int64 n_roots⦆ → 
     ⟧
     VirtualFree⦅mark ⸴ 0 ⸴ 32768⦆ ·
     VirtualFree⦅queue ⸴ 0 ⸴ 32768⦆ ·
+    _am_unlock⦅h⦆ ·
     yield reclaimed ·
 ⟧
 

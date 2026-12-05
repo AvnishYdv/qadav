@@ -216,6 +216,10 @@ record MemTracker ⟦
     corrupt_traps       ↦ int64 ·
     overflow_traps      ↦ int64 ·
     align_traps         ↦ int64 ·
+    gen_table           ↦ int64 ·
+    gen_seq             ↦ int64 ·
+    last_slot           ↦ int64 ·
+    stale_gen_traps     ↦ int64 ·
 ⟧
 
 process _mt_get_u64⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
@@ -254,6 +258,7 @@ process mem_tracker_new⦅int64 max_slots⦆ → MemTracker ⟦
     when m ≺ 64 ⟦ m ← 64 · ⟧
     when m ≻ 65536 ⟦ m ← 65536 · ⟧
     int64 sbuf ↦ VirtualAlloc⦅0 ⸴ m ⊗ 48 ⸴ 12288 ⸴ 4⦆ ·
+    int64 gbuf ↦ VirtualAlloc⦅0 ⸴ m ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
     int64 lp ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
     when lp ≠ 0 ⟦ pe_set_u64⦅lp ⸴ 0 ⸴ 0⦆ · ⟧
     yield record_init MemTracker ⟦
@@ -261,7 +266,8 @@ process mem_tracker_new⦅int64 max_slots⦆ → MemTracker ⟦
         live_allocs ↦ 0 ⸴ live_bytes ↦ 0 ⸴ peak_bytes ↦ 0 ⸴
         invalid_free_traps ↦ 0 ⸴ double_free_traps ↦ 0 ⸴ uaf_traps ↦ 0 ⸴
         oob_traps ↦ 0 ⸴ redzone_traps ↦ 0 ⸴ corrupt_traps ↦ 0 ⸴
-        overflow_traps ↦ 0 ⸴ align_traps ↦ 0
+        overflow_traps ↦ 0 ⸴ align_traps ↦ 0 ⸴
+        gen_table ↦ gbuf ⸴ gen_seq ↦ 1 ⸴ last_slot ↦ 0 ⊖ 1 ⸴ stale_gen_traps ↦ 0
     ⟧ ·
 ⟧
 
@@ -318,6 +324,11 @@ process mem_alloc_tracked⦅MemTracker t ⸴ int64 size_bytes ⸴ int64 align⦆
     pe_set_u64⦅t.slots ⸴ off ⊕ 24 ⸴ align⦆ ·
     pe_set_u64⦅t.slots ⸴ off ⊕ 32 ⸴ 1⦆ ·
     pe_set_u64⦅t.slots ⸴ off ⊕ 40 ⸴ _mt_tag⦅uptr ⸴ size_bytes⦆⦆ ·
+    when t.gen_table ≠ 0 ⟦
+        pe_set_u64⦅t.gen_table ⸴ idx ⊗ 8 ⸴ t.gen_seq⦆ ·
+        t.gen_seq ← t.gen_seq ⊕ 1 ·
+    ⟧
+    t.last_slot ← idx ·
     t.live_allocs ← t.live_allocs ⊕ 1 ·
     t.live_bytes ← t.live_bytes ⊕ size_bytes ·
     when t.live_bytes ≻ t.peak_bytes ⟦ t.peak_bytes ← t.live_bytes · ⟧
@@ -438,7 +449,148 @@ process mem_tracker_destroy⦅MemTracker t⦆ → int64 ⟦
     t.live_bytes ← 0 ·
     VirtualFree⦅t.slots ⸴ 0 ⸴ 32768⦆ ·
     t.slots ← 0 ·
+    when t.gen_table ≠ 0 ⟦ VirtualFree⦅t.gen_table ⸴ 0 ⸴ 32768⦆ · t.gen_table ← 0 · ⟧
     _mt_unlock⦅t⦆ ·
     when t.lock_ptr ≠ 0 ⟦ VirtualFree⦅t.lock_ptr ⸴ 0 ⸴ 32768⦆ · t.lock_ptr ← 0 · ⟧
     yield 0 ·
+⟧
+
+// ----------------------------------------------------------------------------
+// M121: ProvPtr — Explicit Provenance-Carrying Pointer (Preserved Across Calls,
+// Offsets, Record Fields, and Arrays Without Breaking Win64 ABI)
+// ----------------------------------------------------------------------------
+record ProvPtr ⟦
+    addr     ↦ int64 ·
+    base     ↦ int64 ·
+    size     ↦ int64 ·
+    gen      ↦ int64 ·
+    slot_idx ↦ int64 ·
+    slots    ↦ int64 ·
+    gen_tbl  ↦ int64 ·
+    magic    ↦ int64 ·
+⟧
+
+process mem_alloc_prov⦅MemTracker t ⸴ int64 size_bytes ⸴ int64 align⦆ → ProvPtr ⟦
+    int64 uptr ↦ mem_alloc_tracked⦅t ⸴ size_bytes ⸴ align⦆ ·
+    when uptr ≼ 0 ⟦
+        yield record_init ProvPtr ⟦
+            addr ↦ 0 ⸴ base ↦ 0 ⸴ size ↦ 0 ⸴ gen ↦ 0 ⸴
+            slot_idx ↦ 0 ⊖ 1 ⸴ slots ↦ 0 ⸴ gen_tbl ↦ 0 ⸴ magic ↦ 0
+        ⟧ ·
+    ⟧
+    _mt_lock⦅t⦆ ·
+    int64 sid ↦ t.last_slot ·
+    int64 g ↦ 0 ·
+    when sid ≽ 0 ∧ t.gen_table ≠ 0 ⟦ g ← _mt_get_u64⦅t.gen_table ⸴ sid ⊗ 8⦆ · ⟧
+    _mt_unlock⦅t⦆ ·
+    yield record_init ProvPtr ⟦
+        addr ↦ uptr ⸴ base ↦ uptr ⸴ size ↦ size_bytes ⸴ gen ↦ g ⸴
+        slot_idx ↦ sid ⸴ slots ↦ t.slots ⸴ gen_tbl ↦ t.gen_table ⸴ magic ↦ 1347571542
+    ⟧ ·
+⟧
+
+process mem_ptr_offset⦅ProvPtr p ⸴ int64 delta⦆ → ProvPtr ⟦
+    when p.magic ≠ 1347571542 ∨ p.addr ≼ 0 ⟦
+        yield record_init ProvPtr ⟦
+            addr ↦ 0 ⸴ base ↦ 0 ⸴ size ↦ 0 ⸴ gen ↦ 0 ⸴
+            slot_idx ↦ 0 ⊖ 1 ⸴ slots ↦ 0 ⸴ gen_tbl ↦ 0 ⸴ magic ↦ 0
+        ⟧ ·
+    ⟧
+    int64 na ↦ p.addr ⊕ delta ·
+    when (delta ≻ 0 ∧ na ≺ p.addr) ∨ (delta ≺ 0 ∧ na ≻ p.addr) ⟦
+        yield record_init ProvPtr ⟦
+            addr ↦ 0 ⊖ 1 ⸴ base ↦ p.base ⸴ size ↦ p.size ⸴ gen ↦ p.gen ⸴
+            slot_idx ↦ p.slot_idx ⸴ slots ↦ p.slots ⸴ gen_tbl ↦ p.gen_tbl ⸴ magic ↦ 1347571542
+        ⟧ ·
+    ⟧
+    yield record_init ProvPtr ⟦
+        addr ↦ na ⸴ base ↦ p.base ⸴ size ↦ p.size ⸴ gen ↦ p.gen ⸴
+        slot_idx ↦ p.slot_idx ⸴ slots ↦ p.slots ⸴ gen_tbl ↦ p.gen_tbl ⸴ magic ↦ 1347571542
+    ⟧ ·
+⟧
+
+process _prov_validate⦅MemTracker t ⸴ ProvPtr p ⸴ int64 access_bytes⦆ → int64 ⟦
+    when p.magic ≠ 1347571542 ∨ p.slots ≡ 0 ∨ p.slot_idx ≺ 0 ∨ p.addr ≼ 0 ∨ access_bytes ≼ 0 ⟦
+        t.oob_traps ← t.oob_traps ⊕ 1 ·
+        yield 0 ⊖ 1 ·
+    ⟧
+    when t.slots ≡ 0 ∨ p.slots ≠ t.slots ⟦
+        t.corrupt_traps ← t.corrupt_traps ⊕ 1 ·
+        yield 0 ⊖ 4 ·
+    ⟧
+    _mt_lock⦅t⦆ ·
+    int64 off ↦ p.slot_idx ⊗ 48 ·
+    int64 up ↦ _mt_get_u64⦅t.slots ⸴ off⦆ ·
+    int64 sz ↦ _mt_get_u64⦅t.slots ⸴ off ⊕ 16⦆ ·
+    int64 st ↦ _mt_get_u64⦅t.slots ⸴ off ⊕ 32⦆ ·
+    int64 tag ↦ _mt_get_u64⦅t.slots ⸴ off ⊕ 40⦆ ·
+    when tag ≠ _mt_tag⦅up ⸴ sz⦆ ⟦
+        t.corrupt_traps ← t.corrupt_traps ⊕ 1 ·
+        _mt_unlock⦅t⦆ ·
+        yield 0 ⊖ 4 ·
+    ⟧
+    when p.gen_tbl ≠ 0 ⟦
+        int64 cur_g ↦ _mt_get_u64⦅p.gen_tbl ⸴ p.slot_idx ⊗ 8⦆ ·
+        when cur_g ≠ p.gen ⟦
+            t.stale_gen_traps ← t.stale_gen_traps ⊕ 1 ·
+            _mt_unlock⦅t⦆ ·
+            yield 0 ⊖ 7 ·
+        ⟧
+    ⟧
+    when st ≠ 1 ⟦
+        t.uaf_traps ← t.uaf_traps ⊕ 1 ·
+        _mt_unlock⦅t⦆ ·
+        yield 0 ⊖ 3 ·
+    ⟧
+    int64 end_a ↦ p.addr ⊕ access_bytes ·
+    when p.addr ≺ up ∨ end_a ≻ (up ⊕ sz) ∨ end_a ≺ p.addr ⟦
+        t.oob_traps ← t.oob_traps ⊕ 1 ·
+        _mt_unlock⦅t⦆ ·
+        yield 0 ⊖ 6 ·
+    ⟧
+    _mt_unlock⦅t⦆ ·
+    yield 0 ·
+⟧
+
+process mem_ptr_get_byte⦅MemTracker t ⸴ ProvPtr p⦆ → int64 ⟦
+    int64 rc ↦ _prov_validate⦅t ⸴ p ⸴ 1⦆ ·
+    when rc ≠ 0 ⟦ yield rc · ⟧
+    yield pe_get_byte⦅p.addr ⸴ 0⦆ ·
+⟧
+
+process mem_ptr_set_byte⦅MemTracker t ⸴ ProvPtr p ⸴ int64 val⦆ → int64 ⟦
+    int64 rc ↦ _prov_validate⦅t ⸴ p ⸴ 1⦆ ·
+    when rc ≠ 0 ⟦ yield rc · ⟧
+    pe_set_byte⦅p.addr ⸴ 0 ⸴ val⦆ ·
+    yield 0 ·
+⟧
+
+process mem_ptr_read_u64⦅MemTracker t ⸴ ProvPtr p⦆ → int64 ⟦
+    int64 rc ↦ _prov_validate⦅t ⸴ p ⸴ 8⦆ ·
+    when rc ≠ 0 ⟦ yield rc · ⟧
+    yield _mt_get_u64⦅p.addr ⸴ 0⦆ ·
+⟧
+
+process mem_ptr_write_u64⦅MemTracker t ⸴ ProvPtr p ⸴ int64 val⦆ → int64 ⟦
+    int64 rc ↦ _prov_validate⦅t ⸴ p ⸴ 8⦆ ·
+    when rc ≠ 0 ⟦ yield rc · ⟧
+    pe_set_u64⦅p.addr ⸴ 0 ⸴ val⦆ ·
+    yield 0 ·
+⟧
+
+process mem_ptr_free⦅MemTracker t ⸴ ProvPtr p⦆ → int64 ⟦
+    when p.magic ≠ 1347571542 ∨ p.addr ≠ p.base ⟦
+        t.invalid_free_traps ← t.invalid_free_traps ⊕ 1 ·
+        yield 0 ⊖ 1 ·
+    ⟧
+    when p.gen_tbl ≠ 0 ∧ p.slot_idx ≽ 0 ⟦
+        _mt_lock⦅t⦆ ·
+        int64 cur_g ↦ _mt_get_u64⦅p.gen_tbl ⸴ p.slot_idx ⊗ 8⦆ ·
+        _mt_unlock⦅t⦆ ·
+        when cur_g ≠ p.gen ⟦
+            t.stale_gen_traps ← t.stale_gen_traps ⊕ 1 ·
+            yield 0 ⊖ 7 ·
+        ⟧
+    ⟧
+    yield mem_free_tracked⦅t ⸴ p.base⦆ ·
 ⟧
