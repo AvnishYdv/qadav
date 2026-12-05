@@ -7,6 +7,19 @@ import nn_native ·
 
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare i64 @cpuid_leaf7_ebx()
+declare i64 @avx2_dot4_f64(i64, i64)
+
+process _qv5_arr_data_ptr⦅array<float64> a⦆ → int64 ⟦
+    int64 res ↦ 0 · int64 mul ↦ 1 · int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        res ← res ⊕ (pe_get_byte⦅a ⸴ i⦆ ⊗ mul) ·
+        mul ← mul ⊗ 256 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield res ·
+⟧
 
 process _qv5_alloc_f64_arr⦅int64 n⦆ → array<float64> ⟦
     int64 cnt ↦ n ·
@@ -179,13 +192,27 @@ process qv5_forward_seq⦅QnmfV5Model m ⸴ array<int64> tokens ⸴ int64 seq_le
             c ← c ⊕ 1 ·
         ⟧
 
+        int64 has_avx2 ↦ (cpuid_leaf7_ebx⦅⦆ & 32) ⊘ 32 ·
+        int64 mh_ptr ↦ _qv5_arr_data_ptr⦅mh⦆ ·
+        int64 k_ptr ↦ _qv5_arr_data_ptr⦅k⦆ ·
         int64 row ↦ 0 ·
         cycle row ≺ dm ⟦
             float64 rsum ↦ 0.0 ·
-            int64 col ↦ 0 ·
-            cycle col ≺ dm ⟦
-                rsum ← rsum ⊕ (mh[moff ⊕ (row ⊗ dm) ⊕ col] ⊗ k[toff ⊕ col]) ·
-                col ← col ⊕ 1 ·
+            when has_avx2 ≡ 1 ∧ (dm & 3) ≡ 0 ⟦
+                int64 m_row_p ↦ mh_ptr ⊕ ((moff ⊕ (row ⊗ dm)) ⊗ 8) ·
+                int64 k_tok_p ↦ k_ptr ⊕ (toff ⊗ 8) ·
+                int64 col4 ↦ 0 ·
+                cycle col4 ≺ dm ⟦
+                    int64 b_off ↦ col4 ⊗ 8 ·
+                    rsum ← rsum ⊕ avx2_dot4_f64⦅m_row_p ⊕ b_off ⸴ k_tok_p ⊕ b_off⦆ ·
+                    col4 ← col4 ⊕ 4 ·
+                ⟧
+            ⟧ otherwise ⟦
+                int64 col ↦ 0 ·
+                cycle col ≺ dm ⟦
+                    rsum ← rsum ⊕ (mh[moff ⊕ (row ⊗ dm) ⊕ col] ⊗ k[toff ⊕ col]) ·
+                    col ← col ⊕ 1 ·
+                ⟧
             ⟧
             r_b[toff ⊕ row] ← rsum ·
             y[toff ⊕ row] ← x[toff ⊕ row] ⊕ s[toff ⊕ row] ⊕ (gamma ⊗ rsum) ·

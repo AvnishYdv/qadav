@@ -594,3 +594,78 @@ process mem_ptr_free⦅MemTracker t ⸴ ProvPtr p⦆ → int64 ⟦
     ⟧
     yield mem_free_tracked⦅t ⸴ p.base⦆ ·
 ⟧
+
+// Zero-Allocation Checked Access at Offset (avoids VirtualAlloc per offset step)
+process _prov_validate_at⦅MemTracker t ⸴ ProvPtr p ⸴ int64 off ⸴ int64 access_bytes⦆ → int64 ⟦
+    when p.magic ≠ 1347571542 ∨ p.slots ≡ 0 ∨ p.slot_idx ≺ 0 ∨ p.addr ≼ 0 ∨ off ≺ 0 ∨ access_bytes ≼ 0 ⟦
+        t.oob_traps ← t.oob_traps ⊕ 1 ·
+        yield 0 ⊖ 1 ·
+    ⟧
+    when t.slots ≡ 0 ∨ p.slots ≠ t.slots ⟦
+        t.corrupt_traps ← t.corrupt_traps ⊕ 1 ·
+        yield 0 ⊖ 4 ·
+    ⟧
+    int64 eff ↦ p.addr ⊕ off ·
+    when eff ≺ p.addr ⟦
+        t.oob_traps ← t.oob_traps ⊕ 1 ·
+        yield 0 ⊖ 6 ·
+    ⟧
+    _mt_lock⦅t⦆ ·
+    int64 soff ↦ p.slot_idx ⊗ 48 ·
+    int64 up ↦ _mt_get_u64⦅t.slots ⸴ soff⦆ ·
+    int64 sz ↦ _mt_get_u64⦅t.slots ⸴ soff ⊕ 16⦆ ·
+    int64 st ↦ _mt_get_u64⦅t.slots ⸴ soff ⊕ 32⦆ ·
+    int64 tag ↦ _mt_get_u64⦅t.slots ⸴ soff ⊕ 40⦆ ·
+    when tag ≠ _mt_tag⦅up ⸴ sz⦆ ⟦
+        t.corrupt_traps ← t.corrupt_traps ⊕ 1 ·
+        _mt_unlock⦅t⦆ ·
+        yield 0 ⊖ 4 ·
+    ⟧
+    when p.gen_tbl ≠ 0 ⟦
+        int64 cur_g ↦ _mt_get_u64⦅p.gen_tbl ⸴ p.slot_idx ⊗ 8⦆ ·
+        when cur_g ≠ p.gen ⟦
+            t.stale_gen_traps ← t.stale_gen_traps ⊕ 1 ·
+            _mt_unlock⦅t⦆ ·
+            yield 0 ⊖ 7 ·
+        ⟧
+    ⟧
+    when st ≠ 1 ⟦
+        t.uaf_traps ← t.uaf_traps ⊕ 1 ·
+        _mt_unlock⦅t⦆ ·
+        yield 0 ⊖ 3 ·
+    ⟧
+    int64 end_a ↦ eff ⊕ access_bytes ·
+    when eff ≺ up ∨ end_a ≻ (up ⊕ sz) ∨ end_a ≺ eff ⟦
+        t.oob_traps ← t.oob_traps ⊕ 1 ·
+        _mt_unlock⦅t⦆ ·
+        yield 0 ⊖ 6 ·
+    ⟧
+    _mt_unlock⦅t⦆ ·
+    yield 0 ·
+⟧
+
+process mem_get_byte_at⦅MemTracker t ⸴ ProvPtr p ⸴ int64 off⦆ → int64 ⟦
+    int64 rc ↦ _prov_validate_at⦅t ⸴ p ⸴ off ⸴ 1⦆ ·
+    when rc ≠ 0 ⟦ yield rc · ⟧
+    yield pe_get_byte⦅p.addr ⸴ off⦆ ·
+⟧
+
+process mem_set_byte_at⦅MemTracker t ⸴ ProvPtr p ⸴ int64 off ⸴ int64 val⦆ → int64 ⟦
+    int64 rc ↦ _prov_validate_at⦅t ⸴ p ⸴ off ⸴ 1⦆ ·
+    when rc ≠ 0 ⟦ yield rc · ⟧
+    pe_set_byte⦅p.addr ⸴ off ⸴ val⦆ ·
+    yield 0 ·
+⟧
+
+process mem_read_u64_at⦅MemTracker t ⸴ ProvPtr p ⸴ int64 off⦆ → int64 ⟦
+    int64 rc ↦ _prov_validate_at⦅t ⸴ p ⸴ off ⸴ 8⦆ ·
+    when rc ≠ 0 ⟦ yield rc · ⟧
+    yield _mt_get_u64⦅p.addr ⸴ off⦆ ·
+⟧
+
+process mem_write_u64_at⦅MemTracker t ⸴ ProvPtr p ⸴ int64 off ⸴ int64 val⦆ → int64 ⟦
+    int64 rc ↦ _prov_validate_at⦅t ⸴ p ⸴ off ⸴ 8⦆ ·
+    when rc ≠ 0 ⟦ yield rc · ⟧
+    pe_set_u64⦅p.addr ⸴ off ⸴ val⦆ ·
+    yield 0 ·
+⟧

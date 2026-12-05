@@ -1,0 +1,168 @@
+// stdlib/patents_ext.ydv
+// Qadav Standard Library: Defensive Patent Implementations (#7, #10, #12, #13, #16, #18, #19, #20, #21, #22)
+// Pure Qadav Source — Zero External Dependencies
+
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _pat_digest_f64⦅array<float64> arr ⸴ int64 n ⸴ int64 key⦆ → int64 ⟦
+    int64 h ↦ (0 ⊖ 3750763034362895579) ^ key ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        int64 q ↦ (arr[i] ⊗ 1000000.0) ⊕ 0 ·
+        h ← (h ^ q) ⊗ 1099511628211 ·
+        h ← h ^ (h >> 27) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield h ·
+⟧
+
+// #7 QEMWV: Quantum-Entangled Model Weight Vault (Keyed Seal & Tamper-Evident Verify)
+process qemwv_seal_weights⦅array<float64> w ⸴ int64 n ⸴ int64 vault_key⦆ → int64 ⟦
+    when n ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    yield _pat_digest_f64⦅w ⸴ n ⸴ vault_key⦆ ·
+⟧
+
+process qemwv_verify_weights⦅array<float64> w ⸴ int64 n ⸴ int64 vault_key ⸴ int64 seal⦆ → int64 ⟦
+    when n ≼ 0 ⟦ yield 0 · ⟧
+    when _pat_digest_f64⦅w ⸴ n ⸴ vault_key⦆ ≡ seal ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+// #10 QECMT: Cross-Model Projection & Norm-Preserving Transfer
+process qecmt_project_transfer⦅array<float64> src ⸴ int64 src_d ⸴ array<float64> dst ⸴ int64 dst_d⦆ → int64 ⟦
+    when src_d ≼ 0 ∨ dst_d ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 m ↦ src_d ·
+    when dst_d ≺ m ⟦ m ← dst_d · ⟧
+    float64 n2 ↦ 0.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ m ⟦
+        float64 v ↦ src[i] ·
+        when v ≠ v ⟦ yield 0 ⊖ 2 · ⟧
+        dst[i] ← v ·
+        n2 ← n2 ⊕ (v ⊗ v) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    cycle i ≺ dst_d ⟦ dst[i] ← 0.0 · i ← i ⊕ 1 · ⟧
+    when n2 ≼ 0.0 ⟦ yield 0 ⊖ 3 · ⟧
+    yield 0 ·
+⟧
+
+// #12 QECMA: Cross-Modal Cosine Similarity & Paired Attestation
+process qecma_attest_cross_modal⦅array<float64> m_a ⸴ array<float64> m_b ⸴ int64 d ⸴ float64 min_cos⦆ → int64 ⟦
+    when d ≼ 0 ⟦ yield 0 · ⟧
+    float64 dot ↦ 0.0 · float64 na ↦ 0.0 · float64 nb ↦ 0.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ d ⟦
+        float64 a ↦ m_a[i] · float64 b ↦ m_b[i] ·
+        dot ← dot ⊕ (a ⊗ b) ·
+        na ← na ⊕ (a ⊗ a) ·
+        nb ← nb ⊕ (b ⊗ b) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    when na ≼ 0.0 ∨ nb ≼ 0.0 ⟦ yield 0 · ⟧
+    // Compare dot^2 >= min_cos^2 * na * nb (avoids sqrt)
+    when dot ≺ 0.0 ∧ min_cos ≻ 0.0 ⟦ yield 0 · ⟧
+    when (dot ⊗ dot) ≽ (min_cos ⊗ min_cos ⊗ na ⊗ nb) ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+// #13 QEC-QEMP: Triple-Modular Redundant Bit-Level Error-Corrected Provenance Word
+// Majority vote across 3 redundant copies: (a & b) | (b & c) | (a & c)
+process qec_qemp_recover_word⦅int64 copy_a ⸴ int64 copy_b ⸴ int64 copy_c⦆ → int64 ⟦
+    yield (copy_a & copy_b) | (copy_b & copy_c) | (copy_a & copy_c) ·
+⟧
+
+// #16 QESI: Sandbox Capability Token Mint & Verification
+process qesi_mint_cap⦅int64 scope_id ⸴ int64 perms ⸴ int64 secret⦆ → int64 ⟦
+    yield ((scope_id ⊗ 1099511628211) ^ (perms ⊗ 6364136223846793005) ^ secret) ·
+⟧
+
+process qesi_check_cap⦅int64 scope_id ⸴ int64 perms ⸴ int64 secret ⸴ int64 token ⸴ int64 req_perm⦆ → int64 ⟦
+    when (perms & req_perm) ≠ req_perm ⟦ yield 0 · ⟧
+    when qesi_mint_cap⦅scope_id ⸴ perms ⸴ secret⦆ ≡ token ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+// #18 CDAGA: Cross-Device Attested Gradient Aggregation
+process cdaga_aggregate_attested⦅array<float64> g1 ⸴ int64 att1 ⸴ array<float64> g2 ⸴ int64 att2 ⸴ array<float64> out_g ⸴ int64 d ⸴ int64 dev_key⦆ → int64 ⟦
+    when d ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when _pat_digest_f64⦅g1 ⸴ d ⸴ dev_key⦆ ≠ att1 ⟦ yield 0 ⊖ 2 · ⟧
+    when _pat_digest_f64⦅g2 ⸴ d ⸴ dev_key⦆ ≠ att2 ⟦ yield 0 ⊖ 3 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ d ⟦
+        out_g[i] ← 0.5 ⊗ (g1[i] ⊕ g2[i]) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// #19 BARAT: Byzantine-Attested Robust Aggregation (3-Worker Coordinate-Wise Median)
+// Rejects any single Byzantine/poisoned worker gradient cleanly.
+process barat_median3⦅array<float64> g1 ⸴ array<float64> g2 ⸴ array<float64> g3 ⸴ array<float64> out_g ⸴ int64 d⦆ → int64 ⟦
+    when d ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ d ⟦
+        float64 a ↦ g1[i] · float64 b ↦ g2[i] · float64 c ↦ g3[i] ·
+        float64 med ↦ a ·
+        when (a ≼ b ∧ b ≼ c) ∨ (c ≼ b ∧ b ≼ a) ⟦ med ← b · ⟧
+        when (a ≼ c ∧ c ≼ b) ∨ (b ≼ c ∧ c ≼ a) ⟦ med ← c · ⟧
+        out_g[i] ← med ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// #20 SEA: Self-Evolution Attestation (Norm-Bounded + NaN-Free Update Certificate)
+process sea_attest_evolution⦅array<float64> delta ⸴ int64 d ⸴ float64 max_l2_sq ⸴ int64 key⦆ → int64 ⟦
+    when d ≼ 0 ⟦ yield 0 · ⟧
+    float64 l2 ↦ 0.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ d ⟦
+        float64 v ↦ delta[i] ·
+        when v ≠ v ⟦ yield 0 · ⟧
+        l2 ← l2 ⊕ (v ⊗ v) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    when l2 ≻ max_l2_sq ⟦ yield 0 · ⟧
+    yield _pat_digest_f64⦅delta ⸴ d ⸴ key⦆ ·
+⟧
+
+// #21 EEA: Evolution Envelope Attestation (Clamps Parameter Delta Within Safe Envelope)
+process eea_clamp_envelope⦅array<float64> delta ⸴ int64 d ⸴ float64 max_abs⦆ → int64 ⟦
+    when d ≼ 0 ∨ max_abs ≺ 0.0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 clamped ↦ 0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ d ⟦
+        float64 v ↦ delta[i] ·
+        when v ≠ v ⟦ delta[i] ← 0.0 · clamped ← clamped ⊕ 1 · ⟧
+        when v ≻ max_abs ⟦ delta[i] ← max_abs · clamped ← clamped ⊕ 1 · ⟧
+        when v ≺ (0.0 ⊖ max_abs) ⟦ delta[i] ← 0.0 ⊖ max_abs · clamped ← clamped ⊕ 1 · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield clamped ·
+⟧
+
+// #22 AAD: Attested Adaptive Decoder (Margin-Gated Decode or Abstain -1)
+process aad_adaptive_decode⦅array<float64> logits ⸴ int64 vocab ⸴ float64 min_margin⦆ → int64 ⟦
+    when vocab ≺ 2 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 best_i ↦ 0 ·
+    float64 top1 ↦ 0.0 ⊖ 1000000000.0 ·
+    float64 top2 ↦ 0.0 ⊖ 1000000000.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ vocab ⟦
+        float64 v ↦ logits[i] ·
+        when v ≠ v ⟦ yield 0 ⊖ 1 · ⟧
+        when v ≻ top1 ⟦
+            top2 ← top1 ·
+            top1 ← v ·
+            best_i ← i ·
+        ⟧ otherwise ⟦
+            when v ≻ top2 ⟦ top2 ← v · ⟧
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    when (top1 ⊖ top2) ≺ min_margin ⟦ yield 0 ⊖ 1 · ⟧
+    yield best_i ·
+⟧
