@@ -1,4 +1,4 @@
-# Qadav (.ydv) Authoritative Language Specification — M101 (v2.1)
+# Qadav (.ydv) Authoritative Language Specification — Current (v2.2)
 
 ## 1. Lexical Structure & Dual-Notation Identity
 Qadav (`.ydv`) is a UTF-8, statically typed, systems- and AI-native programming language targeting freestanding Win64 PE32+ binaries via `bin/qyn_native.exe`.
@@ -18,7 +18,7 @@ Qadav (`.ydv`) is a UTF-8, statically typed, systems- and AI-native programming 
 - **Type Conversions:** `int64` promotes to `float64` in mixed arithmetic via `I2F` (`CVTSI2SD`). Implicit narrowing from `float64` to `int64` is disallowed; explicit truncation uses `F2I` (`CVTTSD2SI`).
 - **Typed Arrays:** `array<T>` (`int64`, `float64`, `text`, `record`, nested arrays). Untyped `array` infers element type from literal `[e0, ...]` or defaults to `int64`.
 - **Composite Types:** `record Name ⟦ field ↦ Type · ... ⟧`, `variant Name ⟦ Case(T, ...) ⟧` with `match expr ⟦ Case(x) ⟹ ... ⟧` (`_` wildcard supported; unknown case raises `code=8`).
-- **Generics & Constraints:** `process name<T>(...)` with optional `: numeric` or `: comparable` bounds; monomorphized at compile time (arity mismatch `code=5`, bound violation `code=10`, recursion cap `64`). Generic `record<T>` and `variant<T>` are currently routed to the legacy emitter.
+- **Generics & Constraints:** `process name<T>(...)`, `record Name<T, ...>`, and `variant Name<T, ...>` with optional `: numeric` or `: comparable` bounds; monomorphized and executed natively in the Unified IR backend (including nested generic records such as `Set<T>` wrapping `Map<T, int64>`, generic local `T x = ...` bindings, and `Option<T>` / `Result<T, E>`; arity mismatch `code=5`, bound violation `code=10`, specialization cap `64`).
 
 ## 3. Evaluation Order, Arithmetic & IEEE-754 Semantics
 - **Evaluation Order:** Left-to-right for binary operands and function arguments. Logical `&&` and `||` short-circuit left-to-right.
@@ -33,7 +33,7 @@ Qadav (`.ydv`) is a UTF-8, statically typed, systems- and AI-native programming 
 
 ## 5. Module System, FFI, DLLs & Undefined Behavior
 - `import <name>` searches CWD, `stdlib\`, `internal\qadav_native\`, `selfhost\`, `examples\`, entry-file directory, and `-I`/`--include` paths with cycle detection (`code=11`).
-- **FFI (`declare`):** Unified IR supports 12 `KERNEL32.dll` Win32 APIs (`ExitProcess`, `GetStdHandle`, `WriteFile`, `VirtualAlloc`, `CreateFileA`, `ReadFile`, `CloseHandle`, `GetFileSize`, `DeleteFileA`, `GetTickCount64`, `Sleep`, `GetCommandLineA`). Non-`KERNEL32` DLLs (`WS2_32`, `Secur32`) and `--dll` `.edata` exports route to the legacy emitter.
+- **FFI (`declare`) & DLLs:** Unified IR supports 22 `KERNEL32.dll` Win32 APIs (see Section 7) plus native `--dll` PE32+ `.edata` export directory generation (`export process`) and live dynamic invocation via `LoadLibraryA` / `GetProcAddress` / `call_ptr`. Non-`KERNEL32` static imports (`WS2_32`, `Secur32`) use `--legacy-emitter`.
 - **Error Handling:** `stdlib/option.ydv` and `stdlib/result.ydv` provide explicit error propagation; compiler diagnostics emit `code=2..25`.
 - **Undefined / Implementation-Defined Behavior:** Integer division/modulo by zero is undefined (hardware `#DE` exception). `elf_emitter.ydv` (Linux ELF64) and `macho_emitter.ydv` (macOS Mach-O 64) emit structurally valid binaries, but native execution on Linux/macOS hosts is unverified on Windows; Windows x64 PE32+ is the verified production target.
 

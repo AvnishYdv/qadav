@@ -8,9 +8,11 @@ Qadav (`.ydv`) is a self-hosted, pure-native Windows x86-64 (PE32+) programming 
    - Expanded Unified IR `KERNEL32.dll` IAT from 19 to 22 entries (`idata_foff+64..239`), adding `LoadLibraryA` (slot 19), `GetProcAddress` (slot 20), and `TerminateProcess` (slot 21), plus matching COFF symbol table and linker relocation resolution.
    - Added `call_ptr(fn_ptr, ...)` (`op=18, flg=4`) with full Win64 argument staging (`flg == 0 || flg == 3 || flg == 4`), IR verification, DCE/liveness tracking, and `call rax` (`FF D0`) x86-64 lowering.
    - Verified end-to-end in `CI-05`: compiled a native PE32+ DLL (`--dll --ir-backend`), validated `.edata` EAT/ENT/EOT, loaded it via `LoadLibraryA`, resolved `q_add` via `GetProcAddress`, and invoked `call_ptr(pfn, 19, 23) == 42`.
-2. **Dynamic Array Runtime & Generic Statement Calls (`compiler/qyn_native.ydv`):**
+2. **Dynamic Array Runtime, Generic Collections & Safety Fixes (`compiler/qyn_native.ydv`):**
    - Implemented `__rt_arr_push` at `fn_pcs[2043]` and `arr_push(arr, val)` lowering in `_ir_be_expr_p` with `2x` `VirtualAlloc` growth.
    - Fixed `_ir_be_block` statement-call detection to accept `<` (`ctx_tok_kind == 36`) in addition to `(`, enabling standalone generic calls (`vec_push<int64>(v, 10);`, `vec_set<int64>(v, 1, 99);`).
+   - Fixed nested generic record instantiation (`_ir_be_inst_rec`, `_ir_be_inst_var`, and initial record collection): saved/restored full `tbind` slots (`tb+0..32`), reserved `rcnt_p` before field parsing, and buffered field entries before `fbase` allocation — unblocking `Map<K, V>`, `TextMap<V>`, and `Set<T>` (which nests `Map<T, int64>`).
+   - Fixed generic-typed local variable declarations (`T last = d[n - 1];`) in `_ir_be_block` via `_ir_be_lookup_tbind`, and added `av_vi >= 0 && av_vi < m.vreg_cnt` bounds guard in `variant_init` — eliminating the `0xC0000005` crash on `vec_pop<int64>` / `Option<int64>`.
 3. **Pure-Qadav CI, Stdlib & Real-World Application Verification:**
    - Upgraded `tests/qadav_ci_runner.ydv` to `CI-01..CI-08` (adding live DLL `LoadLibraryA`/`GetProcAddress`/`call_ptr`, multi-file imports, circular `rc=11`, missing `rc=12`, and `tools/qadav_build.ydv`).
    - Created `tests/qadav_stdlib_verify.ydv` verifying 12 stdlib modules (`string`, `vec`, `collections_rt`, `filesystem`, `time`, `math`, `http`, `statistics`, `linear_algebra`, `json`, `csv`, `option`) natively.
@@ -27,10 +29,9 @@ Qadav (`.ydv`) is a self-hosted, pure-native Windows x86-64 (PE32+) programming 
   - `CI-06`: `json`/`csv` + FIPS-202 `SHA3-256` KAT
   - `CI-07`: Multi-file imports + circular (`rc=11`) / missing (`rc=12`)
   - `CI-08`: `tools/qadav_build.ydv` compiled natively
-- **Stdlib Verification (`tests/qadav_stdlib_verify.ydv`):** `[PASS] ALL 12 STDLIB MODULES VERIFIED NATIVELY` (`fns=134`, `exit=0`).
+- **Stdlib Verification (`tests/qadav_stdlib_verify.ydv`):** `[PASS] ALL 12 STDLIB MODULES VERIFIED NATIVELY` (`fns=134`, `exit=0`), including `Vec<int64>`, `vec_pop<int64>`, `Option<int64>`, `Map<int64, int64>`, `TextMap<int64>`, `Set<int64>`, `Queue_i64`, `Stack_i64`, `StrBuilder`, `string`, `filesystem`, `time`, `math`, `http`, `statistics`, `linear_algebra`, `json`, `csv`.
 - **Real-World Applications (`examples/real_apps/app01..app12`):** `12/12` compiled and executed natively (`ALL12_DONE_FAIL=0`).
 
-## 4. Known Limitations & Unresolved Gaps (Honest Assessment)
-- **`Map<K, V>` / `Set<T>` generic rehash under `--ir-backend`:** Compiling `map_put<int64, int64>` / `set_add<int64>` currently returns `rc=23` (`ir_verify` failure on nested 2-param generic specialization). Non-generic collections (`Queue_i64`, `Stack_i64`, `StrBuilder`) and `Vec<T>` (`vec_new`, `vec_push`, `vec_get`, `vec_set`, `vec_len`) work natively.
-- **`vec_pop<T>` / `Option<T>` generic `variant_init` return:** Calling `vec_pop<int64>` + `opt_unwrap_or<int64>` triggered `0xC0000005` in the compiler when monomorphizing `variant_init Option<T>(Some -> last)`. Direct `variant`/`match` on concrete variants (`app06`, `qadav_native_suite.ydv`) passes.
-- **Cross-platform & Hardware Targets:** Linux ELF64 and macOS Mach-O 64 emitters exist structurally but are unverified on a Windows host; physical multi-machine cluster and QPU hardware execution remain blocked by host environment.
+## 4. Known Limitations & Host-Environment Boundaries (Honest Assessment)
+- **Cross-Platform Execution (`ELF64` / `Mach-O 64`):** `elf_emitter.ydv` and `macho_emitter.ydv` emit structurally valid binaries, but native Linux/macOS execution cannot be verified on this Windows host without a Linux/macOS environment or WSL.
+- **Physical Multi-Node Networking & QPU Hardware:** Loopback TCP/HTTP and hardware-neutral quantum simulation (`quantum_neutral.ydv`, `is_hardware_qpu=0`) are verified; physical multi-machine cluster execution and real QPU hardware execution remain blocked by single-host Windows hardware availability.

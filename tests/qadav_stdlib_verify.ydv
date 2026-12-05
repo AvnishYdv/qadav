@@ -29,8 +29,33 @@ process main() -> int64 {
     when vec_get<int64>(v, 1) != 20 { emit "FAIL_VEC_GET"; yield 7; }
     vec_set<int64>(v, 1, 99);
     when vec_get<int64>(v, 1) != 99 { emit "FAIL_VEC_SET"; yield 8; }
+    Option<int64> popped = vec_pop<int64>(v);
+    when opt_is_some<int64>(popped) == 0 || opt_unwrap_or<int64>(popped, 0) != 30 { emit "FAIL_VEC_POP"; yield 8; }
+    when vec_len<int64>(v) != 2 { emit "FAIL_VEC_POP_LEN"; yield 8; }
 
-    // 3. Map<K,V> & Set<T> (see collections_rt Queue_i64/Stack_i64/StrBuilder below; Map generic rehash pending IR fix)
+    // 3. Map<K,V>, TextMap<V>, Set<T> & collections_rt (Queue_i64/Stack_i64/StrBuilder)
+    Map<int64, int64> mp = map_new<int64, int64>();
+    map_put<int64, int64>(mp, 42, 900);
+    map_put<int64, int64>(mp, 7, 123);
+    when map_has<int64, int64>(mp, 42) != 1 { emit "FAIL_MAP_HAS"; yield 9; }
+    Option<int64> mv = map_get<int64, int64>(mp, 42);
+    when opt_is_some<int64>(mv) == 0 || opt_unwrap_or<int64>(mv, 0) != 900 { emit "FAIL_MAP_GET"; yield 10; }
+    map_remove<int64, int64>(mp, 7);
+    when map_len<int64, int64>(mp) != 1 { emit "FAIL_MAP_REM"; yield 11; }
+
+    TextMap<int64> tm = tmap_new<int64>();
+    tmap_put<int64>(tm, "alpha", 111);
+    Option<int64> tmv = tmap_get<int64>(tm, "alpha");
+    when opt_is_some<int64>(tmv) == 0 || opt_unwrap_or<int64>(tmv, 0) != 111 { emit "FAIL_TMAP"; yield 12; }
+
+    Set<int64> st = set_new<int64>();
+    set_add<int64>(st, 5);
+    set_add<int64>(st, 5);
+    set_add<int64>(st, 9);
+    when set_len<int64>(st) != 2 || set_has<int64>(st, 5) != 1 || set_has<int64>(st, 9) != 1 { emit "FAIL_SET"; yield 13; }
+    set_remove<int64>(st, 5);
+    when set_len<int64>(st) != 1 || set_has<int64>(st, 5) != 0 { emit "FAIL_SET_REM"; yield 13; }
+
     Queue_i64 q = queue_new(8);
     queue_push(q, 100);
     queue_push(q, 200);

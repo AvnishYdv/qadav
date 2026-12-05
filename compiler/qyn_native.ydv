@@ -7421,12 +7421,11 @@ process _ir_be_inst_rec⦅int64 st ⸴ int64 rid ⸴ int64 t0 ⸴ int64 t1 ⸴ i
     when rcnt ≽ 126 ⟦ pe_set_u64⦅st ⸴ 224 ⸴ 10⦆ · yield 0 ⊖ 1 · ⟧
     int64 src_ti ↦ ir_get_u32⦅rbuf ⸴ roff ⊕ 44⦆ ·
     int64 fbuf ↦ ctx_get_u64⦅st ⸴ 200⦆ ·
-    int64 fbase ↦ ctx_get_u64⦅st ⸴ 208⦆ ·
     int64 nrid ↦ rcnt ·
     int64 nroff ↦ nrid ⊗ 64 ·
     pe_set_u32⦅rbuf ⸴ nroff ⸴ 0⦆ ·
     pe_set_u32⦅rbuf ⸴ nroff ⊕ 4 ⸴ 0⦆ ·
-    pe_set_u32⦅rbuf ⸴ nroff ⊕ 12 ⸴ fbase⦆ ·
+    pe_set_u32⦅rbuf ⸴ nroff ⊕ 12 ⸴ 0⦆ ·
     pe_set_u32⦅rbuf ⸴ nroff ⊕ 16 ⸴ 0⦆ ·
     pe_set_u32⦅rbuf ⸴ nroff ⊕ 48 ⸴ rid⦆ ·
     pe_set_u32⦅rbuf ⸴ nroff ⊕ 52 ⸴ t0⦆ ·
@@ -7437,6 +7436,10 @@ process _ir_be_inst_rec⦅int64 st ⸴ int64 rid ⸴ int64 t0 ⸴ int64 t1 ⸴ i
     int64 vtab ↦ ctx_get_u64⦅st ⸴ 248⦆ ·
     int64 tb ↦ ctx_get_u64⦅vtab ⸴ 48⦆ ·
     int64 old_tbc ↦ ctx_get_u64⦅tb ⸴ 0⦆ ·
+    int64 old_tb1 ↦ ctx_get_u64⦅tb ⸴ 8⦆ ·
+    int64 old_tb2 ↦ ctx_get_u64⦅tb ⸴ 16⦆ ·
+    int64 old_tb3 ↦ ctx_get_u64⦅tb ⸴ 24⦆ ·
+    int64 old_tb4 ↦ ctx_get_u64⦅tb ⸴ 32⦆ ·
     int64 old_pos ↦ ctx_get_u64⦅st ⸴ 8⦆ ·
     int64 tb_i ↦ 0 ·
     pe_set_u32⦅tb ⸴ 8 ⸴ ir_get_u32⦅rbuf ⸴ roff ⊕ 20⦆⦆ ·
@@ -7456,22 +7459,41 @@ process _ir_be_inst_rec⦅int64 st ⸴ int64 rid ⸴ int64 t0 ⸴ int64 t1 ⸴ i
     int64 rsc ↦ src_ti ⊕ 2 ·
     cycle rsc ≺ tcnt ∧ ctx_tok_kind⦅ctx ⸴ rsc⦆ ≠ 22 ⟦ rsc ← rsc ⊕ 1 · ⟧
     rsc ← rsc ⊕ 1 ·
+    int64 tmp_f ↦ ctx_get_u64⦅st ⸴ 96⦆ ·
+    pe_set_u64⦅st ⸴ 96 ⸴ tmp_f ⊕ 512⦆ ·
     int64 nf ↦ 0 ·
     cycle rsc ≺ tcnt ∧ ctx_tok_kind⦅ctx ⸴ rsc⦆ ≠ 23 ⟦
-        int64 foff ↦ (fbase ⊕ nf) ⊗ 16 ·
-        pe_set_u32⦅fbuf ⸴ foff ⸴ ctx_tok_soff⦅ctx ⸴ rsc⦆⦆ ·
-        pe_set_u32⦅fbuf ⸴ foff ⊕ 4 ⸴ ctx_tok_slen⦅ctx ⸴ rsc⦆⦆ ·
+        int64 foff_t ↦ nf ⊗ 16 ·
+        pe_set_u32⦅tmp_f ⸴ foff_t ⸴ ctx_tok_soff⦅ctx ⸴ rsc⦆⦆ ·
+        pe_set_u32⦅tmp_f ⸴ foff_t ⊕ 4 ⸴ ctx_tok_slen⦅ctx ⸴ rsc⦆⦆ ·
         pe_set_u64⦅st ⸴ 8 ⸴ rsc ⊕ 2⦆ ·
         int64 fty ↦ _ir_be_parse_ty⦅st ⸴ rsc ⊕ 2⦆ ·
-        pe_set_u32⦅fbuf ⸴ foff ⊕ 8 ⸴ fty⦆ ·
-        pe_set_u32⦅fbuf ⸴ foff ⊕ 12 ⸴ nf ⊗ 8⦆ ·
+        pe_set_u32⦅tmp_f ⸴ foff_t ⊕ 8 ⸴ fty⦆ ·
+        pe_set_u32⦅tmp_f ⸴ foff_t ⊕ 12 ⸴ nf ⊗ 8⦆ ·
         nf ← nf ⊕ 1 ·
         rsc ← ctx_get_u64⦅st ⸴ 8⦆ ·
         when ctx_tok_kind⦅ctx ⸴ rsc⦆ ≡ 24 ∨ ctx_tok_kind⦅ctx ⸴ rsc⦆ ≡ 25 ⟦ rsc ← rsc ⊕ 1 · ⟧
     ⟧
+    int64 fbase ↦ ctx_get_u64⦅st ⸴ 208⦆ ·
+    int64 fi_c ↦ 0 ·
+    cycle fi_c ≺ nf ⟦
+        int64 src_fo ↦ fi_c ⊗ 16 ·
+        int64 dst_fo ↦ (fbase ⊕ fi_c) ⊗ 16 ·
+        pe_set_u32⦅fbuf ⸴ dst_fo ⸴ ir_get_u32⦅tmp_f ⸴ src_fo⦆⦆ ·
+        pe_set_u32⦅fbuf ⸴ dst_fo ⊕ 4 ⸴ ir_get_u32⦅tmp_f ⸴ src_fo ⊕ 4⦆⦆ ·
+        pe_set_u32⦅fbuf ⸴ dst_fo ⊕ 8 ⸴ ir_get_u32⦅tmp_f ⸴ src_fo ⊕ 8⦆⦆ ·
+        pe_set_u32⦅fbuf ⸴ dst_fo ⊕ 12 ⸴ ir_get_u32⦅tmp_f ⸴ src_fo ⊕ 12⦆⦆ ·
+        fi_c ← fi_c ⊕ 1 ·
+    ⟧
+    pe_set_u64⦅st ⸴ 96 ⸴ tmp_f⦆ ·
     pe_set_u32⦅rbuf ⸴ nroff ⊕ 8 ⸴ nf⦆ ·
+    pe_set_u32⦅rbuf ⸴ nroff ⊕ 12 ⸴ fbase⦆ ·
     pe_set_u64⦅st ⸴ 208 ⸴ fbase ⊕ nf⦆ ·
     pe_set_u64⦅tb ⸴ 0 ⸴ old_tbc⦆ ·
+    pe_set_u64⦅tb ⸴ 8 ⸴ old_tb1⦆ ·
+    pe_set_u64⦅tb ⸴ 16 ⸴ old_tb2⦆ ·
+    pe_set_u64⦅tb ⸴ 24 ⸴ old_tb3⦆ ·
+    pe_set_u64⦅tb ⸴ 32 ⸴ old_tb4⦆ ·
     pe_set_u64⦅st ⸴ 8 ⸴ old_pos⦆ ·
     yield nrid ·
 ⟧
@@ -7521,6 +7543,10 @@ process _ir_be_inst_var⦅int64 st ⸴ int64 vid ⸴ int64 t0 ⸴ int64 t1 ⸴ i
 
     int64 tb ↦ ctx_get_u64⦅vtab ⸴ 48⦆ ·
     int64 old_tbc ↦ ctx_get_u64⦅tb ⸴ 0⦆ ·
+    int64 old_tb1 ↦ ctx_get_u64⦅tb ⸴ 8⦆ ·
+    int64 old_tb2 ↦ ctx_get_u64⦅tb ⸴ 16⦆ ·
+    int64 old_tb3 ↦ ctx_get_u64⦅tb ⸴ 24⦆ ·
+    int64 old_tb4 ↦ ctx_get_u64⦅tb ⸴ 32⦆ ·
     int64 old_pos ↦ ctx_get_u64⦅st ⸴ 8⦆ ·
     pe_set_u32⦅tb ⸴ 8 ⸴ ir_get_u32⦅vgen ⸴ vgoff ⊕ 8⦆⦆ ·
     pe_set_u32⦅tb ⸴ 12 ⸴ ir_get_u32⦅vgen ⸴ vgoff ⊕ 12⦆⦆ ·
@@ -7573,6 +7599,10 @@ process _ir_be_inst_var⦅int64 st ⸴ int64 vid ⸴ int64 t0 ⸴ int64 t1 ⸴ i
     pe_set_u64⦅vtab ⸴ 24 ⸴ ccnt ⊕ nc_v⦆ ·
     pe_set_u64⦅vtab ⸴ 40 ⸴ fcnt⦆ ·
     pe_set_u64⦅tb ⸴ 0 ⸴ old_tbc⦆ ·
+    pe_set_u64⦅tb ⸴ 8 ⸴ old_tb1⦆ ·
+    pe_set_u64⦅tb ⸴ 16 ⸴ old_tb2⦆ ·
+    pe_set_u64⦅tb ⸴ 24 ⸴ old_tb3⦆ ·
+    pe_set_u64⦅tb ⸴ 32 ⸴ old_tb4⦆ ·
     pe_set_u64⦅st ⸴ 8 ⸴ old_pos⦆ ·
     yield nvid ·
 ⟧
@@ -7903,6 +7933,7 @@ process _ir_be_expr_p⦅int64 st ⸴ IRModule m ⸴ int64 min_p⦆ → int64 ⟦
             int64 vov_i ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_emit⦅m ⸴ 1 ⸴ 1 ⸴ vov_i ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ blk ⸴ 8 ⊕ (iv_vi ⊗ 8)⦆ ·
             int64 vpv_i ↦ _ir_be_vreg⦅st ⸴ m⦆ · ir_set_vreg_ty⦅m ⸴ vpv_i ⸴ 3⦆ · ir_emit⦅m ⸴ 3 ⸴ 3 ⸴ vpv_i ⸴ lhs ⸴ vov_i ⸴ blk ⸴ 0⦆ ·
             int64 av_vi ↦ ctx_get_u32⦅avs_vi ⸴ iv_vi ⊗ 4⦆ ·
+            when av_vi ≺ 0 ∨ av_vi ≽ m.vreg_cnt ⟦ pe_set_u64⦅st ⸴ 224 ⸴ 4⦆ · yield 0 ⊖ 1 · ⟧
             int64 av_ty_vi ↦ ir_get_u32⦅m.vreg_tys ⸴ av_vi ⊗ 4⦆ ·
             when av_ty_vi ≡ 0 ⟦ av_ty_vi ← 1 · ⟧
             ir_emit⦅m ⸴ 16 ⸴ av_ty_vi ⸴ 0 ⊖ 1 ⸴ vpv_i ⸴ av_vi ⸴ blk ⸴ 0⦆ ·
@@ -8502,6 +8533,10 @@ process _ir_be_block⦅int64 st ⸴ IRModule m⦆ → int64 ⟦
                     int64 vid_d ↦ _ir_be_find_var⦅st ⸴ p⦆ ·
                     when vid_d ≽ 0 ⟦ is_decl ← 1 · dty ← _ir_be_parse_ty⦅st ⸴ p⦆ · ⟧
                 ⟧
+                when is_decl ≡ 0 ⟦
+                    int64 tb_d ↦ _ir_be_lookup_tbind⦅st ⸴ p⦆ ·
+                    when tb_d ≻ 0 ⟦ is_decl ← 1 · dty ← tb_d · pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 1⦆ · ⟧
+                ⟧
             ⟧
             when is_decl ≡ 1 ⟦
                 int64 vtok ↦ ctx_get_u64⦅st ⸴ 8⦆ ·
@@ -8695,13 +8730,13 @@ process qyn_ir_backend_compile_to_pe⦅int64 ctx ⸴ int64 out_exe_ptr ⸴ int64
             int64 roff_p ↦ rcnt_p ⊗ 64 ·
             pe_set_u32⦅recs_buf ⸴ roff_p ⸴ ctx_tok_soff⦅ctx ⸴ ti ⊕ 1⦆⦆ ·
             pe_set_u32⦅recs_buf ⸴ roff_p ⊕ 4 ⸴ ctx_tok_slen⦅ctx ⸴ ti ⊕ 1⦆⦆ ·
-            int64 fbase_p ↦ ctx_get_u64⦅st ⸴ 208⦆ ·
-            pe_set_u32⦅recs_buf ⸴ roff_p ⊕ 12 ⸴ fbase_p⦆ ·
+            pe_set_u32⦅recs_buf ⸴ roff_p ⊕ 12 ⸴ 0⦆ ·
             pe_set_u32⦅recs_buf ⸴ roff_p ⊕ 16 ⸴ 0⦆ ·
             pe_set_u32⦅recs_buf ⸴ roff_p ⊕ 44 ⸴ ti⦆ ·
             pe_set_u32⦅recs_buf ⸴ roff_p ⊕ 48 ⸴ 0 ⊖ 1⦆ ·
             pe_set_u32⦅recs_buf ⸴ roff_p ⊕ 52 ⸴ 0⦆ ·
             pe_set_u32⦅recs_buf ⸴ roff_p ⊕ 56 ⸴ 0⦆ ·
+            pe_set_u64⦅st ⸴ 192 ⸴ rcnt_p ⊕ 1⦆ ·
             when ctx_tok_kind⦅ctx ⸴ ti ⊕ 2⦆ ≡ 36 ⟦
                 int64 r_gsc ↦ ti ⊕ 3 · int64 r_gtp ↦ 0 ·
                 cycle r_gsc ≺ tcnt ∧ ctx_tok_kind⦅ctx ⸴ r_gsc⦆ ≠ 37 ⟦
@@ -8726,21 +8761,35 @@ process qyn_ir_backend_compile_to_pe⦅int64 ctx ⸴ int64 out_exe_ptr ⸴ int64
             int64 rsc ↦ ti ⊕ 2 ·
             cycle rsc ≺ tcnt ∧ ctx_tok_kind⦅ctx ⸴ rsc⦆ ≠ 22 ⟦ rsc ← rsc ⊕ 1 · ⟧
             rsc ← rsc ⊕ 1 ·
+            int64 tmp_fp ↦ ctx_get_u64⦅st ⸴ 96⦆ ·
+            pe_set_u64⦅st ⸴ 96 ⸴ tmp_fp ⊕ 512⦆ ·
             int64 nf_p ↦ 0 ·
             cycle rsc ≺ tcnt ∧ ctx_tok_kind⦅ctx ⸴ rsc⦆ ≠ 23 ⟦
-                int64 foff_r ↦ (fbase_p ⊕ nf_p) ⊗ 16 ·
-                pe_set_u32⦅recf_buf ⸴ foff_r ⸴ ctx_tok_soff⦅ctx ⸴ rsc⦆⦆ ·
-                pe_set_u32⦅recf_buf ⸴ foff_r ⊕ 4 ⸴ ctx_tok_slen⦅ctx ⸴ rsc⦆⦆ ·
+                int64 foff_rt ↦ nf_p ⊗ 16 ·
+                pe_set_u32⦅tmp_fp ⸴ foff_rt ⸴ ctx_tok_soff⦅ctx ⸴ rsc⦆⦆ ·
+                pe_set_u32⦅tmp_fp ⸴ foff_rt ⊕ 4 ⸴ ctx_tok_slen⦅ctx ⸴ rsc⦆⦆ ·
                 pe_set_u64⦅st ⸴ 8 ⸴ rsc ⊕ 2⦆ ·
                 int64 fty_r ↦ _ir_be_parse_ty⦅st ⸴ rsc ⊕ 2⦆ ·
-                pe_set_u32⦅recf_buf ⸴ foff_r ⊕ 8 ⸴ fty_r⦆ ·
-                pe_set_u32⦅recf_buf ⸴ foff_r ⊕ 12 ⸴ nf_p ⊗ 8⦆ ·
+                pe_set_u32⦅tmp_fp ⸴ foff_rt ⊕ 8 ⸴ fty_r⦆ ·
+                pe_set_u32⦅tmp_fp ⸴ foff_rt ⊕ 12 ⸴ nf_p ⊗ 8⦆ ·
                 nf_p ← nf_p ⊕ 1 ·
                 rsc ← ctx_get_u64⦅st ⸴ 8⦆ ·
                 when ctx_tok_kind⦅ctx ⸴ rsc⦆ ≡ 24 ∨ ctx_tok_kind⦅ctx ⸴ rsc⦆ ≡ 25 ⟦ rsc ← rsc ⊕ 1 · ⟧
             ⟧
+            int64 fbase_p ↦ ctx_get_u64⦅st ⸴ 208⦆ ·
+            int64 fi_p ↦ 0 ·
+            cycle fi_p ≺ nf_p ⟦
+                int64 s_fp ↦ fi_p ⊗ 16 ·
+                int64 d_fp ↦ (fbase_p ⊕ fi_p) ⊗ 16 ·
+                pe_set_u32⦅recf_buf ⸴ d_fp ⸴ ir_get_u32⦅tmp_fp ⸴ s_fp⦆⦆ ·
+                pe_set_u32⦅recf_buf ⸴ d_fp ⊕ 4 ⸴ ir_get_u32⦅tmp_fp ⸴ s_fp ⊕ 4⦆⦆ ·
+                pe_set_u32⦅recf_buf ⸴ d_fp ⊕ 8 ⸴ ir_get_u32⦅tmp_fp ⸴ s_fp ⊕ 8⦆⦆ ·
+                pe_set_u32⦅recf_buf ⸴ d_fp ⊕ 12 ⸴ ir_get_u32⦅tmp_fp ⸴ s_fp ⊕ 12⦆⦆ ·
+                fi_p ← fi_p ⊕ 1 ·
+            ⟧
+            pe_set_u64⦅st ⸴ 96 ⸴ tmp_fp⦆ ·
             pe_set_u32⦅recs_buf ⸴ roff_p ⊕ 8 ⸴ nf_p⦆ ·
-            pe_set_u64⦅st ⸴ 192 ⸴ rcnt_p ⊕ 1⦆ ·
+            pe_set_u32⦅recs_buf ⸴ roff_p ⊕ 12 ⸴ fbase_p⦆ ·
             pe_set_u64⦅st ⸴ 208 ⸴ fbase_p ⊕ nf_p⦆ ·
         ⟧
         when ctx_tok_kind⦅ctx ⸴ ti⦆ ≡ 60 ∧ (ti ⊕ 2) ≺ tcnt ⟦
