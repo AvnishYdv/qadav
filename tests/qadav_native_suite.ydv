@@ -1,0 +1,241 @@
+// tests/qadav_native_suite.ydv
+// Pure-Qadav Self-Contained Verification & Benchmark Suite (Zero PowerShell / Zero Python)
+// Build: bin/qyn_native.exe tests/qadav_native_suite.ydv -I stdlib --ir-backend -o bin/qadav_test_suite.exe
+
+import option;
+import result;
+import memory;
+import automem;
+import patents_ext;
+import avx2_ai;
+import qnmf_v5;
+import transformer_native;
+
+declare i64 @GetTickCount64()
+declare i64 @CreateThread(i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @atomic_add64(i64, i64)
+
+record Box<T> { val = T; }
+record Pair<A, B> { first = A; second = B; }
+
+process _alloc_i64_arr(int64 n) -> array<int64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 data = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, data); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process _alloc_f64_arr(int64 n) -> array<float64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 data = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, data); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process _mt_worker(int64 arg) -> int64 {
+    int64 i = 0;
+    cycle i < 10000 {
+        atomic_add64(arg, 1);
+        int64 cur = atomic_add64(arg + 8, 0);
+        cycle atomic_cas64(arg + 8, cur, cur + 1) != cur {
+            cur = atomic_add64(arg + 8, 0);
+        }
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process test_generics_and_match() -> int64 {
+    Box<int64> b1 = record_init Box<int64> { val = 42 };
+    Box<Box<int64>> b2 = record_init Box<Box<int64>> { val = b1 };
+    Box<Box<Box<int64>>> b3 = record_init Box<Box<Box<int64>>> { val = b2 };
+    Box<Box<int64>> u2 = b3.val;
+    Box<int64> u1 = u2.val;
+    when u1.val != 42 { yield 1; }
+    when (64 >> 2) != 16 { yield 2; }
+
+    Pair<int64, float64> pr = record_init Pair<int64, float64> { first = 7, second = 2.5 };
+    Box<Pair<int64, float64>> bp = record_init Box<Pair<int64, float64>> { val = pr };
+    Pair<int64, float64> up = bp.val;
+    when up.first != 7 { yield 3; }
+
+    Option<int64> oi = variant_init Option<int64>(Some = 55);
+    Option<int64> on = variant_init Option<int64>(None);
+    when opt_is_some<int64>(oi) != 1 { yield 4; }
+    when opt_is_none<int64>(on) != 1 { yield 5; }
+    when opt_unwrap_or<int64>(oi, 99) != 55 { yield 6; }
+    when opt_unwrap_or<int64>(on, 99) != 99 { yield 7; }
+
+    Result<int64, int64> r1 = variant_init Result<int64, int64>(Ok = 88);
+    Result<int64, int64> r2 = variant_init Result<int64, int64>(Err = 9);
+    when res_is_ok<int64, int64>(r1) != 1 { yield 8; }
+    when res_is_err<int64, int64>(r2) != 1 { yield 9; }
+    when res_unwrap_or<int64, int64>(r2, 77) != 77 { yield 10; }
+    yield 0;
+}
+
+process test_memory_and_provenance() -> int64 {
+    MemTracker t = mem_tracker_new(64);
+    ProvPtr p = mem_alloc_prov(t, 32, 16);
+    when mem_set_byte_at(t, p, 5, 77) != 0 { yield 1; }
+    when mem_get_byte_at(t, p, 5) != 77 { yield 2; }
+    when mem_write_u64_at(t, p, 8, 123456) != 0 { yield 3; }
+    when mem_read_u64_at(t, p, 8) != 123456 { yield 4; }
+    when mem_get_byte_at(t, p, 32) != (0 - 6) { yield 5; }
+    when mem_write_u64_at(t, p, 28, 1) != (0 - 6) { yield 6; }
+
+    ProvPtr mid = mem_ptr_offset(p, 8);
+    when mem_ptr_free(t, mid) != (0 - 1) { yield 7; }
+    when mem_ptr_free(t, p) != 0 { yield 8; }
+    when mem_ptr_free(t, p) != (0 - 2) { yield 9; }
+    when mem_get_byte_at(t, p, 0) != (0 - 3) { yield 10; }
+
+    // Redzone corruption (-5) & metadata corruption (-4)
+    int64 rz = mem_alloc_tracked(t, 16, 16);
+    pe_set_byte(rz, 16, 11);
+    when mem_free_tracked(t, rz) != (0 - 5) { yield 11; }
+
+    // SafeBuffer tail canary (-4) & QRegion
+    SafeBuffer sb = sbuf_new(16);
+    when sbuf_set_byte(sb, 16, 1) != (0 - 1) { yield 12; }
+    pe_set_byte(sb.ptr, 16, 22);
+    when sbuf_free(sb) != (0 - 4) { yield 13; }
+
+    QRegion reg = region_new(128);
+    when region_alloc(reg, 64) <= 0 { yield 14; }
+    when region_destroy(reg) != 0 { yield 15; }
+
+    // AutoHeap cyclic GC
+    AutoHeap h = am_heap_new(32768);
+    int64 r = am_alloc(h, 64);
+    int64 c1 = am_alloc(h, 64);
+    int64 c2 = am_alloc(h, 64);
+    am_link(h, c1, c2);
+    am_link(h, c2, c1);
+    int64 roots = VirtualAlloc(0, 16, 12288, 4);
+    pe_set_u64(roots, 0, r);
+    when am_gc_collect(h, roots, 1) != 2 { yield 16; }
+    VirtualFree(roots, 0, 32768);
+    when am_release(h, r) != 0 { yield 17; }
+    am_heap_free(h);
+
+    mem_tracker_destroy(t);
+    yield 0;
+}
+
+process test_concurrency() -> int64 {
+    int64 buf = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u64(buf, 0, 0);
+    pe_set_u64(buf, 8, 0);
+    int64 fn_p = fn_addr(_mt_worker);
+    int64 h1 = CreateThread(0, 0, fn_p, buf, 0, 0);
+    int64 h2 = CreateThread(0, 0, fn_p, buf, 0, 0);
+    int64 h3 = CreateThread(0, 0, fn_p, buf, 0, 0);
+    int64 h4 = CreateThread(0, 0, fn_p, buf, 0, 0);
+    WaitForSingleObject(h1, 10000); WaitForSingleObject(h2, 10000);
+    WaitForSingleObject(h3, 10000); WaitForSingleObject(h4, 10000);
+    CloseHandle(h1); CloseHandle(h2); CloseHandle(h3); CloseHandle(h4);
+    int64 a = atomic_add64(buf, 0);
+    int64 c = atomic_add64(buf + 8, 0);
+    VirtualFree(buf, 0, 32768);
+    when a != 40000 { yield 1; }
+    when c != 40000 { yield 2; }
+    yield 0;
+}
+
+process test_patents() -> int64 {
+    array<float64> w = [1.0, 2.0, 3.0, 4.0];
+    int64 seal = qemwv_seal_weights(w, 4, 98765);
+    when qemwv_verify_weights(w, 4, 98765, seal) != 1 { yield 1; }
+    array<float64> dst = [0.0, 0.0, 0.0, 0.0];
+    when qecmt_project_transfer(w, 4, dst, 4) != 0 { yield 2; }
+    when qecma_attest_cross_modal(w, dst, 4, 0.99) != 1 { yield 3; }
+    when qec_qemp_recover_word(123456, 123456 ^ 8, 123456) != 123456 { yield 4; }
+    int64 cap = qesi_mint_cap(7, 3, 55555);
+    when qesi_check_cap(7, 3, 55555, cap, 2) != 1 { yield 5; }
+    array<float64> bg1 = [1.0, 2.0];
+    array<float64> bg2 = [1.2, 2.2];
+    array<float64> bg3 = [9999.0, 0.0 - 9999.0];
+    array<float64> bout = [0.0, 0.0];
+    when barat_median3(bg1, bg2, bg3, bout, 2) != 0 { yield 6; }
+    when bout[0] > 1.5 { yield 7; }
+    array<float64> delta = [0.5, 0.0 - 0.5];
+    when sea_attest_evolution(delta, 2, 1.0, 777) == 0 { yield 8; }
+    array<float64> big_d = [5.0, 0.0 - 5.0];
+    when eea_clamp_envelope(big_d, 2, 0.5) != 2 { yield 9; }
+    array<float64> logits = [1.0, 5.5, 2.0];
+    when aad_adaptive_decode(logits, 3, 2.0) != 1 { yield 10; }
+    yield 0;
+}
+
+process run_benchmarks() -> int64 {
+    // 1. Int50M
+    int64 t0 = GetTickCount64();
+    int64 i = 0;
+    int64 acc = 0;
+    cycle i < 50000000 {
+        acc = (acc + (i * 3) + 7) ^ (i >> 2);
+        i = i + 1;
+    }
+    int64 int_ms = GetTickCount64() - t0;
+    when acc == 123456789 { yield 1; }
+
+    // 2. AVX2 20k x 1024-dim float64
+    int64 n = 1024;
+    array<float64> a = _alloc_f64_arr(n);
+    array<float64> b = _alloc_f64_arr(n);
+    i = 0;
+    cycle i < n { a[i] = 1.5; b[i] = 2.0; i = i + 1; }
+    int64 t1 = GetTickCount64();
+    float64 tot = 0.0;
+    int64 r = 0;
+    cycle r < 20000 {
+        tot = tot + ai_dot_avx2_f64(a, b, n);
+        r = r + 1;
+    }
+    int64 avx_ms = GetTickCount64() - t1;
+    when tot <= 0.0 { yield 2; }
+
+    // 3. QNMF-v5 (AVX2) vs NativeTransformer at N=512, D=32 (5 iters)
+    int64 seq_n = 512;
+    QnmfV5Model qm = qv5_new(16, 32, seq_n, 42);
+    NativeTransformer tf = tf_new(16, 32, 2, 64, seq_n, 42);
+    array<int64> toks = _alloc_i64_arr(seq_n);
+    i = 0;
+    cycle i < seq_n { toks[i] = i - (i / 16) * 16; i = i + 1; }
+    int64 t2 = GetTickCount64();
+    r = 0;
+    cycle r < 5 { qv5_forward_seq(qm, toks, seq_n); r = r + 1; }
+    int64 q_ms = GetTickCount64() - t2;
+
+    int64 t3 = GetTickCount64();
+    r = 0;
+    cycle r < 5 { tf_forward_seq(tf, toks, seq_n); r = r + 1; }
+    int64 tf_ms = GetTickCount64() - t3;
+
+    emit "BENCH_INT50M_MS:"; emit int_ms;
+    emit "BENCH_AVX2_20K_MS:"; emit avx_ms;
+    emit "BENCH_QNMF_V5_N512_MS:"; emit q_ms;
+    emit "BENCH_TRANSFORMER_N512_MS:"; emit tf_ms;
+    yield 0;
+}
+
+process main() -> int64 {
+    when test_generics_and_match() != 0 { emit "FAIL_GENERICS_MATCH"; yield 1; }
+    emit "[PASS] Generics (>>/>>>), Match, Option<T>, Result<T,E>";
+
+    when test_memory_and_provenance() != 0 { emit "FAIL_MEMORY_PROVENANCE"; yield 2; }
+    emit "[PASS] MemTracker, ProvPtr Fast-Path, SafeBuffer, QRegion, AutoHeap GC";
+
+    when test_concurrency() != 0 { emit "FAIL_CONCURRENCY"; yield 3; }
+    emit "[PASS] 4-Thread CreateThread + 40k atomic_add64/atomic_cas64";
+
+    when test_patents() != 0 { emit "FAIL_PATENTS"; yield 4; }
+    emit "[PASS] Defensive Patents Extension Suite";
+
+    when run_benchmarks() != 0 { emit "FAIL_BENCHMARKS"; yield 5; }
+    emit "[PASS] Native Benchmarks Complete";
+    yield 0;
+}

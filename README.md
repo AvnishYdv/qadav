@@ -1,71 +1,33 @@
-# Qadav (.ydv) — Quantum-Native AGI Programming Language
+# Qadav (`.ydv`)
 
-Qadav is a sovereign, high-performance, quantum-native AGI systems programming language built from scratch with zero external runtime dependencies (**`C = 0`**, **`Go = 0`**, **`Py = 0`**).
+**Qadav** is an independent, self-hosted, zero-libc, security-focused systems and AI programming language compiling directly to native Windows x64 PE32+ executables via its Unified IR backend (`--ir-backend`).
 
-The toolchain is completely self-hosted (**6/6 `.ydv` compiler stages**, **62 native `.ydv` modules**, **25 patents**), featuring direct standalone binary emission (`PE32+`, `ELF64`, `Mach-O`, `Wasm32`), hardware-resident AVX2 SIMD acceleration, and built-in cognitive architectures:
-- **QNMF (Quantum-Native Knowledge Manifold):** Commutative bilateral relational ontology solving the LLM reversal curse with zero reverse training.
-- **ECRA (Epistemic Calibrated Risk Abstention):** Calibrated confidence gating preventing AI hallucinations (Exit Code `100`).
-- **Vishwanath Dynamic State Engine:** Continuous multi-constraint invariant guards enforcing physical consistency and thermal bounds; triggers lossless state rollback on contradiction (Exit Code `101`).
-- **Hardware Fail-Stop Anti-Tamper:** CPU-level fail-stop enforcing `ExitProcess(0xDEADBEEF)` (`-559038737`) upon cryptographic signature forgery.
+## Repository Layout
 
----
+- `compiler/` — Self-hosted Qadav compiler (`qyn_native.ydv`, `qyn_ir.ydv`, `qyn_regalloc.ydv`, `qyn_linker.ydv`, `qyn_incremental.ydv`).
+- `stdlib/` — Native standard library (`memory.ydv`, `automem.ydv`, `concurrency.ydv`, `option.ydv`, `result.ydv`, `json.ydv`, `csv.ydv`, `avx2_ai.ydv`, `qnmf_v5.ydv`, `transformer_native.ydv`, `patents_ext.ydv`, etc.).
+- `tests/` — Pure-Qadav native verification and benchmark suite (`tests/qadav_native_suite.ydv`).
+- `tools/` — Native developer tools (`qyn_cli.ydv`, `qadav_lsp.ydv`, `qadav_dbg.ydv`, `qpk.ydv`).
+- `docs/` — Language specification, Study & Usage Guide, Benchmark Comparison Report, Patent Matrix, Progress Ledger, and consolidated `MILESTONE_ARCHIVE.md`.
+- `bootstrap/` — Verified Stage 0 seed and manifest.
+- `scripts/` — Reproducible 3-stage bootstrap (`bootstrap.ps1`).
 
-## ⚡ Quickstart in 3 Simple Steps (Windows)
-
-### Step 1: Download / Clone
-```powershell
-git clone https://github.com/AvnishYdv/qadav.git
-cd qadav
-```
-
-### Step 2: One-Click Installation
-Double-click `install_qadav.bat` or run:
-```bat
-install_qadav.bat
-```
-*(Or via PowerShell: `powershell -ExecutionPolicy Bypass -File scripts\install_qadav.ps1`)*
-
-**What this automatically does:**
-- Copies compiler `qyn.exe`, package manager `qpk.exe`, stdlib, and runtime into `%LOCALAPPDATA%\Qadav\bin`.
-- Safely and idempotently adds `%LOCALAPPDATA%\Qadav\bin` to your User `PATH`.
-- Registers `.ydv` file type metadata in Windows Registry (`HKCU\Software\Classes\.ydv`).
-- Auto-detects and installs the `qadav-lang` extension into VS Code (`%USERPROFILE%\.vscode\extensions`) and Cursor (`%USERPROFILE%\.cursor\extensions`).
-
-### Step 3: Scaffold & Run in IDE
-Open any terminal in any directory and run:
-```powershell
-qadav-new my_agent
-code my_agent
-```
-Press **`Ctrl+Shift+B`** in VS Code or Cursor to build and run all 4 cognitive & security verification tiers immediately!
-
----
-
-## 🛠️ CLI Quick Reference
+## Quick Start
 
 ```powershell
-# Typecheck a Qadav source file
-qyn check src/main.ydv
+# 1. Compile and run the pure-Qadav native test & benchmark suite
+.\bin\qyn_native.exe tests\qadav_native_suite.ydv -I stdlib --ir-backend -o bin\qadav_test_suite.exe
+.\bin\qadav_test_suite.exe
 
-# Compile to standalone Windows PE32+ executable
-qyn build src/main.ydv -o bin/main.exe
-
-# Compile to standalone Linux x86_64 ELF64 executable (12,288 B)
-qyn build src/main.ydv -o bin/app_linux linux
-
-# Compile to standalone macOS x86_64 Mach-O executable (4,096 B)
-qyn build src/main.ydv -o bin/app_macos macos
-
-# Run system and compiler diagnostics
-qyn doctor
+# 2. Compile a program with native memory-safety diagnostic guards
+.\bin\qyn_native.exe your_program.ydv -I stdlib --ir-backend --mem-debug -o your_program.exe
 ```
 
----
+## Documentation
 
-## 🔒 Workspace Invariants (Strictly Enforced)
-- `C Files (*.c)`: **0**
-- `Go Files (*.go)`: **0**
-- `Python Files (*.py)`: **0**
-- `Native Qadav Modules (internal/qadav_native/*.ydv)`: **62**
-- `Self-Hosted Stages (selfhost/*.ydv)`: **6**
-- `Patents (docs/PATENTS.md)`: **25**
+- [Study & Usage Guide](file:///c:/Users/avnis/Downloads/Qadav/docs/QADAV_STUDY_AND_USAGE_GUIDE.md)
+- [Benchmark & Language Comparison Report](file:///c:/Users/avnis/Downloads/Qadav/docs/QADAV_BENCHMARK_AND_COMPARISON_REPORT.md)
+- [Language Specification](file:///c:/Users/avnis/Downloads/Qadav/docs/QADAV_LANGUAGE_SPEC.md)
+- [Patent Implementation Matrix (25/25 Software Verified)](file:///c:/Users/avnis/Downloads/Qadav/docs/PATENT_IMPLEMENTATION_MATRIX.md)
+- [Progress Ledger](file:///c:/Users/avnis/Downloads/Qadav/docs/PROGRESS_LEDGER.md)
+- [Consolidated Milestone Archive (M89–M122)](file:///c:/Users/avnis/Downloads/Qadav/docs/MILESTONE_ARCHIVE.md)
