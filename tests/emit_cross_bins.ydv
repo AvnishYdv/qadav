@@ -1,0 +1,44 @@
+import elf_emitter;
+import macho_emitter;
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+
+process main() -> int64 {
+    int64 elf_code = VirtualAlloc(0, 4096, 12288, 4);
+    int64 ro_buf = VirtualAlloc(0, 4096, 12288, 4);
+    int64 elf_len = elf_emit_sys_exit_stub(elf_code, 0, 42);
+    int64 rc1 = elf_write_exe(elf_code, elf_len, ro_buf, 0, 0, "bin/qadav_linux_hello");
+
+    int64 macho_code = VirtualAlloc(0, 4096, 12288, 4);
+    // macOS x86_64 syscall exit(42): mov edi, 42; mov eax, 0x02000001; syscall
+    pe_set_byte(macho_code, 0, 191);
+    pe_set_byte(macho_code, 1, 42);
+    pe_set_byte(macho_code, 2, 0);
+    pe_set_byte(macho_code, 3, 0);
+    pe_set_byte(macho_code, 4, 0);
+    pe_set_byte(macho_code, 5, 184);
+    pe_set_byte(macho_code, 6, 1);
+    pe_set_byte(macho_code, 7, 0);
+    pe_set_byte(macho_code, 8, 0);
+    pe_set_byte(macho_code, 9, 2);
+    pe_set_byte(macho_code, 10, 15);
+    pe_set_byte(macho_code, 11, 5);
+    int64 rc2 = macho_write_exe(macho_code, 12, "bin/qadav_macos_hello");
+
+    VirtualFree(elf_code, 0, 32768);
+    VirtualFree(ro_buf, 0, 32768);
+    VirtualFree(macho_code, 0, 32768);
+
+    when rc1 != 0 {
+        emit "[FAIL] elf_write_exe failed\n";
+        yield 1;
+    }
+    when rc2 != 0 {
+        emit "[FAIL] macho_write_exe failed\n";
+        yield 2;
+    }
+    emit "[PASS] Emitted bin/qadav_linux_hello (ELF64) and bin/qadav_macos_hello (Mach-O 64)\n";
+    yield 0;
+}

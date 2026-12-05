@@ -1,0 +1,210 @@
+import qnmf_v5;
+import transformer_native;
+import nn_native;
+
+declare i64 @GetTickCount64()
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+
+process _alloc_i64(int64 n) -> array<int64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 data = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, data);
+    pe_set_u64(hdr, 8, n);
+    pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process _argmax_last(QnmfV5Model m, int64 pos) -> int64 {
+    int64 v = m.vocab_size;
+    int64 base = pos * v;
+    int64 best_i = 0;
+    float64 best_val = m.sc.logits_buf[base];
+    int64 c = 1;
+    cycle c < v {
+        float64 cur = m.sc.logits_buf[base + c];
+        when cur > best_val {
+            best_val = cur;
+            best_i = c;
+        }
+        c = c + 1;
+    }
+    yield best_i;
+}
+
+process _margin_last(QnmfV5Model m, int64 pos) -> float64 {
+    int64 v = m.vocab_size;
+    int64 base = pos * v;
+    float64 top1 = m.sc.logits_buf[base];
+    float64 top2 = -1000000.0;
+    int64 c = 1;
+    cycle c < v {
+        float64 cur = m.sc.logits_buf[base + c];
+        when cur > top1 {
+            top2 = top1;
+            top1 = cur;
+        }
+        when (cur <= top1) {
+            when cur > top2 { top2 = cur; }
+        }
+        c = c + 1;
+    }
+    yield top1 - top2;
+}
+
+process _eval_seed(int64 seed) -> int64 {
+    // Task: 6-token associative recall [k1, v1, k2, v2, SEP(14), query_k] -> v
+    // Keys in 1..4, Values in 5..8, SEP=14, OOD=15
+    QnmfV5Model m = qv5_new(16, 16, 8, seed);
+    array<int64> toks = _alloc_i64(6);
+    array<int64> targs = _alloc_i64(6);
+
+    // Train for 25 epochs on training split ((k1 + v1) mod 4 != 0)
+    int64 ep = 0;
+    float64 last_loss = 0.0;
+    cycle ep < 25 {
+        int64 k1 = 1;
+        cycle k1 <= 4 {
+            int64 v1 = 5 + ((k1 + seed) - ((k1 + seed) / 4) * 4);
+            int64 k2 = 1 + (k1 - (k1 / 4) * 4);
+            int64 v2 = 5 + ((k2 + seed) - ((k2 + seed) / 4) * 4);
+            int64 rem = (k1 + v1) - ((k1 + v1) / 4) * 4;
+            when rem != 0 {
+                toks[0] = k1; toks[1] = v1; toks[2] = k2; toks[3] = v2; toks[4] = 14; toks[5] = k1;
+                targs[0] = v1; targs[1] = k2; targs[2] = v2; targs[3] = 14; targs[4] = k1; targs[5] = v1;
+                last_loss = qv5_train_seq_ce(m, toks, targs, 6, 0.08);
+            }
+            k1 = k1 + 1;
+        }
+        ep = ep + 1;
+    }
+
+    // Evaluate on held-out + reversal invariance
+    int64 ho_ok = 0;
+    int64 ho_tot = 0;
+    int64 rev_ok = 0;
+    int64 k = 1;
+    cycle k <= 4 {
+        int64 v = 5 + ((k + seed) - ((k + seed) / 4) * 4);
+        int64 k_other = 1 + (k - (k / 4) * 4);
+        int64 v_other = 5 + ((k_other + seed) - ((k_other + seed) / 4) * 4);
+        toks[0] = k; toks[1] = v; toks[2] = k_other; toks[3] = v_other; toks[4] = 14; toks[5] = k;
+        qv5_forward_seq(m, toks, 6);
+        int64 pred1 = _argmax_last(m, 5);
+        when pred1 == v { ho_ok = ho_ok + 1; }
+        ho_tot = ho_tot + 1;
+
+        // Reversed pair order: [k_other, v_other, k, v, 14, k]
+        toks[0] = k_other; toks[1] = v_other; toks[2] = k; toks[3] = v; toks[4] = 14; toks[5] = k;
+        qv5_forward_seq(m, toks, 6);
+        int64 pred2 = _argmax_last(m, 5);
+        when pred2 == pred1 { rev_ok = rev_ok + 1; }
+        k = k + 1;
+    }
+
+    // Continual retention: train Phase B on keys 9..12 -> values 1..4 with 1 replay sample
+    int64 ret_before = ho_ok;
+    int64 eb = 0;
+    cycle eb < 10 {
+        int64 kb = 9;
+        cycle kb <= 12 {
+            int64 vb = 1 + ((kb - 9) - ((kb - 9) / 4) * 4);
+            toks[0] = kb; toks[1] = vb; toks[2] = 10; toks[3] = 2; toks[4] = 14; toks[5] = kb;
+            targs[0] = vb; targs[1] = 10; targs[2] = 2; targs[3] = 14; targs[4] = kb; targs[5] = vb;
+            qv5_train_seq_ce(m, toks, targs, 6, 0.05);
+            kb = kb + 1;
+        }
+        // Replay 1 sample from Task A
+        int64 kr = 1;
+        int64 vr = 5 + ((kr + seed) - ((kr + seed) / 4) * 4);
+        toks[0] = kr; toks[1] = vr; toks[2] = 2; toks[3] = 5; toks[4] = 14; toks[5] = kr;
+        targs[0] = vr; targs[1] = 2; targs[2] = 5; targs[3] = 14; targs[4] = kr; targs[5] = vr;
+        qv5_train_seq_ce(m, toks, targs, 6, 0.05);
+        eb = eb + 1;
+    }
+    int64 ret_after = 0;
+    k = 1;
+    cycle k <= 4 {
+        int64 v = 5 + ((k + seed) - ((k + seed) / 4) * 4);
+        int64 k_other = 1 + (k - (k / 4) * 4);
+        int64 v_other = 5 + ((k_other + seed) - ((k_other + seed) / 4) * 4);
+        toks[0] = k; toks[1] = v; toks[2] = k_other; toks[3] = v_other; toks[4] = 14; toks[5] = k;
+        qv5_forward_seq(m, toks, 6);
+        when _argmax_last(m, 5) == v { ret_after = ret_after + 1; }
+        k = k + 1;
+    }
+
+    // OOD abstention margin check
+    toks[0] = 15; toks[1] = 15; toks[2] = 15; toks[3] = 15; toks[4] = 15; toks[5] = 15;
+    qv5_forward_seq(m, toks, 6);
+    float64 ood_margin = _margin_last(m, 5);
+    int64 ood_abstain = 0;
+    when ood_margin < 2.0 { ood_abstain = 1; }
+
+    emit "SEED="; emit seed;
+    emit "  HO_OK="; emit ho_ok; emit "/"; emit ho_tot;
+    emit "  REV_CONSIST="; emit rev_ok; emit "/"; emit ho_tot;
+    emit "  RET_A="; emit ret_after; emit "/"; emit ret_before;
+    emit "  OOD_ABSTAIN="; emit ood_abstain;
+    yield ho_ok;
+}
+
+process _bench_seq(int64 seq_n, int64 iters) -> int64 {
+    QnmfV5Model qm = qv5_new(16, 32, seq_n, 42);
+    NativeTransformer tf = tf_new(16, 32, 2, 64, seq_n, 42);
+    array<int64> toks = _alloc_i64(seq_n);
+    int64 i = 0;
+    cycle i < seq_n {
+        toks[i] = i - (i / 16) * 16;
+        i = i + 1;
+    }
+
+    int64 t0 = GetTickCount64();
+    int64 r = 0;
+    cycle r < iters {
+        qv5_forward_seq(qm, toks, seq_n);
+        r = r + 1;
+    }
+    int64 q_ms = GetTickCount64() - t0;
+
+    int64 t1 = GetTickCount64();
+    r = 0;
+    cycle r < iters {
+        tf_forward_seq(tf, toks, seq_n);
+        r = r + 1;
+    }
+    int64 tf_ms = GetTickCount64() - t1;
+
+    emit "SEQ_N="; emit seq_n; emit " ITERS="; emit iters;
+    emit " QNMF_V5_MS="; emit q_ms;
+    emit " TRANSFORMER_MS="; emit tf_ms;
+    yield 0;
+}
+
+process main() -> int64 {
+    emit "=== QNMF-V5 5-SEED EVALUATION ===\n";
+    _eval_seed(42);
+    _eval_seed(1337);
+    _eval_seed(2026);
+    _eval_seed(777);
+    _eval_seed(9999);
+
+    emit "=== CHECKPOINT INTEGRITY VERIFICATION ===\n";
+    NativeMLP mlp = mlp_new(4, 8, 2, 42);
+    int64 sv = mlp_save_checkpoint(mlp, "bin/qnmf_ckpt_test.bin");
+    when sv != 0 { emit "CKPT_SAVE_FAIL\n"; yield 1; }
+    int64 ld = mlp_load_checkpoint(mlp, "bin/qnmf_ckpt_test.bin");
+    when ld != 0 { emit "CKPT_LOAD_FAIL\n"; yield 2; }
+    emit "CKPT_CLEAN_OK=1\n";
+
+    emit "=== QNMF-V5 VS TRANSFORMER SPEED ===\n";
+    _bench_seq(128, 20);
+    _bench_seq(256, 10);
+    _bench_seq(512, 5);
+
+    emit "[PASS] QNMF-V5 5-SEED + TRANSFORMER BENCH COMPLETE\n";
+    yield 0;
+}

@@ -1,0 +1,113 @@
+import http;
+import string;
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @CreateThread(i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @Sleep(i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u16(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+
+declare i64 @WSAStartup(i64, i64)
+declare i64 @socket(i64, i64, i64)
+declare i64 @bind(i64, i64, i64)
+declare i64 @listen(i64, i64)
+declare i64 @accept(i64, i64, i64)
+declare i64 @connect(i64, i64, i64)
+declare i64 @send(i64, i64, i64, i64)
+declare i64 @recv(i64, i64, i64, i64)
+declare i64 @closesocket(i64)
+declare i64 @WSACleanup()
+
+declare i64 @AcquireCredentialsHandleA(i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @FreeCredentialsHandle(i64)
+
+process _fill_sockaddr_loopback(int64 sa, int64 port) -> int64 {
+    // AF_INET = 2, sin_port = htons(18443) = (0x48 << 0) | (0x0B << 8) = 0x0B48? 18443 = 0x480B -> big endian bytes: 0x48, 0x0B -> little-endian u16 = 0x0B48 = 2888
+    int64 hi = port / 256;
+    int64 lo = port - (hi * 256);
+    pe_set_u16(sa, 0, 2);
+    pe_set_byte(sa, 2, hi);
+    pe_set_byte(sa, 3, lo);
+    // 127.0.0.1 = 127, 0, 0, 1
+    pe_set_byte(sa, 4, 127);
+    pe_set_byte(sa, 5, 0);
+    pe_set_byte(sa, 6, 0);
+    pe_set_byte(sa, 7, 1);
+    yield 0;
+}
+
+process tcp_server_worker(int64 lsock) -> int64 {
+    int64 csock = accept(lsock, 0, 0);
+    when csock < 0 { yield 1; }
+    int64 rbuf = VirtualAlloc(0, 1024, 12288, 4);
+    int64 n = recv(csock, rbuf, 1000, 0);
+    when n > 0 {
+        text resp = http_build_response(200, "application/json", "{\"ok\":true}");
+        int64 rlen = str_byte_len(resp);
+        send(csock, resp, rlen, 0);
+    }
+    closesocket(csock);
+    VirtualFree(rbuf, 0, 32768);
+    yield 0;
+}
+
+process main() -> int64 {
+    int64 wsa = VirtualAlloc(0, 512, 12288, 4);
+    when WSAStartup(514, wsa) != 0 { emit "FAIL_WSA_INIT\n"; yield 1; }
+
+    int64 lsock = socket(2, 1, 6);
+    when lsock < 0 { emit "FAIL_LSOCK\n"; yield 2; }
+    int64 sa = VirtualAlloc(0, 32, 12288, 4);
+    _fill_sockaddr_loopback(sa, 18443);
+    when bind(lsock, sa, 16) != 0 { emit "FAIL_BIND\n"; yield 3; }
+    when listen(lsock, 4) != 0 { emit "FAIL_LISTEN\n"; yield 4; }
+
+    int64 th = CreateThread(0, 0, fn_addr(tcp_server_worker), lsock, 0, 0);
+    Sleep(30);
+
+    int64 csock = socket(2, 1, 6);
+    when csock < 0 { emit "FAIL_CSOCK\n"; yield 5; }
+    when connect(csock, sa, 16) != 0 { emit "FAIL_CONNECT\n"; yield 6; }
+
+    text req = http_build_get("127.0.0.1", "/health");
+    int64 qlen = str_byte_len(req);
+    when send(csock, req, qlen, 0) != qlen { emit "FAIL_SEND\n"; yield 7; }
+
+    int64 rbuf = VirtualAlloc(0, 1024, 12288, 4);
+    int64 rlen = recv(csock, rbuf, 1000, 0);
+    when rlen <= 0 { emit "FAIL_RECV\n"; yield 8; }
+    pe_set_byte(rbuf, rlen, 0);
+    when http_parse_status(rbuf) != 200 { emit "FAIL_HTTP_STATUS\n"; yield 9; }
+
+    closesocket(csock);
+    WaitForSingleObject(th, 5000);
+    CloseHandle(th);
+    closesocket(lsock);
+
+    // Verify Secur32.dll Schannel live IAT call
+    int64 sch_cred = VirtualAlloc(0, 128, 12288, 4);
+    int64 h_cred = VirtualAlloc(0, 32, 12288, 4);
+    int64 ts_exp = VirtualAlloc(0, 16, 12288, 4);
+    // SCHANNEL_CRED: dwVersion = 4 (+0)
+    pe_set_u32(sch_cred, 0, 4);
+    text pkg = "Microsoft Unified Security Protocol Provider";
+    int64 sc_rc = AcquireCredentialsHandleA(0, pkg, 2, 0, sch_cred, 0, 0, h_cred, ts_exp);
+    when sc_rc != 0 { emit "FAIL_SCHANNEL_ACQ\n"; yield 10; }
+    FreeCredentialsHandle(h_cred);
+
+    VirtualFree(sch_cred, 0, 32768);
+    VirtualFree(h_cred, 0, 32768);
+    VirtualFree(ts_exp, 0, 32768);
+    VirtualFree(rbuf, 0, 32768);
+    VirtualFree(sa, 0, 32768);
+    VirtualFree(wsa, 0, 32768);
+    WSACleanup();
+
+    emit "[PASS] Multi-DLL Unified IR: WS2_32 HTTP Loopback + Secur32 Schannel Verified\n";
+    yield 0;
+}

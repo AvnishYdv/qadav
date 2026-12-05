@@ -141,7 +141,7 @@ process ir_verify⦅IRModule m⦆ → int64 ⟦
             // Binary ops 3..14 require valid vregs and matching non-void types (11/12 allow s2=-1 when imm>0)
             when op ≽ 3 ∧ op ≼ 14 ⟦
                 int64 chk_s2 ↦ 1 ·
-                when (op ≡ 11 ∨ op ≡ 12) ∧ s2 ≡ (0 ⊖ 1) ∧ imm ≻ 0 ⟦ chk_s2 ← 0 · ⟧
+                when ((op ≡ 11 ∨ op ≡ 12) ∧ s2 ≡ (0 ⊖ 1) ∧ imm ≻ 0) ∨ (cflg ≡ 8 ∧ s2 ≡ (0 ⊖ 1)) ⟦ chk_s2 ← 0 · ⟧
                 when dst ≺ 0 ∨ dst ≽ m.vreg_cnt ∨ s1 ≺ 0 ∨ s1 ≽ m.vreg_cnt ⟦ yield 6 · ⟧
                 when chk_s2 ≡ 1 ∧ (s2 ≺ 0 ∨ s2 ≽ m.vreg_cnt) ⟦ yield 6 · ⟧
                 int64 t1 ↦ ir_get_u32⦅m.vreg_tys ⸴ s1 ⊗ 4⦆ ·
@@ -690,7 +690,29 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                                 pe_set_u32⦅m.insts ⸴ off ⊕ 12 ⸴ src_v⦆ ·
                                 pe_set_u32⦅m.insts ⸴ off ⊕ 16 ⸴ 0 ⊖ 1⦆ ·
                                 pe_set_u64⦅m.insts ⸴ off ⊕ 24 ⸴ sh⦆ ·
+                                did_alg ← 1 ·
                                 changes ← changes ⊕ 1 ·
+                            ⟧
+                        ⟧
+                        // Immediate operand folding: op(s1, imm32) -> cflg=8, s2=-1
+                        when did_alg ≡ 0 ∧ cflg ≡ 0 ∧ (op ≡ 3 ∨ op ≡ 4 ∨ op ≡ 5 ∨ op ≡ 8 ∨ op ≡ 9 ∨ op ≡ 10 ∨ op ≡ 13 ∨ op ≡ 14) ⟦
+                            when ic2 ≡ 1 ∧ s2 ≽ 0 ∧ rv2 ≽ (0 ⊖ 2147483648) ∧ rv2 ≼ 2147483647 ⟦
+                                pe_set_u32⦅m.insts ⸴ off ⊕ 16 ⸴ 0 ⊖ 1⦆ ·
+                                pe_set_u64⦅m.insts ⸴ off ⊕ 24 ⸴ rv2⦆ ·
+                                pe_set_u32⦅m.insts ⸴ off ⊕ 32 ⸴ 8⦆ ·
+                                s2 ← 0 ⊖ 1 ·
+                                did_alg ← 1 ·
+                                changes ← changes ⊕ 1 ·
+                            ⟧ otherwise ⟦
+                                when ic1 ≡ 1 ∧ s2 ≽ 0 ∧ (op ≡ 3 ∨ op ≡ 5 ∨ op ≡ 8 ∨ op ≡ 9 ∨ op ≡ 10 ∨ op ≡ 14) ∧ rv1 ≽ (0 ⊖ 2147483648) ∧ rv1 ≼ 2147483647 ⟦
+                                    pe_set_u32⦅m.insts ⸴ off ⊕ 12 ⸴ s2⦆ ·
+                                    pe_set_u32⦅m.insts ⸴ off ⊕ 16 ⸴ 0 ⊖ 1⦆ ·
+                                    pe_set_u64⦅m.insts ⸴ off ⊕ 24 ⸴ rv1⦆ ·
+                                    pe_set_u32⦅m.insts ⸴ off ⊕ 32 ⸴ 8⦆ ·
+                                    s1 ← s2 · s2 ← 0 ⊖ 1 ·
+                                    did_alg ← 1 ·
+                                    changes ← changes ⊕ 1 ·
+                                ⟧
                             ⟧
                         ⟧
                     ⟧

@@ -29,3 +29,71 @@ jobs:
           if errorlevel 1 exit /b %errorlevel%
           bin\qadav_ci_runner.exe
           if errorlevel 1 exit /b %errorlevel%
+
+      - name: Pure-Qadav 12/12 Stdlib Verification
+        shell: cmd
+        run: |
+          bin\qyn_native.exe tests\qadav_stdlib_verify.ydv -I stdlib --ir-backend -o bin\qadav_stdlib_verify.exe
+          if errorlevel 1 exit /b %errorlevel%
+          bin\qadav_stdlib_verify.exe
+          if errorlevel 1 exit /b %errorlevel%
+
+      - name: Emit Cross-Platform ELF64 and Mach-O 64 Binaries
+        shell: cmd
+        run: |
+          bin\qyn_native.exe tests\emit_cross_bins.ydv -I internal\qadav_native --ir-backend -o bin\emit_cross_bins.exe
+          if errorlevel 1 exit /b %errorlevel%
+          bin\emit_cross_bins.exe
+          if errorlevel 1 exit /b %errorlevel%
+
+      - name: Upload Cross-Platform Emitted Binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-platform-bins
+          path: |
+            bin/qadav_linux_hello
+            bin/qadav_macos_hello
+
+  verify-linux-elf64:
+    needs: native-bootstrap-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Cross-Platform Binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: cross-platform-bins
+          path: bin
+
+      - name: Verify and Execute Native ELF64 Binary
+        run: |
+          file bin/qadav_linux_hello
+          readelf -h bin/qadav_linux_hello
+          chmod +x bin/qadav_linux_hello
+          set +e
+          ./bin/qadav_linux_hello
+          rc=$?
+          set -e
+          echo "Linux ELF64 exit code: $rc"
+          test "$rc" -eq 42
+
+  verify-macos-macho64:
+    needs: native-bootstrap-and-test
+    runs-on: macos-13
+    steps:
+      - name: Download Cross-Platform Binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: cross-platform-bins
+          path: bin
+
+      - name: Verify Native Mach-O 64 Binary Structure and Execution
+        run: |
+          file bin/qadav_macos_hello
+          otool -hv bin/qadav_macos_hello
+          chmod +x bin/qadav_macos_hello
+          set +e
+          ./bin/qadav_macos_hello
+          rc=$?
+          set -e
+          echo "macOS Mach-O 64 exit code: $rc"
+          test "$rc" -eq 42

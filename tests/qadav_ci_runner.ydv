@@ -314,6 +314,18 @@ process main() -> int64 {
     when _ci_exec("bin\\qyn_native.exe tools\\qadav_build.ydv -I internal\\qadav_native --ir-backend -o bin\\qadav_build.exe") != 0 { emit "FAIL_QADAV_BUILD"; yield 39; }
     emit "[PASS] CI-08: tools/qadav_build.ydv compiled natively";
 
+    // 9. Optimizer & Performance Checksum Gate (bench_vs_rust_go.ydv)
+    when _ci_exec("bin\\qyn_native.exe tests\\bench_vs_rust_go.ydv -I stdlib --ir-backend -o bin\\bench_vs_rust_go.exe") != 0 { emit "FAIL_BENCH_COMPILE"; yield 40; }
+    when _ci_exec("bin\\bench_vs_rust_go.exe") != 0 { emit "FAIL_BENCH_RUN"; yield 41; }
+    emit "[PASS] CI-09: Optimizer Checksums & QNMF-v5 N=512 Verified";
+
+    // 10. Multi-DLL Unified IR + Send/Sync (code=25) + 4-Thread Atomic Stress
+    when _ci_exec("bin\\qyn_native.exe tests\\qadav_tcp_tls_test.ydv -I stdlib --ir-backend -o bin\\qadav_tcp_tls_test.exe") != 0 { emit "FAIL_TCP_TLS_COMPILE"; yield 42; }
+    when _ci_exec("bin\\qadav_tcp_tls_test.exe") != 0 { emit "FAIL_TCP_TLS_RUN"; yield 43; }
+    when _ci_check_compile_rc("code25_send_sync", "declare i64 @CreateThread(i64, i64, i64, i64, i64, i64)\nprocess w(int64 p) -> int64 { yield 0; }\nprocess main() -> int64 { array<int64> a = [1, 2]; CreateThread(0, 0, fn_addr(w), a, 0, 0); yield 0; }", 25) != 0 { yield 44; }
+    when _ci_check_trap("atomic_4x100k", "declare i64 @VirtualAlloc(i64, i64, i64, i64)\ndeclare i64 @VirtualFree(i64, i64, i64)\ndeclare i64 @CreateThread(i64, i64, i64, i64, i64, i64)\ndeclare i64 @WaitForSingleObject(i64, i64)\ndeclare i64 @CloseHandle(i64)\ndeclare i64 @atomic_add64(i64, i64)\ndeclare void @pe_set_u64(i64, i64, i64)\ndeclare i64 @pe_get_byte(i64, i64)\nprocess wrk(int64 p) -> int64 { int64 i = 0; cycle i < 100000 { atomic_add64(p, 1); i = i + 1; } yield 0; }\nprocess main() -> int64 { int64 c = VirtualAlloc(0, 64, 12288, 4); pe_set_u64(c, 0, 0); int64 t1 = CreateThread(0, 0, fn_addr(wrk), c, 0, 0); int64 t2 = CreateThread(0, 0, fn_addr(wrk), c, 0, 0); int64 t3 = CreateThread(0, 0, fn_addr(wrk), c, 0, 0); int64 t4 = CreateThread(0, 0, fn_addr(wrk), c, 0, 0); WaitForSingleObject(t1, 5000); WaitForSingleObject(t2, 5000); WaitForSingleObject(t3, 5000); WaitForSingleObject(t4, 5000); CloseHandle(t1); CloseHandle(t2); CloseHandle(t3); CloseHandle(t4); int64 v = pe_get_byte(c, 0) + (pe_get_byte(c, 1) * 256) + (pe_get_byte(c, 2) * 65536) + (pe_get_byte(c, 3) * 16777216); VirtualFree(c, 0, 32768); when v != 400000 { yield 1; } yield 0; }", "bin\\qyn_native.exe bin\\_ci_tmp.ydv --ir-backend -o bin\\_ci_tmp.exe", 0) != 0 { yield 45; }
+    emit "[PASS] CI-10: Multi-DLL WS2_32/Secur32 + Send/Sync (code=25) + 4-Thread 400k Atomic Stress Verified";
+
     emit "[OK] ALL PURE-QADAV CI GATES PASSED (ZERO POWERSHELL)";
     yield 0;
 }

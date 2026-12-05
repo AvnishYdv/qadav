@@ -1,0 +1,106 @@
+import avx2_ai;
+import ai_ir;
+import qnmf_v5;
+
+declare i64 @GetTickCount64()
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _b_alloc_i64(int64 n) -> array<int64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 data = VirtualAlloc(0, (n * 8) + 64, 12288, 4);
+    pe_set_u64(hdr, 0, data); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process run_int50m() -> int64 {
+    int64 i = 0;
+    int64 acc = 0;
+    cycle i < 50000000 {
+        acc = (acc + (i * 3) + 7) ^ (i >> 2);
+        i = i + 1;
+    }
+    yield acc;
+}
+
+process run_arrsum(array<int64> a, int64 n) -> int64 {
+    int64 s = 0;
+    int64 r = 0;
+    cycle r < 10000 {
+        int64 i = 0;
+        cycle i < n {
+            s = s + a[i];
+            i = i + 1;
+        }
+        r = r + 1;
+    }
+    yield s;
+}
+
+process main() -> int64 {
+    // Warmup
+    int64 w1 = run_int50m();
+    array<int64> a = _b_alloc_i64(1024);
+    int64 k = 0;
+    cycle k < 1024 { a[k] = (k * 7) + 3; k = k + 1; }
+    int64 w2 = run_arrsum(a, 1024);
+
+    // 10 runs of Int50M
+    array<int64> t_int = _b_alloc_i64(10);
+    int64 r = 0;
+    int64 chk1 = 0;
+    cycle r < 10 {
+        int64 t0 = GetTickCount64();
+        chk1 = run_int50m();
+        t_int[r] = GetTickCount64() - t0;
+        r = r + 1;
+    }
+
+    // 10 runs of ArrSum (10.24M reads)
+    array<int64> t_arr = _b_alloc_i64(10);
+    r = 0;
+    int64 chk2 = 0;
+    cycle r < 10 {
+        int64 t0 = GetTickCount64();
+        chk2 = run_arrsum(a, 1024);
+        t_arr[r] = GetTickCount64() - t0;
+        r = r + 1;
+    }
+
+    // 10 runs of QNMF-v5 N=512, D=32
+    QnmfV5Model qm = qv5_new(16, 32, 512, 42);
+    array<int64> toks = _b_alloc_i64(512);
+    k = 0;
+    cycle k < 512 { toks[k] = k - ((k / 16) * 16); k = k + 1; }
+    array<int64> t_q = _b_alloc_i64(10);
+    r = 0;
+    cycle r < 10 {
+        int64 t0 = GetTickCount64();
+        int64 qi = 0;
+        cycle qi < 5 { qv5_forward_seq(qm, toks, 512); qi = qi + 1; }
+        t_q[r] = GetTickCount64() - t0;
+        r = r + 1;
+    }
+
+    // Sort 10-element arrays for median (index 4/5)
+    int64 si = 0;
+    cycle si < 10 {
+        int64 sj = si + 1;
+        cycle sj < 10 {
+            when t_int[sj] < t_int[si] { int64 tmp = t_int[si]; t_int[si] = t_int[sj]; t_int[sj] = tmp; }
+            when t_arr[sj] < t_arr[si] { int64 tmp2 = t_arr[si]; t_arr[si] = t_arr[sj]; t_arr[sj] = tmp2; }
+            when t_q[sj] < t_q[si] { int64 tmp3 = t_q[si]; t_q[si] = t_q[sj]; t_q[sj] = tmp3; }
+            sj = sj + 1;
+        }
+        si = si + 1;
+    }
+
+    emit "QADAV_CHK_INT50M:"; emit chk1;
+    emit "QADAV_MED_INT50M_MS:"; emit t_int[5];
+    emit "QADAV_CHK_ARRSUM:"; emit chk2;
+    emit "QADAV_MED_ARRSUM_MS:"; emit t_arr[5];
+    emit "QADAV_MED_QNMFV5_MS:"; emit t_q[5];
+    when chk1 != w1 || chk2 != w2 { yield 1; }
+    yield 0;
+}

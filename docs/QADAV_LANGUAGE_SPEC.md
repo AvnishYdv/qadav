@@ -1,4 +1,4 @@
-# Qadav (.ydv) Authoritative Language Specification — Current (v2.2)
+# Qadav (.ydv) Authoritative Language Specification — Current (v2.3)
 
 ## 1. Lexical Structure & Dual-Notation Identity
 Qadav (`.ydv`) is a UTF-8, statically typed, systems- and AI-native programming language targeting freestanding Win64 PE32+ binaries via `bin/qyn_native.exe`.
@@ -33,11 +33,22 @@ Qadav (`.ydv`) is a UTF-8, statically typed, systems- and AI-native programming 
 
 ## 5. Module System, FFI, DLLs & Undefined Behavior
 - `import <name>` searches CWD, `stdlib\`, `internal\qadav_native\`, `selfhost\`, `examples\`, entry-file directory, and `-I`/`--include` paths with cycle detection (`code=11`).
-- **FFI (`declare`) & DLLs:** Unified IR supports 22 `KERNEL32.dll` Win32 APIs (see Section 7) plus native `--dll` PE32+ `.edata` export directory generation (`export process`) and live dynamic invocation via `LoadLibraryA` / `GetProcAddress` / `call_ptr`. Non-`KERNEL32` static imports (`WS2_32`, `Secur32`) use `--legacy-emitter`.
+- **FFI (`declare`) & DLLs:** Unified IR supports 41 Win32 APIs across `KERNEL32.dll` (22 slots), `WS2_32.dll` (10 slots), and `Secur32.dll` (9 slots) (see Section 6), plus native `--dll` PE32+ `.edata` export directory generation (`export process`) and live dynamic invocation via `LoadLibraryA` / `GetProcAddress` / `call_ptr`.
+- **Thread Safety (`Send`/`Sync`, `code=25`):** Passing a `mutable` `array<T>` or `record` argument to `CreateThread` fails compilation with `code=25`.
 - **Error Handling:** `stdlib/option.ydv` and `stdlib/result.ydv` provide explicit error propagation; compiler diagnostics emit `code=2..25`.
-- **Undefined / Implementation-Defined Behavior:** Integer division/modulo by zero is undefined (hardware `#DE` exception). `elf_emitter.ydv` (Linux ELF64) and `macho_emitter.ydv` (macOS Mach-O 64) emit structurally valid binaries, but native execution on Linux/macOS hosts is unverified on Windows; Windows x64 PE32+ is the verified production target.
+- **Undefined / Implementation-Defined Behavior:** Integer division/modulo by zero is undefined (hardware `#DE` exception). `elf_emitter.ydv` (Linux ELF64) and `macho_emitter.ydv` (macOS Mach-O 64) emit standalone binaries verified structurally on Windows and scheduled for native execution via GitHub Actions (`ubuntu-latest`, `macos-13`); Windows x64 PE32+ is the locally verified host target.
 
-## 9. AI-Native IR, Tensor Execution & QNMF-v4 (M104)
+## 6. Unified IR Win64 Runtime, Multi-DLL IAT, Optimizer & Builtins
+- **Multi-DLL IAT (41 slots, `0..40`):** Unified IR PE32+ `.idata` emits 3 import descriptors:
+  - `KERNEL32.dll` (`0..21`): `ExitProcess`, `GetStdHandle`, `WriteFile`, `VirtualAlloc`, `CreateFileA`, `ReadFile`, `CloseHandle`, `GetFileSize`, `DeleteFileA`, `GetTickCount64`, `Sleep`, `GetCommandLineA`, `VirtualFree`, `CreateProcessA`, `WaitForSingleObject`, `GetExitCodeProcess`, `CreateDirectoryA`, `CreateThread`, `GetExitCodeThread`, `LoadLibraryA`, `GetProcAddress`, `TerminateProcess`.
+  - `WS2_32.dll` (`22..31`): `WSAStartup`, `WSACleanup`, `socket`, `bind`, `listen`, `accept`, `connect`, `send`, `recv`, `closesocket`.
+  - `Secur32.dll` (`32..40`): `AcquireCredentialsHandleA`, `InitializeSecurityContextA`, `AcceptSecurityContext`, `QueryContextAttributesA`, `EncryptMessage`, `DecryptMessage`, `FreeCredentialsHandle`, `DeleteSecurityContext`, `FreeContextBuffer`.
+- **Unified IR Optimizer & Codegen (`compiler/qyn_ir.ydv`, `compiler/qyn_regalloc.ydv`):** 7-GPR callee-saved linear-scan allocator (`RBX, RSI, RDI, R12, R13, R14, R15`), `cflg == 8` immediate operand folding (`imm32` ALU/CMP), 3-address register-direct ALU, `LEA` strength reduction (`*3/*5/*9`), `CMP_LT/CMP_EQ + BR_COND` fusion, and direct-register `SHL/SHR`.
+- **Indirect Function-Pointer Calls (`call_ptr`):** `call_ptr(fn_ptr, arg0, ...)` lowers via Unified IR `op=18, flg=4` (`call rax` with Win64 argument staging) and enables live invocation of dynamically loaded DLL exports (`LoadLibraryA` + `GetProcAddress`).
+- **Dynamic Arrays & Generic Statements:** `arr_push(arr, val)` lowers to `__rt_arr_push` (`fn_pcs[2043]`) in the Unified IR backend with automatic `2x` capacity growth (`min 16`). Generic function calls (`foo<T>(...)`) are supported in both expression and statement positions.
+- **Native CLI & Build Tools:** `qyn_native.exe` supports `--ir-backend` (default), `--dll`, `--link`, `--mem-debug`, `--no-opt`, `--check`, and `-I <dir>`, alongside `qyn_cli.exe`, `qadav_lsp.exe`, `qadav_dbg.exe`, `qpk.exe`, `qadav_build.exe`, and `qadav_boot.exe` in pure `.ydv`.
+
+## 7. AI-Native IR, Tensor Execution & QNMF-v4/v5 (M104–M122)
 - **AI-Native IR Opcodes (`compiler/qyn_ir.ydv`, `docs/AI_NATIVE_IR_SPEC.md`):**
   - `25=T_MATMUL` (`PTR, PTR -> PTR`), `26=T_ADD` (`PTR, PTR -> PTR`), `27=T_RELU` (`PTR -> PTR`), `28=T_FUSED_LINEAR_RELU` (`PTR, PTR -> PTR`).
   - `ir_verify` enforces strict operand type/bounds invariants (`rc=2` on invalid non-`PTR` operands).
@@ -47,9 +58,4 @@ Qadav (`.ydv`) is a UTF-8, statically typed, systems- and AI-native programming 
 - **QNMF-v4 & Native Neural Training (`stdlib/qnmf_v4.ydv`, `stdlib/nn_native.ydv`):**
   - `QNMFv4Engine` provides deterministic `S` orthogonal slot-keyed memory with cosine similarity, multi-task continual retention (`RetA`), unchained false-positive rejection, and compositional multi-step BFS planning with explicit abstention (`-1`).
   - `NativeMLP` provides pure-Qadav forward/backward SGD training, held-out evaluation, and FNV-1a/checksum-verified checkpoint save/load.
-
-## 7. Unified IR Win64 Runtime, Dynamic Linking & Builtins (Closure Update)
-- **KERNEL32 IAT (22 slots, `0..21`):** Unified IR PE32+ executables and DLLs import `ExitProcess`, `GetStdHandle`, `WriteFile`, `VirtualAlloc`, `CreateFileA`, `ReadFile`, `CloseHandle`, `GetFileSize`, `DeleteFileA`, `GetTickCount64`, `Sleep`, `GetCommandLineA`, `VirtualFree`, `CreateProcessA`, `WaitForSingleObject`, `GetExitCodeProcess`, `CreateDirectoryA`, `CreateThread`, `GetExitCodeThread`, `LoadLibraryA` (19), `GetProcAddress` (20), and `TerminateProcess` (21).
-- **Indirect Function-Pointer Calls (`call_ptr`):** `call_ptr(fn_ptr, arg0, ...)` lowers via Unified IR `op=18, flg=4` (`call rax` with Win64 argument staging) and enables live invocation of dynamically loaded DLL exports (`LoadLibraryA` + `GetProcAddress`).
-- **Dynamic Arrays & Generic Statements:** `arr_push(arr, val)` lowers to `__rt_arr_push` (`fn_pcs[2043]`) in the Unified IR backend with automatic `2x` capacity growth (`min 16`). Generic function calls (`foo<T>(...)`) are supported in both expression and statement positions.
-- **Native CLI & Build Tools:** `qyn_native.exe` supports `--ir-backend` (default), `--dll`, `--link`, `--mem-debug`, `--no-opt`, `--check`, and `-I <dir>`, alongside `qyn_cli.exe`, `qadav_lsp.exe`, `qadav_dbg.exe`, `qpk.exe`, `qadav_build.exe`, and `qadav_boot.exe` in pure `.ydv`.
+- **QNMF-v5 (`stdlib/qnmf_v5.ydv`):** AVX2-accelerated linear-recurrent fast-weight associative state model (`O(N)` sequence complexity vs `O(N^2)` attention in `stdlib/transformer_native.ydv`).
