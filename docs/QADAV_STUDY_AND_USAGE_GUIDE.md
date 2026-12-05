@@ -89,9 +89,11 @@ process main() -> int64 {
 
 ---
 
-## 5. Self-Hosting Bootstrap
+## 5. Self-Hosting Bootstrap (Pure Qadav, Zero PowerShell)
 
-```powershell
-# Reproducible 3-stage self-hosting verification (Stage1 == Stage2 == Stage3)
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\bootstrap.ps1
+```cmd
+bootstrap\stage0\qyn_stage0_seed.exe tools\qadav_boot.ydv -I internal\qadav_native --ir-backend -o bin\qadav_boot.exe
+bin\qadav_boot.exe
+bin\qyn_native.exe tests\qadav_ci_runner.ydv --ir-backend -o bin\qadav_ci_runner.exe
+bin\qadav_ci_runner.exe
 ```

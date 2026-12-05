@@ -1,0 +1,159 @@
+// tests/qadav_ci_runner.ydv
+// Pure-Qadav Full Regression, Security, Tools & Negative-Compiler CI Runner (Zero PowerShell)
+// Build: bin/qyn_native.exe tests/qadav_ci_runner.ydv --ir-backend -o bin/qadav_ci_runner.exe
+
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @CreateDirectoryA(i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+
+process _ci_u64(int64 p, int64 off) -> int64 {
+    int64 lo = pe_get_byte(p, off) + (pe_get_byte(p, off + 1) * 256) + (pe_get_byte(p, off + 2) * 65536) + (pe_get_byte(p, off + 3) * 16777216);
+    int64 hi = pe_get_byte(p, off + 4) + (pe_get_byte(p, off + 5) * 256) + (pe_get_byte(p, off + 6) * 65536) + (pe_get_byte(p, off + 7) * 16777216);
+    yield lo + (hi * 4294967296);
+}
+
+process _ci_u32(int64 p, int64 off) -> int64 {
+    yield pe_get_byte(p, off) + (pe_get_byte(p, off + 1) * 256) + (pe_get_byte(p, off + 2) * 65536) + (pe_get_byte(p, off + 3) * 16777216);
+}
+
+process _ci_strlen(text s) -> int64 {
+    int64 n = 0;
+    cycle pe_get_byte(s, n) != 0 { n = n + 1; }
+    yield n;
+}
+
+process _ci_write_src(text path, text content) -> int64 {
+    int64 h = CreateFileA(path, 1073741824, 0, 0, 2, 128, 0);
+    when h == (0 - 1) || h == 0 { yield 0 - 1; }
+    int64 nw = VirtualAlloc(0, 16, 12288, 4);
+    int64 len = _ci_strlen(content);
+    WriteFile(h, content, len, nw, 0);
+    CloseHandle(h);
+    VirtualFree(nw, 0, 32768);
+    yield 0;
+}
+
+process _ci_exec(text cmdline) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 ok = CreateProcessA(0, cmdline, 0, 0, 0, 0, 0, 0, si, pi);
+    when ok == 0 {
+        VirtualFree(si, 0, 32768);
+        VirtualFree(pi, 0, 32768);
+        yield 0 - 1;
+    }
+    int64 hp = _ci_u64(pi, 0);
+    int64 ht = _ci_u64(pi, 8);
+    WaitForSingleObject(hp, 60000);
+    int64 ec = VirtualAlloc(0, 16, 12288, 4);
+    GetExitCodeProcess(hp, ec);
+    int64 rc = _ci_u32(ec, 0);
+    CloseHandle(hp);
+    CloseHandle(ht);
+    VirtualFree(si, 0, 32768);
+    VirtualFree(pi, 0, 32768);
+    VirtualFree(ec, 0, 32768);
+    yield rc;
+}
+
+process _ci_check_compile_rc(text name, text src_code, int64 exp_rc) -> int64 {
+    _ci_write_src("bin\\_ci_tmp.ydv", src_code);
+    int64 rc = _ci_exec("bin\\qyn_native.exe bin\\_ci_tmp.ydv -I stdlib --ir-backend -o bin\\_ci_tmp.exe");
+    DeleteFileA("bin\\_ci_tmp.ydv");
+    DeleteFileA("bin\\_ci_tmp.exe");
+    when rc != exp_rc {
+        emit "FAIL_NEG_CASE:";
+        emit name;
+        emit rc;
+        yield 1;
+    }
+    yield 0;
+}
+
+process _ci_check_trap(text name, text src_code, text extra_cmd, int64 exp_rc) -> int64 {
+    _ci_write_src("bin\\_ci_tmp.ydv", src_code);
+    int64 crc = _ci_exec(extra_cmd);
+    when crc != 0 {
+        emit "FAIL_TRAP_COMPILE:";
+        emit name;
+        emit crc;
+        yield 1;
+    }
+    int64 rrc = _ci_exec("bin\\_ci_tmp.exe");
+    DeleteFileA("bin\\_ci_tmp.ydv");
+    DeleteFileA("bin\\_ci_tmp.exe");
+    when rrc != exp_rc {
+        emit "FAIL_TRAP_RUN:";
+        emit name;
+        emit rrc;
+        yield 1;
+    }
+    yield 0;
+}
+
+process main() -> int64 {
+    emit "=== Qadav Pure-Native CI & Regression Gate ===";
+
+    // 1. Core Native Language, Memory, Provenance, Concurrency, Patents & QNMF Suite
+    when _ci_exec("bin\\qyn_native.exe tests\\qadav_native_suite.ydv -I stdlib --ir-backend -o bin\\qadav_test_suite.exe") != 0 {
+        emit "FAIL_BUILD_NATIVE_SUITE"; yield 1;
+    }
+    when _ci_exec("bin\\qadav_test_suite.exe") != 0 {
+        emit "FAIL_RUN_NATIVE_SUITE"; yield 2;
+    }
+    emit "[PASS] CI-01: tests/qadav_native_suite.ydv (Generics, Match, Memory, ProvPtr, Concurrency, Patents, QNMF-v5)";
+
+    // 2. Build all 4 Native Developer Tools
+    when _ci_exec("bin\\qyn_native.exe tools\\qyn_cli.ydv --ir-backend -o bin\\qyn_cli.exe") != 0 { emit "FAIL_QYN_CLI"; yield 3; }
+    when _ci_exec("bin\\qyn_native.exe tools\\qadav_lsp.ydv --ir-backend -o bin\\qadav_lsp.exe") != 0 { emit "FAIL_QADAV_LSP"; yield 4; }
+    when _ci_exec("bin\\qyn_native.exe tools\\qadav_dbg.ydv --ir-backend -o bin\\qadav_dbg.exe") != 0 { emit "FAIL_QADAV_DBG"; yield 5; }
+    when _ci_exec("bin\\qyn_native.exe tools\\qpk_cli.ydv --ir-backend -o bin\\qpk.exe") != 0 { emit "FAIL_QPK_CLI"; yield 6; }
+    when _ci_exec("bin\\qyn_cli.exe doctor") != 0 { emit "FAIL_QYN_CLI_DOCTOR"; yield 7; }
+    emit "[PASS] CI-02: All 4 Developer Tools compiled & qyn_cli doctor OK";
+
+    // 3. Negative Compile-Time Diagnostics (codes 2, 4, 5, 10, 17, 19, 21, 22)
+    when _ci_check_compile_rc("code2_syntax", "process main() -> int64 { int64 x = ; yield 0; }", 2) != 0 { yield 8; }
+    when _ci_check_compile_rc("code4_undeclared", "process main() -> int64 { missing_v = 1; yield 0; }", 4) != 0 { yield 9; }
+    when _ci_check_compile_rc("code5_arity", "process f(int64 a) -> int64 { yield a; } process main() -> int64 { yield f(1, 2); }", 5) != 0 { yield 10; }
+    when _ci_check_compile_rc("code10_type", "record NumBox<T: numeric> { val = T; } process main() -> int64 { NumBox<text> b = record_init NumBox<text> { val = \"hi\" }; yield 0; }", 10) != 0 { yield 11; }
+    when _ci_check_compile_rc("code17_const", "process main() -> int64 { const int64 c = 5; c = 6; yield c; }", 17) != 0 { yield 12; }
+    when _ci_check_compile_rc("code19_borrow", "process f(array<int64> a, array<int64> b) -> int64 { yield 0; } process main() -> int64 { array<int64> x = [1, 2]; yield f(x, x); }", 19) != 0 { yield 13; }
+    when _ci_check_compile_rc("code21_dup_arm", "variant V { A, B } process main() -> int64 { V x = variant_init V(A); match x { | A => yield 0; | A => yield 1; | B => yield 2; } yield 0; }", 21) != 0 { yield 14; }
+    when _ci_check_compile_rc("code22_non_exh", "variant V { A, B } process main() -> int64 { V x = variant_init V(A); match x { | A => yield 0; } yield 0; }", 22) != 0 { yield 15; }
+    emit "[PASS] CI-03: 8 Negative Compile-Time Diagnostic Gates (rc=2,4,5,10,17,19,21,22)";
+
+    // 4. Runtime Memory Safety & --mem-debug Fault Injection Traps (rc=99)
+    when _ci_check_trap("arr_oob", "process main() -> int64 { array<int64> a = [1, 2, 3]; yield a[99]; }", "bin\\qyn_native.exe bin\\_ci_tmp.ydv --ir-backend -o bin\\_ci_tmp.exe", 99) != 0 { yield 16; }
+    when _ci_check_trap("memdbg_null", "declare i64 @pe_get_byte(i64, i64) process main() -> int64 { int64 p = 0; yield pe_get_byte(p, 0); }", "bin\\qyn_native.exe bin\\_ci_tmp.ydv --ir-backend --mem-debug -o bin\\_ci_tmp.exe", 99) != 0 { yield 17; }
+    when _ci_check_trap("memdbg_neg_off", "declare i64 @VirtualAlloc(i64, i64, i64, i64) declare i64 @pe_get_byte(i64, i64) process main() -> int64 { int64 p = VirtualAlloc(0, 64, 12288, 4); yield pe_get_byte(p, 0 - 1); }", "bin\\qyn_native.exe bin\\_ci_tmp.ydv --ir-backend --mem-debug -o bin\\_ci_tmp.exe", 99) != 0 { yield 18; }
+    when _ci_check_trap("memdbg_ovf", "declare i64 @VirtualAlloc(i64, i64, i64, i64) declare i64 @pe_get_byte(i64, i64) process main() -> int64 { int64 p = VirtualAlloc(0, 64, 12288, 4); yield pe_get_byte(p, 9223372036854775800); }", "bin\\qyn_native.exe bin\\_ci_tmp.ydv --ir-backend --mem-debug -o bin\\_ci_tmp.exe", 99) != 0 { yield 19; }
+    emit "[PASS] CI-04: Runtime Array OOB & --mem-debug Fault Injection Traps (rc=99)";
+
+    // 5. Native PE32+ --dll Export Compilation
+    _ci_write_src("bin\\_ci_tmp_dll.ydv", "export process q_add(int64 a, int64 b) -> int64 { yield a + b; }");
+    when _ci_exec("bin\\qyn_native.exe bin\\_ci_tmp_dll.ydv --dll --ir-backend -o bin\\_ci_tmp.dll") != 0 {
+        DeleteFileA("bin\\_ci_tmp_dll.ydv");
+        emit "FAIL_DLL_BUILD"; yield 20;
+    }
+    DeleteFileA("bin\\_ci_tmp_dll.ydv");
+    DeleteFileA("bin\\_ci_tmp.dll");
+    emit "[PASS] CI-05: PE32+ --dll Export Compilation";
+
+    // 6. Stdlib JSON + CSV + SHA3-256 End-to-End Compilation & Execution
+    when _ci_check_trap("json_csv", "import json;\nimport csv;\nprocess main() -> int64 { when json_validate(\"{\\\"a\\\":1}\") != 1 { yield 1; } when csv_count_fields(\"a,b,c\") != 3 { yield 2; } yield 0; }", "bin\\qyn_native.exe bin\\_ci_tmp.ydv -I stdlib --ir-backend -o bin\\_ci_tmp.exe", 0) != 0 { yield 21; }
+    when _ci_check_trap("sha3_kat", "import sha3;\nprocess main() -> int64 { when sha3_test_entry() != 0 { yield 1; } yield 0; }", "bin\\qyn_native.exe bin\\_ci_tmp.ydv -I internal\\qadav_native --ir-backend -o bin\\_ci_tmp.exe", 0) != 0 { yield 22; }
+    emit "[PASS] CI-06: Stdlib JSON/CSV & FIPS-202 SHA3-256 KAT";
+
+    emit "[OK] ALL PURE-QADAV CI GATES PASSED (ZERO POWERSHELL)";
+    yield 0;
+}

@@ -1,0 +1,149 @@
+// tools/qadav_boot.ydv
+// Pure-Qadav 3-Stage Self-Hosting Bootstrapper (Zero PowerShell, Zero External Tools)
+// Build: bootstrap/stage0/qyn_stage0_seed.exe tools/qadav_boot.ydv -I internal/qadav_native --ir-backend -o bin/qadav_boot.exe
+
+import sha3;
+
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @GetFileSize(i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+
+process _boot_u64(int64 p, int64 off) -> int64 {
+    int64 lo = pe_get_byte(p, off) + (pe_get_byte(p, off + 1) * 256) + (pe_get_byte(p, off + 2) * 65536) + (pe_get_byte(p, off + 3) * 16777216);
+    int64 hi = pe_get_byte(p, off + 4) + (pe_get_byte(p, off + 5) * 256) + (pe_get_byte(p, off + 6) * 65536) + (pe_get_byte(p, off + 7) * 16777216);
+    yield lo + (hi * 4294967296);
+}
+
+process _boot_u32(int64 p, int64 off) -> int64 {
+    yield pe_get_byte(p, off) + (pe_get_byte(p, off + 1) * 256) + (pe_get_byte(p, off + 2) * 65536) + (pe_get_byte(p, off + 3) * 16777216);
+}
+
+process _boot_exec(text cmdline) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 ok = CreateProcessA(0, cmdline, 0, 0, 0, 0, 0, 0, si, pi);
+    when ok == 0 {
+        VirtualFree(si, 0, 32768);
+        VirtualFree(pi, 0, 32768);
+        yield 0 - 1;
+    }
+    int64 hp = _boot_u64(pi, 0);
+    int64 ht = _boot_u64(pi, 8);
+    WaitForSingleObject(hp, 60000);
+    int64 ec = VirtualAlloc(0, 16, 12288, 4);
+    GetExitCodeProcess(hp, ec);
+    int64 rc = _boot_u32(ec, 0);
+    CloseHandle(hp);
+    CloseHandle(ht);
+    VirtualFree(si, 0, 32768);
+    VirtualFree(pi, 0, 32768);
+    VirtualFree(ec, 0, 32768);
+    yield rc;
+}
+
+process _boot_read_file(text path, int64 out_len_ptr) -> int64 {
+    int64 h = CreateFileA(path, 0 - 2147483648, 1, 0, 3, 128, 0);
+    when h == (0 - 1) || h == 0 { yield 0; }
+    int64 sz = GetFileSize(h, 0);
+    when sz <= 0 || sz > 33554432 { CloseHandle(h); yield 0; }
+    int64 buf = VirtualAlloc(0, sz + 16, 12288, 4);
+    when buf == 0 { CloseHandle(h); yield 0; }
+    int64 nr = VirtualAlloc(0, 16, 12288, 4);
+    int64 tot = 0;
+    cycle tot < sz {
+        pe_set_u32(nr, 0, 0);
+        int64 ok = ReadFile(h, buf + tot, sz - tot, nr, 0);
+        int64 got = _boot_u32(nr, 0);
+        when ok == 0 || got == 0 { break; }
+        tot = tot + got;
+    }
+    CloseHandle(h);
+    VirtualFree(nr, 0, 32768);
+    when tot != sz { VirtualFree(buf, 0, 32768); yield 0; }
+    pe_set_u64(out_len_ptr, 0, sz);
+    yield buf;
+}
+
+process _boot_write_file(text path, int64 buf, int64 sz) -> int64 {
+    int64 h = CreateFileA(path, 1073741824, 0, 0, 2, 128, 0);
+    when h == (0 - 1) || h == 0 { yield 0 - 1; }
+    int64 nw = VirtualAlloc(0, 16, 12288, 4);
+    int64 tot = 0;
+    cycle tot < sz {
+        pe_set_u32(nw, 0, 0);
+        int64 ok = WriteFile(h, buf + tot, sz - tot, nw, 0);
+        int64 put = _boot_u32(nw, 0);
+        when ok == 0 || put == 0 { break; }
+        tot = tot + put;
+    }
+    CloseHandle(h);
+    VirtualFree(nw, 0, 32768);
+    when tot != sz { yield 0 - 2; }
+    yield 0;
+}
+
+process _boot_bytes_eq(int64 a, int64 b, int64 n) -> int64 {
+    int64 i = 0;
+    cycle i < n {
+        when pe_get_byte(a, i) != pe_get_byte(b, i) { yield 0; }
+        i = i + 1;
+    }
+    yield 1;
+}
+
+process main() -> int64 {
+    emit "=== Qadav Pure-Native 3-Stage Self-Hosting Bootstrap ===";
+    int64 rc1 = _boot_exec("bootstrap\\stage0\\qyn_stage0_seed.exe compiler\\qyn_native.ydv -I compiler --ir-backend -o bin\\qyn_stage1.exe");
+    when rc1 != 0 { emit "FAIL_STAGE1"; yield 1; }
+
+    int64 rc2 = _boot_exec("bin\\qyn_stage1.exe compiler\\qyn_native.ydv -I compiler --ir-backend -o bin\\qyn_stage2.exe");
+    when rc2 != 0 { emit "FAIL_STAGE2"; yield 2; }
+
+    int64 rc3 = _boot_exec("bin\\qyn_stage2.exe compiler\\qyn_native.ydv -I compiler --ir-backend -o bin\\qyn_stage3.exe");
+    when rc3 != 0 { emit "FAIL_STAGE3"; yield 3; }
+
+    int64 lp = VirtualAlloc(0, 32, 12288, 4);
+    int64 b1 = _boot_read_file("bin\\qyn_stage1.exe", lp);
+    int64 s1 = _boot_u64(lp, 0);
+    int64 b2 = _boot_read_file("bin\\qyn_stage2.exe", lp);
+    int64 s2 = _boot_u64(lp, 0);
+    int64 b3 = _boot_read_file("bin\\qyn_stage3.exe", lp);
+    int64 s3 = _boot_u64(lp, 0);
+    VirtualFree(lp, 0, 32768);
+
+    when b1 == 0 || b2 == 0 || b3 == 0 { emit "FAIL_READ_STAGES"; yield 4; }
+    when s1 != s2 || s2 != s3 { emit "FAIL_SIZE_MISMATCH"; yield 5; }
+    when _boot_bytes_eq(b1, b2, s1) != 1 { emit "FAIL_STAGE1_NE_STAGE2"; yield 6; }
+    when _boot_bytes_eq(b2, b3, s1) != 1 { emit "FAIL_STAGE2_NE_STAGE3"; yield 7; }
+
+    Sha3Digest d1 = sha3_256_bytes(b1, s1);
+    Sha3Digest d3 = sha3_256_bytes(b3, s3);
+    when sha3_ct_compare(d1, d3) != 0 { emit "FAIL_SHA3_MISMATCH"; yield 8; }
+
+    int64 wrc = _boot_write_file("bin\\qyn_native.exe", b3, s3);
+    VirtualFree(b1, 0, 32768);
+    VirtualFree(b2, 0, 32768);
+    VirtualFree(b3, 0, 32768);
+    when wrc != 0 { emit "FAIL_INSTALL_QYN_NATIVE"; yield 9; }
+
+    DeleteFileA("bin\\qyn_stage1.exe");
+    DeleteFileA("bin\\qyn_stage2.exe");
+    DeleteFileA("bin\\qyn_stage3.exe");
+
+    emit "BOOTSTRAP_STAGE1_EQ_STAGE2_EQ_STAGE3_BYTES:";
+    emit s3;
+    emit "BOOTSTRAP_SHA3_W0:";
+    emit d3.w0;
+    emit "[OK] Pure-Qadav 3-stage bootstrap fixed-point verified.";
+    yield 0;
+}

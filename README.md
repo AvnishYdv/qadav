@@ -7,10 +7,8 @@
 - `compiler/` — Self-hosted Qadav compiler (`qyn_native.ydv`, `qyn_ir.ydv`, `qyn_regalloc.ydv`, `qyn_linker.ydv`, `qyn_incremental.ydv`).
 - `stdlib/` — Native standard library (`memory.ydv`, `automem.ydv`, `concurrency.ydv`, `option.ydv`, `result.ydv`, `json.ydv`, `csv.ydv`, `avx2_ai.ydv`, `qnmf_v5.ydv`, `transformer_native.ydv`, `patents_ext.ydv`, etc.).
 - `tests/` — Pure-Qadav native verification and benchmark suite (`tests/qadav_native_suite.ydv`).
-- `tools/` — Native developer tools (`qyn_cli.ydv`, `qadav_lsp.ydv`, `qadav_dbg.ydv`, `qpk.ydv`).
-- `docs/` — Language specification, Study & Usage Guide, Benchmark Comparison Report, Patent Matrix, Progress Ledger, and consolidated `MILESTONE_ARCHIVE.md`.
-- `bootstrap/` — Verified Stage 0 seed and manifest.
-- `scripts/` — Reproducible 3-stage bootstrap (`bootstrap.ps1`).
+- `scripts/` — Helper scripts (all PowerShell build/test dependencies retired).
+- `tools/` — Pure-Qadav native bootstrapper (`qadav_boot.ydv`) and developer tools (`qyn_cli.ydv`, `qadav_lsp.ydv`, `qadav_dbg.ydv`, `qpk_cli.ydv`).
 
 ## Quick Start
 
