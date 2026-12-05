@@ -1,0 +1,31 @@
+import string;
+import collections_rt;
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+
+process main() -> int64 {
+    int64 buf = VirtualAlloc(0, 256, 12288, 4);
+    when buf == 0 { emit "FAIL_APP07_ALLOC\n"; yield 1; }
+    pe_set_byte(buf, 0, 81);
+    pe_set_byte(buf, 1, 97);
+    pe_set_byte(buf, 2, 100);
+    pe_set_byte(buf, 3, 97);
+    pe_set_byte(buf, 4, 118);
+    pe_set_byte(buf, 5, 0);
+
+    text s = text_concat("Qadav", "-UTF8");
+    when utf8_is_valid(s) != 1 || utf8_char_count(s) != 10 { emit "FAIL_APP07_UTF8\n"; yield 2; }
+    when str_starts_with(s, "Qadav") != 1 { emit "FAIL_APP07_PREFIX\n"; yield 3; }
+
+    StrBuilder sb = sb_new(64);
+    sb_append_cstr(sb, "Native-");
+    sb_append_i64(sb, 64);
+    when text_equals(sb_to_cstr(sb), "Native-64") == 0 { emit "FAIL_APP07_SB\n"; yield 4; }
+    sb_free(sb);
+    VirtualFree(buf, 0, 32768);
+    emit "[APP07] Dynamic Memory & UTF-8 String Processor OK\n";
+    yield 0;
+}

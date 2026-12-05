@@ -1,4 +1,4 @@
-﻿# Native Self-Hosting Bootstrap Closure Report
+# Native Self-Hosting Bootstrap Closure Report
 
 **Date:** 2026-12-05  
 **Bootstrap Tool:** [tools/qadav_boot.ydv](../tools/qadav_boot.ydv) (pure Qadav, zero PowerShell)

@@ -1,0 +1,35 @@
+record Box<T: numeric> {
+    val = T;
+}
+
+variant Status {
+    | Pending;
+    | Ready(code = int64);
+    | Failed(err = int64);
+}
+
+process box_double<T: numeric>(Box<T> b) -> T {
+    yield b.val + b.val;
+}
+
+process status_score(Status s) -> int64 {
+    match s {
+        | Pending => yield 10;
+        | Ready(c) => yield c + 100;
+        | Failed(e) => yield 0 - e;
+    }
+    yield 0;
+}
+
+process main() -> int64 {
+    Box<int64> bi = record_init Box<int64> { val = 21 };
+    int64 d = box_double<int64>(bi);
+    Status s1 = variant_init Status(Ready = 42);
+    Status s2 = variant_init Status(Pending);
+    when d != 42 || status_score(s1) != 142 || status_score(s2) != 10 {
+        emit "FAIL_APP06\n";
+        yield 1;
+    }
+    emit "[APP06] Generics & Variant Match OK: box_double=42, Ready=142, Pending=10\n";
+    yield 0;
+}

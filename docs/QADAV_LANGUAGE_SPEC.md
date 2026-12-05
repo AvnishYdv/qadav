@@ -47,3 +47,9 @@ Qadav (`.ydv`) is a UTF-8, statically typed, systems- and AI-native programming 
 - **QNMF-v4 & Native Neural Training (`stdlib/qnmf_v4.ydv`, `stdlib/nn_native.ydv`):**
   - `QNMFv4Engine` provides deterministic `S` orthogonal slot-keyed memory with cosine similarity, multi-task continual retention (`RetA`), unchained false-positive rejection, and compositional multi-step BFS planning with explicit abstention (`-1`).
   - `NativeMLP` provides pure-Qadav forward/backward SGD training, held-out evaluation, and FNV-1a/checksum-verified checkpoint save/load.
+
+## 7. Unified IR Win64 Runtime, Dynamic Linking & Builtins (Closure Update)
+- **KERNEL32 IAT (22 slots, `0..21`):** Unified IR PE32+ executables and DLLs import `ExitProcess`, `GetStdHandle`, `WriteFile`, `VirtualAlloc`, `CreateFileA`, `ReadFile`, `CloseHandle`, `GetFileSize`, `DeleteFileA`, `GetTickCount64`, `Sleep`, `GetCommandLineA`, `VirtualFree`, `CreateProcessA`, `WaitForSingleObject`, `GetExitCodeProcess`, `CreateDirectoryA`, `CreateThread`, `GetExitCodeThread`, `LoadLibraryA` (19), `GetProcAddress` (20), and `TerminateProcess` (21).
+- **Indirect Function-Pointer Calls (`call_ptr`):** `call_ptr(fn_ptr, arg0, ...)` lowers via Unified IR `op=18, flg=4` (`call rax` with Win64 argument staging) and enables live invocation of dynamically loaded DLL exports (`LoadLibraryA` + `GetProcAddress`).
+- **Dynamic Arrays & Generic Statements:** `arr_push(arr, val)` lowers to `__rt_arr_push` (`fn_pcs[2043]`) in the Unified IR backend with automatic `2x` capacity growth (`min 16`). Generic function calls (`foo<T>(...)`) are supported in both expression and statement positions.
+- **Native CLI & Build Tools:** `qyn_native.exe` supports `--ir-backend` (default), `--dll`, `--link`, `--mem-debug`, `--no-opt`, `--check`, and `-I <dir>`, alongside `qyn_cli.exe`, `qadav_lsp.exe`, `qadav_dbg.exe`, `qpk.exe`, `qadav_build.exe`, and `qadav_boot.exe` in pure `.ydv`.

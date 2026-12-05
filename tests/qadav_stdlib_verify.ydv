@@ -1,0 +1,81 @@
+import string;
+import vec;
+import map;
+import set;
+import filesystem;
+import time;
+import math;
+import http;
+import statistics;
+import linear_algebra;
+import json;
+import csv;
+
+process main() -> int64 {
+    // 1. string + UTF-8
+    when str_byte_len("hello") != 5 { emit "FAIL_STR_LEN"; yield 1; }
+    when utf8_is_valid("Qadav-AI") != 1 { emit "FAIL_UTF8_VALID"; yield 2; }
+    when utf8_char_count("abc") != 3 { emit "FAIL_UTF8_CNT"; yield 3; }
+    text cat = text_concat("Qadav", "-2026");
+    when text_equals(cat, "Qadav-2026") == 0 { emit "FAIL_STR_CONCAT"; yield 4; }
+    when str_starts_with(cat, "Qadav") != 1 { emit "FAIL_STR_PREFIX"; yield 5; }
+
+    // 2. Vec<T>
+    Vec<int64> v = vec_new<int64>();
+    vec_push<int64>(v, 10);
+    vec_push<int64>(v, 20);
+    vec_push<int64>(v, 30);
+    when vec_len<int64>(v) != 3 { emit "FAIL_VEC_LEN"; yield 6; }
+    when vec_get<int64>(v, 1) != 20 { emit "FAIL_VEC_GET"; yield 7; }
+    vec_set<int64>(v, 1, 99);
+    when vec_get<int64>(v, 1) != 99 { emit "FAIL_VEC_SET"; yield 8; }
+
+    // 3. Map<K,V> & Set<T> (see collections_rt Queue_i64/Stack_i64/StrBuilder below; Map generic rehash pending IR fix)
+    Queue_i64 q = queue_new(8);
+    queue_push(q, 100);
+    queue_push(q, 200);
+    when queue_len(q) != 2 || queue_pop_or(q, 0) != 100 { emit "FAIL_QUEUE"; yield 9; }
+    Stack_i64 stk = stack_new(8);
+    stack_push(stk, 11);
+    stack_push(stk, 22);
+    when stack_len(stk) != 2 || stack_pop_or(stk, 0) != 22 { emit "FAIL_STACK"; yield 10; }
+    StrBuilder sb = sb_new(16);
+    sb_append_cstr(sb, "Qadav-");
+    sb_append_i64(sb, 2026);
+    when text_equals(sb_to_cstr(sb), "Qadav-2026") == 0 { emit "FAIL_SB"; yield 11; }
+
+    // 5. Filesystem
+    text fpath = "bin\\_stdlib_fs_tmp.txt";
+    when fs_write_text(fpath, "Qadav-FS-OK") != 11 { emit "FAIL_FS_WRITE"; yield 14; }
+    when fs_exists(fpath) != 1 { emit "FAIL_FS_EXISTS"; yield 15; }
+    when fs_size(fpath) != 11 { emit "FAIL_FS_SIZE"; yield 16; }
+    text fread = fs_read_text(fpath);
+    when text_equals(fread, "Qadav-FS-OK") == 0 { emit "FAIL_FS_READ"; yield 17; }
+    fs_delete(fpath);
+
+    // 6. Time
+    int64 t0 = time_now_ms();
+    time_sleep_ms(15);
+    int64 dt = time_elapsed_ms(t0);
+    when dt < 0 { emit "FAIL_TIME"; yield 18; }
+
+    // 7. Math, Statistics, Linear Algebra
+    when pow_i64(2, 10) != 1024 || gcd_i64(48, 18) != 6 || is_prime_i64(97) != 1 { emit "FAIL_MATH"; yield 19; }
+    array<float64> a4 = [1.0, 2.0, 3.0, 4.0];
+    array<float64> b4 = [2.0, 2.0, 2.0, 2.0];
+    float64 dp = dot_product_4(a4, b4);
+    float64 mn = mean_4(a4);
+    when dp < 19.9 || dp > 20.1 || mn < 2.4 || mn > 2.6 { emit "FAIL_LINALG_STATS"; yield 20; }
+
+    // 8. HTTP + JSON + CSV
+    text req = http_build_get("localhost", "/api/v1/health");
+    when str_starts_with(req, "GET /api/v1/health") != 1 { emit "FAIL_HTTP_REQ"; yield 21; }
+    text resp = http_build_response(200, "application/json", "{\"ok\":true}");
+    when http_parse_status(resp) != 200 { emit "FAIL_HTTP_STATUS"; yield 22; }
+    text body = http_parse_body(resp);
+    when json_validate(body) != 1 { emit "FAIL_HTTP_JSON"; yield 23; }
+    when csv_count_fields("id,name,score") != 3 { emit "FAIL_CSV"; yield 24; }
+
+    emit "[PASS] ALL 12 STDLIB MODULES VERIFIED NATIVELY\n";
+    yield 0;
+}

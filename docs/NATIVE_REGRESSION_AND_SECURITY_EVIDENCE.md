@@ -1,4 +1,4 @@
-﻿# Native Regression & Historical M70–M118 Coverage Evidence
+# Native Regression & Historical M70–M118 Coverage Evidence
 
 **Date:** 2026-12-05  
 **Active Pure-Qadav Runner:** [tests/qadav_ci_runner.ydv](../tests/qadav_ci_runner.ydv) + [tests/qadav_native_suite.ydv](../tests/qadav_native_suite.ydv)

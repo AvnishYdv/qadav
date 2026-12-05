@@ -1,0 +1,19 @@
+import http;
+import csv;
+import json;
+import string;
+
+process main() -> int64 {
+    text req = http_build_get("api.qadav.local", "/v1/metrics");
+    when str_starts_with(req, "GET /v1/metrics") != 1 { emit "FAIL_APP10_REQ\n"; yield 1; }
+
+    text body = "{\"status\":\"healthy\",\"nodes\":4}";
+    text resp = http_build_response(200, "application/json", body);
+    when http_parse_status(resp) != 200 { emit "FAIL_APP10_STATUS\n"; yield 2; }
+    text parsed_body = http_parse_body(resp);
+    when json_validate(parsed_body) != 1 { emit "FAIL_APP10_JSON\n"; yield 3; }
+
+    when csv_count_fields("ts,host,cpu,mem") != 4 { emit "FAIL_APP10_CSV\n"; yield 4; }
+    emit "[APP10] HTTP/CSV/JSON Gateway Parser OK: status=200, json=valid, csv_cols=4\n";
+    yield 0;
+}

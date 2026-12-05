@@ -16,6 +16,9 @@ declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_u32(i64, i64, i64)
+declare i64 @LoadLibraryA(i64)
+declare i64 @GetProcAddress(i64, i64)
+declare i64 @call_ptr(i64, i64, i64)
 
 process _ci_u64(int64 p, int64 off) -> int64 {
     int64 lo = pe_get_byte(p, off) + (pe_get_byte(p, off + 1) * 256) + (pe_get_byte(p, off + 2) * 65536) + (pe_get_byte(p, off + 3) * 16777216);
@@ -281,14 +284,35 @@ process main() -> int64 {
         VirtualFree(dbuf, 0, 32768); DeleteFileA("bin\\_ci_tmp_dll.ydv"); DeleteFileA("bin\\_ci_tmp.dll"); emit "FAIL_DLL_QADD_MISMATCH"; yield 30;
     }
     VirtualFree(dbuf, 0, 32768);
+    int64 hmod = LoadLibraryA("bin\\_ci_tmp.dll");
+    when hmod == 0 { DeleteFileA("bin\\_ci_tmp_dll.ydv"); DeleteFileA("bin\\_ci_tmp.dll"); emit "FAIL_DLL_LOADLIB"; yield 31; }
+    int64 pfn = GetProcAddress(hmod, "q_add");
+    when pfn == 0 { DeleteFileA("bin\\_ci_tmp_dll.ydv"); DeleteFileA("bin\\_ci_tmp.dll"); emit "FAIL_DLL_GETPROC"; yield 32; }
+    int64 dll_sum = call_ptr(pfn, 19, 23);
+    when dll_sum != 42 { DeleteFileA("bin\\_ci_tmp_dll.ydv"); DeleteFileA("bin\\_ci_tmp.dll"); emit "FAIL_DLL_CALL_PTR"; yield 33; }
     DeleteFileA("bin\\_ci_tmp_dll.ydv");
     DeleteFileA("bin\\_ci_tmp.dll");
-    emit "[PASS] CI-05: PE32+ --dll Export Table (.edata EAT/ENT/EOT & 'q_add' RVA) Verified";
+    DeleteFileA("bin\\_ci_tmp.dll.obj");
+    emit "[PASS] CI-05: PE32+ --dll Export Table (.edata) & Live LoadLibraryA/GetProcAddress/call_ptr(19,23)==42 Verified";
 
     // 6. Stdlib JSON + CSV + SHA3-256 End-to-End Compilation & Execution
     when _ci_check_trap("json_csv", "import json;\nimport csv;\nprocess main() -> int64 { when json_validate(\"{\\\"a\\\":1}\") != 1 { yield 1; } when csv_count_fields(\"a,b,c\") != 3 { yield 2; } yield 0; }", "bin\\qyn_native.exe bin\\_ci_tmp.ydv -I stdlib --ir-backend -o bin\\_ci_tmp.exe", 0) != 0 { yield 21; }
     when _ci_check_trap("sha3_kat", "import sha3;\nprocess main() -> int64 { when sha3_test_entry() != 0 { yield 1; } yield 0; }", "bin\\qyn_native.exe bin\\_ci_tmp.ydv -I internal\\qadav_native --ir-backend -o bin\\_ci_tmp.exe", 0) != 0 { yield 22; }
     emit "[PASS] CI-06: Stdlib JSON/CSV & FIPS-202 SHA3-256 KAT";
+
+    // 7. Multi-file Module Imports (Valid + Circular rc=11 + Missing rc=12)
+    when _ci_write_src("bin\\_ci_mod_a.ydv", "process mod_mul(int64 x, int64 y) -> int64 { yield x * y; }") != 0 { yield 34; }
+    when _ci_check_trap("mod_valid", "import _ci_mod_a;\nprocess main() -> int64 { when mod_mul(6, 7) != 42 { yield 1; } yield 0; }", "bin\\qyn_native.exe bin\\_ci_tmp.ydv -I bin --ir-backend -o bin\\_ci_tmp.exe", 0) != 0 { DeleteFileA("bin\\_ci_mod_a.ydv"); yield 35; }
+    DeleteFileA("bin\\_ci_mod_a.ydv");
+    when _ci_write_src("bin\\_ci_circ_b.ydv", "import _ci_tmp;\nprocess fb() -> int64 { yield 1; }") != 0 { yield 36; }
+    when _ci_check_compile_rc("code11_circular", "import _ci_circ_b;\nprocess main() -> int64 { yield fb(); }", 11) != 0 { DeleteFileA("bin\\_ci_circ_b.ydv"); yield 37; }
+    DeleteFileA("bin\\_ci_circ_b.ydv");
+    when _ci_check_compile_rc("code12_missing_mod", "import _ci_nonexistent_mod_xyz;\nprocess main() -> int64 { yield 0; }", 12) != 0 { yield 38; }
+    emit "[PASS] CI-07: Multi-File Module Imports & Circular/Missing Import Diagnostics (rc=11,12)";
+
+    // 8. Native Build System (tools/qadav_build.ydv)
+    when _ci_exec("bin\\qyn_native.exe tools\\qadav_build.ydv -I internal\\qadav_native --ir-backend -o bin\\qadav_build.exe") != 0 { emit "FAIL_QADAV_BUILD"; yield 39; }
+    emit "[PASS] CI-08: tools/qadav_build.ydv compiled natively";
 
     emit "[OK] ALL PURE-QADAV CI GATES PASSED (ZERO POWERSHELL)";
     yield 0;

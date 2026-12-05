@@ -186,6 +186,9 @@ process ir_verify⦅IRModule m⦆ → int64 ⟦
                 when cflg ≡ 0 ∨ cflg ≡ 3 ⟦
                     when dst ≽ m.vreg_cnt ∨ s2 ≺ 0 ⟦ yield 6 · ⟧
                 ⟧
+                when cflg ≡ 4 ⟦
+                    when dst ≽ m.vreg_cnt ∨ s1 ≺ 0 ∨ s1 ≽ m.vreg_cnt ∨ s2 ≺ 0 ⟦ yield 6 · ⟧
+                ⟧
             ⟧
             // LEA_RDATA (22), I2F (23), F2I (24)
             when op ≡ 22 ⟦
@@ -546,7 +549,7 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                     ⟧
                 ⟧
 
-                when ((op ≽ 2 ∧ op ≼ 16) ∨ op ≡ 20 ∨ op ≡ 21 ∨ op ≡ 23 ∨ op ≡ 24 ∨ (op ≽ 25 ∧ op ≼ 28) ∨ op ≡ 30 ∨ op ≡ 31 ∨ op ≡ 33 ∨ (op ≡ 18 ∧ cflg ≡ 1)) ∧ s1 ≽ 0 ∧ s1 ≺ m.vreg_cnt ⟦
+                when ((op ≽ 2 ∧ op ≼ 16) ∨ op ≡ 20 ∨ op ≡ 21 ∨ op ≡ 23 ∨ op ≡ 24 ∨ (op ≽ 25 ∧ op ≼ 28) ∨ op ≡ 30 ∨ op ≡ 31 ∨ op ≡ 33 ∨ (op ≡ 18 ∧ (cflg ≡ 1 ∨ cflg ≡ 4))) ∧ s1 ≽ 0 ∧ s1 ≺ m.vreg_cnt ⟦
                     int64 c1 ↦ ir_get_u32⦅copy_of ⸴ s1 ⊗ 4⦆ ·
                     when c1 ≻ 0 ⟦
                         pe_set_u32⦅m.insts ⸴ off ⊕ 12 ⸴ c1 ⊖ 1⦆ ·
@@ -746,7 +749,7 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                     when kop ≠ 0 ∧ kblk ≡ jblk ⟦
                         int64 kdst ↦ ir_get_i32⦅m.insts ⸴ koff ⊕ 8⦆ ·
                         int64 kflg ↦ ir_get_u32⦅m.insts ⸴ koff ⊕ 32⦆ ·
-                        when kop ≡ 18 ∧ (kflg ≡ 0 ∨ kflg ≡ 3) ⟦ crosses_call ← 1 · ⟧
+                        when kop ≡ 18 ∧ (kflg ≡ 0 ∨ kflg ≡ 3 ∨ kflg ≡ 4) ⟦ crosses_call ← 1 · ⟧
                         when kdst ≽ 0 ⟦ local_defs ← local_defs ⊕ 1 · ⟧
                         int64 ks1 ↦ ir_get_i32⦅m.insts ⸴ koff ⊕ 12⦆ ·
                         int64 ks2 ↦ ir_get_i32⦅m.insts ⸴ koff ⊕ 16⦆ ·
@@ -810,7 +813,7 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                     when ddst ≽ 0 ∧ ddst ≺ m.vreg_cnt ∧ ir_get_u32⦅v_used ⸴ ddst ⊗ 4⦆ ≡ 1 ⟦ is_live ← 1 · ⟧
                     when is_live ≡ 1 ⟦
                         int64 uses_s1 ↦ 0 ·
-                        when (dop ≽ 2 ∧ dop ≼ 16) ∨ dop ≡ 20 ∨ dop ≡ 21 ∨ dop ≡ 23 ∨ dop ≡ 24 ∨ (dop ≽ 25 ∧ dop ≼ 28) ∨ dop ≡ 30 ∨ dop ≡ 31 ∨ dop ≡ 33 ∨ (dop ≡ 18 ∧ dflg ≡ 1) ⟦ uses_s1 ← 1 · ⟧
+                        when (dop ≽ 2 ∧ dop ≼ 16) ∨ dop ≡ 20 ∨ dop ≡ 21 ∨ dop ≡ 23 ∨ dop ≡ 24 ∨ (dop ≽ 25 ∧ dop ≼ 28) ∨ dop ≡ 30 ∨ dop ≡ 31 ∨ dop ≡ 33 ∨ (dop ≡ 18 ∧ (dflg ≡ 1 ∨ dflg ≡ 4)) ⟦ uses_s1 ← 1 · ⟧
                         when uses_s1 ≡ 1 ∧ ds1 ≽ 0 ∧ ds1 ≺ m.vreg_cnt ⟦
                             when ir_get_u32⦅v_used ⸴ ds1 ⊗ 4⦆ ≡ 0 ⟦
                                 pe_set_u32⦅v_used ⸴ ds1 ⊗ 4 ⸴ 1⦆ ·

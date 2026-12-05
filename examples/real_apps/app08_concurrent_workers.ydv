@@ -1,0 +1,42 @@
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @CreateThread(i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @atomic_add64(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+
+process worker_fn(int64 counter_ptr) -> int64 {
+    int64 i = 0;
+    cycle i < 10000 {
+        atomic_add64(counter_ptr, 1);
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process main() -> int64 {
+    int64 shared = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u64(shared, 0, 0);
+    int64 fptr = fn_addr(worker_fn);
+    int64 t0 = CreateThread(0, 0, fptr, shared, 0, 0);
+    int64 t1 = CreateThread(0, 0, fptr, shared, 0, 0);
+    int64 t2 = CreateThread(0, 0, fptr, shared, 0, 0);
+    int64 t3 = CreateThread(0, 0, fptr, shared, 0, 0);
+    WaitForSingleObject(t0, 5000); CloseHandle(t0);
+    WaitForSingleObject(t1, 5000); CloseHandle(t1);
+    WaitForSingleObject(t2, 5000); CloseHandle(t2);
+    WaitForSingleObject(t3, 5000); CloseHandle(t3);
+    int64 total = 0;
+    int64 b = 0;
+    cycle b < 8 {
+        int64 byte_v = pe_get_byte(shared, b);
+        total = total + (byte_v << (b * 8));
+        b = b + 1;
+    }
+    VirtualFree(shared, 0, 32768);
+    when total != 40000 { emit "FAIL_APP08\n"; yield 1; }
+    emit "[APP08] 4-Thread Concurrent Worker Pool OK: atomic_add64=40000\n";
+    yield 0;
+}

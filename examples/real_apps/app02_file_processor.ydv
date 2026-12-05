@@ -1,0 +1,28 @@
+import filesystem;
+import string;
+
+declare i64 @pe_get_byte(i64, i64)
+
+process count_lines(text s) -> int64 {
+    int64 lines = 1;
+    int64 i = 0;
+    cycle pe_get_byte(s, i) != 0 {
+        when pe_get_byte(s, i) == 10 { lines = lines + 1; }
+        i = i + 1;
+    }
+    yield lines;
+}
+
+process main() -> int64 {
+    text p = "bin\\_app02_data.txt";
+    text payload = "alpha,10\nbeta,20\ngamma,30";
+    int64 wr = fs_write_text(p, payload);
+    when wr != str_byte_len(payload) { emit "FAIL_APP02_WRITE\n"; yield 1; }
+    when fs_exists(p) != 1 || fs_size(p) != wr { emit "FAIL_APP02_STAT\n"; yield 2; }
+    text rd = fs_read_text(p);
+    when text_equals(rd, payload) == 0 { emit "FAIL_APP02_READ\n"; yield 3; }
+    when count_lines(rd) != 3 { emit "FAIL_APP02_LINES\n"; yield 4; }
+    fs_delete(p);
+    emit "[APP02] File Processor OK: wrote/verified 23B, 3 lines\n";
+    yield 0;
+}

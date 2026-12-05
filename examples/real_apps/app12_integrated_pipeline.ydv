@@ -1,0 +1,39 @@
+import string;
+import vec;
+import filesystem;
+import time;
+import math;
+import http;
+import json;
+import csv;
+import statistics;
+import linear_algebra;
+import collections_rt;
+
+process main() -> int64 {
+    int64 t0 = time_now_ms();
+    Vec<int64> ids = vec_new<int64>();
+    vec_push<int64>(ids, 10);
+    vec_push<int64>(ids, 20);
+    vec_push<int64>(ids, 30);
+
+    array<float64> metrics = [10.0, 20.0, 30.0, 40.0];
+    float64 avg = mean_4(metrics);
+    when avg < 24.9 || avg > 25.1 { emit "FAIL_APP12_STATS\n"; yield 1; }
+
+    text payload = "{\"pipeline\":\"qadav\",\"count\":3,\"avg\":25}";
+    when json_validate(payload) != 1 || csv_count_fields("id,val,tag") != 3 { emit "FAIL_APP12_FMT\n"; yield 2; }
+
+    text resp = http_build_response(200, "application/json", payload);
+    when http_parse_status(resp) != 200 { emit "FAIL_APP12_HTTP\n"; yield 3; }
+
+    text outp = "bin\\_app12_report.json";
+    fs_write_text(outp, payload);
+    when fs_exists(outp) != 1 { emit "FAIL_APP12_FS\n"; yield 4; }
+    fs_delete(outp);
+
+    int64 elapsed = time_elapsed_ms(t0);
+    when elapsed < 0 || vec_len<int64>(ids) != 3 || pow_i64(2, 8) != 256 { emit "FAIL_APP12_FINAL\n"; yield 5; }
+    emit "[APP12] Integrated Full-Stack Pipeline OK\n";
+    yield 0;
+}
