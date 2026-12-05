@@ -1,4 +1,4 @@
-# Qadav Developer Quickstart & SDK Guide
+﻿# Qadav Developer Quickstart & SDK Guide
 # कादव डेवलपर त्वरित प्रारंभ एवं SDK मार्गदर्शिका
 
 Welcome to **Qadav (`.ydv`)**, the sovereign, quantum-native AGI systems programming language built from scratch with zero external runtime dependencies (`C = 0`, `Go = 0`, `Py = 0`).
@@ -319,6 +319,6 @@ ENTRYPOINT ["/app/guard"]
 ## 7. Next Steps & Resources
 
 - **Package Management:** Run `qpk init` and `qpk build` to create modular `.ydv` packages.
-- **Language Guide & Full Syntax:** Explore [docs/GUIDE.md](file:///c:/Users/avnis/Downloads/Qadav/docs/GUIDE.md) and [docs/SYNTAX.md](file:///c:/Users/avnis/Downloads/Qadav/docs/SYNTAX.md).
+- **Language Guide & Full Syntax:** Explore [docs/GUIDE.md](GUIDE.md) and [docs/SYNTAX.md](SYNTAX.md).
 - **Quantum Circuits:** Explore Bell, GHZ, and 1,024-qubit circuit examples in `examples/bell.ydv` and `examples/qstate_test.ydv`.
 - **Large-Scale Neural Models:** Inspect 1.002B parameter distributed MoE training in `examples/qnmf_1b_distributed.ydv`.

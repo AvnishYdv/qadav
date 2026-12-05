@@ -1,4 +1,4 @@
-# QNMF vs Transformer — Forensic Architectural, Mathematical & Empirical Comparison (M116 Phase 0H)
+﻿# QNMF vs Transformer — Forensic Architectural, Mathematical & Empirical Comparison (M116 Phase 0H)
 
 **Git Baseline:** `430429c` (`main`)  
 **Hardware:** `Intel(R) Core(TM) i5-6200U CPU @ 2.30GHz` (2 cores / 4 logical threads, CPU-only Windows x64)  
@@ -19,7 +19,7 @@
 
 ## 2. Dimension-by-Dimension Forensic Results
 
-*(Do NOT combine into a single score; every dimension is reported independently from raw runs in [QNMF_BENCHMARK_RAW_RESULTS.csv](file:///c:/Users/avnis/Downloads/Qadav/docs/QNMF_BENCHMARK_RAW_RESULTS.csv).)*
+*(Do NOT combine into a single score; every dimension is reported independently from raw runs in [QNMF_BENCHMARK_RAW_RESULTS.csv](QNMF_BENCHMARK_RAW_RESULTS.csv).)*
 
 | Dimension | `QNMF-Orig` | `QNMF-0H` | `NativeTransformer` | Winner |
 |---|---|---|---|---|

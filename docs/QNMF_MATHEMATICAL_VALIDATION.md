@@ -1,7 +1,7 @@
-# QNMF & Transformer Mathematical Validation Report (M116 Phase 0H)
+﻿# QNMF & Transformer Mathematical Validation Report (M116 Phase 0H)
 
-**Verification Script:** [test_m116_phase0h_math.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m116_phase0h_math.ps1)  
-**Regression Script:** [test_m116_phase0f.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m116_phase0f.ps1)  
+**Verification Script:** [test_m116_phase0h_math.ps1](../scripts/test_m116_phase0h_math.ps1)  
+**Regression Script:** [test_m116_phase0f.ps1](../scripts/test_m116_phase0f.ps1)  
 **Compiler:** `bin/qyn_native.exe --ir-backend` (`[IR-BACKEND] fns=67`)
 
 ---

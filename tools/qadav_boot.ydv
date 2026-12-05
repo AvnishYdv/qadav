@@ -27,9 +27,21 @@ process _boot_u32(int64 p, int64 off) -> int64 {
     yield pe_get_byte(p, off) + (pe_get_byte(p, off + 1) * 256) + (pe_get_byte(p, off + 2) * 65536) + (pe_get_byte(p, off + 3) * 16777216);
 }
 
+process _boot_cleanup() -> int64 {
+    DeleteFileA("bin\\qyn_stage1.exe");
+    DeleteFileA("bin\\qyn_stage2.exe");
+    DeleteFileA("bin\\qyn_stage3.exe");
+    yield 0;
+}
+
 process _boot_exec(text cmdline) -> int64 {
     int64 si = VirtualAlloc(0, 128, 12288, 4);
     int64 pi = VirtualAlloc(0, 64, 12288, 4);
+    when si == 0 || pi == 0 {
+        when si != 0 { VirtualFree(si, 0, 32768); }
+        when pi != 0 { VirtualFree(pi, 0, 32768); }
+        yield 0 - 1;
+    }
     pe_set_u32(si, 0, 104);
     int64 ok = CreateProcessA(0, cmdline, 0, 0, 0, 0, 0, 0, si, pi);
     when ok == 0 {
@@ -39,15 +51,41 @@ process _boot_exec(text cmdline) -> int64 {
     }
     int64 hp = _boot_u64(pi, 0);
     int64 ht = _boot_u64(pi, 8);
-    WaitForSingleObject(hp, 60000);
+    when hp == 0 {
+        when ht != 0 { CloseHandle(ht); }
+        VirtualFree(si, 0, 32768);
+        VirtualFree(pi, 0, 32768);
+        yield 0 - 1;
+    }
+    int64 wrc = WaitForSingleObject(hp, 60000);
+    when wrc == 258 {
+        emit "ERR_BOOT_WAIT_TIMEOUT";
+        CloseHandle(hp);
+        when ht != 0 { CloseHandle(ht); }
+        VirtualFree(si, 0, 32768);
+        VirtualFree(pi, 0, 32768);
+        yield 0 - 2;
+    }
+    when wrc != 0 {
+        emit "ERR_BOOT_WAIT_FAILED";
+        CloseHandle(hp);
+        when ht != 0 { CloseHandle(ht); }
+        VirtualFree(si, 0, 32768);
+        VirtualFree(pi, 0, 32768);
+        yield 0 - 3;
+    }
     int64 ec = VirtualAlloc(0, 16, 12288, 4);
-    GetExitCodeProcess(hp, ec);
+    int64 gec_ok = GetExitCodeProcess(hp, ec);
     int64 rc = _boot_u32(ec, 0);
     CloseHandle(hp);
-    CloseHandle(ht);
+    when ht != 0 { CloseHandle(ht); }
     VirtualFree(si, 0, 32768);
     VirtualFree(pi, 0, 32768);
     VirtualFree(ec, 0, 32768);
+    when gec_ok == 0 {
+        emit "ERR_BOOT_GET_EXIT_CODE";
+        yield 0 - 4;
+    }
     yield rc;
 }
 
@@ -104,13 +142,13 @@ process _boot_bytes_eq(int64 a, int64 b, int64 n) -> int64 {
 process main() -> int64 {
     emit "=== Qadav Pure-Native 3-Stage Self-Hosting Bootstrap ===";
     int64 rc1 = _boot_exec("bootstrap\\stage0\\qyn_stage0_seed.exe compiler\\qyn_native.ydv -I compiler --ir-backend -o bin\\qyn_stage1.exe");
-    when rc1 != 0 { emit "FAIL_STAGE1"; yield 1; }
+    when rc1 != 0 { emit "FAIL_STAGE1"; _boot_cleanup(); yield 1; }
 
     int64 rc2 = _boot_exec("bin\\qyn_stage1.exe compiler\\qyn_native.ydv -I compiler --ir-backend -o bin\\qyn_stage2.exe");
-    when rc2 != 0 { emit "FAIL_STAGE2"; yield 2; }
+    when rc2 != 0 { emit "FAIL_STAGE2"; _boot_cleanup(); yield 2; }
 
     int64 rc3 = _boot_exec("bin\\qyn_stage2.exe compiler\\qyn_native.ydv -I compiler --ir-backend -o bin\\qyn_stage3.exe");
-    when rc3 != 0 { emit "FAIL_STAGE3"; yield 3; }
+    when rc3 != 0 { emit "FAIL_STAGE3"; _boot_cleanup(); yield 3; }
 
     int64 lp = VirtualAlloc(0, 32, 12288, 4);
     int64 b1 = _boot_read_file("bin\\qyn_stage1.exe", lp);
@@ -121,29 +159,46 @@ process main() -> int64 {
     int64 s3 = _boot_u64(lp, 0);
     VirtualFree(lp, 0, 32768);
 
-    when b1 == 0 || b2 == 0 || b3 == 0 { emit "FAIL_READ_STAGES"; yield 4; }
-    when s1 != s2 || s2 != s3 { emit "FAIL_SIZE_MISMATCH"; yield 5; }
-    when _boot_bytes_eq(b1, b2, s1) != 1 { emit "FAIL_STAGE1_NE_STAGE2"; yield 6; }
-    when _boot_bytes_eq(b2, b3, s1) != 1 { emit "FAIL_STAGE2_NE_STAGE3"; yield 7; }
+    when b1 == 0 || b2 == 0 || b3 == 0 {
+        when b1 != 0 { VirtualFree(b1, 0, 32768); }
+        when b2 != 0 { VirtualFree(b2, 0, 32768); }
+        when b3 != 0 { VirtualFree(b3, 0, 32768); }
+        emit "FAIL_READ_STAGES"; _boot_cleanup(); yield 4;
+    }
+    when s1 != s2 || s2 != s3 {
+        VirtualFree(b1, 0, 32768); VirtualFree(b2, 0, 32768); VirtualFree(b3, 0, 32768);
+        emit "FAIL_SIZE_MISMATCH"; _boot_cleanup(); yield 5;
+    }
+    when _boot_bytes_eq(b1, b2, s1) != 1 {
+        VirtualFree(b1, 0, 32768); VirtualFree(b2, 0, 32768); VirtualFree(b3, 0, 32768);
+        emit "FAIL_STAGE1_NE_STAGE2"; _boot_cleanup(); yield 6;
+    }
+    when _boot_bytes_eq(b2, b3, s1) != 1 {
+        VirtualFree(b1, 0, 32768); VirtualFree(b2, 0, 32768); VirtualFree(b3, 0, 32768);
+        emit "FAIL_STAGE2_NE_STAGE3"; _boot_cleanup(); yield 7;
+    }
 
     Sha3Digest d1 = sha3_256_bytes(b1, s1);
     Sha3Digest d3 = sha3_256_bytes(b3, s3);
-    when sha3_ct_compare(d1, d3) != 0 { emit "FAIL_SHA3_MISMATCH"; yield 8; }
+    when sha3_ct_compare(d1, d3) != 0 {
+        VirtualFree(b1, 0, 32768); VirtualFree(b2, 0, 32768); VirtualFree(b3, 0, 32768);
+        emit "FAIL_SHA3_MISMATCH"; _boot_cleanup(); yield 8;
+    }
 
     int64 wrc = _boot_write_file("bin\\qyn_native.exe", b3, s3);
     VirtualFree(b1, 0, 32768);
     VirtualFree(b2, 0, 32768);
     VirtualFree(b3, 0, 32768);
-    when wrc != 0 { emit "FAIL_INSTALL_QYN_NATIVE"; yield 9; }
+    when wrc != 0 { emit "FAIL_INSTALL_QYN_NATIVE"; _boot_cleanup(); yield 9; }
 
-    DeleteFileA("bin\\qyn_stage1.exe");
-    DeleteFileA("bin\\qyn_stage2.exe");
-    DeleteFileA("bin\\qyn_stage3.exe");
+    _boot_cleanup();
 
     emit "BOOTSTRAP_STAGE1_EQ_STAGE2_EQ_STAGE3_BYTES:";
     emit s3;
-    emit "BOOTSTRAP_SHA3_W0:";
-    emit d3.w0;
-    emit "[OK] Pure-Qadav 3-stage bootstrap fixed-point verified.";
+    emit "BOOTSTRAP_SHA3_W0:"; emit d3.w0;
+    emit "BOOTSTRAP_SHA3_W1:"; emit d3.w1;
+    emit "BOOTSTRAP_SHA3_W2:"; emit d3.w2;
+    emit "BOOTSTRAP_SHA3_W3:"; emit d3.w3;
+    emit "[OK] Pure-Qadav 3-stage bootstrap fixed-point verified (Stage0 seed used).";
     yield 0;
 }

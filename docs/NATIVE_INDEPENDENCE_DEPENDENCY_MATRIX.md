@@ -1,19 +1,15 @@
-# Native Independence Closure — Phase 1 Complete Dependency Matrix
+# Native Independence Closure — Phase 5 Dependency Matrix (Current HEAD)
 
 **Date:** 2026-12-05  
-**Scope:** All tracked files in `AvnishYdv/qadav` (`7a29a1c`).
+**Scanned Scope:** All tracked files (`360` `.ydv`, `84` `.md`, `11` `.json`, `9` `.txt`, `1` `.bat`, `1` `.exe`, `1` `.yml`; `0` `.ps1`, `0` `.psm1`, `0` `.sh`, `0` `.h`, `0` `.obj`, `0` `.c`, `0` `.cpp`, `0` `.py`, `0` `.rs`, `0` `.go`, `0` `.cs`).
 
-| Artifact / Dependency | Location | Purpose | When Needed | Classification | Action |
-|---|---|---|---|---|---|
-| Self-hosted compiler (`qyn_native.ydv`, `qyn_ir.ydv`, `qyn_regalloc.ydv`, `qyn_linker.ydv`, `qyn_incremental.ydv`) | `compiler/` | Lexer, parser, type/borrow checker, Unified IR, x64 regalloc, PE32+/COFF linker | Build time | **PERMANENT (QADAV NATIVE)** | Preserve |
-| Pure Qadav Stdlib (`.ydv`) | `stdlib/` | Memory (`MemTracker`, `ProvPtr`, `SafeBuffer`, `QRegion`), `AutoHeap` GC, concurrency, JSON/CSV, QNMF, patents | Build & Runtime | **PERMANENT (QADAV NATIVE)** | Preserve |
-| Windows x64 OS APIs (`KERNEL32.dll`, `WS2_32.dll`, `SECUR32.dll`, `CRYPT32.dll`) | Win32 IAT in PE32+ | `VirtualAlloc`, `VirtualFree`, `CreateFileA`, `ReadFile`, `WriteFile`, `CreateThread`, `ExitProcess`, sockets, TLS | Runtime | **OPERATING SYSTEM INTERFACE** | Preserve (OS interface, not language dep) |
-| Stage 0 Seed Binary (`qyn_stage0_seed.exe`) | `bootstrap/stage0/` | Precompiled Win64 PE32+ seed to break chicken-and-egg bootstrap | Clean bootstrap | **TEMPORARY / SEED BINARY** | Disclose honestly; use pure Qadav `tools/qadav_boot.ydv` (no PowerShell!) |
-| PowerShell Bootstrap (`scripts/bootstrap.ps1`) | `scripts/` | Runs 3-stage bootstrap & SHA-256 comparison via PowerShell | Build/Bootstrap | **REMOVAL REQUIRED** | Replace with pure Qadav `tools/qadav_boot.ydv` + native cmd/exe |
-| CI Workflow (`.github/workflows/ci.yml`) | `.github/workflows/` | GitHub Actions CI referencing `pwsh` and 25+ deleted `.ps1` scripts | CI time | **REMOVAL / REPLACEMENT REQUIRED** | Rewrite to use `cmd` + `bootstrap/stage0/qyn_stage0_seed.exe` + pure Qadav `qadav_boot.exe` & `qadav_test_suite.exe` |
-| Legacy `Makefile` & `install_qadav.bat` & `.golangci.yml` | Root | References `powershell.exe`, `bin/qyn.exe`, deleted `.ps1` scripts, Go linter | Unused/Broken | **REMOVAL REQUIRED** | Clean / replace `install_qadav.bat` with pure native batch/CLI or remove stale refs |
-| Legacy PS1 Compiler (`compiler/*.ps1`, `compiler/*.psm1`) | `compiler/` | Obsolete PowerShell prototype compiler | Unused | **LEGACY UNUSED CODE** | Remove |
-| `scripts/install-llvm.sh` & `scripts/bootstrap.sh` | `scripts/` | External LLVM setup / legacy shell script | Unused | **LEGACY UNUSED CODE** | Remove |
-| `internal/runtime/*.h` (45 files) | `internal/runtime/` | Obsolete C runtime headers not used by `.ydv` compiler | Unused | **LEGACY UNUSED CODE** | Remove |
-| `tmp_m105..m108_tests/*.obj` (17 files) | `tmp_m10*_tests/` | Leftover test `.obj` artifacts | Unused | **REMOVAL REQUIRED** | Remove |
-| `projects/industrial_diagnostics_agent/**/*.ps1` (2 files) | `projects/` | PowerShell telemetry/verify helpers | Test-only legacy | **REMOVAL REQUIRED** | Remove or replace with `.ydv` |
+## Categorized Dependencies
+
+1. **Compiler Build Dependencies:** Pure Qadav (`compiler/qyn_native.ydv`, `qyn_ir.ydv`, `qyn_regalloc.ydv`, `qyn_linker.ydv`, `qyn_incremental.ydv`). Zero Clang/LLVM/LLD/GCC/MSVC/Python/Go/Rust. *(Note: legacy `selfhost/codegen.ydv` still contains old `emit-llvm` code but is NOT part of `compiler/qyn_native.ydv`.)*
+2. **Runtime Dependencies:** Pure Qadav (`stdlib/*.ydv`) + **Windows x64 OS APIs** via PE32+ IAT (`KERNEL32.dll`, `WS2_32.dll`, `SECUR32.dll`, `CRYPT32.dll`). OS APIs are explicitly classified as Operating System Interfaces, not external compiler dependencies.
+3. **Bootstrap Dependencies:** `bootstrap/stage0/qyn_stage0_seed.exe` (`1,155,584 B`, `SHA256=99F36A5A1189822ECBFDA6F3320FC35CBB85886D1BE9C073D1FD43D67F00BE36`) — **checked-in precompiled Win64 PE32+ seed binary** (required for initial clean checkout). Orchestrated by pure Qadav [tools/qadav_boot.ydv](../tools/qadav_boot.ydv) via `cmd.exe`.
+4. **CI Dependencies:** [.github/workflows/ci.yml](../.github/workflows/ci.yml) (`actions/checkout@v4`, `shell: cmd`, `qyn_stage0_seed.exe`, `qadav_boot.ydv`, `qadav_ci_runner.ydv`). Zero `pwsh`/PowerShell.
+5. **Developer Tooling Dependencies:** Pure Qadav (`tools/qyn_cli.ydv`, `qadav_lsp.ydv`, `qadav_dbg.ydv`, `qpk_cli.ydv`).
+6. **Installer Dependencies:** [install_qadav.bat](../install_qadav.bat) (pure `cmd` batch + `qadav_boot.exe` + 4 `.ydv` tools).
+7. **Documentation-Only / Historical References:** `benchmarks/PHASE11_SPEED_BENCHMARKS.md`, `playground/app.js`, `projects/industrial_diagnostics_agent/README.md`, `projects/industrial_diagnostics_agent/.vscode/tasks.json`, `selfhost/README.md`, `docs/MILESTONE_ARCHIVE.md` contain historical prose/comments mentioning `clang` or deleted `.ps1` scripts; none are invoked by build/CI/runtime.
+8. **Test-Only Dependencies:** Pure Qadav ([tests/qadav_native_suite.ydv](../tests/qadav_native_suite.ydv), [tests/qadav_ci_runner.ydv](../tests/qadav_ci_runner.ydv)).

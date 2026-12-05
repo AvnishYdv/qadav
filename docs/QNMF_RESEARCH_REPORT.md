@@ -1,4 +1,4 @@
-# Qadav Neuro-Causal Memory Fabric (QNMF): Architecture, Native Compilation, Controlled CPU Ablations, and Empirical Trade-Offs
+﻿# Qadav Neuro-Causal Memory Fabric (QNMF): Architecture, Native Compilation, Controlled CPU Ablations, and Empirical Trade-Offs
 
 **Project:** Qadav (`.ydv`) — Independent AI/AGI-Native Systems Programming Language  
 **Phase / Milestone:** Phase 9 Capstone — M9.16 Revision (`M9.9–M9.15` Synthesis, Honest Reframing)  
@@ -27,7 +27,7 @@ Taken together, the Phase 9 evidence establishes QNMF as a **proposed, partially
 
 Contemporary machine learning research increasingly divides language modeling innovations from systems programming guarantees. Foundation model research generally assumes permissive Python runtimes (`libtorch`, CUDA shared objects, BLAS backends), opaque tensor memory allocations, post-hoc guardrail filters, and multi-terabyte GPU clusters before basic architectural invariants can even be compiled into standalone execution artifacts. Conversely, conventional systems languages (C, Rust, C++) deliver memory control and deterministic deployment without native primitives for uncertainty propagation (`confident<T>`), multi-timescale tensor state, cryptographically attested reasoning graphs (`QERA`), or compile-time/runtime proof witnesses (`TTPCR`).
 
-Qadav (`.ydv`) is an experimental, local-first systems and AI programming language designed to close that divide inside an independent self-hosted compiler (`bin/qyn.exe`, bootstrapped identically through Stage 0 Go -> Stage 1 Qadav -> Stage 2 Self -> Stage 3 Fixed-Point in Phase 8) backed by **`45` zero-libc Windows C runtime modules** (linking only `kernel32.lib` via `clang` and `lld`) and **`25` documented system inventions** (`6` defensive public-domain publications and `19` proprietary patent-pending mechanisms in [`docs/PATENTS.md`](file:///c:/Users/avnis/Downloads/Qadav/docs/PATENTS.md)).
+Qadav (`.ydv`) is an experimental, local-first systems and AI programming language designed to close that divide inside an independent self-hosted compiler (`bin/qyn.exe`, bootstrapped identically through Stage 0 Go -> Stage 1 Qadav -> Stage 2 Self -> Stage 3 Fixed-Point in Phase 8) backed by **`45` zero-libc Windows C runtime modules** (linking only `kernel32.lib` via `clang` and `lld`) and **`25` documented system inventions** (`6` defensive public-domain publications and `19` proprietary patent-pending mechanisms in [`docs/PATENTS.md`](PATENTS.md)).
 
 ### 1.1 The Phase 9 Scientific Integrity Mandate
 
@@ -92,7 +92,7 @@ Every theoretical mechanism in QNMF rests directly on peer-reviewed / canonical 
 
 ### 3.1 Formal Equations of the Six QNMF Pillars
 
-Formalized in [`docs/QNMF_MATH_SPEC.md`](file:///c:/Users/avnis/Downloads/Qadav/docs/QNMF_MATH_SPEC.md), QNMF models a discrete step $t \in \mathbb{N}$ mapping token/sensory input $x_t \in \mathbb{R}^{d_{\text{in}}}$ through latent causal state $S_t \in \mathbb{R}^{d_s}$, three memory manifolds $(M_s^{(t)}, M_w^{(t)}, M_l^{(t)})$, expert simplex routing $r_t \in \Delta^{K-1}$, world-model state $z_t \in \mathbb{R}^{d_z}$, cryptographic proof certificate $\kappa_t \in \mathcal{K}$, and deliberation budget $B_t \in \mathbb{R}_{\ge 0}$:
+Formalized in [`docs/QNMF_MATH_SPEC.md`](QNMF_MATH_SPEC.md), QNMF models a discrete step $t \in \mathbb{N}$ mapping token/sensory input $x_t \in \mathbb{R}^{d_{\text{in}}}$ through latent causal state $S_t \in \mathbb{R}^{d_s}$, three memory manifolds $(M_s^{(t)}, M_w^{(t)}, M_l^{(t)})$, expert simplex routing $r_t \in \Delta^{K-1}$, world-model state $z_t \in \mathbb{R}^{d_z}$, cryptographic proof certificate $\kappa_t \in \mathcal{K}$, and deliberation budget $B_t \in \mathbb{R}_{\ge 0}$:
 
 1. **Pillar 1 — Commutative Bilateral Causal State Dynamics ($S_t$):**
    To mitigate directional asymmetry in 1D causal convolutions, P1 applies a commutative symmetric projection $\Phi(x_t)$ with involution $\mathcal{T}$ and $\text{Sym}(M) = \frac{1}{2}(M + M^\top)$ inside a strictly damped diagonal state update ($\Lambda_t \in (0, 1)^{d_s}$):
@@ -285,7 +285,7 @@ Because each Task 1 evaluation runs over a fixed checkpoint and deterministic he
 
 ### 6.2 Assessment Against M9.10 Mathematical Propositions
 
-Table 8 audits each theoretical proposition in [`docs/QNMF_MATH_SPEC.md`](file:///c:/Users/avnis/Downloads/Qadav/docs/QNMF_MATH_SPEC.md) strictly against Phase 9 empirical outcomes, prohibiting speculative extrapolations beyond measured evidence.
+Table 8 audits each theoretical proposition in [`docs/QNMF_MATH_SPEC.md`](QNMF_MATH_SPEC.md) strictly against Phase 9 empirical outcomes, prohibiting speculative extrapolations beyond measured evidence.
 
 #### Table 8: M9.10 Mathematical Propositions & Falsifiable Predictions Evaluation
 

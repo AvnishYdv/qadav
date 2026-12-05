@@ -1,4 +1,4 @@
-# Qadav (`.ydv`)
+﻿# Qadav (`.ydv`)
 
 **Qadav** is an independent, self-hosted, zero-libc, security-focused systems and AI programming language compiling directly to native Windows x64 PE32+ executables via its Unified IR backend (`--ir-backend`).
 
@@ -23,9 +23,9 @@
 
 ## Documentation
 
-- [Study & Usage Guide](file:///c:/Users/avnis/Downloads/Qadav/docs/QADAV_STUDY_AND_USAGE_GUIDE.md)
-- [Benchmark & Language Comparison Report](file:///c:/Users/avnis/Downloads/Qadav/docs/QADAV_BENCHMARK_AND_COMPARISON_REPORT.md)
-- [Language Specification](file:///c:/Users/avnis/Downloads/Qadav/docs/QADAV_LANGUAGE_SPEC.md)
-- [Patent Implementation Matrix (25/25 Software Verified)](file:///c:/Users/avnis/Downloads/Qadav/docs/PATENT_IMPLEMENTATION_MATRIX.md)
-- [Progress Ledger](file:///c:/Users/avnis/Downloads/Qadav/docs/PROGRESS_LEDGER.md)
-- [Consolidated Milestone Archive (M89–M122)](file:///c:/Users/avnis/Downloads/Qadav/docs/MILESTONE_ARCHIVE.md)
+- [Study & Usage Guide](docs/QADAV_STUDY_AND_USAGE_GUIDE.md)
+- [Benchmark & Language Comparison Report](docs/QADAV_BENCHMARK_AND_COMPARISON_REPORT.md)
+- [Language Specification](docs/QADAV_LANGUAGE_SPEC.md)
+- [Patent Implementation Matrix (25/25 Software Verified)](docs/PATENT_IMPLEMENTATION_MATRIX.md)
+- [Progress Ledger](docs/PROGRESS_LEDGER.md)
+- [Consolidated Milestone Archive (M89–M122)](docs/MILESTONE_ARCHIVE.md)

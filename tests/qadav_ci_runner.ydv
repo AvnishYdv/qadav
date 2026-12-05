@@ -7,6 +7,8 @@ declare i64 @WaitForSingleObject(i64, i64)
 declare i64 @GetExitCodeProcess(i64, i64)
 declare i64 @CloseHandle(i64)
 declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @GetFileSize(i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
 declare i64 @WriteFile(i64, i64, i64, i64, i64)
 declare i64 @DeleteFileA(i64)
 declare i64 @CreateDirectoryA(i64, i64)
@@ -31,20 +33,42 @@ process _ci_strlen(text s) -> int64 {
     yield n;
 }
 
+process _ci_u16(int64 p, int64 off) -> int64 {
+    yield pe_get_byte(p, off) + (pe_get_byte(p, off + 1) * 256);
+}
+
 process _ci_write_src(text path, text content) -> int64 {
     int64 h = CreateFileA(path, 1073741824, 0, 0, 2, 128, 0);
     when h == (0 - 1) || h == 0 { yield 0 - 1; }
     int64 nw = VirtualAlloc(0, 16, 12288, 4);
+    when nw == 0 { CloseHandle(h); DeleteFileA(path); yield 0 - 1; }
     int64 len = _ci_strlen(content);
-    WriteFile(h, content, len, nw, 0);
-    CloseHandle(h);
+    int64 tot = 0;
+    int64 werr = 0;
+    cycle tot < len {
+        pe_set_u32(nw, 0, 0);
+        int64 wok = WriteFile(h, content + tot, len - tot, nw, 0);
+        int64 put = _ci_u32(nw, 0);
+        when wok == 0 || put == 0 { werr = 1; break; }
+        tot = tot + put;
+    }
+    int64 cok = CloseHandle(h);
     VirtualFree(nw, 0, 32768);
+    when werr != 0 || tot != len || cok == 0 {
+        DeleteFileA(path);
+        yield 0 - 2;
+    }
     yield 0;
 }
 
 process _ci_exec(text cmdline) -> int64 {
     int64 si = VirtualAlloc(0, 128, 12288, 4);
     int64 pi = VirtualAlloc(0, 64, 12288, 4);
+    when si == 0 || pi == 0 {
+        when si != 0 { VirtualFree(si, 0, 32768); }
+        when pi != 0 { VirtualFree(pi, 0, 32768); }
+        yield 0 - 1;
+    }
     pe_set_u32(si, 0, 104);
     int64 ok = CreateProcessA(0, cmdline, 0, 0, 0, 0, 0, 0, si, pi);
     when ok == 0 {
@@ -54,20 +78,48 @@ process _ci_exec(text cmdline) -> int64 {
     }
     int64 hp = _ci_u64(pi, 0);
     int64 ht = _ci_u64(pi, 8);
-    WaitForSingleObject(hp, 60000);
+    when hp == 0 {
+        when ht != 0 { CloseHandle(ht); }
+        VirtualFree(si, 0, 32768);
+        VirtualFree(pi, 0, 32768);
+        yield 0 - 1;
+    }
+    int64 wrc = WaitForSingleObject(hp, 60000);
+    when wrc == 258 {
+        emit "ERR_CI_WAIT_TIMEOUT";
+        CloseHandle(hp);
+        when ht != 0 { CloseHandle(ht); }
+        VirtualFree(si, 0, 32768);
+        VirtualFree(pi, 0, 32768);
+        yield 0 - 2;
+    }
+    when wrc != 0 {
+        emit "ERR_CI_WAIT_FAILED";
+        CloseHandle(hp);
+        when ht != 0 { CloseHandle(ht); }
+        VirtualFree(si, 0, 32768);
+        VirtualFree(pi, 0, 32768);
+        yield 0 - 3;
+    }
     int64 ec = VirtualAlloc(0, 16, 12288, 4);
-    GetExitCodeProcess(hp, ec);
+    int64 gec_ok = GetExitCodeProcess(hp, ec);
     int64 rc = _ci_u32(ec, 0);
     CloseHandle(hp);
-    CloseHandle(ht);
+    when ht != 0 { CloseHandle(ht); }
     VirtualFree(si, 0, 32768);
     VirtualFree(pi, 0, 32768);
     VirtualFree(ec, 0, 32768);
+    when gec_ok == 0 {
+        emit "ERR_CI_GET_EXIT_CODE";
+        yield 0 - 4;
+    }
     yield rc;
 }
 
 process _ci_check_compile_rc(text name, text src_code, int64 exp_rc) -> int64 {
-    _ci_write_src("bin\\_ci_tmp.ydv", src_code);
+    when _ci_write_src("bin\\_ci_tmp.ydv", src_code) != 0 {
+        emit "FAIL_WRITE_SRC:"; emit name; yield 1;
+    }
     int64 rc = _ci_exec("bin\\qyn_native.exe bin\\_ci_tmp.ydv -I stdlib --ir-backend -o bin\\_ci_tmp.exe");
     DeleteFileA("bin\\_ci_tmp.ydv");
     DeleteFileA("bin\\_ci_tmp.exe");
@@ -81,7 +133,9 @@ process _ci_check_compile_rc(text name, text src_code, int64 exp_rc) -> int64 {
 }
 
 process _ci_check_trap(text name, text src_code, text extra_cmd, int64 exp_rc) -> int64 {
-    _ci_write_src("bin\\_ci_tmp.ydv", src_code);
+    when _ci_write_src("bin\\_ci_tmp.ydv", src_code) != 0 {
+        emit "FAIL_WRITE_TRAP_SRC:"; emit name; yield 1;
+    }
     int64 crc = _ci_exec(extra_cmd);
     when crc != 0 {
         emit "FAIL_TRAP_COMPILE:";
@@ -139,15 +193,97 @@ process main() -> int64 {
     when _ci_check_trap("memdbg_ovf", "declare i64 @VirtualAlloc(i64, i64, i64, i64) declare i64 @pe_get_byte(i64, i64) process main() -> int64 { int64 p = VirtualAlloc(0, 64, 12288, 4); yield pe_get_byte(p, 9223372036854775800); }", "bin\\qyn_native.exe bin\\_ci_tmp.ydv --ir-backend --mem-debug -o bin\\_ci_tmp.exe", 99) != 0 { yield 19; }
     emit "[PASS] CI-04: Runtime Array OOB & --mem-debug Fault Injection Traps (rc=99)";
 
-    // 5. Native PE32+ --dll Export Compilation
-    _ci_write_src("bin\\_ci_tmp_dll.ydv", "export process q_add(int64 a, int64 b) -> int64 { yield a + b; }");
+    // 5. Native PE32+ --dll Export Compilation & Real .edata / Export Table Verification
+    when _ci_write_src("bin\\_ci_tmp_dll.ydv", "export process q_add(int64 a, int64 b) -> int64 { yield a + b; }") != 0 {
+        emit "FAIL_WRITE_DLL_SRC"; yield 20;
+    }
     when _ci_exec("bin\\qyn_native.exe bin\\_ci_tmp_dll.ydv --dll --ir-backend -o bin\\_ci_tmp.dll") != 0 {
         DeleteFileA("bin\\_ci_tmp_dll.ydv");
         emit "FAIL_DLL_BUILD"; yield 20;
     }
+    int64 dh = CreateFileA("bin\\_ci_tmp.dll", 0 - 2147483648, 1, 0, 3, 128, 0);
+    when dh == (0 - 1) || dh == 0 { DeleteFileA("bin\\_ci_tmp_dll.ydv"); DeleteFileA("bin\\_ci_tmp.dll"); emit "FAIL_DLL_OPEN"; yield 23; }
+    int64 dsz = GetFileSize(dh, 0);
+    when dsz < 1024 || dsz > 16777216 { CloseHandle(dh); DeleteFileA("bin\\_ci_tmp_dll.ydv"); DeleteFileA("bin\\_ci_tmp.dll"); emit "FAIL_DLL_SIZE"; yield 24; }
+    int64 dbuf = VirtualAlloc(0, dsz + 16, 12288, 4);
+    int64 dnr = VirtualAlloc(0, 16, 12288, 4);
+    int64 dtot = 0;
+    cycle dtot < dsz {
+        pe_set_u32(dnr, 0, 0);
+        int64 dok = ReadFile(dh, dbuf + dtot, dsz - dtot, dnr, 0);
+        int64 dgot = _ci_u32(dnr, 0);
+        when dok == 0 || dgot == 0 { break; }
+        dtot = dtot + dgot;
+    }
+    CloseHandle(dh);
+    VirtualFree(dnr, 0, 32768);
+    when dtot != dsz { VirtualFree(dbuf, 0, 32768); DeleteFileA("bin\\_ci_tmp_dll.ydv"); DeleteFileA("bin\\_ci_tmp.dll"); emit "FAIL_DLL_READ"; yield 25; }
+
+    // Validate MZ, PE, AMD64, IMAGE_FILE_DLL (0x2000), PE32+ (0x020B), DataDirectory[0]
+    int64 mz = _ci_u16(dbuf, 0);
+    int64 lfa = _ci_u32(dbuf, 60);
+    when mz != 23117 || lfa < 64 || (lfa + 264) > dsz { VirtualFree(dbuf, 0, 32768); DeleteFileA("bin\\_ci_tmp_dll.ydv"); DeleteFileA("bin\\_ci_tmp.dll"); emit "FAIL_DLL_MZ"; yield 26; }
+    int64 pesig = _ci_u32(dbuf, lfa);
+    int64 mach = _ci_u16(dbuf, lfa + 4);
+    int64 nsec = _ci_u16(dbuf, lfa + 6);
+    int64 szopt = _ci_u16(dbuf, lfa + 20);
+    int64 chars = _ci_u16(dbuf, lfa + 22);
+    int64 optm = _ci_u16(dbuf, lfa + 24);
+    int64 exp_rva = _ci_u32(dbuf, lfa + 136);
+    int64 exp_sz = _ci_u32(dbuf, lfa + 140);
+    when pesig != 17744 || mach != 34404 || (chars & 8192) == 0 || optm != 523 || exp_rva <= 0 || exp_sz < 40 {
+        VirtualFree(dbuf, 0, 32768); DeleteFileA("bin\\_ci_tmp_dll.ydv"); DeleteFileA("bin\\_ci_tmp.dll"); emit "FAIL_DLL_PE_HDR"; yield 27;
+    }
+
+    // Translate exp_rva -> exp_foff via Section Table
+    int64 sec_off = lfa + 24 + szopt;
+    int64 exp_foff = 0 - 1;
+    int64 exp_va_base = 0;
+    int64 exp_raw_base = 0;
+    int64 si_d = 0;
+    cycle si_d < nsec {
+        int64 sh = sec_off + (si_d * 40);
+        int64 vsz = _ci_u32(dbuf, sh + 8);
+        int64 va = _ci_u32(dbuf, sh + 12);
+        int64 rsz = _ci_u32(dbuf, sh + 16);
+        int64 rptr = _ci_u32(dbuf, sh + 20);
+        int64 span = vsz;
+        when rsz > span { span = rsz; }
+        when exp_rva >= va && exp_rva < (va + span) {
+            exp_va_base = va;
+            exp_raw_base = rptr;
+            exp_foff = rptr + (exp_rva - va);
+            break;
+        }
+        si_d = si_d + 1;
+    }
+    when exp_foff < 0 || (exp_foff + 40) > dsz {
+        VirtualFree(dbuf, 0, 32768); DeleteFileA("bin\\_ci_tmp_dll.ydv"); DeleteFileA("bin\\_ci_tmp.dll"); emit "FAIL_DLL_SEC_RVA"; yield 28;
+    }
+
+    int64 nfns = _ci_u32(dbuf, exp_foff + 20);
+    int64 nnames = _ci_u32(dbuf, exp_foff + 24);
+    int64 eat_rva = _ci_u32(dbuf, exp_foff + 28);
+    int64 ent_rva = _ci_u32(dbuf, exp_foff + 32);
+    int64 eot_rva = _ci_u32(dbuf, exp_foff + 36);
+    when nfns < 1 || nnames < 1 {
+        VirtualFree(dbuf, 0, 32768); DeleteFileA("bin\\_ci_tmp_dll.ydv"); DeleteFileA("bin\\_ci_tmp.dll"); emit "FAIL_DLL_EXP_CNT"; yield 29;
+    }
+    int64 eat_foff = exp_raw_base + (eat_rva - exp_va_base);
+    int64 ent_foff = exp_raw_base + (ent_rva - exp_va_base);
+    int64 eot_foff = exp_raw_base + (eot_rva - exp_va_base);
+    int64 name_rva = _ci_u32(dbuf, ent_foff);
+    int64 name_foff = exp_raw_base + (name_rva - exp_va_base);
+    int64 ord = _ci_u16(dbuf, eot_foff);
+    int64 fn_rva = _ci_u32(dbuf, eat_foff + (ord * 4));
+    // Verify exported name == "q_add\0" (113, 95, 97, 100, 100, 0) and fn_rva > 0
+    when pe_get_byte(dbuf, name_foff) != 113 || pe_get_byte(dbuf, name_foff + 1) != 95 || pe_get_byte(dbuf, name_foff + 2) != 97 || pe_get_byte(dbuf, name_foff + 3) != 100 || pe_get_byte(dbuf, name_foff + 4) != 100 || pe_get_byte(dbuf, name_foff + 5) != 0 || fn_rva <= 0 {
+        VirtualFree(dbuf, 0, 32768); DeleteFileA("bin\\_ci_tmp_dll.ydv"); DeleteFileA("bin\\_ci_tmp.dll"); emit "FAIL_DLL_QADD_MISMATCH"; yield 30;
+    }
+    VirtualFree(dbuf, 0, 32768);
     DeleteFileA("bin\\_ci_tmp_dll.ydv");
     DeleteFileA("bin\\_ci_tmp.dll");
-    emit "[PASS] CI-05: PE32+ --dll Export Compilation";
+    emit "[PASS] CI-05: PE32+ --dll Export Table (.edata EAT/ENT/EOT & 'q_add' RVA) Verified";
 
     // 6. Stdlib JSON + CSV + SHA3-256 End-to-End Compilation & Execution
     when _ci_check_trap("json_csv", "import json;\nimport csv;\nprocess main() -> int64 { when json_validate(\"{\\\"a\\\":1}\") != 1 { yield 1; } when csv_count_fields(\"a,b,c\") != 3 { yield 2; } yield 0; }", "bin\\qyn_native.exe bin\\_ci_tmp.ydv -I stdlib --ir-backend -o bin\\_ci_tmp.exe", 0) != 0 { yield 21; }

@@ -1,6 +1,6 @@
-# Qadav (.ydv) — Existing 25-Patent Implementation Matrix
+﻿# Qadav (.ydv) — Existing 25-Patent Implementation Matrix
 
-**Note:** This matrix tracks the **25 existing defensive/patent-pending inventions** in [docs/PATENTS.md](file:///c:/Users/avnis/Downloads/Qadav/docs/PATENTS.md). They are strictly separate from M105's 25 new computational innovations ([M105_IMPLEMENTATION_MATRIX.md](file:///c:/Users/avnis/Downloads/Qadav/M105_IMPLEMENTATION_MATRIX.md)).
+**Note:** This matrix tracks the **25 existing defensive/patent-pending inventions** in [docs/PATENTS.md](PATENTS.md). They are strictly separate from M105's 25 new computational innovations ([M105_IMPLEMENTATION_MATRIX.md](../M105_IMPLEMENTATION_MATRIX.md)).
 
 | # | Patent Title (`docs/PATENTS.md`) | Primary Location | Current Status |
 |---:|---|---|---|

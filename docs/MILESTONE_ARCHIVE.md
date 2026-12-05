@@ -753,7 +753,7 @@ QNMF-v4 (`QNMFv4Engine` in `stdlib/qnmf_v4.ydv`) preserves QNMF's interference-f
 **Date:** 2026-12-03  
 **Milestone:** M105 — 25 Original Computational Innovations (Beyond Conventional Programming and AI Architectures)  
 **Verified Compiler:** `bin/qyn_native.exe` (`SHA256=CE40DAE19823A995D27AC772EF9C84A221D5184A94EC65D4B1B4FC6F322593DC`, `1,055,232 B`, `Stage1==Stage2==Stage3`)  
-**Patent Separation:** The 25 existing patents in [docs/PATENTS.md](file:///c:/Users/avnis/Downloads/Qadav/docs/PATENTS.md) (`#1..#25`) are maintained separately in [PATENT_IMPLEMENTATION_MATRIX.md](file:///c:/Users/avnis/Downloads/Qadav/docs/PATENT_IMPLEMENTATION_MATRIX.md). No legal novelty or patentability claims are made.
+**Patent Separation:** The 25 existing patents in [docs/PATENTS.md](PATENTS.md) (`#1..#25`) are maintained separately in [PATENT_IMPLEMENTATION_MATRIX.md](PATENT_IMPLEMENTATION_MATRIX.md). No legal novelty or patentability claims are made.
 
 ---
 
@@ -964,7 +964,7 @@ QNMF-v4 (`QNMFv4Engine` in `stdlib/qnmf_v4.ydv`) preserves QNMF's interference-f
 
 **Date:** 2026-12-03  
 **Hardware:** Windows 10/11 x64 CPU-only (`8 GB` RAM target, `GetTickCount64` millisecond timer)  
-**Test Script:** [test_m105_innovations.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m105_innovations.ps1)
+**Test Script:** [test_m105_innovations.ps1](../scripts/test_m105_innovations.ps1)
 
 ---
 
@@ -1030,7 +1030,7 @@ QNMF-v4 (`QNMFv4Engine` in `stdlib/qnmf_v4.ydv`) preserves QNMF's interference-f
 ---
 
 ## 1. Existing 25 Patents (Strictly Separate from M105's 25 New Innovations)
-Recorded in [docs/PATENTS.md](file:///c:/Users/avnis/Downloads/Qadav/docs/PATENTS.md) (`#1..#25`):
+Recorded in [docs/PATENTS.md](PATENTS.md) (`#1..#25`):
 1. Zero-Libc Neural Network & Tensor Runtime
 2. Prime-Symbolic Knowledge Engine
 3. Quasinary Computing & Topological Energy Minimization
@@ -1142,7 +1142,7 @@ Under $\text{SoundFuse}(i)$, replacing the triple with $\text{T\_FUSED\_LINEAR\_
 # M106 Comparative Benchmarks — Cost, Quality, Memory & Scaling
 
 **Date:** 2026-12-03  
-**Test Suite:** [test_m106_low_cost_ai.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m106_low_cost_ai.ps1)
+**Test Suite:** [test_m106_low_cost_ai.ps1](../scripts/test_m106_low_cost_ai.ps1)
 
 ---
 
@@ -1167,8 +1167,8 @@ Under $\text{SoundFuse}(i)$, replacing the triple with $\text{T\_FUSED\_LINEAR\_
 # M106 Distributed AI Report — Independent Multi-Process Execution
 
 **Date:** 2026-12-03  
-**Executables:** [m106_worker.ydv](file:///c:/Users/avnis/Downloads/Qadav/tools/m106_worker.ydv), [m106_coord.ydv](file:///c:/Users/avnis/Downloads/Qadav/tools/m106_coord.ydv)  
-**Supporting Modules:** [dist_sched.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/dist_sched.ydv), [distributed.ydv](file:///c:/Users/avnis/Downloads/Qadav/internal/qadav_native/distributed.ydv)
+**Executables:** [m106_worker.ydv](../tools/m106_worker.ydv), [m106_coord.ydv](../tools/m106_coord.ydv)  
+**Supporting Modules:** [dist_sched.ydv](../stdlib/dist_sched.ydv), [distributed.ydv](../internal/qadav_native/distributed.ydv)
 
 ---
 
@@ -1198,10 +1198,10 @@ Rather than simulating distribution inside a single process, M106 launches **two
 
 ## 1. Executive Summary
 M106 delivers Qadav-native infrastructure to measurably reduce AI model storage, memory bandwidth, and deployment footprint while preserving accuracy:
-- **Native Inference Engine ([inference_engine.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/inference_engine.ydv)):** Arena-backed `LowCostQ8MLP` reduces checkpoint size from `176 B` (`float64`) to `28 B` (`Q8`, `6.29x` reduction including header; `8x` per weight) while maintaining `5/5` accuracy across all `5` random seeds (`25/25` total checks).
-- **QNMF-Q8 Low-Cost Engine ([qnmf_lowcost.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/qnmf_lowcost.ydv)):** `QnmfCompactQ8` compresses QNMF-v4 slot matrices from `16,384 B` to `2,048 B` (`8.0x` exact reduction at $D=16, S=8$) while preserving `4/4` continual retention across all `5` seeds (`20/20`).
-- **Hardware-Neutral Quantum-Inspired Interface ([quantum_neutral.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/quantum_neutral.ydv)):** `QNeutralCircuit` dispatches Clifford tableau (`O(n^2)`), classical statevector (`<=24` qubits), or low-rank MPS (`O(n)`), explicitly labeled `is_hardware_qpu = 0`.
-- **Independent-Process Distributed Inference ([m106_worker.ydv](file:///c:/Users/avnis/Downloads/Qadav/tools/m106_worker.ydv), [m106_coord.ydv](file:///c:/Users/avnis/Downloads/Qadav/tools/m106_coord.ydv)):** Two independent Windows OS processes communicate over WinSock2 TCP `127.0.0.1:18106` (`32` bytes total payload, `rtt_ms=0`), executing real Q8 inference remotely.
+- **Native Inference Engine ([inference_engine.ydv](../stdlib/inference_engine.ydv)):** Arena-backed `LowCostQ8MLP` reduces checkpoint size from `176 B` (`float64`) to `28 B` (`Q8`, `6.29x` reduction including header; `8x` per weight) while maintaining `5/5` accuracy across all `5` random seeds (`25/25` total checks).
+- **QNMF-Q8 Low-Cost Engine ([qnmf_lowcost.ydv](../stdlib/qnmf_lowcost.ydv)):** `QnmfCompactQ8` compresses QNMF-v4 slot matrices from `16,384 B` to `2,048 B` (`8.0x` exact reduction at $D=16, S=8$) while preserving `4/4` continual retention across all `5` seeds (`20/20`).
+- **Hardware-Neutral Quantum-Inspired Interface ([quantum_neutral.ydv](../stdlib/quantum_neutral.ydv)):** `QNeutralCircuit` dispatches Clifford tableau (`O(n^2)`), classical statevector (`<=24` qubits), or low-rank MPS (`O(n)`), explicitly labeled `is_hardware_qpu = 0`.
+- **Independent-Process Distributed Inference ([m106_worker.ydv](../tools/m106_worker.ydv), [m106_coord.ydv](../tools/m106_coord.ydv)):** Two independent Windows OS processes communicate over WinSock2 TCP `127.0.0.1:18106` (`32` bytes total payload, `rtt_ms=0`), executing real Q8 inference remotely.
 - **Local Memory-Augmented QA App:** `4/4` exact fact retrieval over `QnmfCompactQ8` (`slot_bytes=256`, measured `peak_ram_kb=2532` = `2.47 MB` total process working set).
 
 ## 2. Honest Boundaries & Next Bottlenecks
@@ -1219,8 +1219,8 @@ M106 delivers Qadav-native infrastructure to measurably reduce AI model storage,
 
 **Date:** 2026-12-03  
 **Cross-References (Kept Strictly Separate):**
-- Existing 25 Patents: [PATENT_IMPLEMENTATION_MATRIX.md](file:///c:/Users/avnis/Downloads/Qadav/docs/PATENT_IMPLEMENTATION_MATRIX.md)
-- M105 25 Innovations: [M105_IMPLEMENTATION_MATRIX.md](file:///c:/Users/avnis/Downloads/Qadav/M105_IMPLEMENTATION_MATRIX.md)
+- Existing 25 Patents: [PATENT_IMPLEMENTATION_MATRIX.md](PATENT_IMPLEMENTATION_MATRIX.md)
+- M105 25 Innovations: [M105_IMPLEMENTATION_MATRIX.md](../M105_IMPLEMENTATION_MATRIX.md)
 
 | Cost Dimension | Mechanism | Module | Measured Reduction | Trade-Off / Caveat |
 |---|---|---|---|---|
@@ -1286,7 +1286,7 @@ $$\hat{M}_{s,ij} = \text{round}\!\left(\frac{M_{s,ij}}{\alpha_s}\right) \in [-12
 # M106 Quantum-Inspired & Hardware-Neutral Computation Report
 
 **Date:** 2026-12-03  
-**Modules:** [quantum_neutral.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/quantum_neutral.ydv), [quantum_ai.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/quantum_ai.ydv), [quantum.ydv](file:///c:/Users/avnis/Downloads/Qadav/internal/qadav_native/quantum.ydv)
+**Modules:** [quantum_neutral.ydv](../stdlib/quantum_neutral.ydv), [quantum_ai.ydv](../stdlib/quantum_ai.ydv), [quantum.ydv](../internal/qadav_native/quantum.ydv)
 
 ---
 
@@ -1509,14 +1509,14 @@ All executions in M106 are **classical CPU simulations** or **quantum-inspired t
 ## 1. Summary of M108 Engineering Advances
 1. **True 256-bit VEX AVX2 in Unified IR (`M108-F`):**
    - Added IR opcodes `29=AVX2_CPUID` (`cpuid_leaf7_ebx`) and `30=AVX2_DOT4_F64` (`avx2_dot4_f64`) to `compiler/qyn_ir.ydv` (verifier + DCE/copy-prop), `compiler/qyn_regalloc.ydv` (VEX machine code `C5 FD 10 08`, `C5 F5 59 C2`, `C4 E3 7D 19 C1 01`, `C5 F8 77`), and `compiler/qyn_native.ydv`.
-   - Integrated runtime CPUID-gated `ai_dot_avx2_f64` with scalar fallback in [avx2_ai.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/avx2_ai.ydv): **`15 ms` vs `32 ms` scalar** (`2.13x` speedup over 10,000 dot products of `n=259`), VEX bytes verified in compiled `.exe`.
+   - Integrated runtime CPUID-gated `ai_dot_avx2_f64` with scalar fallback in [avx2_ai.ydv](../stdlib/avx2_ai.ydv): **`15 ms` vs `32 ms` scalar** (`2.13x` speedup over 10,000 dot products of `n=259`), VEX bytes verified in compiled `.exe`.
 2. **Unified IR Intrinsic Lowering (`M108-A` / `M108-C`):**
    - Added `pe_set_u16` (`flg=6`) and `pe_set_u32` (`flg=7`) lowering in `qyn_native.ydv` and `qyn_regalloc.ydv`.
    - Full `qyn_native.ydv` self-compilation via `--ir-backend` remains **Partial / Blocked (`SELF_IR_RC=24`)** due to `qadav_file_*`, `qadav_free`, `rt_strlen`, and `128`-fn / `128 KB` IR backend limits.
 3. **Hardened Automatic Memory Management (`M108-D`):**
-   - Added `am_cycle_reclaim_pair` to [automem.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/automem.ydv) and verified `5,000`-cycle stress test (`63 ms`, `live=0/0`, zero leaks, cyclic pair reclaimed).
+   - Added `am_cycle_reclaim_pair` to [automem.ydv](../stdlib/automem.ydv) and verified `5,000`-cycle stress test (`63 ms`, `live=0/0`, zero leaks, cyclic pair reclaimed).
 4. **QNMF $D=64$ 5-Seed Validation & `#7` Persistent Associative Memory (`M108-H` / `M108-J`):**
-   - Implemented `qnmf_q8_save_persistent` / `qnmf_q8_load_persistent` with FNV-1a checksum in [qnmf_lowcost.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/qnmf_lowcost.ydv).
+   - Implemented `qnmf_q8_save_persistent` / `qnmf_q8_load_persistent` with FNV-1a checksum in [qnmf_lowcost.ydv](../stdlib/qnmf_lowcost.ydv).
    - Verified `65,696 B` roundtrip (`16/16`) and `80/80` across 5 seeds (`42, 123, 999, 2026, 7777`), closing Innovation `#7` (`18/25` verified).
 
 ## 2. Honest Non-Complete / Blocked Items
@@ -1869,7 +1869,7 @@ All executions in M106 are **classical CPU simulations** or **quantum-inspired t
 
 # M109 Progress Ledger Update
 
-Updated [docs/PROGRESS_LEDGER.md](file:///c:/Users/avnis/Downloads/Qadav/docs/PROGRESS_LEDGER.md) with M109's three independent scoring tracks:
+Updated [docs/PROGRESS_LEDGER.md](PROGRESS_LEDGER.md) with M109's three independent scoring tracks:
 
 1. **8-Category Ecosystem Score:** `97.78%` -> `98.18%` (`+0.40%`)
 2. **Score A (21-Category Programming Language Audit):** `95.35%` -> `96.15%` (`+0.80%`; Strict 24-Criterion Gate: `19.0/24 = 79.17%` -> `20.0/24 = 83.33%`)
@@ -2156,7 +2156,7 @@ Updated [docs/PROGRESS_LEDGER.md](file:///c:/Users/avnis/Downloads/Qadav/docs/PR
 
 # M110 Progress Ledger Update
 
-Updated [docs/PROGRESS_LEDGER.md](file:///c:/Users/avnis/Downloads/Qadav/docs/PROGRESS_LEDGER.md) with M110's three independent scoring tracks:
+Updated [docs/PROGRESS_LEDGER.md](PROGRESS_LEDGER.md) with M110's three independent scoring tracks:
 
 1. **8-Category Ecosystem Score:** `98.18%` -> `98.58%` (`+0.40%`)
 2. **Score A (21-Category Programming Language Audit):** `96.15%` -> `96.75%` (`+0.60%`; Strict 24-Criterion Gate: `20.0/24 = 83.33%` -> `21.0/24 = 87.50%`)
@@ -2614,7 +2614,7 @@ M92 closed the critical compiler capacity bottleneck (`56,428`-token `tok_table`
 | M91 | **91.25%** | +0.75% | `agke_tamper`, `tensor<float64>[R,C]`, `@gpu gpu_matmul`, `stack_cap_neg_rc=18` |
 | **M92** | **92.55%** | **+1.30%** | `16 MB` ctx / `524K` tokens, native generics + constraints + monomorphization, `Vec`/`Map`/`Set`/`Option`/`Result`, 9 stdlib modules, aliased modules, exhaustive `match`, `for-in`, `selfhost` parity, 7/7 real apps, `BIN==S1==S2==S3==S4` |
 
-See [docs/PROGRESS_LEDGER.md](file:///C:/Users/avnis/Downloads/Qadav/docs/PROGRESS_LEDGER.md) for the full 8-category breakdown.
+See [docs/PROGRESS_LEDGER.md](PROGRESS_LEDGER.md) for the full 8-category breakdown.
 
 
 ---
@@ -2762,8 +2762,8 @@ In `compiler/qyn_native.ydv` (`match` statement):
 # M92 Self-Host Parity Report
 
 ## Self-Hosted Frontend Updates
-- [selfhost/ast_nodes.ydv](file:///C:/Users/avnis/Downloads/Qadav/selfhost/ast_nodes.ydv): Added `GenericParamNode`, `GenericTypeNode`, `GenericProcDeclNode`, `GenericRecordDeclNode`, `GenericVariantDeclNode`, `GenericCallExprNode`, `ForInStmtNode`, `ForRangeStmtNode`, `ImportAliasNode`.
-- [selfhost/checker.ydv](file:///C:/Users/avnis/Downloads/Qadav/selfhost/checker.ydv): Added `check_generic_arity` and `check_generic_bound` matching `compiler/qyn_native.ydv` (`numeric` = `int64`/`float64`, `comparable` = `int64`/`float64`/`text`).
+- [selfhost/ast_nodes.ydv](../selfhost/ast_nodes.ydv): Added `GenericParamNode`, `GenericTypeNode`, `GenericProcDeclNode`, `GenericRecordDeclNode`, `GenericVariantDeclNode`, `GenericCallExprNode`, `ForInStmtNode`, `ForRangeStmtNode`, `ImportAliasNode`.
+- [selfhost/checker.ydv](../selfhost/checker.ydv): Added `check_generic_arity` and `check_generic_bound` matching `compiler/qyn_native.ydv` (`numeric` = `int64`/`float64`, `comparable` = `int64`/`float64`/`text`).
 
 ## Fixed-Point Bootstrap Verification
 - `BIN == S1 == S2 == S3 == S4` (`MATCH_ALL=True`)
@@ -2778,15 +2778,15 @@ In `compiler/qyn_native.ydv` (`match` statement):
 # M92 Standard Library Expansion Report
 
 ## New Pure-Qadav Standard Library Modules (`stdlib/`)
-1. [stdlib/option.ydv](file:///C:/Users/avnis/Downloads/Qadav/stdlib/option.ydv) — `Option<T>`, `opt_is_some`, `opt_is_none`, `opt_unwrap_or`
-2. [stdlib/result.ydv](file:///C:/Users/avnis/Downloads/Qadav/stdlib/result.ydv) — `Result<T, E>`, `res_is_ok`, `res_is_err`, `res_unwrap_or`
-3. [stdlib/vec.ydv](file:///C:/Users/avnis/Downloads/Qadav/stdlib/vec.ydv) — `Vec<T>` (`vec_new`, `vec_len`, `vec_push`, `vec_get`, `vec_get_opt`, `vec_set`, `vec_pop`, `vec_clear`)
-4. [stdlib/map.ydv](file:///C:/Users/avnis/Downloads/Qadav/stdlib/map.ydv) — `Map<K, V>` (open addressing + tombstone + auto-rehash) and `TextMap<V>` (FNV-1a + byte equality)
-5. [stdlib/set.ydv](file:///C:/Users/avnis/Downloads/Qadav/stdlib/set.ydv) — `Set<T>` (`set_new`, `set_add`, `set_has`, `set_remove`, `set_len`)
-6. [stdlib/iterator.ydv](file:///C:/Users/avnis/Downloads/Qadav/stdlib/iterator.ydv) — `iter_contains`, `iter_count_eq`, `iter_sum_i64`, `iter_min_i64`, `iter_max_i64`
-7. [stdlib/memory.ydv](file:///C:/Users/avnis/Downloads/Qadav/stdlib/memory.ydv) — `mem_alloc_bytes`, `mem_zero`, `mem_copy`
-8. [stdlib/filesystem.ydv](file:///C:/Users/avnis/Downloads/Qadav/stdlib/filesystem.ydv) — `fs_exists`, `fs_write_text`, `fs_read_text`, `fs_delete`
-9. [stdlib/time.ydv](file:///C:/Users/avnis/Downloads/Qadav/stdlib/time.ydv) — `time_now_ms`, `time_elapsed_ms`, `time_sleep_ms`
+1. [stdlib/option.ydv](../stdlib/option.ydv) — `Option<T>`, `opt_is_some`, `opt_is_none`, `opt_unwrap_or`
+2. [stdlib/result.ydv](../stdlib/result.ydv) — `Result<T, E>`, `res_is_ok`, `res_is_err`, `res_unwrap_or`
+3. [stdlib/vec.ydv](../stdlib/vec.ydv) — `Vec<T>` (`vec_new`, `vec_len`, `vec_push`, `vec_get`, `vec_get_opt`, `vec_set`, `vec_pop`, `vec_clear`)
+4. [stdlib/map.ydv](../stdlib/map.ydv) — `Map<K, V>` (open addressing + tombstone + auto-rehash) and `TextMap<V>` (FNV-1a + byte equality)
+5. [stdlib/set.ydv](../stdlib/set.ydv) — `Set<T>` (`set_new`, `set_add`, `set_has`, `set_remove`, `set_len`)
+6. [stdlib/iterator.ydv](../stdlib/iterator.ydv) — `iter_contains`, `iter_count_eq`, `iter_sum_i64`, `iter_min_i64`, `iter_max_i64`
+7. [stdlib/memory.ydv](../stdlib/memory.ydv) — `mem_alloc_bytes`, `mem_zero`, `mem_copy`
+8. [stdlib/filesystem.ydv](../stdlib/filesystem.ydv) — `fs_exists`, `fs_write_text`, `fs_read_text`, `fs_delete`
+9. [stdlib/time.ydv](../stdlib/time.ydv) — `time_now_ms`, `time_elapsed_ms`, `time_sleep_ms`
 
 All 9 modules passed `bin/qyn_native.exe --check` (`rc=0`) and executed together in native integration tests.
 
@@ -2844,10 +2844,10 @@ All 9 modules passed `bin/qyn_native.exe --check` (`rc=0`) and executed together
 ## Executive Summary
 M93 advanced Qadav's native compilation engine, LLVM independence, and optimization architecture with reproducible execution evidence:
 1. **M92 Defect Closure & Capacity (`Phase A`):** Added compile-time `for ... in ...` collection mutation borrow-lock guard (`code=19`), expanded `fn_table` from `512` to `4,096` functions (`1,000` functions compiled & executed in `145 ms`), and measured `.text` usage at `414,935 / 524,288` (`79.1%`).
-2. **Typed Native IR, Verifier & 8-Pass Optimizer ([compiler/qyn_ir.ydv](file:///C:/Users/avnis/Downloads/Qadav/compiler/qyn_ir.ydv)):** Implemented `IRModule`, `ir_verify` (catching invalid opcodes, type mismatches `code=2`, invalid branch targets `code=3`, unreachable blocks `code=4`, missing terminators `code=5`, invalid operands `code=6`), and `ir_optimize` (constant folding, constant/copy propagation, strength reduction, local CSE, CFG simplification, DCE — reducing 6 IR instructions to 2).
-3. **Linear-Scan Register Allocator & Standalone PE32+ Emitter ([compiler/qyn_regalloc.ydv](file:///C:/Users/avnis/Downloads/Qadav/compiler/qyn_regalloc.ydv)):** Implemented live-interval computation, furthest-endpoint spilling (`K=3` forced `peak_live=4, spills=2`), x86-64 machine code emission, and `1,536`-byte standalone Win64 PE32+ generation executed on Windows (`exit=42`).
-4. **Hardware-Aware CPUID & Constant Folding ([compiler/qyn_native.ydv](file:///C:/Users/avnis/Downloads/Qadav/compiler/qyn_native.ydv)):** Added native `cpuid_leaf1_ecx()` and `cpuid_leaf7_ebx()` builtins (`avx=1, fma=1, avx2=1` on host) plus compile-time integer constant folding (`(10+20)*3-48 = 42`).
-5. **Incremental Compilation Cache ([compiler/qyn_incremental.ydv](file:///C:/Users/avnis/Downloads/Qadav/compiler/qyn_incremental.ydv)):** Implemented FNV-1a 64-bit dependency/version/config key hashing + hex manifest validation (`hit1=1, miss_dep=0, miss_ver=0, miss_corrupt=0`).
+2. **Typed Native IR, Verifier & 8-Pass Optimizer ([compiler/qyn_ir.ydv](../compiler/qyn_ir.ydv)):** Implemented `IRModule`, `ir_verify` (catching invalid opcodes, type mismatches `code=2`, invalid branch targets `code=3`, unreachable blocks `code=4`, missing terminators `code=5`, invalid operands `code=6`), and `ir_optimize` (constant folding, constant/copy propagation, strength reduction, local CSE, CFG simplification, DCE — reducing 6 IR instructions to 2).
+3. **Linear-Scan Register Allocator & Standalone PE32+ Emitter ([compiler/qyn_regalloc.ydv](../compiler/qyn_regalloc.ydv)):** Implemented live-interval computation, furthest-endpoint spilling (`K=3` forced `peak_live=4, spills=2`), x86-64 machine code emission, and `1,536`-byte standalone Win64 PE32+ generation executed on Windows (`exit=42`).
+4. **Hardware-Aware CPUID & Constant Folding ([compiler/qyn_native.ydv](../compiler/qyn_native.ydv)):** Added native `cpuid_leaf1_ecx()` and `cpuid_leaf7_ebx()` builtins (`avx=1, fma=1, avx2=1` on host) plus compile-time integer constant folding (`(10+20)*3-48 = 42`).
+5. **Incremental Compilation Cache ([compiler/qyn_incremental.ydv](../compiler/qyn_incremental.ydv)):** Implemented FNV-1a 64-bit dependency/version/config key hashing + hex manifest validation (`hit1=1, miss_dep=0, miss_ver=0, miss_corrupt=0`).
 6. **6 Real Native Software Projects (`examples/m93_apps/o1..o6`):** All `6/6` compiled and ran cleanly (`compile=0, run=0`), including `o6_standalone_pe.ydv` generating and executing `tmp_o6_out.exe` (`exit=42`) with zero LLVM/Clang/LLD.
 
 
@@ -2865,7 +2865,7 @@ M93 advanced Qadav's native compilation engine, LLVM independence, and optimizat
 | M92 | **92.55%** | +1.30% | `16 MB` ctx / `524K` tokens, generics + constraints, `Vec`/`Map`/`Set`/`Option`/`Result`, exhaustive `match`, `for-in`, 7/7 apps |
 | **M93** | **93.70%** | **+1.15%** | `for-in` borrow lock (`code=19`), `fn_table` 4,096 (`1k` fns `145 ms`), `qyn_ir.ydv` (IR+Verifier+8-pass Opt), `qyn_regalloc.ydv` (Linear-Scan RegAlloc + Standalone PE `exit=42`), `cpuid` builtins (`avx2=1, fma=1`), constant folding, `qyn_incremental.ydv`, 6/6 apps |
 
-See [docs/PROGRESS_LEDGER.md](file:///C:/Users/avnis/Downloads/Qadav/docs/PROGRESS_LEDGER.md) for the 8-category breakdown.
+See [docs/PROGRESS_LEDGER.md](PROGRESS_LEDGER.md) for the 8-category breakdown.
 
 
 ---
@@ -2901,7 +2901,7 @@ See [docs/PROGRESS_LEDGER.md](file:///C:/Users/avnis/Downloads/Qadav/docs/PROGRE
 
 # M93 Hardware Optimization Report
 
-- **CPU Feature Detection:** Implemented native `cpuid_leaf1_ecx()` and `cpuid_leaf7_ebx()` builtins in [compiler/qyn_native.ydv](file:///C:/Users/avnis/Downloads/Qadav/compiler/qyn_native.ydv).
+- **CPU Feature Detection:** Implemented native `cpuid_leaf1_ecx()` and `cpuid_leaf7_ebx()` builtins in [compiler/qyn_native.ydv](../compiler/qyn_native.ydv).
 - **Live Host Results (Intel Core i5-6200U):** `avx=1`, `fma=1`, `avx2=1`.
 - **Fallback Safety:** Programs check `has_avx2`/`has_fma` at runtime before dispatching SIMD paths and retain scalar fallbacks (`o3_math_cpuid.ydv`).
 
@@ -2911,7 +2911,7 @@ See [docs/PROGRESS_LEDGER.md](file:///C:/Users/avnis/Downloads/Qadav/docs/PROGRE
 
 # M93 Incremental Compilation Report
 
-**Module:** [compiler/qyn_incremental.ydv](file:///C:/Users/avnis/Downloads/Qadav/compiler/qyn_incremental.ydv)
+**Module:** [compiler/qyn_incremental.ydv](../compiler/qyn_incremental.ydv)
 - **Dependency Hashing:** FNV-1a 64-bit hash over `compiler_ver | config_flags | entry_src | dep_src[0..N]`, serialized as `QINC:<16-hex-digits>`.
 - **Verified Invalidation Cases:**
   - Unchanged entry + deps -> `hit1=1` (cache hit, `0` recompile)
@@ -2964,8 +2964,8 @@ See [docs/PROGRESS_LEDGER.md](file:///C:/Users/avnis/Downloads/Qadav/docs/PROGRE
 
 # M93 Native Codegen Report
 
-- **Production Compiler Codegen ([compiler/qyn_native.ydv](file:///C:/Users/avnis/Downloads/Qadav/compiler/qyn_native.ydv)):** Direct Win64 x86-64 machine code generation with M93 compile-time constant folding (`48 B8 imm64` in-place folding in `qyn_try_direct_int_binop`) and `cpuid_leaf1_ecx`/`cpuid_leaf7_ebx` intrinsics.
-- **IR-to-x64 Backend ([compiler/qyn_regalloc.ydv](file:///C:/Users/avnis/Downloads/Qadav/compiler/qyn_regalloc.ydv)):** `ir_codegen_x64` lowers register-allocated `IRModule` instructions (`CONST`, `MOV`, `ADD`, `SUB`, `MUL`, `SHL`, `RET`) into x86-64 machine code (`167` bytes for 7-op spilling test, `85` bytes for `o6_standalone_pe`).
+- **Production Compiler Codegen ([compiler/qyn_native.ydv](../compiler/qyn_native.ydv)):** Direct Win64 x86-64 machine code generation with M93 compile-time constant folding (`48 B8 imm64` in-place folding in `qyn_try_direct_int_binop`) and `cpuid_leaf1_ecx`/`cpuid_leaf7_ebx` intrinsics.
+- **IR-to-x64 Backend ([compiler/qyn_regalloc.ydv](../compiler/qyn_regalloc.ydv)):** `ir_codegen_x64` lowers register-allocated `IRModule` instructions (`CONST`, `MOV`, `ADD`, `SUB`, `MUL`, `SHL`, `RET`) into x86-64 machine code (`167` bytes for 7-op spilling test, `85` bytes for `o6_standalone_pe`).
 - **Verification:** Both backends emit executables that run natively on Windows x86-64 with exact exit codes (`42`, `0`).
 
 
@@ -2974,7 +2974,7 @@ See [docs/PROGRESS_LEDGER.md](file:///C:/Users/avnis/Downloads/Qadav/docs/PROGRE
 
 # M93 Native IR Architecture
 
-**Module:** [compiler/qyn_ir.ydv](file:///C:/Users/avnis/Downloads/Qadav/compiler/qyn_ir.ydv)
+**Module:** [compiler/qyn_ir.ydv](../compiler/qyn_ir.ydv)
 - **Typed 3-Address IR (`IRModule`):** Types `0=VOID, 1=I64, 2=F64, 3=PTR, 4=BOOL`; 17 opcodes (`NOP, CONST, MOV, ADD, SUB, MUL, DIV, SHL, CMP_LT, CMP_EQ, LOAD, STORE, ALLOCA, CALL, JMP, BR_COND, RET`).
 - **IR Verifier (`ir_verify`):** Rejects invalid opcodes (`1`), type mismatches (`2`), invalid branch targets (`3`), unreachable blocks (`4`), missing block terminators (`5`), and out-of-range vregs/operands (`6`).
 - **Optimization Passes (`ir_optimize`):** Constant folding, constant propagation, copy propagation, power-of-2 strength reduction (`*2/4/8 -> << 1/2/3`), local CSE, constant-condition CFG simplification, and backward liveness DCE (`before=6` -> `after=2` instructions).
@@ -3015,7 +3015,7 @@ See [docs/PROGRESS_LEDGER.md](file:///C:/Users/avnis/Downloads/Qadav/docs/PROGRE
 
 # M93 Register Allocation Report
 
-**Module:** [compiler/qyn_regalloc.ydv](file:///C:/Users/avnis/Downloads/Qadav/compiler/qyn_regalloc.ydv) (`regalloc_run`)
+**Module:** [compiler/qyn_regalloc.ydv](../compiler/qyn_regalloc.ydv) (`regalloc_run`)
 - **Algorithm:** Linear-scan register allocation over live intervals `[iv_start[v], iv_end[v]]` computed across `IRModule` instructions.
 - **Spilling:** When active live intervals exceed `max_regs`, selects the interval with the furthest endpoint (`best_end > en`) and spills it to a dedicated stack spill slot (`[rbp - (16 + sp)*8]`).
 - **Verification:** Tested with `K=3` physical registers on a 4-live-variable expression `(5+7)*4-6`: `peak_live=4`, `spills=2`, generated `167`-byte x86-64 PE32+ binary executed on Windows with `exit=42`.
@@ -6254,18 +6254,18 @@ EXIT=0
 
 ## 1. 5-Subagent Ownership & Integration Summary
 
-1. **Agent A — Allocator & Arena** ([stdlib/memory_ai.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/memory_ai.ydv), [docs/M116_PHASE0D_ALLOCATOR_ARENA_AUDIT.md](file:///c:/Users/avnis/Downloads/Qadav/docs/M116_PHASE0D_ALLOCATOR_ARENA_AUDIT.md)):
+1. **Agent A — Allocator & Arena** ([stdlib/memory_ai.ydv](../stdlib/memory_ai.ydv), [docs/M116_PHASE0D_ALLOCATOR_ARENA_AUDIT.md](M116_PHASE0D_ALLOCATOR_ARENA_AUDIT.md)):
    - `INT64_MAX - 15` overflow guards in `mem_align16`, multiplication overflow guards in `mem_plan_arena_bytes`, `VirtualAlloc` failure propagation (`alloc_cnt = -1`) in `mem_arena_new`, OOM/overflow guards in `mem_arena_alloc_f64`, double-free (`-1`) & `VirtualFree` failure (`-2`) checks in `mem_arena_free`, and null-header/data guards in `_mem_alloc_f64_arr`.
-2. **Agent B — GC & Object Lifetime** ([stdlib/automem.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/automem.ydv)):
+2. **Agent B — GC & Object Lifetime** ([stdlib/automem.ydv](../stdlib/automem.ydv)):
    - `am_alloc` signed `int64` overflow (`nbytes > max_bytes - live_bytes`) and slot leak fix on `VirtualAlloc` failure.
    - `off + 8` signed overflow in `am_write_u64`/`am_read_u64`, `_am_clear_edges` on `am_release`/`_am_reclaim_slot` to prevent stale-edge retention on slot reuse, `am_heap_free`, `am_gc_collect` BFS queue bounds, and `slot_table`/`edge_table` null guards.
-3. **Agent C — Safe Memory** ([stdlib/memory.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/memory.ydv)):
+3. **Agent C — Safe Memory** ([stdlib/memory.ydv](../stdlib/memory.ydv)):
    - `QRegion` (`region_new`, `region_alloc`) `INT64_MAX - 15` alignment overflow, `region_reset` null/freed check (`-1`), `region_destroy` double-destroy (`-2`) & `VirtualFree` failure (`-3`).
    - `SafeBuffer` (`sbuf_new`, `sbuf_transfer` returning `freed = -1` on failure, `sbuf_get_byte`/`sbuf_set_byte` UAF/OOB `-1`, `sbuf_free` `-2` double-free), plus `mem_zero`/`mem_copy` pointer-wrap and overlap-safe backward copy.
-4. **Agent D — Threads & Atomics** ([stdlib/concurrency.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/concurrency.ydv), [compiler/qyn_regalloc.ydv](file:///c:/Users/avnis/Downloads/Qadav/compiler/qyn_regalloc.ydv)):
+4. **Agent D — Threads & Atomics** ([stdlib/concurrency.ydv](../stdlib/concurrency.ydv), [compiler/qyn_regalloc.ydv](../compiler/qyn_regalloc.ydv)):
    - `chan_create` (`capacity <= 0` or `> 67108864` or `qadav_alloc == 0` returning `0`), `chan_destroy` (`VirtualFree`), atomic `chan_close` (`atomic_cas64`), `out_val_ptr == 0` & `cap <= 0` guards in `chan_send`/`chan_recv`, null-pointer guards and `Sleep(0)` backoff in `spin_lock`/`spin_unlock`.
    - **Phase 0D Closure Fix (`compiler/qyn_regalloc.ydv` L862–863):** Fixed `LEA_FN` (`op ≡ 32`, `fn_addr`) writing `0` to `coff_fn + 4` and `imm` to `coff_fn + 8` while `ir_patch_calls` read `t_fn` from `coff + 4` (which caused every `fn_addr(...)` after function 0 to jump to function 0 and crash with `0xC0000005` in multi-worker binaries). Verified via 3-stage self-hosting bootstrap (`Stage1 == Stage2 == Stage3 = True`).
-5. **Agent E — Security QA & Integration** ([scripts/test_m116_phase0d.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m116_phase0d.ps1)):
+5. **Agent E — Security QA & Integration** ([scripts/test_m116_phase0d.ps1](../scripts/test_m116_phase0d.ps1)):
    - Verified `7/7` runtime, memory, GC, fault-injection, contention, bounded-timeout, and combined multi-worker `CreateThread` tests + regression suites.
 
 ---
@@ -6638,16 +6638,16 @@ All 4 parameter groups compared `(theta_old - theta_new) / lr` against central d
 
 ## 1. 5-Subagent Ownership & Merge Summary
 
-1. **Agent A — QNMF Mathematics & Core Model** ([stdlib/qnmf_v4.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/qnmf_v4.ydv), [stdlib/qnmf_cognition.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/qnmf_cognition.ydv), [docs/M116_PHASE0F_MATH_AND_PARAM_AUDIT.md](file:///c:/Users/avnis/Downloads/Qadav/docs/M116_PHASE0F_MATH_AND_PARAM_AUDIT.md)):
+1. **Agent A — QNMF Mathematics & Core Model** ([stdlib/qnmf_v4.ydv](../stdlib/qnmf_v4.ydv), [stdlib/qnmf_cognition.ydv](../stdlib/qnmf_cognition.ydv), [docs/M116_PHASE0F_MATH_AND_PARAM_AUDIT.md](M116_PHASE0F_MATH_AND_PARAM_AUDIT.md)):
    - Audited `QnmfV4Fabric` (`mats` shape `(s, d, d)`, `slot_load` shape `(s)`), separated executable code from spec-only equations in `docs/QNMF_MATH_SPEC.md`, added iterative error-driven `qnmf_v4_delta_update(f, slot, k, target, lr)`, fixed range-reduced Newton-Raphson `sqrt` in `qnmf_v4_cosine`, and added NaN / zero-norm / overflow / empty-fabric guards.
-2. **Agent B — Learning & Optimization** ([stdlib/nn_native.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/nn_native.ydv), [stdlib/quantum_ai.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/quantum_ai.ydv), [docs/M116_PHASE0F_LEARNING_AUDIT.md](file:///c:/Users/avnis/Downloads/Qadav/docs/M116_PHASE0F_LEARNING_AUDIT.md)):
+2. **Agent B — Learning & Optimization** ([stdlib/nn_native.ydv](../stdlib/nn_native.ydv), [stdlib/quantum_ai.ydv](../stdlib/quantum_ai.ydv), [docs/M116_PHASE0F_LEARNING_AUDIT.md](M116_PHASE0F_LEARNING_AUDIT.md)):
    - Investigated the prior `$qWeight` PowerShell benchmark issue (found `benchmark_qnmf_fair_controlled.ps1` and `benchmark_qnmf_vs_transformer.ps1` ran 1-scalar PowerShell linear loops with double-division by `N`, not `.ydv` QNMF/Transformer models).
    - Fixed `mlp_train_step` per-step `dy`/`dh` `VirtualAlloc` leaks, added dim/lr guards, fixed `qi_rank1_compress` `sqrt` scaling (MSE `3.66e6 -> 2.75e-25`), and verified all 4 `NativeMLP` parameter groups (`w1`, `b1`, `w2`, `b2`) against finite differences (`max_abs_err < 5e-13`).
-3. **Agent C — Memory & Inference** ([stdlib/qnmf_lowcost.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/qnmf_lowcost.ydv), [stdlib/inference_engine.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/inference_engine.ydv)):
+3. **Agent C — Memory & Inference** ([stdlib/qnmf_lowcost.ydv](../stdlib/qnmf_lowcost.ydv), [stdlib/inference_engine.ydv](../stdlib/inference_engine.ydv)):
    - Fixed a **2x gradient & loss bug** in `ie_accum_microbatch` (`0.5 * err * err` and `d_out = err` to match `mlp_train_step`), fixed all-zero Q8 quantization division-by-zero, fixed `j * out_dim` second-layer striding in `ie_q8_infer`/`ie_sparse_infer`, freed `_ie_write_f64_at`/`_ie_read_f64_at` temp buffers, and hardened Q8 checkpoint `<path>.tmp` staging + bounds/corruption checks.
-4. **Agent D — Native Language Integration** ([stdlib/tensor_ir.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/tensor_ir.ydv), [stdlib/ai_ir.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/ai_ir.ydv), [stdlib/dist_sched.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/dist_sched.ydv)):
+4. **Agent D — Native Language Integration** ([stdlib/tensor_ir.ydv](../stdlib/tensor_ir.ydv), [stdlib/ai_ir.ydv](../stdlib/ai_ir.ydv), [stdlib/dist_sched.ydv](../stdlib/dist_sched.ydv)):
    - Added positive-dim, null-buffer, overflow, and `arr_len` guards across `tensor2d_*`, `ai_fused_linear_relu_into`, `ai_unfused_linear_relu_into`, `ai_quantize_q8`, `ai_q8_matmul_into`, `ai_sparse_matmul_into`, `dist_topk_sparsify`, `ft_ckpt_*`, `sched_decompose_rows`, and `sched_online_probe_dispatch`.
-5. **Agent E — Research QA & Baselines** ([scripts/test_m116_phase0f.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m116_phase0f.ps1)):
+5. **Agent E — Research QA & Baselines** ([scripts/test_m116_phase0f.ps1](../scripts/test_m116_phase0f.ps1)):
    - Executed all learning/gradient checks and 5-seed controlled experiments in native compiled `.ydv` (`--ir-backend`) comparing QNMF against fair native `.ydv` MLP, SSM, and 1-head Attention/Transformer controls (~1024–1072 matched parameters at `D=16`).
 
 ---
@@ -6935,11 +6935,11 @@ powershell -ExecutionPolicy Bypass -File scripts/test_m115_v1_release_audit.ps1
 
 - **M116 Phase 0D vs Phase 0G Contradiction Reconciled:**
   - In `4fe24ba` / Phase 0G (`430429c`), combined dual-worker `CreateThread` crashed with `0xC0000005` (`SEC-0D-01`).
-  - Root cause was fixed in `72c306a` ([compiler/qyn_regalloc.ydv](file:///c:/Users/avnis/Downloads/Qadav/compiler/qyn_regalloc.ydv#L861-L864): `LEA_FN` `coff_fn+4` vs `coff_fn+8` swap), verified by `P0D_04c_DualWorker_CreateThread_Combined` (`7/7 PASS` in `test_m116_phase0d.ps1`).
+  - Root cause was fixed in `72c306a` ([compiler/qyn_regalloc.ydv](../compiler/qyn_regalloc.ydv#L861-L864): `LEA_FN` `coff_fn+4` vs `coff_fn+8` swap), verified by `P0D_04c_DualWorker_CreateThread_Combined` (`7/7 PASS` in `test_m116_phase0d.ps1`).
 - **M116 Phase 0E Legacy `qyn.exe` Scripts Reconciled:**
   - The 4 legacy scripts (`test_sha3_fips202.ps1`, `test_arena_safety.ps1`, `test_native_concurrency.ps1`, `test_native_collections.ps1`) were migrated to pure `bin/qyn_native.exe --ir-backend` in `58ee4f0` (`4/4 PASS`).
 - **M117 `QNMF-v5` Verified:**
-  - [stdlib/qnmf_v5.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/qnmf_v5.ydv) (`3.06×` forward / `2.91×` training speedup at `seq=256`, `40.0%` 5-seed LM vs `58.75%` `NativeTransformer`, `<1e-9` FD error).
+  - [stdlib/qnmf_v5.ydv](../stdlib/qnmf_v5.ydv) (`3.06×` forward / `2.91×` training speedup at `seq=256`, `40.0%` 5-seed LM vs `58.75%` `NativeTransformer`, `<1e-9` FD error).
 
 ---
 
@@ -6959,7 +6959,7 @@ powershell -ExecutionPolicy Bypass -File scripts/test_m115_v1_release_audit.ps1
 # M118 Phase 4 — Physical Multi-Machine Distributed Verification Report
 
 **Status:** **BLOCKED (Single Physical Machine Only)**  
-**Sources:** [internal/qadav_native/distributed.ydv](file:///c:/Users/avnis/Downloads/Qadav/internal/qadav_native/distributed.ydv), [stdlib/dist_sched.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/dist_sched.ydv), [tools/m106_coord.ydv](file:///c:/Users/avnis/Downloads/Qadav/tools/m106_coord.ydv), [tools/m106_worker.ydv](file:///c:/Users/avnis/Downloads/Qadav/tools/m106_worker.ydv)
+**Sources:** [internal/qadav_native/distributed.ydv](../internal/qadav_native/distributed.ydv), [stdlib/dist_sched.ydv](../stdlib/dist_sched.ydv), [tools/m106_coord.ydv](../tools/m106_coord.ydv), [tools/m106_worker.ydv](../tools/m106_worker.ydv)
 
 ---
 
@@ -7078,7 +7078,7 @@ powershell -ExecutionPolicy Bypass -File scripts/test_m115_v1_release_audit.ps1
 # M118 Phase 2 — Linux ELF64 Execution Report
 
 **Status:** **BLOCKED (No Linux Host / WSL / Docker Available)**  
-**Source:** [internal/qadav_native/elf_emitter.ydv](file:///c:/Users/avnis/Downloads/Qadav/internal/qadav_native/elf_emitter.ydv)
+**Source:** [internal/qadav_native/elf_emitter.ydv](../internal/qadav_native/elf_emitter.ydv)
 
 ---
 
@@ -7105,7 +7105,7 @@ echo "LINUX_EXIT=$?"
 # M118 Phase 3 — macOS Mach-O 64 Execution Report
 
 **Status:** **BLOCKED / NOT VERIFIED (No Apple / macOS Hardware Available)**  
-**Source:** [internal/qadav_native/macho_emitter.ydv](file:///c:/Users/avnis/Downloads/Qadav/internal/qadav_native/macho_emitter.ydv)
+**Source:** [internal/qadav_native/macho_emitter.ydv](../internal/qadav_native/macho_emitter.ydv)
 
 ---
 
@@ -7133,13 +7133,13 @@ echo "LINUX_EXIT=$?"
 
 | Script | Result | Exact Counts | Exit Code |
 |---|---|---|---:|
-| [test_m118_generics_parity.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m118_generics_parity.ps1) | **PASS** | `5 passed, 0 failed` | `0` |
-| [test_m116_phase0c.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m116_phase0c.ps1) | **PASS** | `37 passed, 0 failed` | `0` |
-| [test_m116_phase0d.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m116_phase0d.ps1) | **PASS** | `7 passed, 0 failed` (`P0D_04c` dual-worker verified) | `0` |
-| [test_m116_phase0e.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m116_phase0e.ps1) | **PASS** | `33 passed, 0 failed` | `0` |
-| [test_m115_v1_release_audit.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m115_v1_release_audit.ps1) | **PASS** | `7 passed, 0 failed` (`qyn_cli`, `qadav_lsp`, `qadav_dbg`, `qpk`) | `0` |
-| [test_m110_dll_gc_ckpt_avx2.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m110_dll_gc_ckpt_avx2.ps1) | **PASS** | `5 passed, 0 failed` (DLL `.edata`, multi-obj linker, GC, ckpt, AVX2) | `0` |
-| [test_m103_ecosystem.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m103_ecosystem.ps1) | **PASS** | `6 passed, 0 failed` | `0` |
+| [test_m118_generics_parity.ps1](../scripts/test_m118_generics_parity.ps1) | **PASS** | `5 passed, 0 failed` | `0` |
+| [test_m116_phase0c.ps1](../scripts/test_m116_phase0c.ps1) | **PASS** | `37 passed, 0 failed` | `0` |
+| [test_m116_phase0d.ps1](../scripts/test_m116_phase0d.ps1) | **PASS** | `7 passed, 0 failed` (`P0D_04c` dual-worker verified) | `0` |
+| [test_m116_phase0e.ps1](../scripts/test_m116_phase0e.ps1) | **PASS** | `33 passed, 0 failed` | `0` |
+| [test_m115_v1_release_audit.ps1](../scripts/test_m115_v1_release_audit.ps1) | **PASS** | `7 passed, 0 failed` (`qyn_cli`, `qadav_lsp`, `qadav_dbg`, `qpk`) | `0` |
+| [test_m110_dll_gc_ckpt_avx2.ps1](../scripts/test_m110_dll_gc_ckpt_avx2.ps1) | **PASS** | `5 passed, 0 failed` (DLL `.edata`, multi-obj linker, GC, ckpt, AVX2) | `0` |
+| [test_m103_ecosystem.ps1](../scripts/test_m103_ecosystem.ps1) | **PASS** | `6 passed, 0 failed` | `0` |
 
 *Platform Security Caveat:* Windows x64 lacks TSan/ASan/Valgrind for Qadav PE32+ binaries; concurrency safety is verified by stress/contention tests (`P0D_04a/b/c`, MPMC `1000/1000`), not formal race-freedom proof.
 
@@ -7378,7 +7378,7 @@ In `compiler/qyn_native.ydv`:
 # M120 — Adversarial Test Report
 
 **Date:** 2026-12-04  
-**Suite:** [test_m120_adversarial.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m120_adversarial.ps1)  
+**Suite:** [test_m120_adversarial.ps1](../scripts/test_m120_adversarial.ps1)  
 **Result:** `PASSED=8, FAILED=0, TOTAL=8` (`RC=0`)
 
 | Test | Defect / Invariant Covered | Expected | Actual | Exit Code | Detected? |
@@ -7473,7 +7473,7 @@ In `compiler/qyn_native.ydv`:
 
 **Date:** 2026-12-04  
 **Milestone:** M120 (Phase 3)  
-**Files:** [automem.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/automem.ydv), [concurrency.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/concurrency.ydv), [memory.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/memory.ydv)
+**Files:** [automem.ydv](../stdlib/automem.ydv), [concurrency.ydv](../stdlib/concurrency.ydv), [memory.ydv](../stdlib/memory.ydv)
 
 ## 1. Findings & Fixes Implemented
 
@@ -7548,7 +7548,7 @@ In `compiler/qyn_native.ydv`:
 
 **Date:** 2026-12-04  
 **Milestone:** M120 (Phase 2)  
-**File:** [qyn_native.ydv](file:///c:/Users/avnis/Downloads/Qadav/compiler/qyn_native.ydv)
+**File:** [qyn_native.ydv](../compiler/qyn_native.ydv)
 
 ## 1. Two Distinct Build Modes
 
@@ -7576,7 +7576,7 @@ In `compiler/qyn_native.ydv`:
 
 **Date:** 2026-12-04  
 **Milestone:** M120 (Phase 1)  
-**File:** [memory.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/memory.ydv)
+**File:** [memory.ydv](../stdlib/memory.ydv)
 
 ## 1. Implemented Architecture
 
@@ -7607,7 +7607,7 @@ In `compiler/qyn_native.ydv`:
 # M120 — Performance & Resource Overhead Report
 
 **Date:** 2026-12-04  
-**Script:** [bench_m120_overhead.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/bench_m120_overhead.ps1) (`5` runs per configuration, Windows x64)
+**Script:** [bench_m120_overhead.ps1](../scripts/bench_m120_overhead.ps1) (`5` runs per configuration, Windows x64)
 
 ## Measured Results (Median + Spread + Peak Working Set)
 
@@ -7633,7 +7633,7 @@ In `compiler/qyn_native.ydv`:
 # M121-D — Adversarial Concurrency Verification Report
 
 **Date:** 2026-12-05  
-**Suite:** [test_m121_concurrency.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m121_concurrency.ps1) (`3/3 PASS`, `0` timeouts/deadlocks)
+**Suite:** [test_m121_concurrency.ps1](../scripts/test_m121_concurrency.ps1) (`3/3 PASS`, `0` timeouts/deadlocks)
 
 ## 1. Concurrency Audits & Fixes
 
@@ -7725,7 +7725,7 @@ In `compiler/qyn_native.ydv`:
 # M121-E — Deadlock, Lifetime & Resource Integrity Audit
 
 **Date:** 2026-12-05  
-**Suite:** [test_m121_lifetime.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m121_lifetime.ps1) (`2/2 PASS`, bounded `15,000 ms` process timeout)
+**Suite:** [test_m121_lifetime.ps1](../scripts/test_m121_lifetime.ps1) (`2/2 PASS`, bounded `15,000 ms` process timeout)
 
 ## 1. Audited Failure Modes
 
@@ -7746,7 +7746,7 @@ In `compiler/qyn_native.ydv`:
 # M121-B — Memory Access Validation Report
 
 **Date:** 2026-12-05  
-**Suite:** [test_m121_pointer_safety.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m121_pointer_safety.ps1) (`4/4 PASS`, covering all 18 cases + 3 `--mem-debug` traps)
+**Suite:** [test_m121_pointer_safety.ps1](../scripts/test_m121_pointer_safety.ps1) (`4/4 PASS`, covering all 18 cases + 3 `--mem-debug` traps)
 
 ## 1. Selected Architecture
 
@@ -7793,7 +7793,7 @@ In `compiler/qyn_native.ydv`:
 # M121-F — Performance & Memory Overhead Report
 
 **Date:** 2026-12-05  
-**Script:** [bench_m121_overhead.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/bench_m121_overhead.ps1) (`5` runs per configuration, Windows x64)
+**Script:** [bench_m121_overhead.ps1](../scripts/bench_m121_overhead.ps1) (`5` runs per configuration, Windows x64)
 
 | Configuration | Binary Size | Median Time | Min..Max Spread | Peak Working Set |
 |---|---:|---:|---:|---:|
@@ -7847,7 +7847,7 @@ In `compiler/qyn_native.ydv`:
 # M121-C — Pointer Provenance Propagation Report
 
 **Date:** 2026-12-05  
-**Suite:** [test_m121_provenance.ps1](file:///c:/Users/avnis/Downloads/Qadav/scripts/test_m121_provenance.ps1) (`2/2 PASS`)
+**Suite:** [test_m121_provenance.ps1](../scripts/test_m121_provenance.ps1) (`2/2 PASS`)
 
 ## 1. Compiler vs. Value-Carrying Provenance Analysis
 

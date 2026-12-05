@@ -1,8 +1,8 @@
-# Qadav (`.ydv`) — Benchmark & Language Comparison Report
+﻿# Qadav (`.ydv`) — Benchmark & Language Comparison Report
 
 **Date:** 2026-12-05  
 **Compiler:** `bin/qyn_native.exe` (`SHA256=012384975A4ABE076480F6AB3E0F70257EC57C652ADBA2ECCE884EA10CF91743`, `1,199,616` bytes, `[IR-BACKEND] fns=252`)  
-**Reproducible Native Suite:** [tests/qadav_native_suite.ydv](file:///c:/Users/avnis/Downloads/Qadav/tests/qadav_native_suite.ydv) (`bin/qadav_test_suite.exe`)
+**Reproducible Native Suite:** [tests/qadav_native_suite.ydv](../tests/qadav_native_suite.ydv) (`bin/qadav_test_suite.exe`)
 
 ---
 

@@ -1,4 +1,4 @@
-# QNMF 10× Optimization Report (M116 Phase 0H)
+﻿# QNMF 10× Optimization Report (M116 Phase 0H)
 
 **Target Formula:** $\text{Speedup} = \frac{\text{Transformer Baseline Latency}}{\text{QNMF Latency}}$
 
@@ -24,13 +24,13 @@ Also in batch context-scaling (`scripts/bench_m116_phase0h.ps1`):
 ## 2. Source-Level Bottlenecks Fixed
 
 1. **All-Slot Scan ($O(S d^2)$) $\to$ Top-1 Key-Routed Slot ($O(S d + d^2)$):**
-   - `qnmf_v4_route_slot_by_key` + `qnmf_v4_query_routed_buf` in [qnmf_v4.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/qnmf_v4.ydv) cut `N=256` retrieval latency from `5297 ms` (`QNMF-Orig`) to `140 ms` (**`37.84×`**) while raising accuracy from `69.92%` to `98.83%`.
+   - `qnmf_v4_route_slot_by_key` + `qnmf_v4_query_routed_buf` in [qnmf_v4.ydv](../stdlib/qnmf_v4.ydv) cut `N=256` retrieval latency from `5297 ms` (`QNMF-Orig`) to `140 ms` (**`37.84×`**) while raising accuracy from `69.92%` to `98.83%`.
 2. **Per-Query `VirtualAlloc` Syscall Overhead:**
    - `qnmf_v4_query_best_buf` and `mlp_train_step_buf` / `mlp_train_ce_step_buf` accept caller-owned scratch buffers, eliminating 4 `VirtualAlloc`/`VirtualFree` syscalls per step/query.
 3. **Per-Element `pe_get_byte` Call in Q8 MatVec:**
-   - `qnmf_q8_make_word_view` + `qnmf_q8_recall_slot_fast` in [qnmf_lowcost.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/qnmf_lowcost.ydv) pack 8 `int8` weights per 64-bit `array<int64>` load and accumulate in integer registers (`203 ms -> 157 ms` on 4000 `D=32` matvecs, `0.000538` max diff).
+   - `qnmf_q8_make_word_view` + `qnmf_q8_recall_slot_fast` in [qnmf_lowcost.ydv](../stdlib/qnmf_lowcost.ydv) pack 8 `int8` weights per 64-bit `array<int64>` load and accumulate in integer registers (`203 ms -> 157 ms` on 4000 `D=32` matvecs, `0.000538` max diff).
 4. **Strided `db[k*cols+c]` Fused MatMul:**
-   - `ai_fused_linear_relu_fast_into` in [ai_ir.ydv](file:///c:/Users/avnis/Downloads/Qadav/stdlib/ai_ir.ydv) uses sequential `ikj` loop order (`63 ms -> 47 ms` vs unfused, `diff=0`).
+   - `ai_fused_linear_relu_fast_into` in [ai_ir.ydv](../stdlib/ai_ir.ydv) uses sequential `ikj` loop order (`63 ms -> 47 ms` vs unfused, `diff=0`).
 
 ---
 

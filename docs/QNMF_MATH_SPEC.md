@@ -1,4 +1,4 @@
-# QNMF Mathematical Specification & Falsifiable Architecture (M9.10)
+﻿# QNMF Mathematical Specification & Falsifiable Architecture (M9.10)
 ## Formal Algebraic, Dynamical, and Information-Theoretic Foundations for the Qadav Neuro-Causal Memory Fabric
 
 **Document Version:** 1.0.0  
@@ -7,13 +7,13 @@
 **Project:** Qadav (`.ydv`) — Autonomous AGI Programming Language  
 **Target Repository:** `c:\Users\avnis\Downloads\Qadav`  
 **Classification:** Foundational Theoretical & Mathematical Specification (Zero Code, Research Spec Only)  
-**Prerequisite:** [`docs/QNMF_PRIOR_ART_AUDIT.md`](file:///c:/Users/avnis/Downloads/Qadav/docs/QNMF_PRIOR_ART_AUDIT.md) (Accepted & Integrated)  
+**Prerequisite:** [`docs/QNMF_PRIOR_ART_AUDIT.md`](QNMF_PRIOR_ART_AUDIT.md) (Accepted & Integrated)  
 
 ---
 
 ## Executive Overview & Mathematical Notation
 
-The **Qadav Neuro-Causal Memory Fabric (QNMF)** is an explicit non-Transformer cognitive runtime architecture designed to resolve the foundational mathematical and architectural failure modes documented in the M9.9 Prior-Art Audit ([`docs/QNMF_PRIOR_ART_AUDIT.md`](file:///c:/Users/avnis/Downloads/Qadav/docs/QNMF_PRIOR_ART_AUDIT.md)): quadratic context scaling ($O(N^2)$), circuit depth constraints ($TC^0$), the reversal curse ($P(B|A) \not\Rightarrow P(A|B)$), delayed relevance gating in State-Space Models (SSMs), the inability of continuous neural memory to perform surgical unlearning, and routing collapse under adversarial repetition in Mixture-of-Experts (MoE).
+The **Qadav Neuro-Causal Memory Fabric (QNMF)** is an explicit non-Transformer cognitive runtime architecture designed to resolve the foundational mathematical and architectural failure modes documented in the M9.9 Prior-Art Audit ([`docs/QNMF_PRIOR_ART_AUDIT.md`](QNMF_PRIOR_ART_AUDIT.md)): quadratic context scaling ($O(N^2)$), circuit depth constraints ($TC^0$), the reversal curse ($P(B|A) \not\Rightarrow P(A|B)$), delayed relevance gating in State-Space Models (SSMs), the inability of continuous neural memory to perform surgical unlearning, and routing collapse under adversarial repetition in Mixture-of-Experts (MoE).
 
 This document serves as the formal mathematical specification for QNMF. It details the state spaces, continuous-to-discrete dynamical equations, multi-timescale memory operators, regularized optimal-transport routing, predictive world rollouts, and evidence-verification predicates. Every theoretical proposition formulated herein is paired with an explicit null hypothesis ($H_0$), alternative hypothesis ($H_1$), and a mathematically falsifiable empirical protocol.
 
@@ -65,7 +65,7 @@ The underlying continuous-time dynamics are governed by a bilaterally symmetric 
 $$\frac{d h(t)}{dt} = A(t) h(t) + B(t) u(t)$$
 where $A(t) \in \mathbb{R}^{d_s \times d_s}$ is parameterized as a diagonal decay matrix to ensure computational tractability, and $B(t) \in \mathbb{R}^{d_s \times d_{\text{in}}}$ is an input projection operator.
 
-To eliminate the **Asymmetry Bias** documented in M9.9 Audit Claim B.1 ([`docs/QNMF_PRIOR_ART_AUDIT.md`](file:///c:/Users/avnis/Downloads/Qadav/docs/QNMF_PRIOR_ART_AUDIT.md)), QNMF removes the asymmetric 1D convolution of Mamba and replaces it with a **Commutative Bilateral Encoding Tensor** $\Phi(x_t) \in \mathbb{R}^{d_s}$:
+To eliminate the **Asymmetry Bias** documented in M9.9 Audit Claim B.1 ([`docs/QNMF_PRIOR_ART_AUDIT.md`](QNMF_PRIOR_ART_AUDIT.md)), QNMF removes the asymmetric 1D convolution of Mamba and replaces it with a **Commutative Bilateral Encoding Tensor** $\Phi(x_t) \in \mathbb{R}^{d_s}$:
 $$\Phi(x_t) = \frac{1}{2} \left( W_u x_t + W_v \mathcal{T}(x_t) \right) + \text{Sym}\left(W_a x_t \otimes W_b x_t\right) v_{\text{proj}}$$
 where $\mathcal{T}(\cdot)$ is an involution operator ($\mathcal{T}(\mathcal{T}(x)) = x$), and $\text{Sym}(M) = \frac{1}{2}(M + M^\top)$ enforces algebraic symmetry over relational pairs.
 
@@ -154,7 +154,7 @@ $$\mathcal{L}_{\text{P2}} = \mathcal{L}_{\text{retrieve}}(M_s, M_w, M_l) + \lamb
 Let $K$ denote the number of specialized cognitive expert fabrics (e.g., Symbolic Deduction, Numerical Calculus, Multimodal Parsing, Memory Consolidation). The routing assignment vector at step $t$ is represented by $r_t \in \Delta^{K-1} = \{r \in \mathbb{R}^K \mid \sum_{k=1}^K r_k = 1, r_k \ge 0\}$.
 
 #### 3.2 Regularized Optimal Transport Transition Formulation
-To eliminate the **RepetitionCurse DoS Vulnerability** and **Pseudo-Balancing Flaws** documented in M9.9 Audit Claims D.1, D.2, and D.4 ([`docs/QNMF_PRIOR_ART_AUDIT.md`](file:///c:/Users/avnis/Downloads/Qadav/docs/QNMF_PRIOR_ART_AUDIT.md)), QNMF replaces heuristic auxiliary softmax balancing with a **Batch-Constrained Entropic Optimal Transport (Sinkhorn) Formulation**:
+To eliminate the **RepetitionCurse DoS Vulnerability** and **Pseudo-Balancing Flaws** documented in M9.9 Audit Claims D.1, D.2, and D.4 ([`docs/QNMF_PRIOR_ART_AUDIT.md`](QNMF_PRIOR_ART_AUDIT.md)), QNMF replaces heuristic auxiliary softmax balancing with a **Batch-Constrained Entropic Optimal Transport (Sinkhorn) Formulation**:
 
 Given a token batch of size $B$ and expert capacity target $c = \frac{B}{K} \mathbf{1}_K$, let $C \in \mathbb{R}^{B \times K}$ represent the cognitive dispatch cost matrix:
 $$C_{i, k} = \frac{1}{2} \left\| W_{\text{gate}} x_i - \mu_k \right\|_2^2$$
@@ -386,7 +386,7 @@ $$\text{Mem}_{\text{memory}} = (64 + 256 + 10,000) \times 512 \times 4\text{ byt
 
 ## Part D — Falsification Protocol: Mapping the 6 M9.9 Gaps to Empirical Experiments
 
-This section directly maps the 6 concrete research gaps established in [`docs/QNMF_PRIOR_ART_AUDIT.md`](file:///c:/Users/avnis/Downloads/Qadav/docs/QNMF_PRIOR_ART_AUDIT.md), Section Part F, into explicit empirical test protocols:
+This section directly maps the 6 concrete research gaps established in [`docs/QNMF_PRIOR_ART_AUDIT.md`](QNMF_PRIOR_ART_AUDIT.md), Section Part F, into explicit empirical test protocols:
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐

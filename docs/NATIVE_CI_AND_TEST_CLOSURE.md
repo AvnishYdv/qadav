@@ -1,8 +1,8 @@
-# Native CI & Test Closure Report
+﻿# Native CI & Test Closure Report
 
 **Date:** 2026-12-05  
-**CI Workflow:** [.github/workflows/ci.yml](file:///c:/Users/avnis/Downloads/Qadav/.github/workflows/ci.yml)  
-**CI Runner:** [tests/qadav_ci_runner.ydv](file:///c:/Users/avnis/Downloads/Qadav/tests/qadav_ci_runner.ydv)
+**CI Workflow:** [.github/workflows/ci.yml](../.github/workflows/ci.yml)  
+**CI Runner:** [tests/qadav_ci_runner.ydv](../tests/qadav_ci_runner.ydv)
 
 ## 1. Stale Failure Reproduced & Fixed
 

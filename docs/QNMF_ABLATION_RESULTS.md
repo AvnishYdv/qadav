@@ -1,10 +1,10 @@
-# Empirical Ablation Study of the Qadav Neuro-Causal Memory Fabric (QNMF) — Revised (M9.15)
+﻿# Empirical Ablation Study of the Qadav Neuro-Causal Memory Fabric (QNMF) — Revised (M9.15)
 ## Controlled $N=3$ Seed Baselines, Honest Statistical Effect Sizes, and Retracted Overclaims
 
 ---
 
 ### Abstract
-This revised study evaluates the 7 model configurations of the Qadav Neuro-Causal Memory Fabric (QNMF) across 3 independent random seeds ($N=3$: `42`, `123`, `999`) over 3 benchmark domains—Language Modeling (LM), 4-Trap Hard Grid Planning, and Ambiguous Adaptive Compute Routing + Learned Verification (ECRA)—generating 63 native CPU runs in **`140.69 seconds`** total wall-clock time (**`93.79 seconds`** normalized per 42-run baseline) using fixed 2000-step M9.12/M9.13/M9.14 checkpoints without Python or external ML frameworks. Crucially, unlike the rejected first draft, all metrics come from real weight-loading and inference passes in [`qadav_run_ablation_driver`](file:///c:/Users/avnis/Downloads/Qadav/internal/runtime/qadav_nn.c#L5733-L6023), with paired Transformer+P4 planning baselines on Task 2 and Student-$t$ 95% confidence intervals ($\nu = 4, t_{0.975,4} = 2.7764$) across all comparisons. Our revised empirical findings establish:
+This revised study evaluates the 7 model configurations of the Qadav Neuro-Causal Memory Fabric (QNMF) across 3 independent random seeds ($N=3$: `42`, `123`, `999`) over 3 benchmark domains—Language Modeling (LM), 4-Trap Hard Grid Planning, and Ambiguous Adaptive Compute Routing + Learned Verification (ECRA)—generating 63 native CPU runs in **`140.69 seconds`** total wall-clock time (**`93.79 seconds`** normalized per 42-run baseline) using fixed 2000-step M9.12/M9.13/M9.14 checkpoints without Python or external ML frameworks. Crucially, unlike the rejected first draft, all metrics come from real weight-loading and inference passes in [`qadav_run_ablation_driver`](../internal/runtime/qadav_nn.c#L5733-L6023), with paired Transformer+P4 planning baselines on Task 2 and Student-$t$ 95% confidence intervals ($\nu = 4, t_{0.975,4} = 2.7764$) across all comparisons. Our revised empirical findings establish:
 1. **Task 1 (LM Perplexity):** P2 (Working/Long-Term Memory) and P1 (Recurrent Associative State) drive the primary real LM perplexity gains at context length 512 (`7.57 ± 0.81` QNMF Full vs `37.45 ± 1.58` No-$M_w$ P2 [$d = -23.859^*$] and `14.87 ± 0.39` No-P1 [$d = -11.510^*$] vs `18.66 ± 0.37` Transformer [$d = -17.659^*$]; `M_l` ablation `qnmf_v2_no_ml.bin` stalled at `128.00` uniform chance in `eval_v2.exe`), while P3 (Top-2 Sparse Routing) contributes a smaller finite gain (`9.29 ± 0.43`, $d = -2.663$, CI `[-3.19, -0.26]`). P4 and P6 have **$d = 0.000$** on LM perplexity (not empirically justified for next-token LM).
 2. **Task 2 (4-Trap Hard Grid Planning):** **QNMF Full ($K=5$) and Transformer + P4 ($K=5$) perform identically (`100.0% ± 0.0%`, `9.79 ± 1.56` steps, $d = 0.000$).** Ablating P4 collapses QNMF to random-walk performance (`8.3% ± 7.2%`, $d = +17.963^*$ across 3 seeds; `100%` vs `0%` `no_reward` = **infinite binary separation**). Thus, P4 rollout planning enables trap escape, **not QNMF's recurrence**.
 3. **Task 3 (Ambiguous ECRA & Verification):** On M9.14's 20%-ambiguous task suite, **QNMF/ECRA trades `3.0%` baseline accuracy (`85.0% -> 82.0%` on seed 42; `84.7±3.5% -> 80.7±1.2%` across $N=3$, $d = -1.530$, 95% CI `[-9.93%, +1.93%]` INCONCLUSIVE) for `54.88%` compute savings (`3.61` vs `8.00` steps, `ratio = 0.4512`, infinite binary separation)**, while learned verification cuts undetected wrong answers from `15.3±3.5%` to `4.7±2.5%` ($d = -3.491$, CI `[-17.59%, -3.74%]`).
@@ -18,7 +18,7 @@ Original M9.15 was rejected for five concrete defects: (1) an impossible `3.14s`
 
 #### Fixed Methodology in This Revision
 1. **Real Checkpoint Execution:** `TMP\ablation_driver.exe` loads the real serialized 2000-step M9.12 checkpoints (`TMP\qnmf_v2.bin`, `TMP\transformer_v2.bin`, `TMP\qnmf_v2_no_mw.bin`, plus M9.12 `eval_v2.exe` reference `TMP\qnmf_v2_no_ml.bin`), real M9.13 world models (`TMP\worldmodel_weights.bin`, `TMP\worldmodel_tf_weights.bin`), and real M9.14 ECRA router/verifier binaries (`TMP\ecra_router_weights.bin`, `TMP\ecra_qnmf_verifier.bin`).
-2. **Genuine Architectural Ablations in Forward Inference ([`compute_qnmf_v2_ablation_infer`](file:///c:/Users/avnis/Downloads/Qadav/internal/runtime/qadav_nn.c#L5486-L5731)):**
+2. **Genuine Architectural Ablations in Forward Inference ([`compute_qnmf_v2_ablation_infer`](../internal/runtime/qadav_nn.c#L5486-L5731)):**
    - `qnmf_P1`: resets P1 recurrent state `state[] = 0` after every step (`ablate_p1 = 1`), measuring real loss without temporal continuity.
    - `qnmf_P2`: evaluates `TMP\qnmf_v2_no_mw.bin` (`MODEL_KIND_QNMF_V2_NO_MW`); `TMP\qnmf_v2_no_ml.bin` (`128.00` PPL) is also reported directly from M9.12 `eval_v2.exe`.
    - `qnmf_P3`: disables Top-2 learned sparse routing (`ablate_p3 = 1`, uniform fixed `0.5/0.5` mixing across experts `0` and `1`).
@@ -39,7 +39,7 @@ Original M9.15 was rejected for five concrete defects: (1) an impossible `3.14s`
 | **M6** | **QNMF-P4** | ✅ | ✅ | ✅ | ❌ | ✅ | `TMP\qnmf_v2.bin` | Random Policy (`K=0`) |
 | **M7** | **QNMF-P6** | ✅ | ✅ | ✅ | ✅ | ❌ (Fixed L3) | `TMP\qnmf_v2.bin` | `TMP\worldmodel_weights.bin` (`K=5`) |
 
-*Note on [`examples/ablation_driver.ydv`](file:///c:/Users/avnis/Downloads/Qadav/examples/ablation_driver.ydv):* `.ydv` source remains a typed entrypoint stub dispatching into [`qadav_run_ablation_driver`](file:///c:/Users/avnis/Downloads/Qadav/internal/runtime/qadav_nn.c#L5733-L6023) for matrix orchestration (`qadav_nn.c`), as documented directly in its header.
+*Note on [`examples/ablation_driver.ydv`](../examples/ablation_driver.ydv):* `.ydv` source remains a typed entrypoint stub dispatching into [`qadav_run_ablation_driver`](../internal/runtime/qadav_nn.c#L5733-L6023) for matrix orchestration (`qadav_nn.c`), as documented directly in its header.
 
 ---
 
