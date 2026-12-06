@@ -210,3 +210,6 @@ The **Overall Qadav Ecosystem Completion** score is a weighted composite of 8 di
   - Verified all 15 parameter groups `< 1e-8` against central finite differences (`[PASS] QNMF-V7 FINITE_DIFF_15_GROUPS < 1e-8`).
   - Speed & Memory Scaling (`N=128..2048`): `1.90x` (`N=128`), `2.88x` (`N=256`, train `2.04x`), `4.87x` (`N=512`), `8.88x`/`9.12x` (`N=1024`), **`17.01x`/`17.59x` (`N=2048`, `8,256x` less state memory)**.
   - Continual Learning (`Task A -> B -> C`): `QNMF-v7` `5/5` RET_A, `5/5` RET_B vs Transformer `0/5`, `0/5`; ECRA early-exit `13/16`.
+- **Overall 10-Field Language Supremacy Benchmark (`docs/QADAV_SUPREMACY_BENCHMARK_REPORT.md`):**
+  - Added `ai_rmsnorm_linear_into` (`stdlib/ai_ir.ydv`); verified `code=16` use-after-move diagnostic.
+  - Head-to-head vs `rustc 1.99.0 -O`, `go1.27.3`, `Python 3.15.0` (`clang/clang++` Windows SDK headers absent on host): Qadav won **Compile Speed** (`241.79 ms`, `10.55x` vs Rust / `59.09x` vs Go), **Binary Size** (`6,144 B` Hello, `826x` / `406x` smaller), **Arena Alloc & Peak RSS** (`39,416 us` / `25,100 KB`, `4.71x` vs Rust / `1.54x` vs Go / `11.82x` vs Python), and **4-Thread Atomics** (`8,498 us`), while beating Python `3.55x–37.09x` across all compute kernels.

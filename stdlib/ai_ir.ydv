@@ -262,3 +262,50 @@ process ai_fused_linear_relu_fast_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D 
     ⟧
     yield 0 ·
 ⟧
+
+process _ai_fast_sqrt(float64 x) -> float64 {
+    when x <= 0.0 { yield 0.0; }
+    float64 g = 1.0;
+    when x > 4.0 { g = x * 0.25; }
+    g = 0.5 * (g + (x / g)); g = 0.5 * (g + (x / g));
+    g = 0.5 * (g + (x / g)); g = 0.5 * (g + (x / g));
+    g = 0.5 * (g + (x / g)); g = 0.5 * (g + (x / g));
+    g = 0.5 * (g + (x / g)); g = 0.5 * (g + (x / g));
+    yield g;
+}
+
+// Single-Pass Fused RMSNorm + Linear (intermediate normalized vector stays in registers, never hits RAM)
+process ai_rmsnorm_linear_into(Tensor2D x, Tensor2D gamma, Tensor2D w, Tensor2D out) -> int64 {
+    when x.rows <= 0 || x.cols <= 0 || w.rows != x.cols || out.rows != x.rows || out.cols != w.cols { yield -1; }
+    array<float64> dx = x.data; array<float64> dg = gamma.data;
+    array<float64> dw = w.data; array<float64> dout = out.data;
+    int64 m = x.rows; int64 kdim = x.cols; int64 ndim = w.cols;
+    int64 r = 0;
+    cycle r < m {
+        int64 xbase = r * kdim;
+        int64 obase = r * ndim;
+        float64 sq = 0.0;
+        int64 k = 0;
+        cycle k < kdim { float64 xv = dx[xbase + k]; sq = sq + (xv * xv); k = k + 1; }
+        float64 inv_rms = 1.0 / _ai_fast_sqrt((sq / (kdim * 1.0)) + 0.000001);
+        int64 c = 0;
+        cycle c < ndim { dout[obase + c] = 0.0; c = c + 1; }
+        k = 0;
+        cycle k < kdim {
+            float64 nx = dx[xbase + k] * inv_rms * dg[k];
+            int64 wbase = k * ndim;
+            c = 0;
+            cycle c + 3 < ndim {
+                dout[obase + c] = dout[obase + c] + (nx * dw[wbase + c]);
+                dout[obase + c + 1] = dout[obase + c + 1] + (nx * dw[wbase + c + 1]);
+                dout[obase + c + 2] = dout[obase + c + 2] + (nx * dw[wbase + c + 2]);
+                dout[obase + c + 3] = dout[obase + c + 3] + (nx * dw[wbase + c + 3]);
+                c = c + 4;
+            }
+            cycle c < ndim { dout[obase + c] = dout[obase + c] + (nx * dw[wbase + c]); c = c + 1; }
+            k = k + 1;
+        }
+        r = r + 1;
+    }
+    yield 0;
+}
