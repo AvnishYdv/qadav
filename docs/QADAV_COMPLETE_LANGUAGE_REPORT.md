@@ -16,11 +16,11 @@ Qadav (`.ydv`) is a self-hosted, pure-native Windows x86-64 (PE32+) programming 
    - Native Windows emitter test producing `bin/qadav_linux_hello` (`8,192 B`, ELF64 `7F 45 4C 46`) and `bin/qadav_macos_hello` (`4,096 B`, Mach-O 64 `CF FA ED FE`), wired into GitHub Actions `verify-linux-elf64` (`ubuntu-latest`) and `verify-macos-macho64` (`macos-13`).
 
 ## 3. Fair Performance Benchmarks (10-Run Medians, Windows x64)
-| Benchmark | Qadav Pre-Opt | Qadav Post-Opt | Speedup | Rust (`rustc -O`) | Go (`go build`) |
+| Benchmark | Qadav Pre-Opt | Qadav `5c3c424` | Qadav New (Phase 2) | Rust (`rustc -O`) | Go (`go build`) |
 |---|---:|---:|---:|---:|---:|
-| `Int50M` (`chk=3750027323152960`) | 391 ms | **235 ms** | **1.66x** | 53.40 ms | 69.51 ms |
-| `ArrSum` (`chk=36695040000`) | 93 ms | **47 ms** | **1.98x** | 1.52 ms | 10.53 ms |
-| `QNMF-v5 N=512` (5 iters) | 235 ms | **188 ms** | **1.25x** | — | — |
+| `Int50M` (`chk=3750027323152960`) | 391 ms | 235 ms | **78–94 ms** | 53.40 ms | 69.51 ms |
+| `ArrSum` (`chk=36695040000`) | 93 ms | 47 ms | **16–47 ms** (`15 ms` standalone) | 1.52 ms | 10.53 ms |
+| `QNMF-v5 N=512` (5 iters) | 235 ms | 188 ms | **157–203 ms** | — | — |
 
 ## 4. QNMF-v5 5-Seed Evaluation & Transformer Comparison (`tests/qnmf_v5_eval.ydv`)
 - **5-Seed (`42, 1337, 2026, 777, 9999`) Held-Out & Continual Metrics:**
@@ -29,9 +29,9 @@ Qadav (`.ydv`) is a self-hosted, pure-native Windows x86-64 (PE32+) programming 
   - Continual retention (`RetA`): `13/17 = 76.5%` (`3/4`, `2/3`, `3/4`, `3/3`, `2/3`)
   - OOD margin abstention: `5/5 = 100.0%`; checkpoint clean load: `CKPT_CLEAN_OK=1`
 - **QNMF-v5 vs `NativeTransformer` (`D=32`):**
-  - `N=128` (20 iters): `203 ms` vs `578 ms` (**2.85x faster**)
-  - `N=256` (10 iters): `203 ms` vs `1094 ms` (**5.39x faster**)
-  - `N=512` (5 iters): `187 ms` vs `1313 ms` (**7.02x faster**)
+  - `N=128` (20 iters): `187 ms` vs `563 ms` (**3.01x faster**)
+  - `N=256` (10 iters): `218 ms` vs `1016 ms` (**4.66x faster**)
+  - `N=512` (5 iters): `171 ms` vs `1141 ms` (**6.67x faster**)
 
 ## 5. Gate Matrix
 | Gate | Status | Evidence |

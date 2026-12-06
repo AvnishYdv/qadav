@@ -10,6 +10,7 @@ declare i64 @Sleep(i64)
 declare void @pe_set_byte(i64, i64, i64)
 declare void @pe_set_u16(i64, i64, i64)
 declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
 
 declare i64 @WSAStartup(i64, i64)
@@ -24,6 +25,10 @@ declare i64 @closesocket(i64)
 declare i64 @WSACleanup()
 
 declare i64 @AcquireCredentialsHandleA(i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @InitializeSecurityContextA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @AcceptSecurityContext(i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @DeleteSecurityContext(i64)
+declare i64 @FreeContextBuffer(i64)
 declare i64 @FreeCredentialsHandle(i64)
 
 process _fill_sockaddr_loopback(int64 sa, int64 port) -> int64 {
@@ -98,7 +103,31 @@ process main() -> int64 {
     text pkg = "Microsoft Unified Security Protocol Provider";
     int64 sc_rc = AcquireCredentialsHandleA(0, pkg, 2, 0, sch_cred, 0, 0, h_cred, ts_exp);
     when sc_rc != 0 { emit "FAIL_SCHANNEL_ACQ\n"; yield 10; }
+
+    // Generate genuine TLS ClientHello token via InitializeSecurityContextA (ISC_REQ_ALLOCATE_MEMORY = 0x100 = 256)
+    int64 h_ctxt = VirtualAlloc(0, 32, 12288, 4);
+    int64 out_desc = VirtualAlloc(0, 32, 12288, 4);
+    int64 out_buf = VirtualAlloc(0, 32, 12288, 4);
+    int64 ctx_attr = VirtualAlloc(0, 16, 12288, 4);
+    pe_set_u32(out_buf, 0, 0);
+    pe_set_u32(out_buf, 4, 2); // SECBUFFER_TOKEN
+    pe_set_u64(out_buf, 8, 0);
+    pe_set_u32(out_desc, 0, 0); // SECBUFFER_VERSION
+    pe_set_u32(out_desc, 4, 1);
+    pe_set_u64(out_desc, 8, out_buf);
+    int64 isc_rc = InitializeSecurityContextA(h_cred, 0, "127.0.0.1", 256, 0, 16, 0, 0, h_ctxt, out_desc, ctx_attr, ts_exp);
+    int64 tok_len = pe_get_byte(out_buf, 0) + (pe_get_byte(out_buf, 1) * 256) + (pe_get_byte(out_buf, 2) * 65536);
+    int64 tok_ptr = pe_get_byte(out_buf, 8) + (pe_get_byte(out_buf, 9) * 256) + (pe_get_byte(out_buf, 10) * 65536) + (pe_get_byte(out_buf, 11) * 16777216);
+    when isc_rc != 590610 || tok_len <= 0 { emit "FAIL_SCHANNEL_ISC\n"; yield 11; }
+    emit "SCHANNEL_CLIENTHELLO_BYTES="; emit tok_len; emit "\n";
+    when tok_ptr != 0 { FreeContextBuffer(tok_ptr); }
+    DeleteSecurityContext(h_ctxt);
     FreeCredentialsHandle(h_cred);
+
+    VirtualFree(h_ctxt, 0, 32768);
+    VirtualFree(out_desc, 0, 32768);
+    VirtualFree(out_buf, 0, 32768);
+    VirtualFree(ctx_attr, 0, 32768);
 
     VirtualFree(sch_cred, 0, 32768);
     VirtualFree(h_cred, 0, 32768);
