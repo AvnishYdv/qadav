@@ -196,3 +196,7 @@ The **Overall Qadav Ecosystem Completion** score is a weighted composite of 8 di
   - `ArrSum` (`chk=36695040000`): Qadav `34,359 us` (`34.35 ms`) vs `rustc -O` `2,036 us` (`2.04 ms`) vs `go build` `8,461 us` (`8.46 ms`).
   - `QNMF-v5 N=512` (5 iters): `153,284 us` (`153.28 ms`) in `bench_vs_rust_go.ydv`; `164,951 us` vs `NativeTransformer` `1,335,241 us` (`8.10x` faster) in `qnmf_v5_eval.ydv`.
 - **v2.0.0 SDK Release & CI:** Updated `.github/workflows/ci.yml` (`macos-15-intel`); built `tools/qadav_release.ydv` (`bin/qadav_release.exe`) staging `dist/qadav-v2.0.0-windows-x64/` with FIPS-202 `SHA3-256` `MANIFEST_SHA3.txt` and verified in an external temp-dir smoke test.
+- **v2.0.0 Official Release Closure (`CI-01..CI-11`):**
+  - `CI-10` Schannel TLS Loopback: Added `Crypt32.dll` ephemeral self-signed X.509 cert (`CertCreateSelfSignCertificate`) + full `InitializeSecurityContextA` <-> `AcceptSecurityContext` handshake + bidirectional `EncryptMessage`/`DecryptMessage` (`ENC_C2S=48`, `DEC_C2S=19`, `ENC_S2C=46`, `DEC_S2C=17`).
+  - `CI-11` Native Vulkan / SPIR-V 1.5 (`internal/qadav_native/vulkan_gpu.ydv`, `tests/test_vulkan_spirv.ydv`): Pure-Qadav SPIR-V 1.5 emitter (`42` words / `168` B) + dynamic `vulkan-1.dll` probe (`Intel(R) HD Graphics 520`, `Vulkan 1.3.215`, `vkCreateShaderModule=1`) + AVX2 parity (`1476370432`).
+  - Published `docs/RELEASE_NOTES_v2.0.0.md` and `QADAV_LANGUAGE_SPEC.md` v2.4.

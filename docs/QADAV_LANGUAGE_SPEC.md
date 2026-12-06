@@ -1,4 +1,4 @@
-# Qadav (.ydv) Authoritative Language Specification — Current (v2.3)
+# Qadav (.ydv) Authoritative Language Specification — Current (v2.4)
 
 ## 1. Lexical Structure & Dual-Notation Identity
 Qadav (`.ydv`) is a UTF-8, statically typed, systems- and AI-native programming language targeting freestanding Win64 PE32+ binaries via `bin/qyn_native.exe`.
@@ -33,7 +33,7 @@ Qadav (`.ydv`) is a UTF-8, statically typed, systems- and AI-native programming 
 
 ## 5. Module System, FFI, DLLs & Undefined Behavior
 - `import <name>` searches CWD, `stdlib\`, `internal\qadav_native\`, `selfhost\`, `examples\`, entry-file directory, and `-I`/`--include` paths with cycle detection (`code=11`).
-- **FFI (`declare`) & DLLs:** Unified IR supports 43 Win32 APIs across `KERNEL32.dll` (24 slots), `WS2_32.dll` (10 slots), and `Secur32.dll` (9 slots) (see Section 6), plus native `--dll` PE32+ `.edata` export directory generation (`export process`) and live dynamic invocation via `LoadLibraryA` / `GetProcAddress` / `call_ptr`.
+- **FFI (`declare`) & DLLs:** Unified IR supports 43 Win32 APIs across `KERNEL32.dll` (24 slots), `WS2_32.dll` (10 slots), and `Secur32.dll` (9 slots) (see Section 6), plus native `--dll` PE32+ `.edata` export directory generation (`export process`) and live dynamic invocation via `LoadLibraryA` / `GetProcAddress` / `call_ptr` (including `Crypt32.dll` X.509 certificates and `vulkan-1.dll` Vulkan/SPIR-V GPU compute).
 - **Thread Safety (`Send`/`Sync`, `code=25`):** Passing a `mutable` `array<T>` or `record` argument to `CreateThread` fails compilation with `code=25`.
 - **Error Handling:** `stdlib/option.ydv` and `stdlib/result.ydv` provide explicit error propagation; compiler diagnostics emit `code=2..25`.
 - **Undefined / Implementation-Defined Behavior:** Integer division/modulo by zero is undefined (hardware `#DE` exception). `elf_emitter.ydv` (Linux ELF64) and `macho_emitter.ydv` (macOS Mach-O 64) emit standalone binaries verified structurally on Windows and scheduled for native execution via GitHub Actions (`ubuntu-latest`, `macos-15-intel`); Windows x64 PE32+ is the locally verified host target.

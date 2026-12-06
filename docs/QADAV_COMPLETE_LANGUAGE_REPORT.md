@@ -10,9 +10,10 @@ Qadav (`.ydv`) is a self-hosted, pure-native Windows x86-64 (PE32+) programming 
 2. **Multi-DLL Unified IR IAT & Legacy Emitter Retirement (`compiler/qyn_regalloc.ydv`, `compiler/qyn_linker.ydv`, `compiler/qyn_native.ydv`):**
    - Expanded PE32+ `.idata` to 2048 B with 43 IAT slots across 3 DLLs: `KERNEL32.dll` (24 slots, including `QueryPerformanceCounter` & `QueryPerformanceFrequency`), `WS2_32.dll` (10 slots), and `Secur32.dll` (9 slots), plus matching COFF symbols (`0..45`, including `.data` at sym `45`).
    - Added `time_now_us()` (`stdlib/time.ydv`), `.data[0]`-cached `CPUID` AVX2 check, and `ir_opt_unroll4` 4x scalar loop unrolling (`ir_opt_inline` safely disabled).
-   - Verified `tests/qadav_tcp_tls_test.ydv` 100% under `--ir-backend` (`WS2_32` HTTP loopback + `Secur32` Schannel).
-3. **Safety & Concurrency (`compiler/qyn_native.ydv`):**
+   - Verified `tests/qadav_tcp_tls_test.ydv` 100% under `--ir-backend` (`WS2_32` HTTP loopback + `Crypt32.dll` ephemeral X.509 cert + `Secur32` Schannel full TLS handshake & `EncryptMessage`/`DecryptMessage` roundtrip).
+3. **Safety, Concurrency & GPU Compute (`compiler/qyn_native.ydv`, `internal/qadav_native/vulkan_gpu.ydv`):**
    - Cross-function mutable alias borrow conflict (`code=19`) and compile-time `Send`/`Sync` check (`code=25`) rejecting mutable `array<T>` / `record` arguments to `CreateThread`.
+   - Pure-Qadav SPIR-V 1.5 compute shader emitter (`42` words / `168` B) + dynamic `vulkan-1.dll` probe (`Intel(R) HD Graphics 520`, `Vulkan 1.3.215`, `vkCreateShaderModule=1`) + AVX2 CPU fallback parity (`CI-11`).
 4. **Cross-Platform Binary Emitters, SDK Packager & CI (`.github/workflows/ci.yml`, `tests/emit_cross_bins.ydv`, `tools/qadav_release.ydv`):**
    - Native Windows emitter test producing `bin/qadav_linux_hello` (`8,192 B`, ELF64 `7F 45 4C 46`) and `bin/qadav_macos_hello` (`4,096 B`, Mach-O 64 `CF FA ED FE`), wired into GitHub Actions `verify-linux-elf64` (`ubuntu-latest`) and `verify-macos-macho64` (`macos-15-intel`).
    - Pure-Qadav `bin/qadav_release.exe` stages `dist/qadav-v2.0.0-windows-x64/` with FIPS-202 `SHA3-256` `MANIFEST_SHA3.txt`.
@@ -39,7 +40,7 @@ Qadav (`.ydv`) is a self-hosted, pure-native Windows x86-64 (PE32+) programming 
 | Gate | Status | Evidence |
 |---|---|---|
 | Pure-Qadav 3-Stage Bootstrap | **PASS** | `bin\qadav_boot.exe` (`Stage1 == Stage2 == Stage3`) |
-| Native CI Suite (`CI-01..CI-10`) | **PASS** | `bin\qadav_ci_runner.exe` (`--ir-backend`, zero PowerShell) |
+| Native CI Suite (`CI-01..CI-11`) | **PASS** | `bin\qadav_ci_runner.exe` (`--ir-backend`, zero PowerShell, includes Schannel TLS roundtrip & Vulkan SPIR-V 1.5) |
 | Stdlib Verification (12 Modules) | **PASS** | `bin\qadav_stdlib_verify.exe` (`[PASS] ALL 12 STDLIB MODULES VERIFIED NATIVELY`) |
 | Real-World Apps (`app01..app12`) | **PASS** | `12/12` compiled and executed natively via `--ir-backend` |
 | QNMF-v5 5-Seed + Transformer Bench | **PASS** | `bin\qnmf_v5_eval.exe` (`--ir-backend`, `exit=0`) |

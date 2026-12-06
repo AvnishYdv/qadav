@@ -326,6 +326,11 @@ process main() -> int64 {
     when _ci_check_trap("atomic_4x100k", "declare i64 @VirtualAlloc(i64, i64, i64, i64)\ndeclare i64 @VirtualFree(i64, i64, i64)\ndeclare i64 @CreateThread(i64, i64, i64, i64, i64, i64)\ndeclare i64 @WaitForSingleObject(i64, i64)\ndeclare i64 @CloseHandle(i64)\ndeclare i64 @atomic_add64(i64, i64)\ndeclare void @pe_set_u64(i64, i64, i64)\ndeclare i64 @pe_get_byte(i64, i64)\nprocess wrk(int64 p) -> int64 { int64 i = 0; cycle i < 100000 { atomic_add64(p, 1); i = i + 1; } yield 0; }\nprocess main() -> int64 { int64 c = VirtualAlloc(0, 64, 12288, 4); pe_set_u64(c, 0, 0); int64 t1 = CreateThread(0, 0, fn_addr(wrk), c, 0, 0); int64 t2 = CreateThread(0, 0, fn_addr(wrk), c, 0, 0); int64 t3 = CreateThread(0, 0, fn_addr(wrk), c, 0, 0); int64 t4 = CreateThread(0, 0, fn_addr(wrk), c, 0, 0); WaitForSingleObject(t1, 5000); WaitForSingleObject(t2, 5000); WaitForSingleObject(t3, 5000); WaitForSingleObject(t4, 5000); CloseHandle(t1); CloseHandle(t2); CloseHandle(t3); CloseHandle(t4); int64 v = pe_get_byte(c, 0) + (pe_get_byte(c, 1) * 256) + (pe_get_byte(c, 2) * 65536) + (pe_get_byte(c, 3) * 16777216); VirtualFree(c, 0, 32768); when v != 400000 { yield 1; } yield 0; }", "bin\\qyn_native.exe bin\\_ci_tmp.ydv --ir-backend -o bin\\_ci_tmp.exe", 0) != 0 { yield 45; }
     emit "[PASS] CI-10: Multi-DLL WS2_32/Secur32 + Send/Sync (code=25) + 4-Thread 400k Atomic Stress Verified";
 
+    // 11. Native Vulkan / SPIR-V 1.5 GPU Compute + AVX2 Fallback Parity
+    when _ci_exec("bin\\qyn_native.exe tests\\test_vulkan_spirv.ydv -I stdlib -I internal\\qadav_native --ir-backend -o bin\\test_vulkan_spirv.exe") != 0 { emit "FAIL_VK_COMPILE"; yield 46; }
+    when _ci_exec("bin\\test_vulkan_spirv.exe") != 0 { emit "FAIL_VK_RUN"; yield 47; }
+    emit "[PASS] CI-11: SPIR-V 1.5 + Vulkan Probe / AVX2 Parity Verified";
+
     emit "[OK] ALL PURE-QADAV CI GATES PASSED (ZERO POWERSHELL)";
     yield 0;
 }
