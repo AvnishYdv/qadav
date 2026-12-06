@@ -76,9 +76,28 @@ record QnmfV8Cryst {
     tmp_w_out = array<float64>;
 }
 
+record QnmfV8Mom {
+    v_tok_emb = array<float64>;
+    v_wq = array<float64>;
+    v_wk = array<float64>;
+    v_wv = array<float64>;
+    v_wo = array<float64>;
+    v_w_gamma = array<float64>;
+    v_b_gamma = array<float64>;
+    v_w_beta = array<float64>;
+    v_b_beta = array<float64>;
+    v_rms1 = array<float64>;
+    v_ff_gate = array<float64>;
+    v_ff_up = array<float64>;
+    v_ff_down = array<float64>;
+    v_w_out = array<float64>;
+    v_b_out = array<float64>;
+}
+
 record QnmfV8Model {
     core = QnmfV6Model;
     cryst = QnmfV8Cryst;
+    mom = QnmfV8Mom;
     n_slots = int64;
     ecra_early_exits = int64;
     ecra_abstains = int64;
@@ -176,9 +195,33 @@ process qv8_new(int64 vocab, int64 d_model, int64 n_heads, int64 n_slots, int64 
     array<float64> rt2 = _qv8_alloc_f64(d_model);
     _qv8_build_rel_keys(core, rk);
 
+    int64 nh = core.n_heads;
+    array<float64> bb = core.b_beta;
+    i = 0;
+    cycle i < nh { bb[i] = 0.0; i = i + 1; }
+
+    QnmfV8Mom mom = record_init QnmfV8Mom {
+        v_tok_emb = _qv8_alloc_f64(w_out_sz),
+        v_wq = _qv8_alloc_f64(dd),
+        v_wk = _qv8_alloc_f64(dd),
+        v_wv = _qv8_alloc_f64(dd),
+        v_wo = _qv8_alloc_f64(dd),
+        v_w_gamma = _qv8_alloc_f64(d_model * nh),
+        v_b_gamma = _qv8_alloc_f64(nh),
+        v_w_beta = _qv8_alloc_f64(d_model * nh),
+        v_b_beta = _qv8_alloc_f64(nh),
+        v_rms1 = _qv8_alloc_f64(d_model),
+        v_ff_gate = _qv8_alloc_f64(df_sz),
+        v_ff_up = _qv8_alloc_f64(df_sz),
+        v_ff_down = _qv8_alloc_f64(df_sz),
+        v_w_out = _qv8_alloc_f64(w_out_sz),
+        v_b_out = _qv8_alloc_f64(vocab)
+    };
+
     QnmfV8Model m = record_init QnmfV8Model {
         core = core,
         cryst = cryst,
+        mom = mom,
         n_slots = ns,
         ecra_early_exits = 0,
         ecra_abstains = 0,
@@ -211,9 +254,68 @@ process qv8_step_sgd(QnmfV8Model m, float64 lr, float64 clip_norm) -> int64 {
     yield qv6_step_sgd(c, lr, clip_norm);
 }
 
+process _qv8_mom_arr(array<float64> w, array<float64> g, array<float64> v, int64 n, float64 lr, float64 mu, float64 scale) -> int64 {
+    float64 wd = 1.0 - (lr * 0.0005);
+    int64 i = 0;
+    cycle i < n {
+        float64 vi = (mu * v[i]) + (scale * g[i]);
+        v[i] = vi;
+        w[i] = (w[i] * wd) - (lr * vi);
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process qv8_step_mom(QnmfV8Model m, float64 lr, float64 mu, float64 clip_norm) -> int64 {
+    QnmfV6Model c = m.core;
+    QnmfV6Grads gr = c.gr;
+    QnmfV8Mom mm = m.mom;
+    int64 dm = c.d_model;
+    int64 nh = c.n_heads;
+    int64 df = c.d_ff;
+    int64 V = c.vocab_size;
+
+    float64 scale = 1.0;
+    when clip_norm > 0.0 {
+        float64 sq = 0.0;
+        sq = sq + _qv6_sqnorm_arr(gr.g_tok_emb, V * dm);
+        sq = sq + _qv6_sqnorm_arr(gr.g_wq, dm * dm) + _qv6_sqnorm_arr(gr.g_wk, dm * dm);
+        sq = sq + _qv6_sqnorm_arr(gr.g_wv, dm * dm) + _qv6_sqnorm_arr(gr.g_wo, dm * dm);
+        sq = sq + _qv6_sqnorm_arr(gr.g_w_gamma, dm * nh) + _qv6_sqnorm_arr(gr.g_b_gamma, nh);
+        sq = sq + _qv6_sqnorm_arr(gr.g_w_beta, dm * nh) + _qv6_sqnorm_arr(gr.g_b_beta, nh);
+        sq = sq + _qv6_sqnorm_arr(gr.g_rms1, dm);
+        sq = sq + _qv6_sqnorm_arr(gr.g_w_ff_gate, dm * df) + _qv6_sqnorm_arr(gr.g_w_ff_up, dm * df) + _qv6_sqnorm_arr(gr.g_w_ff_down, df * dm);
+        sq = sq + _qv6_sqnorm_arr(gr.g_w_out, dm * V) + _qv6_sqnorm_arr(gr.g_b_out, V);
+        float64 nrm = _qv8_fast_sqrt(sq);
+        when nrm > clip_norm { scale = clip_norm / nrm; }
+    }
+
+    _qv8_mom_arr(c.tok_emb, gr.g_tok_emb, mm.v_tok_emb, V * dm, lr, mu, scale);
+    _qv8_mom_arr(c.wq, gr.g_wq, mm.v_wq, dm * dm, lr, mu, scale);
+    _qv8_mom_arr(c.wk, gr.g_wk, mm.v_wk, dm * dm, lr, mu, scale);
+    _qv8_mom_arr(c.wv, gr.g_wv, mm.v_wv, dm * dm, lr, mu, scale);
+    _qv8_mom_arr(c.wo, gr.g_wo, mm.v_wo, dm * dm, lr, mu, scale);
+    _qv8_mom_arr(c.w_gamma, gr.g_w_gamma, mm.v_w_gamma, dm * nh, lr, mu, scale);
+    _qv8_mom_arr(c.b_gamma, gr.g_b_gamma, mm.v_b_gamma, nh, lr, mu, scale);
+    _qv8_mom_arr(c.w_beta, gr.g_w_beta, mm.v_w_beta, dm * nh, lr, mu, scale);
+    _qv8_mom_arr(c.b_beta, gr.g_b_beta, mm.v_b_beta, nh, lr, mu, scale);
+    _qv8_mom_arr(c.rms1_g, gr.g_rms1, mm.v_rms1, dm, lr, mu, scale);
+    _qv8_mom_arr(c.w_ff_gate, gr.g_w_ff_gate, mm.v_ff_gate, dm * df, lr, mu, scale);
+    _qv8_mom_arr(c.w_ff_up, gr.g_w_ff_up, mm.v_ff_up, dm * df, lr, mu, scale);
+    _qv8_mom_arr(c.w_ff_down, gr.g_w_ff_down, mm.v_ff_down, df * dm, lr, mu, scale);
+    _qv8_mom_arr(c.w_out, gr.g_w_out, mm.v_w_out, dm * V, lr, mu, scale);
+    _qv8_mom_arr(c.b_out, gr.g_b_out, mm.v_b_out, V, lr, mu, scale);
+    QnmfV6Q8 q8 = c.q8;
+    q8.ready = 0;
+    yield 0;
+}
+
 process qv8_train_seq_ce(QnmfV8Model m, array<int64> tokens, array<int64> targets, int64 seq_len, float64 lr) -> float64 {
     QnmfV6Model c = m.core;
-    yield qv6_train_seq_ce(c, tokens, targets, seq_len, lr);
+    float64 loss = qv6_compute_grads_ce(c, tokens, targets, seq_len);
+    when loss < 0.0 { yield loss; }
+    qv8_step_mom(m, lr, 0.70, 5.0);
+    yield loss;
 }
 
 process qv8_forward_infer(QnmfV8Model m, array<int64> tokens, int64 seq_len, array<int64> out_preds, int64 write_preds) -> int64 {

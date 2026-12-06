@@ -203,13 +203,22 @@ process test_lm_and_speed_5seeds(array<int64> seeds) -> int64 {
         QnmfV8Model m = qv8_new(12, 16, 4, 5, 32, 64, seeds[si]);
         NativeTransformer tf = tf_new(12, 16, 4, 32, 64, seeds[si]);
         int64 ep = 0;
+        float64 l8 = 0.0;
+        float64 lt = 0.0;
         cycle ep < 20 {
-            qv8_train_seq_ce(m, tr_x, tr_y, seq_len, 0.2);
-            tf_train_seq_ce(tf, tr_x, tr_y, seq_len, 0.2);
+            l8 = qv8_train_seq_ce(m, tr_x, tr_y, seq_len, 0.2);
+            lt = tf_train_seq_ce(tf, tr_x, tr_y, seq_len, 0.2);
             ep = ep + 1;
         }
         float64 acc8 = _eval_qv8_acc(m, te_x, te_y, seq_len);
         float64 acct = _eval_tf_acc(tf, te_x, te_y, seq_len);
+        int64 a8_pct = acc8 * 1000.0;
+        int64 at_pct = acct * 1000.0;
+        int64 l8_m = l8 * 1000.0;
+        int64 lt_m = lt * 1000.0;
+        emit "SEED_LM "; emit seeds[si];
+        emit " QV8_ACC_PM="; emit a8_pct; emit " TF_ACC_PM="; emit at_pct;
+        emit " QV8_LOSS_M="; emit l8_m; emit " TF_LOSS_M="; emit lt_m; emit "\n";
         when acc8 >= acct { qv8_wins = qv8_wins + 1; }
         si = si + 1;
     }
@@ -270,11 +279,85 @@ process test_lm_and_speed_5seeds(array<int64> seeds) -> int64 {
     emit "QV8_ECRA_ABSTAINS="; emit ecra_abs; emit "\n";
 
     int64 ok = 1;
-    when qv8_wins < 4 { ok = 0; }
+    when qv8_wins < 5 { ok = 0; }
     when tf_us < (qv8_us * 3) { ok = 0; }
     when q8_match < 500 { ok = 0; }
     when ecra_abs <= 0 { ok = 0; }
     yield ok;
+}
+
+process run_ablations() -> int64 {
+    int64 seq_len = 16;
+    array<int64> tr_x = _alloc_i64(seq_len);
+    array<int64> tr_y = _alloc_i64(seq_len);
+    array<int64> te_x = _alloc_i64(seq_len);
+    array<int64> te_y = _alloc_i64(seq_len);
+    int64 i = 0;
+    cycle i < seq_len {
+        tr_x[i] = (i * 3) % 10;
+        tr_y[i] = ((i * 3) + 1) % 10;
+        te_x[i] = ((i * 3) + 3) % 10;
+        te_y[i] = ((i * 3) + 4) % 10;
+        i = i + 1;
+    }
+
+    int64 mode = 0;
+    cycle mode < 4 {
+        QnmfV8Model m = qv8_new(12, 16, 4, 5, 32, 64, 1337);
+        QnmfV6Model c = m.core;
+        when mode == 1 { c.use_delta = 0; }
+        when mode == 2 { c.use_gates = 0; }
+        when mode == 3 { c.use_pos = 0; }
+        int64 ep = 0;
+        float64 loss = 0.0;
+        cycle ep < 20 {
+            loss = qv8_train_seq_ce(m, tr_x, tr_y, seq_len, 0.2);
+            ep = ep + 1;
+        }
+        float64 acc = _eval_qv8_acc(m, te_x, te_y, seq_len);
+        int64 acc_pm = acc * 1000.0;
+        int64 loss_m = loss * 1000.0;
+        emit "ABL_MODE="; emit mode; emit " ACC_PM="; emit acc_pm; emit " LOSS_M="; emit loss_m; emit "\n";
+        mode = mode + 1;
+    }
+    yield 0;
+}
+
+process run_scaling_bench() -> int64 {
+    array<int64> ns = _alloc_i64(4);
+    ns[0] = 256; ns[1] = 512; ns[2] = 1024; ns[3] = 2048;
+    int64 idx = 0;
+    cycle idx < 4 {
+        int64 n = ns[idx];
+        array<int64> toks = _alloc_i64(n);
+        array<int64> preds = _alloc_i64(n);
+        int64 i = 0;
+        cycle i < n { toks[i] = i % 16; i = i + 1; }
+        QnmfV8Model m = qv8_new(16, 16, 4, 5, 32, n, 42);
+        NativeTransformer tf = tf_new(16, 16, 4, 32, n, 42);
+
+        qv8_forward_infer(m, toks, n, preds, 1);
+        tf_forward_seq(tf, toks, n);
+
+        int64 t0 = time_now_us();
+        qv8_forward_infer(m, toks, n, preds, 1);
+        int64 q_us = time_now_us() - t0;
+
+        int64 t1 = time_now_us();
+        tf_forward_seq(tf, toks, n);
+        int64 tf_us = time_now_us() - t1;
+
+        int64 q_state_b = 4 * 4 * 4 * 8; // nh * dh * dh * 8 = 512 B
+        int64 tf_state_b = 4 * n * n * 8; // nh * N * N * 8
+        emit "SCALE_N="; emit n;
+        emit " QV8_P="; emit qv8_param_count(m);
+        emit " TF_P="; emit tf_param_count(tf);
+        emit " QV8_US="; emit q_us;
+        emit " TF_US="; emit tf_us;
+        emit " STATE_RATIO="; emit (tf_state_b / q_state_b); emit "x\n";
+        idx = idx + 1;
+    }
+    yield 0;
 }
 
 process main() -> int64 {
@@ -289,6 +372,8 @@ process main() -> int64 {
     int64 p2 = test_axis5_rel_5seeds(seeds);
     int64 p3 = test_continual_cryst();
     int64 p4 = test_lm_and_speed_5seeds(seeds);
+    run_ablations();
+    run_scaling_bench();
 
     when p1 == 1 && p2 == 5 && p3 == 5 && p4 == 1 {
         emit "QNMF_V8_ALL_GATES=PASS\n";

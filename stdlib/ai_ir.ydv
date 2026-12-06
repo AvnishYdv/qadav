@@ -7,6 +7,8 @@ declare i64 @GetTickCount64()
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
+declare i64 @cpuid_leaf7_ebx()
+declare i64 @avx2_fma_mm_relu(i64)
 
 process _ai_alloc_i64_arr⦅int64 n⦆ → array<int64> ⟦
     when n ≺ 0 ∨ n ≻ 1152921504606846974 ⟦ yield 0 · ⟧
@@ -40,6 +42,22 @@ process ai_fused_linear_relu_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D bias 
     array<float64> dbi ↦ bias.data ·
     array<float64> dc ↦ out.data ·
     when arr_len⦅da⦆ ≺ (a.rows ⊗ a.cols) ∨ arr_len⦅db⦆ ≺ (b.rows ⊗ b.cols) ∨ arr_len⦅dbi⦆ ≺ b.cols ∨ arr_len⦅dc⦆ ≺ (out.rows ⊗ out.cols) ⟦ yield 0 ⊖ 4 · ⟧
+    when (cpuid_leaf7_ebx⦅⦆ & 32) ≠ 0 ⟦
+        int64 desc ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+        when desc ≠ 0 ⟦
+            pe_set_u64⦅desc ⸴ 0 ⸴ pa⦆ ·
+            pe_set_u64⦅desc ⸴ 8 ⸴ pb⦆ ·
+            pe_set_u64⦅desc ⸴ 16 ⸴ pbi⦆ ·
+            pe_set_u64⦅desc ⸴ 24 ⸴ pc⦆ ·
+            pe_set_u64⦅desc ⸴ 32 ⸴ a.rows⦆ ·
+            pe_set_u64⦅desc ⸴ 40 ⸴ a.cols⦆ ·
+            pe_set_u64⦅desc ⸴ 48 ⸴ b.cols⦆ ·
+            pe_set_u64⦅desc ⸴ 56 ⸴ 1⦆ ·
+            int64 _mm_rc ↦ avx2_fma_mm_relu⦅desc⦆ ·
+            VirtualFree⦅desc ⸴ 0 ⸴ 32768⦆ ·
+            yield 0 ·
+        ⟧
+    ⟧
     int64 r ↦ 0 ·
     cycle r ≺ a.rows ⟦
         int64 c ↦ 0 ·
