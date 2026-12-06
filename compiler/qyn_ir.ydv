@@ -141,7 +141,7 @@ process ir_verify⦅IRModule m⦆ → int64 ⟦
             // Binary ops 3..14 require valid vregs and matching non-void types (11/12 allow s2=-1 when imm>0)
             when op ≽ 3 ∧ op ≼ 14 ⟦
                 int64 chk_s2 ↦ 1 ·
-                when ((op ≡ 11 ∨ op ≡ 12) ∧ s2 ≡ (0 ⊖ 1) ∧ imm ≻ 0) ∨ (cflg ≡ 8 ∧ s2 ≡ (0 ⊖ 1)) ⟦ chk_s2 ← 0 · ⟧
+                when ((op ≡ 11 ∨ op ≡ 12) ∧ s2 ≡ (0 ⊖ 1) ∧ imm ≻ 0) ∨ ((cflg ≡ 8 ∨ (op ≡ 6 ∧ cflg ≡ 9 ∧ imm ≽ 1 ∧ imm ≼ 30)) ∧ s2 ≡ (0 ⊖ 1)) ⟦ chk_s2 ← 0 · ⟧
                 when dst ≺ 0 ∨ dst ≽ m.vreg_cnt ∨ s1 ≺ 0 ∨ s1 ≽ m.vreg_cnt ⟦ yield 6 · ⟧
                 when chk_s2 ≡ 1 ∧ (s2 ≺ 0 ∨ s2 ≽ m.vreg_cnt) ⟦ yield 6 · ⟧
                 int64 t1 ↦ ir_get_u32⦅m.vreg_tys ⸴ s1 ⊗ 4⦆ ·
@@ -658,7 +658,7 @@ process ir_opt_loops⦅IRModule m⦆ → int64 ⟦
                                             when ir_get_u32⦅m.insts ⸴ ai2 ⊗ 48⦆ ≠ 0 ∧ ir_get_i32⦅m.insts ⸴ (ai2 ⊗ 48) ⊕ 8⦆ ≡ arr_v ⟦ arr_def ← 1 · break · ⟧
                                             ai2 ← ai2 ⊕ 1 ·
                                         ⟧
-                                        when arr_def ≡ 0 ∧ m.vreg_cnt ⊕ 4 ≺ 16384 ∧ m.block_cnt ⊕ 1 ≺ 4096 ⟦
+                                        when arr_def ≡ 0 ∧ cur_b_body ≡ b_body ∧ m.vreg_cnt ⊕ 4 ≺ 16384 ∧ m.block_cnt ⊕ 1 ≺ 4096 ⟦
                                             // Hoist vdp_v = LOAD [arr_v] and pre-loop guard (if 0 < lim_v && vlen_v < lim_v -> b_trap) into pre_blk
                                             int64 vpos_p ↦ m.vreg_cnt ·
                                             int64 voob_p ↦ m.vreg_cnt ⊕ 1 ·
@@ -944,7 +944,7 @@ process ir_opt_inline⦅IRModule m ⸴ int64 lcache ⸴ int64 cur_fn⦆ → int6
         int64 off ↦ i ⊗ 48 ·
         int64 op ↦ ir_get_u32⦅m.insts ⸴ off⦆ ·
         int64 flg ↦ ir_get_u32⦅m.insts ⸴ off ⊕ 32⦆ ·
-        int64 tgt ↦ ir_get_u64⦅m.insts ⸴ off ⊕ 24⦆ ·
+        int64 tgt ↦ ir_get_i32⦅m.insts ⸴ off ⊕ 12⦆ ·
         when op ≡ 18 ∧ flg ≡ 0 ∧ tgt ≽ 0 ∧ tgt ≺ 2048 ∧ tgt ≠ cur_fn ⟦
             int64 coff ↦ tgt ⊗ 32 ·
             when ir_get_u32⦅lcache ⸴ coff⦆ ≡ 1 ⟦
@@ -1209,6 +1209,27 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                                 pe_set_u32⦅m.insts ⸴ off ⊕ 12 ⸴ src_v⦆ ·
                                 pe_set_u32⦅m.insts ⸴ off ⊕ 16 ⸴ 0 ⊖ 1⦆ ·
                                 pe_set_u64⦅m.insts ⸴ off ⊕ 24 ⸴ sh⦆ ·
+                                did_alg ← 1 ·
+                                changes ← changes ⊕ 1 ·
+                            ⟧
+                        ⟧
+                        // Strength reduction: signed x / 2^k -> cflg=9, s2=-1, imm=k (k in 1..30)
+                        when did_alg ≡ 0 ∧ op ≡ 6 ∧ ty ≡ 1 ∧ ic2 ≡ 1 ∧ s1 ≽ 0 ⟦
+                            int64 dsh ↦ 0 ⊖ 1 ·
+                            int64 dpw ↦ 2 ·
+                            int64 dsk ↦ 1 ·
+                            cycle dsk ≼ 30 ⟦
+                                when rv2 ≡ dpw ⟦ dsh ← dsk · break · ⟧
+                                dpw ← dpw ⊗ 2 ·
+                                dsk ← dsk ⊕ 1 ·
+                            ⟧
+                            when dsh ≻ 0 ⟦
+                                pe_set_u32⦅m.insts ⸴ off ⊕ 16 ⸴ 0 ⊖ 1⦆ ·
+                                pe_set_u64⦅m.insts ⸴ off ⊕ 24 ⸴ dsh⦆ ·
+                                pe_set_u32⦅m.insts ⸴ off ⊕ 32 ⸴ 9⦆ ·
+                                s2 ← 0 ⊖ 1 ·
+                                ic2 ← 0 ·
+                                cflg ← 9 ·
                                 did_alg ← 1 ·
                                 changes ← changes ⊕ 1 ·
                             ⟧

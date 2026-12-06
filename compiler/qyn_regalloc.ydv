@@ -642,21 +642,35 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                 p ← _emit_store_xmm⦅code_buf ⸴ p ⊕ 4 ⸴ ra ⸴ dst⦆ ·
             ⟧ otherwise ⟦
                 p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s1 ⸴ 0⦆ ·
-                p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s2 ⸴ 1⦆ ·
-                when op ≡ 7 ⟦
-                    // Guard rcx == -1 (incl. INT64_MIN % -1 == 0); rcx == 0 falls through to idiv -> 0xC0000094
-                    pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 131⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 249⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 255⦆ ·
-                    pe_set_byte⦅code_buf ⸴ p ⊕ 4 ⸴ 117⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 5 ⸴ 4⦆ ·
-                    pe_set_byte⦅code_buf ⸴ p ⊕ 6 ⸴ 49⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 7 ⸴ 192⦆ ·
-                    pe_set_byte⦅code_buf ⸴ p ⊕ 8 ⸴ 235⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 9 ⸴ 8⦆ ·
-                    p ← p ⊕ 10 ·
-                ⟧
-                pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 153⦆ ·
-                pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 247⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 4 ⸴ 249⦆ ·
-                p ← p ⊕ 5 ·
-                when op ≡ 7 ⟦
-                    pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 137⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 208⦆ ·
-                    p ← p ⊕ 3 ·
+                when op ≡ 6 ∧ flg ≡ 9 ∧ imm ≽ 1 ∧ imm ≼ 30 ⟦
+                    // Signed pow2 division: cqo; and rdx, (2^k - 1); add rax, rdx; sar rax, k
+                    int64 d_pow ↦ 1 ·
+                    int64 d_k ↦ 0 ·
+                    cycle d_k ≺ imm ⟦ d_pow ← d_pow ⊗ 2 · d_k ← d_k ⊕ 1 · ⟧
+                    int64 d_bias ↦ d_pow ⊖ 1 ·
+                    pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 153⦆ ·
+                    pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 129⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 4 ⸴ 226⦆ ·
+                    pe_set_u32⦅code_buf ⸴ p ⊕ 5 ⸴ d_bias⦆ ·
+                    pe_set_byte⦅code_buf ⸴ p ⊕ 9 ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 10 ⸴ 1⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 11 ⸴ 208⦆ ·
+                    pe_set_byte⦅code_buf ⸴ p ⊕ 12 ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 13 ⸴ 193⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 14 ⸴ 248⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 15 ⸴ imm⦆ ·
+                    p ← p ⊕ 16 ·
+                ⟧ otherwise ⟦
+                    p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s2 ⸴ 1⦆ ·
+                    when op ≡ 7 ⟦
+                        // Guard rcx == -1 (incl. INT64_MIN % -1 == 0); rcx == 0 falls through to idiv -> 0xC0000094
+                        pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 131⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 249⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 255⦆ ·
+                        pe_set_byte⦅code_buf ⸴ p ⊕ 4 ⸴ 117⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 5 ⸴ 4⦆ ·
+                        pe_set_byte⦅code_buf ⸴ p ⊕ 6 ⸴ 49⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 7 ⸴ 192⦆ ·
+                        pe_set_byte⦅code_buf ⸴ p ⊕ 8 ⸴ 235⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 9 ⸴ 8⦆ ·
+                        p ← p ⊕ 10 ·
+                    ⟧
+                    pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 153⦆ ·
+                    pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 247⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 4 ⸴ 249⦆ ·
+                    p ← p ⊕ 5 ·
+                    when op ≡ 7 ⟦
+                        pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 137⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 208⦆ ·
+                        p ← p ⊕ 3 ·
+                    ⟧
                 ⟧
                 p ← _emit_store_vreg⦅code_buf ⸴ p ⸴ ra ⸴ dst⦆ ·
             ⟧

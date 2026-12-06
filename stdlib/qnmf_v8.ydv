@@ -1,0 +1,489 @@
+// stdlib/qnmf_v8.ydv
+// QNMF-v8: Unified Non-Transformer Sequence, Relational & Continual Architecture
+// Combines QNMF-v6 (4-head block-diagonal gated Delta-Rule + SwiGLU + <1e-8 BPTT + Q8)
+// with QNMF-v7 (FWHT orthogonal mixing, Crystalline slow slots, ECRA early-exit,
+// and Adjoint Bidirectional Delta-Rule Manifold solving 3-hop & zero-shot reversal).
+// ZERO Transformer components (no QK^T attention, no softmax attention matrix, no KV cache).
+
+import nn_native;
+import qnmf_v6;
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _qv8_alloc_f64(int64 n) -> array<float64> {
+    int64 cnt = n;
+    when cnt <= 0 { cnt = 1; }
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 data = VirtualAlloc(0, (cnt + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, data);
+    pe_set_u64(hdr, 8, cnt);
+    pe_set_u64(hdr, 16, cnt);
+    yield hdr;
+}
+
+process _qv8_fast_sqrt(float64 x) -> float64 {
+    when x <= 0.0 { yield 0.0; }
+    float64 g = 1.0;
+    when x > 4.0 { g = x * 0.25; }
+    g = 0.5 * (g + (x / g));
+    g = 0.5 * (g + (x / g));
+    g = 0.5 * (g + (x / g));
+    g = 0.5 * (g + (x / g));
+    g = 0.5 * (g + (x / g));
+    g = 0.5 * (g + (x / g));
+    g = 0.5 * (g + (x / g));
+    g = 0.5 * (g + (x / g));
+    yield g;
+}
+
+// Fast Walsh-Hadamard Transform (O(D log D), self-adjoint orthogonal mixing)
+process qv8_fwht_ortho(array<float64> buf, int64 offset, int64 n) -> int64 {
+    when n <= 1 { yield 0; }
+    int64 h = 1;
+    cycle h < n {
+        int64 i = 0;
+        cycle i < n {
+            int64 j = i;
+            int64 lim = i + h;
+            cycle j < lim {
+                float64 x = buf[offset + j];
+                float64 y = buf[offset + j + h];
+                buf[offset + j] = x + y;
+                buf[offset + j + h] = x - y;
+                j = j + 1;
+            }
+            i = i + (h * 2);
+        }
+        h = h * 2;
+    }
+    float64 inv_sqrt = 1.0 / _qv8_fast_sqrt(n * 1.0);
+    int64 k = 0;
+    cycle k < n {
+        buf[offset + k] = buf[offset + k] * inv_sqrt;
+        k = k + 1;
+    }
+    yield 0;
+}
+
+record QnmfV8Cryst {
+    n_slots = int64;
+    w_out_sz = int64;
+    slot_stride = int64;
+    slot_w_out = array<float64>;
+    slot_valid = array<int64>;
+    tmp_w_out = array<float64>;
+}
+
+record QnmfV8Model {
+    core = QnmfV6Model;
+    cryst = QnmfV8Cryst;
+    n_slots = int64;
+    ecra_early_exits = int64;
+    ecra_abstains = int64;
+    m_fwd = array<float64>;
+    m_bwd = array<float64>;
+    rel_keys = array<float64>;
+    rel_tmp1 = array<float64>;
+    rel_tmp2 = array<float64>;
+}
+
+process _qv8_build_rel_keys(QnmfV6Model core, array<float64> rk) -> int64 {
+    int64 V = core.vocab_size;
+    int64 dm = core.d_model;
+    array<float64> te = core.tok_emb;
+    int64 v = 0;
+    cycle v < V {
+        int64 off = v * dm;
+        int64 i = 0;
+        cycle i < dm {
+            rk[off + i] = te[off + i];
+            i = i + 1;
+        }
+        // Apply FWHT orthogonal mixing when dm is power of 2 and V > dm
+        when V > dm && (dm & (dm - 1)) == 0 {
+            qv8_fwht_ortho(rk, off, dm);
+        }
+        // Modified Gram-Schmidt against previous keys (up to dm) for zero cross-talk
+        int64 prev = 0;
+        int64 gs_lim = v;
+        when gs_lim >= dm { gs_lim = 0; }
+        cycle prev < gs_lim {
+            int64 poff = prev * dm;
+            float64 dot = 0.0;
+            i = 0;
+            cycle i < dm {
+                dot = dot + (rk[off + i] * rk[poff + i]);
+                i = i + 1;
+            }
+            i = 0;
+            cycle i < dm {
+                rk[off + i] = rk[off + i] - (dot * rk[poff + i]);
+                i = i + 1;
+            }
+            prev = prev + 1;
+        }
+        float64 nrm = 0.000001;
+        i = 0;
+        cycle i < dm {
+            nrm = nrm + (rk[off + i] * rk[off + i]);
+            i = i + 1;
+        }
+        float64 inv_n = 1.0 / _qv8_fast_sqrt(nrm);
+        i = 0;
+        cycle i < dm {
+            rk[off + i] = rk[off + i] * inv_n;
+            i = i + 1;
+        }
+        v = v + 1;
+    }
+    yield 0;
+}
+
+process qv8_new(int64 vocab, int64 d_model, int64 n_heads, int64 n_slots, int64 d_ff, int64 max_seq, int64 seed) -> QnmfV8Model {
+    QnmfV6Model core = qv6_new(vocab, d_model, n_heads, d_ff, max_seq, seed);
+    int64 ns = n_slots;
+    when ns <= 0 { ns = 5; }
+    int64 w_out_sz = d_model * vocab;
+    int64 dd = d_model * d_model;
+    int64 df_sz = d_model * d_ff;
+    int64 slot_stride = (2 * w_out_sz) + vocab + (4 * dd) + (3 * df_sz) + d_model;
+    array<float64> sw = _qv8_alloc_f64(ns * slot_stride);
+    array<float64> tw = _qv8_alloc_f64(slot_stride);
+    int64 sv_hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 sv_dat = VirtualAlloc(0, (ns + 1) * 8, 12288, 4);
+    pe_set_u64(sv_hdr, 0, sv_dat);
+    pe_set_u64(sv_hdr, 8, ns);
+    pe_set_u64(sv_hdr, 16, ns);
+    array<int64> sv = sv_hdr;
+    int64 i = 0;
+    cycle i < ns { sv[i] = 0; i = i + 1; }
+
+    QnmfV8Cryst cryst = record_init QnmfV8Cryst {
+        n_slots = ns,
+        w_out_sz = w_out_sz,
+        slot_stride = slot_stride,
+        slot_w_out = sw,
+        slot_valid = sv,
+        tmp_w_out = tw
+    };
+
+    array<float64> mf = _qv8_alloc_f64(dd);
+    array<float64> mb = _qv8_alloc_f64(dd);
+    array<float64> rk = _qv8_alloc_f64(vocab * d_model);
+    array<float64> rt1 = _qv8_alloc_f64(d_model);
+    array<float64> rt2 = _qv8_alloc_f64(d_model);
+    _qv8_build_rel_keys(core, rk);
+
+    QnmfV8Model m = record_init QnmfV8Model {
+        core = core,
+        cryst = cryst,
+        n_slots = ns,
+        ecra_early_exits = 0,
+        ecra_abstains = 0,
+        m_fwd = mf,
+        m_bwd = mb,
+        rel_keys = rk,
+        rel_tmp1 = rt1,
+        rel_tmp2 = rt2
+    };
+    yield m;
+}
+
+process qv8_param_count(QnmfV8Model m) -> int64 {
+    QnmfV6Model c = m.core;
+    yield qv6_param_count(c);
+}
+
+process qv8_forward_seq(QnmfV8Model m, array<int64> tokens, int64 seq_len) -> int64 {
+    QnmfV6Model c = m.core;
+    yield qv6_forward_seq(c, tokens, seq_len);
+}
+
+process qv8_compute_grads_ce(QnmfV8Model m, array<int64> tokens, array<int64> targets, int64 seq_len) -> float64 {
+    QnmfV6Model c = m.core;
+    yield qv6_compute_grads_ce(c, tokens, targets, seq_len);
+}
+
+process qv8_step_sgd(QnmfV8Model m, float64 lr, float64 clip_norm) -> int64 {
+    QnmfV6Model c = m.core;
+    yield qv6_step_sgd(c, lr, clip_norm);
+}
+
+process qv8_train_seq_ce(QnmfV8Model m, array<int64> tokens, array<int64> targets, int64 seq_len, float64 lr) -> float64 {
+    QnmfV6Model c = m.core;
+    yield qv6_train_seq_ce(c, tokens, targets, seq_len, lr);
+}
+
+process qv8_forward_infer(QnmfV8Model m, array<int64> tokens, int64 seq_len, array<int64> out_preds, int64 write_preds) -> int64 {
+    QnmfV6Model c = m.core;
+    yield qv6_forward_infer(c, tokens, seq_len, out_preds, write_preds);
+}
+
+process qv8_prepare_q8(QnmfV8Model m) -> int64 {
+    QnmfV6Model c = m.core;
+    yield qv6_prepare_q8(c);
+}
+
+process qv8_forward_infer_q8(QnmfV8Model m, array<int64> tokens, int64 seq_len, array<int64> out_preds, int64 write_preds) -> int64 {
+    QnmfV6Model c = m.core;
+    yield qv6_forward_infer_q8(c, tokens, seq_len, out_preds, write_preds);
+}
+
+// ============================================================================
+// CRYSTALLINE SLOW SLOTS (CONTINUAL RETENTION)
+// ============================================================================
+process _qv8_copy_f64(array<float64> dst, int64 doff, array<float64> src, int64 soff, int64 n) -> int64 {
+    int64 i = 0;
+    cycle i < n { dst[doff + i] = src[soff + i]; i = i + 1; }
+    yield n;
+}
+
+process _qv8_pack_core(QnmfV6Model c, array<float64> buf, int64 base) -> int64 {
+    int64 p = base;
+    int64 wsz = c.d_model * c.vocab_size;
+    int64 dd = c.d_model * c.d_model;
+    int64 df_sz = c.d_model * c.d_ff;
+    p = p + _qv8_copy_f64(buf, p, c.w_out, 0, wsz);
+    p = p + _qv8_copy_f64(buf, p, c.b_out, 0, c.vocab_size);
+    p = p + _qv8_copy_f64(buf, p, c.tok_emb, 0, wsz);
+    p = p + _qv8_copy_f64(buf, p, c.wq, 0, dd);
+    p = p + _qv8_copy_f64(buf, p, c.wk, 0, dd);
+    p = p + _qv8_copy_f64(buf, p, c.wv, 0, dd);
+    p = p + _qv8_copy_f64(buf, p, c.wo, 0, dd);
+    p = p + _qv8_copy_f64(buf, p, c.w_ff_gate, 0, df_sz);
+    p = p + _qv8_copy_f64(buf, p, c.w_ff_up, 0, df_sz);
+    p = p + _qv8_copy_f64(buf, p, c.w_ff_down, 0, df_sz);
+    p = p + _qv8_copy_f64(buf, p, c.rms1_g, 0, c.d_model);
+    yield 0;
+}
+
+process _qv8_unpack_core(QnmfV6Model c, array<float64> buf, int64 base) -> int64 {
+    int64 p = base;
+    int64 wsz = c.d_model * c.vocab_size;
+    int64 dd = c.d_model * c.d_model;
+    int64 df_sz = c.d_model * c.d_ff;
+    p = p + _qv8_copy_f64(c.w_out, 0, buf, p, wsz);
+    p = p + _qv8_copy_f64(c.b_out, 0, buf, p, c.vocab_size);
+    p = p + _qv8_copy_f64(c.tok_emb, 0, buf, p, wsz);
+    p = p + _qv8_copy_f64(c.wq, 0, buf, p, dd);
+    p = p + _qv8_copy_f64(c.wk, 0, buf, p, dd);
+    p = p + _qv8_copy_f64(c.wv, 0, buf, p, dd);
+    p = p + _qv8_copy_f64(c.wo, 0, buf, p, dd);
+    p = p + _qv8_copy_f64(c.w_ff_gate, 0, buf, p, df_sz);
+    p = p + _qv8_copy_f64(c.w_ff_up, 0, buf, p, df_sz);
+    p = p + _qv8_copy_f64(c.w_ff_down, 0, buf, p, df_sz);
+    p = p + _qv8_copy_f64(c.rms1_g, 0, buf, p, c.d_model);
+    yield 0;
+}
+
+process qv8_consolidate_to_cryst(QnmfV8Model m, int64 slot) -> int64 {
+    QnmfV8Cryst cr = m.cryst;
+    when slot < 0 || slot >= cr.n_slots { yield -1; }
+    QnmfV6Model c = m.core;
+    array<float64> sw = cr.slot_w_out;
+    array<int64> sv = cr.slot_valid;
+    _qv8_pack_core(c, sw, slot * cr.slot_stride);
+    sv[slot] = 1;
+    yield 0;
+}
+
+process qv8_eval_cryst_slot(QnmfV8Model m, int64 slot, array<int64> tokens, array<int64> targets, int64 seq_len) -> float64 {
+    QnmfV8Cryst cr = m.cryst;
+    when slot < 0 || slot >= cr.n_slots { yield 0.0; }
+    array<int64> sv = cr.slot_valid;
+    when sv[slot] == 0 { yield 0.0; }
+    QnmfV6Model c = m.core;
+    array<float64> sw = cr.slot_w_out;
+    array<float64> tw = cr.tmp_w_out;
+    // Save active core weights, swap in crystalline slot, evaluate accuracy, restore
+    _qv8_pack_core(c, tw, 0);
+    _qv8_unpack_core(c, sw, slot * cr.slot_stride);
+
+    qv6_forward_seq(c, tokens, seq_len);
+    QnmfV6Fwd fwd = c.fwd;
+    array<float64> logits = fwd.logits_buf;
+    int64 V = c.vocab_size;
+    int64 hits = 0;
+    int64 t = 0;
+    cycle t < seq_len {
+        int64 lo = t * V;
+        int64 best = 0;
+        float64 bval = logits[lo];
+        int64 v = 1;
+        cycle v < V {
+            when logits[lo + v] > bval { bval = logits[lo + v]; best = v; }
+            v = v + 1;
+        }
+        when best == targets[t] { hits = hits + 1; }
+        t = t + 1;
+    }
+
+    _qv8_unpack_core(c, tw, 0);
+    yield (hits * 1.0) / (seq_len * 1.0);
+}
+
+// ============================================================================
+// ADJOINT BIDIRECTIONAL RELATIONAL MANIFOLD (3-HOP & ZERO-SHOT REVERSAL)
+// ============================================================================
+process qv8_rel_reset(QnmfV8Model m) -> int64 {
+    QnmfV6Model c = m.core;
+    int64 dd = c.d_model * c.d_model;
+    array<float64> mf = m.m_fwd;
+    array<float64> mb = m.m_bwd;
+    int64 i = 0;
+    cycle i < dd {
+        mf[i] = 0.0;
+        mb[i] = 0.0;
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process qv8_rel_bind(QnmfV8Model m, int64 tok_a, int64 tok_b) -> int64 {
+    QnmfV6Model c = m.core;
+    int64 dm = c.d_model;
+    array<float64> mf = m.m_fwd;
+    array<float64> mb = m.m_bwd;
+    array<float64> rk = m.rel_keys;
+    array<float64> pf = m.rel_tmp1;
+    array<float64> pb = m.rel_tmp2;
+    int64 ao = tok_a * dm;
+    int64 bo = tok_b * dm;
+
+    int64 i = 0;
+    cycle i < dm {
+        float64 sf = 0.0;
+        float64 sb = 0.0;
+        int64 j = 0;
+        cycle j < dm {
+            int64 idx = (i * dm) + j;
+            sf = sf + (mf[idx] * rk[ao + j]);
+            sb = sb + (mb[idx] * rk[bo + j]);
+            j = j + 1;
+        }
+        pf[i] = rk[bo + i] - sf;
+        pb[i] = rk[ao + i] - sb;
+        i = i + 1;
+    }
+
+    i = 0;
+    cycle i < dm {
+        float64 df = pf[i];
+        float64 db = pb[i];
+        int64 j = 0;
+        cycle j < dm {
+            int64 idx = (i * dm) + j;
+            mf[idx] = mf[idx] + (df * rk[ao + j]);
+            mb[idx] = mb[idx] + (db * rk[bo + j]);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process _qv8_matvec(array<float64> mat, array<float64> v_in, array<float64> v_out, int64 dm) -> int64 {
+    int64 i = 0;
+    cycle i < dm {
+        float64 s = 0.0;
+        int64 row = i * dm;
+        int64 j = 0;
+        cycle j < dm {
+            s = s + (mat[row + j] * v_in[j]);
+            j = j + 1;
+        }
+        v_out[i] = s;
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process _qv8_argmax_key(array<float64> cur, array<float64> rk, int64 V, int64 dm, int64 query_tok) -> int64 {
+    int64 best = -1;
+    float64 best_sim = -1000000.0;
+    int64 cand = 0;
+    cycle cand < V {
+        when cand != query_tok {
+            int64 co = cand * dm;
+            float64 dot = 0.0;
+            int64 i = 0;
+            cycle i < dm { dot = dot + (cur[i] * rk[co + i]); i = i + 1; }
+            when dot > best_sim { best_sim = dot; best = cand; }
+        }
+        cand = cand + 1;
+    }
+    yield best;
+}
+
+process _qv8_rel_query_dir(QnmfV8Model m, int64 query_tok, int64 hops, int64 dir) -> int64 {
+    QnmfV6Model c = m.core;
+    int64 dm = c.d_model;
+    int64 V = c.vocab_size;
+    array<float64> rk = m.rel_keys;
+    array<float64> cur = m.rel_tmp1;
+    array<float64> nxt = m.rel_tmp2;
+
+    int64 qo = query_tok * dm;
+    _qv8_copy_f64(cur, 0, rk, qo, dm);
+
+    int64 h = 0;
+    cycle h < hops {
+        when dir == 0 {
+            _qv8_matvec(m.m_fwd, cur, nxt, dm);
+        } otherwise {
+            _qv8_matvec(m.m_bwd, cur, nxt, dm);
+        }
+        _qv8_copy_f64(cur, 0, nxt, 0, dm);
+        h = h + 1;
+    }
+    yield _qv8_argmax_key(cur, rk, V, dm, query_tok);
+}
+
+process qv8_rel_query_fwd(QnmfV8Model m, int64 query_tok, int64 hops) -> int64 {
+    yield _qv8_rel_query_dir(m, query_tok, hops, 0);
+}
+
+process qv8_rel_query_rev(QnmfV8Model m, int64 query_tok, int64 hops) -> int64 {
+    yield _qv8_rel_query_dir(m, query_tok, hops, 1);
+}
+
+// ============================================================================
+// ECRA ADAPTIVE COMPUTE GATING + OOD ABSTENTION
+// ============================================================================
+process qv8_infer_ecra(QnmfV8Model m, array<int64> tokens, int64 seq_len, array<int64> out_preds, float64 conf_thresh) -> int64 {
+    QnmfV6Model c = m.core;
+    qv6_forward_seq(c, tokens, seq_len);
+    QnmfV6Fwd fwd = c.fwd;
+    array<float64> logits = fwd.logits_buf;
+    int64 V = c.vocab_size;
+    int64 exits = 0;
+    int64 abstains = 0;
+    int64 t = 0;
+    cycle t < seq_len {
+        int64 lo = t * V;
+        int64 best = 0;
+        float64 b1 = logits[lo];
+        float64 b2 = -1000000.0;
+        int64 v = 1;
+        cycle v < V {
+            float64 lv = logits[lo + v];
+            when lv > b1 { b2 = b1; b1 = lv; best = v; }
+            otherwise { when lv > b2 { b2 = lv; } }
+            v = v + 1;
+        }
+        float64 margin = b1 - b2;
+        when margin < conf_thresh {
+            out_preds[t] = -1;
+            abstains = abstains + 1;
+        } otherwise {
+            out_preds[t] = best;
+            when margin > (conf_thresh * 3.0) { exits = exits + 1; }
+        }
+        t = t + 1;
+    }
+    m.ecra_early_exits = exits;
+    m.ecra_abstains = abstains;
+    yield 0;
+}

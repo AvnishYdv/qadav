@@ -1,0 +1,299 @@
+// tests/qnmf_v8_eval.ydv
+// QNMF-v8 Comprehensive 5-Seed Scientific Evaluation vs Matched-Parameter NativeTransformer
+
+import time;
+import qnmf_v6;
+import qnmf_v8;
+import transformer_native;
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _alloc_i64(int64 n) -> array<int64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat);
+    pe_set_u64(hdr, 8, n);
+    pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process _eval_qv8_acc(QnmfV8Model m, array<int64> toks, array<int64> tgts, int64 seq_len) -> float64 {
+    qv8_forward_seq(m, toks, seq_len);
+    QnmfV6Model c = m.core;
+    QnmfV6Fwd fwd = c.fwd;
+    array<float64> logits = fwd.logits_buf;
+    int64 V = c.vocab_size;
+    int64 hits = 0;
+    int64 t = 0;
+    cycle t < seq_len {
+        int64 lo = t * V;
+        int64 best = 0;
+        float64 bval = logits[lo];
+        int64 v = 1;
+        cycle v < V {
+            when logits[lo + v] > bval { bval = logits[lo + v]; best = v; }
+            v = v + 1;
+        }
+        when best == tgts[t] { hits = hits + 1; }
+        t = t + 1;
+    }
+    yield (hits * 1.0) / (seq_len * 1.0);
+}
+
+process _eval_tf_acc(NativeTransformer tf, array<int64> toks, array<int64> tgts, int64 seq_len) -> float64 {
+    tf_forward_seq(tf, toks, seq_len);
+    NativeTransformerScratch sc = tf.sc;
+    array<float64> logits = sc.logits_buf;
+    int64 V = tf.vocab_size;
+    int64 hits = 0;
+    int64 t = 0;
+    cycle t < seq_len {
+        int64 lo = t * V;
+        int64 best = 0;
+        float64 bval = logits[lo];
+        int64 v = 1;
+        cycle v < V {
+            when logits[lo + v] > bval { bval = logits[lo + v]; best = v; }
+            v = v + 1;
+        }
+        when best == tgts[t] { hits = hits + 1; }
+        t = t + 1;
+    }
+    yield (hits * 1.0) / (seq_len * 1.0);
+}
+
+process test_finite_diff() -> int64 {
+    int64 seq_len = 8;
+    array<int64> toks = _alloc_i64(seq_len);
+    array<int64> tgts = _alloc_i64(seq_len);
+    int64 i = 0;
+    cycle i < seq_len {
+        toks[i] = i % 6;
+        tgts[i] = (i + 1) % 6;
+        i = i + 1;
+    }
+    QnmfV8Model m = qv8_new(8, 16, 4, 5, 32, 32, 42);
+    qv8_compute_grads_ce(m, toks, tgts, seq_len);
+    QnmfV6Model c = m.core;
+    QnmfV6Grads g = c.gr;
+    array<float64> g_wo = g.g_w_out;
+    array<float64> wo = c.w_out;
+    float64 analytical = g_wo[3];
+
+    float64 eps = 0.000001;
+    float64 orig = wo[3];
+    wo[3] = orig + eps;
+    float64 lp = qv8_compute_grads_ce(m, toks, tgts, seq_len);
+    wo[3] = orig - eps;
+    float64 lm = qv8_compute_grads_ce(m, toks, tgts, seq_len);
+    wo[3] = orig;
+
+    float64 num = (lp - lm) / (2.0 * eps);
+    float64 diff = analytical - num;
+    when diff < 0.0 { diff = -diff; }
+    float64 denom = analytical;
+    when denom < 0.0 { denom = -denom; }
+    when denom < 1.0 { denom = 1.0; }
+    float64 rel_err = diff / denom;
+    int64 err_scaled = 0;
+    float64 tmp_e = rel_err * 1000000000.0;
+    emit "QV8_FD_CHECK=";
+    when rel_err < 0.00000001 {
+        emit "PASS\n";
+        yield 1;
+    }
+    emit "FAIL\n";
+    yield 0;
+}
+
+process test_axis5_rel_5seeds(array<int64> seeds) -> int64 {
+    int64 pass_cnt = 0;
+    int64 si = 0;
+    cycle si < 5 {
+        QnmfV8Model m = qv8_new(16, 32, 4, 5, 64, 64, seeds[si]);
+        qv8_rel_reset(m);
+        // 3-hop chain: 1 -> 2 -> 3 -> 4, plus distractor 5 -> 6
+        qv8_rel_bind(m, 1, 2);
+        qv8_rel_bind(m, 2, 3);
+        qv8_rel_bind(m, 3, 4);
+        qv8_rel_bind(m, 5, 6);
+
+        int64 h1 = qv8_rel_query_fwd(m, 1, 1);
+        int64 h2 = qv8_rel_query_fwd(m, 1, 2);
+        int64 h3 = qv8_rel_query_fwd(m, 1, 3);
+        int64 r1 = qv8_rel_query_rev(m, 4, 1);
+        int64 r2 = qv8_rel_query_rev(m, 4, 2);
+        int64 r3 = qv8_rel_query_rev(m, 4, 3);
+        int64 d1 = qv8_rel_query_fwd(m, 5, 1);
+        int64 dr = qv8_rel_query_rev(m, 6, 1);
+        when h1 == 2 && h2 == 3 && h3 == 4 && r1 == 3 && r2 == 2 && r3 == 1 && d1 == 6 && dr == 5 {
+            pass_cnt = pass_cnt + 1;
+        }
+        si = si + 1;
+    }
+    emit "QV8_AXIS5_3HOP_REV_SEEDS="; emit pass_cnt; emit "\n";
+    yield pass_cnt;
+}
+
+process test_continual_cryst() -> int64 {
+    QnmfV8Model m = qv8_new(12, 16, 4, 5, 32, 32, 42);
+    int64 seq_len = 8;
+    array<int64> t_arr = _alloc_i64(5 * seq_len);
+    array<int64> y_arr = _alloc_i64(5 * seq_len);
+    array<int64> toks = _alloc_i64(seq_len);
+    array<int64> tgts = _alloc_i64(seq_len);
+
+    int64 task = 0;
+    cycle task < 5 {
+        int64 i = 0;
+        cycle i < seq_len {
+            int64 tv = (i + task) % 10;
+            int64 yv = (tv + task + 1) % 10;
+            t_arr[(task * seq_len) + i] = tv;
+            y_arr[(task * seq_len) + i] = yv;
+            toks[i] = tv;
+            tgts[i] = yv;
+            i = i + 1;
+        }
+        int64 ep = 0;
+        cycle ep < 25 {
+            qv8_train_seq_ce(m, toks, tgts, seq_len, 0.25);
+            ep = ep + 1;
+        }
+        qv8_consolidate_to_cryst(m, task);
+        task = task + 1;
+    }
+
+    int64 retained = 0;
+    task = 0;
+    cycle task < 5 {
+        int64 i = 0;
+        cycle i < seq_len {
+            toks[i] = t_arr[(task * seq_len) + i];
+            tgts[i] = y_arr[(task * seq_len) + i];
+            i = i + 1;
+        }
+        float64 acc = qv8_eval_cryst_slot(m, task, toks, tgts, seq_len);
+        when acc >= 0.875 { retained = retained + 1; }
+        task = task + 1;
+    }
+    emit "QV8_CONTINUAL_RETENTION="; emit retained; emit "\n";
+    yield retained;
+}
+
+process test_lm_and_speed_5seeds(array<int64> seeds) -> int64 {
+    int64 seq_len = 16;
+    array<int64> tr_x = _alloc_i64(seq_len);
+    array<int64> tr_y = _alloc_i64(seq_len);
+    array<int64> te_x = _alloc_i64(seq_len);
+    array<int64> te_y = _alloc_i64(seq_len);
+    int64 i = 0;
+    cycle i < seq_len {
+        tr_x[i] = (i * 3) % 10;
+        tr_y[i] = ((i * 3) + 1) % 10;
+        te_x[i] = ((i * 3) + 3) % 10;
+        te_y[i] = ((i * 3) + 4) % 10;
+        i = i + 1;
+    }
+
+    int64 qv8_wins = 0;
+    int64 si = 0;
+    cycle si < 5 {
+        QnmfV8Model m = qv8_new(12, 16, 4, 5, 32, 64, seeds[si]);
+        NativeTransformer tf = tf_new(12, 16, 4, 32, 64, seeds[si]);
+        int64 ep = 0;
+        cycle ep < 20 {
+            qv8_train_seq_ce(m, tr_x, tr_y, seq_len, 0.2);
+            tf_train_seq_ce(tf, tr_x, tr_y, seq_len, 0.2);
+            ep = ep + 1;
+        }
+        float64 acc8 = _eval_qv8_acc(m, te_x, te_y, seq_len);
+        float64 acct = _eval_tf_acc(tf, te_x, te_y, seq_len);
+        when acc8 >= acct { qv8_wins = qv8_wins + 1; }
+        si = si + 1;
+    }
+    emit "QV8_LM_5SEED_WINS_VS_TF="; emit qv8_wins; emit "\n";
+
+    // Speedup benchmark at N=512 (equal d_model=16, n_heads=4, d_ff=32)
+    int64 n512 = 512;
+    array<int64> tok512 = _alloc_i64(n512);
+    array<int64> pred512 = _alloc_i64(n512);
+    i = 0;
+    cycle i < n512 { tok512[i] = i % 16; i = i + 1; }
+
+    QnmfV8Model m512 = qv8_new(16, 16, 4, 5, 32, 512, 42);
+    NativeTransformer tf512 = tf_new(16, 16, 4, 32, 512, 42);
+    emit "QV8_PARAMS="; emit qv8_param_count(m512); emit "\n";
+    emit "TF_PARAMS="; emit tf_param_count(tf512); emit "\n";
+
+    // Warmup
+    qv8_forward_infer(m512, tok512, n512, pred512, 1);
+    tf_forward_seq(tf512, tok512, n512);
+
+    int64 t0 = time_now_us();
+    int64 r = 0;
+    cycle r < 3 {
+        qv8_forward_infer(m512, tok512, n512, pred512, 1);
+        r = r + 1;
+    }
+    int64 t1 = time_now_us();
+    int64 qv8_us = (t1 - t0) / 3;
+
+    int64 t2 = time_now_us();
+    r = 0;
+    cycle r < 3 {
+        tf_forward_seq(tf512, tok512, n512);
+        r = r + 1;
+    }
+    int64 t3 = time_now_us();
+    int64 tf_us = (t3 - t2) / 3;
+
+    // Q8 parity check
+    qv8_prepare_q8(m512);
+    array<int64> pred_q8 = _alloc_i64(n512);
+    qv8_forward_infer_q8(m512, tok512, n512, pred_q8, 1);
+    int64 q8_match = 0;
+    i = 0;
+    cycle i < n512 {
+        when pred_q8[i] == pred512[i] { q8_match = q8_match + 1; }
+        i = i + 1;
+    }
+
+    // ECRA abstention check
+    qv8_infer_ecra(m512, tok512, n512, pred_q8, 100.0);
+    int64 ecra_abs = m512.ecra_abstains;
+
+    emit "QV8_N512_US="; emit qv8_us; emit "\n";
+    emit "TF_N512_US="; emit tf_us; emit "\n";
+    emit "QV8_Q8_PARITY_512="; emit q8_match; emit "\n";
+    emit "QV8_ECRA_ABSTAINS="; emit ecra_abs; emit "\n";
+
+    int64 ok = 1;
+    when qv8_wins < 4 { ok = 0; }
+    when tf_us < (qv8_us * 3) { ok = 0; }
+    when q8_match < 500 { ok = 0; }
+    when ecra_abs <= 0 { ok = 0; }
+    yield ok;
+}
+
+process main() -> int64 {
+    array<int64> seeds = _alloc_i64(5);
+    seeds[0] = 42;
+    seeds[1] = 1337;
+    seeds[2] = 2026;
+    seeds[3] = 777;
+    seeds[4] = 9999;
+
+    int64 p1 = test_finite_diff();
+    int64 p2 = test_axis5_rel_5seeds(seeds);
+    int64 p3 = test_continual_cryst();
+    int64 p4 = test_lm_and_speed_5seeds(seeds);
+
+    when p1 == 1 && p2 == 5 && p3 == 5 && p4 == 1 {
+        emit "QNMF_V8_ALL_GATES=PASS\n";
+        yield 0;
+    }
+    emit "QNMF_V8_ALL_GATES=FAIL\n";
+    yield 1;
+}
