@@ -1,6 +1,7 @@
 import avx2_ai;
 import ai_ir;
 import qnmf_v5;
+import time;
 
 declare i64 @GetTickCount64()
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
@@ -12,6 +13,15 @@ process _b_alloc_i64(int64 n) -> array<int64> {
     int64 data = VirtualAlloc(0, (n * 8) + 64, 12288, 4);
     pe_set_u64(hdr, 0, data); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
     yield hdr;
+}
+
+process _emit_us_ms(int64 us) -> int64 {
+    int64 ms_whole = us / 1000;
+    int64 ms_frac = (us - (ms_whole * 1000)) / 10;
+    emit us; emit " us ("; emit ms_whole; emit ".";
+    when ms_frac < 10 { emit "0"; }
+    emit ms_frac; emit " ms)\n";
+    yield 0;
 }
 
 process run_int50m() -> int64 {
@@ -39,21 +49,23 @@ process run_arrsum(array<int64> a, int64 n) -> int64 {
 }
 
 process main() -> int64 {
-    // Warmup
+    // 2 warmups
     int64 w1 = run_int50m();
+    int64 w1b = run_int50m();
     array<int64> a = _b_alloc_i64(1024);
     int64 k = 0;
     cycle k < 1024 { a[k] = (k * 7) + 3; k = k + 1; }
     int64 w2 = run_arrsum(a, 1024);
+    int64 w2b = run_arrsum(a, 1024);
 
     // 10 runs of Int50M
     array<int64> t_int = _b_alloc_i64(10);
     int64 r = 0;
     int64 chk1 = 0;
     cycle r < 10 {
-        int64 t0 = GetTickCount64();
+        int64 t0 = time_now_us();
         chk1 = run_int50m();
-        t_int[r] = GetTickCount64() - t0;
+        t_int[r] = time_now_us() - t0;
         r = r + 1;
     }
 
@@ -62,9 +74,9 @@ process main() -> int64 {
     r = 0;
     int64 chk2 = 0;
     cycle r < 10 {
-        int64 t0 = GetTickCount64();
+        int64 t0 = time_now_us();
         chk2 = run_arrsum(a, 1024);
-        t_arr[r] = GetTickCount64() - t0;
+        t_arr[r] = time_now_us() - t0;
         r = r + 1;
     }
 
@@ -76,10 +88,10 @@ process main() -> int64 {
     array<int64> t_q = _b_alloc_i64(10);
     r = 0;
     cycle r < 10 {
-        int64 t0 = GetTickCount64();
+        int64 t0 = time_now_us();
         int64 qi = 0;
         cycle qi < 5 { qv5_forward_seq(qm, toks, 512); qi = qi + 1; }
-        t_q[r] = GetTickCount64() - t0;
+        t_q[r] = time_now_us() - t0;
         r = r + 1;
     }
 
@@ -97,10 +109,10 @@ process main() -> int64 {
     }
 
     emit "QADAV_CHK_INT50M:"; emit chk1;
-    emit "QADAV_MED_INT50M_MS:"; emit t_int[5];
+    emit "QADAV_MED_INT50M_US:"; _emit_us_ms(t_int[5]);
     emit "QADAV_CHK_ARRSUM:"; emit chk2;
-    emit "QADAV_MED_ARRSUM_MS:"; emit t_arr[5];
-    emit "QADAV_MED_QNMFV5_MS:"; emit t_q[5];
+    emit "QADAV_MED_ARRSUM_US:"; _emit_us_ms(t_arr[5]);
+    emit "QADAV_MED_QNMFV5_US:"; _emit_us_ms(t_q[5]);
     when chk1 != w1 || chk2 != w2 { yield 1; }
     yield 0;
 }

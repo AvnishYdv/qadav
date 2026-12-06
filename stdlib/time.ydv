@@ -1,22 +1,47 @@
 // stdlib/time.ydv
-// Qadav Standard Library: Native Win32 Time & Duration Utilities (M92)
+// Qadav Standard Library: Native Win32 Time & Duration Utilities (M92 + QPC)
 
 declare i64 @GetTickCount64()
 declare void @Sleep(i64)
+declare i64 @QueryPerformanceCounter(i64)
+declare i64 @QueryPerformanceFrequency(i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
 
-process time_now_ms⦅⦆ → int64 ⟦
-    yield GetTickCount64⦅⦆ ·
-⟧
+process _time_read_u64(int64 p, int64 off) -> int64 {
+    int64 lo = pe_get_byte(p, off) + (pe_get_byte(p, off + 1) * 256) + (pe_get_byte(p, off + 2) * 65536) + (pe_get_byte(p, off + 3) * 16777216);
+    int64 hi = pe_get_byte(p, off + 4) + (pe_get_byte(p, off + 5) * 256) + (pe_get_byte(p, off + 6) * 65536) + (pe_get_byte(p, off + 7) * 16777216);
+    yield lo + (hi * 4294967296);
+}
 
-process time_elapsed_ms⦅int64 start_ms⦆ → int64 ⟦
-    int64 now_ms ↦ GetTickCount64⦅⦆ ·
-    when now_ms ≺ start_ms ⟦ yield 0 · ⟧
-    yield now_ms ⊖ start_ms ·
-⟧
+process time_now_us() -> int64 {
+    int64 buf = VirtualAlloc(0, 16, 12288, 4);
+    when buf == 0 { yield GetTickCount64() * 1000; }
+    int64 ok1 = QueryPerformanceCounter(buf);
+    int64 ok2 = QueryPerformanceFrequency(buf + 8);
+    int64 qpc = _time_read_u64(buf, 0);
+    int64 qpf = _time_read_u64(buf, 8);
+    VirtualFree(buf, 0, 32768);
+    when ok1 == 0 || ok2 == 0 || qpf <= 0 { yield GetTickCount64() * 1000; }
+    int64 sec = qpc / qpf;
+    int64 rem = qpc - (sec * qpf);
+    yield (sec * 1000000) + ((rem * 1000000) / qpf);
+}
 
-process time_sleep_ms⦅int64 ms⦆ → int64 ⟦
-    when ms ≻ 0 ⟦
-        Sleep⦅ms⦆ ·
-    ⟧
-    yield 0 ·
-⟧
+process time_now_ms() -> int64 {
+    yield GetTickCount64();
+}
+
+process time_elapsed_ms(int64 start_ms) -> int64 {
+    int64 now_ms = GetTickCount64();
+    when now_ms < start_ms { yield 0; }
+    yield now_ms - start_ms;
+}
+
+process time_sleep_ms(int64 ms) -> int64 {
+    when ms > 0 {
+        Sleep(ms);
+    }
+    yield 0;
+}

@@ -186,3 +186,13 @@ The **Overall Qadav Ecosystem Completion** score is a weighted composite of 8 di
 | Concurrency (10%) | 88% | 89% | +1% | Distributed TCP cluster checkpointing, duplicate-task prevention & recovery (`32/32`) |
 | Patent Implementations (10%) | 75% | 76% | +1% | 17/25 Verified + reconciled 25-patent numbering matrix; 8 Partial/Prototype modules remain |
 | QNMF Research Maturity (10%) | 94% | 96% | +2% | 4-config ablation (`C3_QISA=80/80` vs `C1=44/80`, `C4=64/80`) + `.qnmf` v2 FIPS-202 SHA3-256 auth |
+
+## v2.0.0 High-Res Timing, Optimizer & Release Readiness
+
+- **High-Res QPC Timing:** Expanded Unified IR `KERNEL32.dll` IAT to 24 slots (`0..23`, 43 total IAT slots) with `QueryPerformanceCounter` & `QueryPerformanceFrequency`; added `time_now_us()` to `stdlib/time.ydv` and updated `tests/bench_vs_rust_go.ydv` & `tests/qnmf_v5_eval.ydv` to microsecond precision (`2 warmups + 10 runs`).
+- **Optimizer & Codegen:** Added `.data[0]`-cached `CPUID` AVX2 check in `compiler/qyn_regalloc.ydv` and `ir_opt_unroll4` 4x scalar loop unrolling in `compiler/qyn_ir.ydv` (`ir_opt_inline` safely disabled). Stage 3 bootstrap verified byte-identical (`1,061,888 B`).
+- **High-Res Benchmark Medians (`us`):**
+  - `Int50M` (`chk=3750027323152960`): Qadav `77,409 us` (`77.40 ms`) vs `rustc -O` `53,842 us` (`53.84 ms`) vs `go build` `60,985 us` (`60.99 ms`).
+  - `ArrSum` (`chk=36695040000`): Qadav `34,359 us` (`34.35 ms`) vs `rustc -O` `2,036 us` (`2.04 ms`) vs `go build` `8,461 us` (`8.46 ms`).
+  - `QNMF-v5 N=512` (5 iters): `153,284 us` (`153.28 ms`) in `bench_vs_rust_go.ydv`; `164,951 us` vs `NativeTransformer` `1,335,241 us` (`8.10x` faster) in `qnmf_v5_eval.ydv`.
+- **v2.0.0 SDK Release & CI:** Updated `.github/workflows/ci.yml` (`macos-15-intel`); built `tools/qadav_release.ydv` (`bin/qadav_release.exe`) staging `dist/qadav-v2.0.0-windows-x64/` with FIPS-202 `SHA3-256` `MANIFEST_SHA3.txt` and verified in an external temp-dir smoke test.

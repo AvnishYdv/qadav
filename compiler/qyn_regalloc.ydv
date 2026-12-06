@@ -1122,16 +1122,53 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
             pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 133⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 201⦆ ·
             pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 4 ⸴ 142⦆ ·
             int64 j_done_p ↦ p ⊕ 5 · pe_set_u32⦅code_buf ⸴ j_done_p ⸴ 0⦆ · p ← p ⊕ 9 ·
-            // CPUID AVX2 check: push rbx(53), push rcx(51), mov eax,7, xor ecx,ecx, cpuid, test bl,32, pop rcx, pop rbx, pop rdx
-            pe_set_byte⦅code_buf ⸴ p ⸴ 83⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 81⦆ ·
-            pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 184⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 3 ⸴ 7⦆ ·
-            pe_set_byte⦅code_buf ⸴ p ⊕ 7 ⸴ 49⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 8 ⸴ 201⦆ ·
-            pe_set_byte⦅code_buf ⸴ p ⊕ 9 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 10 ⸴ 162⦆ ·
-            pe_set_byte⦅code_buf ⸴ p ⊕ 11 ⸴ 246⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 12 ⸴ 195⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 13 ⸴ 32⦆ ·
-            pe_set_byte⦅code_buf ⸴ p ⊕ 14 ⸴ 89⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 15 ⸴ 91⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 16 ⸴ 90⦆ ·
-            p ← p ⊕ 17 ·
-            // jz scalar_loop (0F 84 disp32) - ZF still set from test bl, 32!
-            pe_set_byte⦅code_buf ⸴ p ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 132⦆ ·
+            // Cached CPUID AVX2 check in .data[0] (sym 45): 0=uninit, 1=no AVX2, 2=AVX2
+            when m.rel_buf ≠ 0 ⟦
+                // mov al, [rip + disp32] (8A 05 disp32) + reloc sym 45
+                pe_set_byte⦅code_buf ⸴ p ⸴ 138⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 5⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 2 ⸴ 0⦆ ·
+                int64 ro_c1 ↦ m.rel_cnt ⊗ 10 ·
+                pe_set_u32⦅m.rel_buf ⸴ ro_c1 ⸴ p ⊕ 2⦆ · pe_set_u32⦅m.rel_buf ⸴ ro_c1 ⊕ 4 ⸴ 45⦆ · pe_set_u16⦅m.rel_buf ⸴ ro_c1 ⊕ 8 ⸴ 4⦆ ·
+                m.rel_cnt ← m.rel_cnt ⊕ 1 ·
+                // cmp al, 0 (3C 00); jne have_cached (75 22 = +34 bytes)
+                pe_set_byte⦅code_buf ⸴ p ⊕ 6 ⸴ 60⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 7 ⸴ 0⦆ ·
+                pe_set_byte⦅code_buf ⸴ p ⊕ 8 ⸴ 117⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 9 ⸴ 34⦆ ·
+                p ← p ⊕ 10 ·
+                // push rbx(53), push rcx(51), mov eax,7, xor ecx,ecx, cpuid, shr ebx,5 (C1 EB 05), and ebx,1 (83 E3 01), inc ebx (FF C3)
+                pe_set_byte⦅code_buf ⸴ p ⸴ 83⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 81⦆ ·
+                pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 184⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 3 ⸴ 7⦆ ·
+                pe_set_byte⦅code_buf ⸴ p ⊕ 7 ⸴ 49⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 8 ⸴ 201⦆ ·
+                pe_set_byte⦅code_buf ⸴ p ⊕ 9 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 10 ⸴ 162⦆ ·
+                pe_set_byte⦅code_buf ⸴ p ⊕ 11 ⸴ 193⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 12 ⸴ 235⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 13 ⸴ 5⦆ ·
+                pe_set_byte⦅code_buf ⸴ p ⊕ 14 ⸴ 131⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 15 ⸴ 227⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 16 ⸴ 1⦆ ·
+                pe_set_byte⦅code_buf ⸴ p ⊕ 17 ⸴ 255⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 18 ⸴ 195⦆ ·
+                // mov [rip + disp32], bl (88 1D disp32) + reloc sym 45 (6 bytes)
+                pe_set_byte⦅code_buf ⸴ p ⊕ 19 ⸴ 136⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 20 ⸴ 29⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 21 ⸴ 0⦆ ·
+                int64 ro_c2 ↦ m.rel_cnt ⊗ 10 ·
+                pe_set_u32⦅m.rel_buf ⸴ ro_c2 ⸴ p ⊕ 21⦆ · pe_set_u32⦅m.rel_buf ⸴ ro_c2 ⊕ 4 ⸴ 45⦆ · pe_set_u16⦅m.rel_buf ⸴ ro_c2 ⊕ 8 ⸴ 4⦆ ·
+                m.rel_cnt ← m.rel_cnt ⊕ 1 ·
+                // mov eax, ebx (89 D8); pop rcx (59); pop rbx (5B); mov eax,eax=keep al; cmp al,2 (3C 02); pop rdx (5A)
+                pe_set_byte⦅code_buf ⸴ p ⊕ 25 ⸴ 137⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 26 ⸴ 216⦆ ·
+                pe_set_byte⦅code_buf ⸴ p ⊕ 27 ⸴ 89⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 28 ⸴ 91⦆ ·
+                // (Wait: 19+6+2+2 = 29? No: 19..24=6B, 25..26=2B, 27..28=2B -> 29 bytes? Wait: skip was 34 bytes -> let's count exact: p+19..28 = 29 bytes + pop rcx(59) pop rbx(5B) -> 29 bytes!)
+                p ← p ⊕ 29 ·
+                // Fix jne offset to exact 29 bytes
+                pe_set_byte⦅code_buf ⸴ p ⊖ 30 ⸴ 29⦆ ·
+                pe_set_byte⦅code_buf ⸴ p ⸴ 60⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 2⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 90⦆ ·
+                p ← p ⊕ 3 ·
+                // jne sc_z_pc (0F 85 disp32)
+                pe_set_byte⦅code_buf ⸴ p ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 133⦆ ·
+            ⟧ otherwise ⟦
+                // Fallback uncached CPUID check
+                pe_set_byte⦅code_buf ⸴ p ⸴ 83⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 81⦆ ·
+                pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 184⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 3 ⸴ 7⦆ ·
+                pe_set_byte⦅code_buf ⸴ p ⊕ 7 ⸴ 49⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 8 ⸴ 201⦆ ·
+                pe_set_byte⦅code_buf ⸴ p ⊕ 9 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 10 ⸴ 162⦆ ·
+                pe_set_byte⦅code_buf ⸴ p ⊕ 11 ⸴ 246⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 12 ⸴ 195⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 13 ⸴ 32⦆ ·
+                pe_set_byte⦅code_buf ⸴ p ⊕ 14 ⸴ 89⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 15 ⸴ 91⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 16 ⸴ 90⦆ ·
+                p ← p ⊕ 17 ·
+                // jz sc_z_pc (0F 84 disp32)
+                pe_set_byte⦅code_buf ⸴ p ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 132⦆ ·
+            ⟧
             int64 j_sc1_p ↦ p ⊕ 2 · pe_set_u32⦅code_buf ⸴ j_sc1_p ⸴ 0⦆ · p ← p ⊕ 6 ·
             // cmp rcx, 16 (48 83 F9 10); jb scalar_loop (0F 82 disp32)
             pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 131⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 249⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 16⦆ ·
@@ -1366,7 +1403,7 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
         pe_set_u32⦅pe ⸴ 200 ⸴ edata_rva⦆ · pe_set_u32⦅pe ⸴ 204 ⸴ ed_raw_sz⦆ ·
     ⟧
     pe_set_u32⦅pe ⸴ 208 ⸴ idata_rva⦆ · pe_set_u32⦅pe ⸴ 212 ⸴ 80⦆ ·
-    pe_set_u32⦅pe ⸴ 296 ⸴ idata_rva ⊕ 128⦆ · pe_set_u32⦅pe ⸴ 300 ⸴ 352⦆ ·
+    pe_set_u32⦅pe ⸴ 296 ⸴ idata_rva ⊕ 128⦆ · pe_set_u32⦅pe ⸴ 300 ⸴ 376⦆ ·
     // Section 1: .text
     pe_set_u32⦅pe ⸴ 328 ⸴ 2019914798⦆ · pe_set_byte⦅pe ⸴ 332 ⸴ 116⦆ ·
     pe_set_u32⦅pe ⸴ 336 ⸴ text_file_sz⦆ · pe_set_u32⦅pe ⸴ 340 ⸴ 4096⦆ ·
@@ -1400,18 +1437,18 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
     cycle ci ≺ code_len ⟦ pe_set_byte⦅pe ⸴ hdr_sz ⊕ ci ⸴ pe_get_byte⦅code_buf ⸴ ci⦆⦆ · ci ← ci ⊕ 1 · ⟧
     ci ← 0 · cycle ci ≺ r_len ⟦ pe_set_byte⦅pe ⸴ rdata_foff ⊕ ci ⸴ pe_get_byte⦅r_buf ⸴ ci⦆⦆ · ci ← ci ⊕ 1 · ⟧
     ci ← 0 · cycle ci ≺ d_len ⟦ pe_set_byte⦅pe ⸴ data_foff ⊕ ci ⸴ pe_get_byte⦅d_buf ⸴ ci⦆⦆ · ci ← ci ⊕ 1 · ⟧
-    // Descriptor 0: KERNEL32.dll (ILT +512, Name +80, IAT +128, 22 entries)
+    // Descriptor 0: KERNEL32.dll (ILT +512, Name +80, IAT +128, 24 entries)
     pe_set_u32⦅pe ⸴ idata_foff ⸴ idata_rva ⊕ 512⦆ ·
     pe_set_u32⦅pe ⸴ idata_foff ⊕ 12 ⸴ idata_rva ⊕ 80⦆ ·
     pe_set_u32⦅pe ⸴ idata_foff ⊕ 16 ⸴ idata_rva ⊕ 128⦆ ·
-    // Descriptor 1: WS2_32.dll (ILT +704, Name +96, IAT +312, 10 entries)
-    pe_set_u32⦅pe ⸴ idata_foff ⊕ 20 ⸴ idata_rva ⊕ 704⦆ ·
+    // Descriptor 1: WS2_32.dll (ILT +728, Name +96, IAT +336, 10 entries)
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 20 ⸴ idata_rva ⊕ 728⦆ ·
     pe_set_u32⦅pe ⸴ idata_foff ⊕ 32 ⸴ idata_rva ⊕ 96⦆ ·
-    pe_set_u32⦅pe ⸴ idata_foff ⊕ 36 ⸴ idata_rva ⊕ 312⦆ ·
-    // Descriptor 2: Secur32.dll (ILT +800, Name +112, IAT +400, 9 entries)
-    pe_set_u32⦅pe ⸴ idata_foff ⊕ 40 ⸴ idata_rva ⊕ 800⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 36 ⸴ idata_rva ⊕ 336⦆ ·
+    // Descriptor 2: Secur32.dll (ILT +824, Name +112, IAT +424, 9 entries)
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 40 ⸴ idata_rva ⊕ 824⦆ ·
     pe_set_u32⦅pe ⸴ idata_foff ⊕ 52 ⸴ idata_rva ⊕ 112⦆ ·
-    pe_set_u32⦅pe ⸴ idata_foff ⊕ 56 ⸴ idata_rva ⊕ 400⦆ ·
+    pe_set_u32⦅pe ⸴ idata_foff ⊕ 56 ⸴ idata_rva ⊕ 424⦆ ·
     // DLL Names at +80, +96, +112
     text dn0 ↦ "KERNEL32.dll" · int64 dni ↦ 0 ·
     cycle pe_get_byte⦅dn0 ⸴ dni⦆ ≠ 0 ⟦ pe_set_byte⦅pe ⸴ idata_foff ⊕ 80 ⊕ dni ⸴ pe_get_byte⦅dn0 ⸴ dni⦆⦆ · dni ← dni ⊕ 1 · ⟧
@@ -1419,9 +1456,9 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
     cycle pe_get_byte⦅dn1 ⸴ dni⦆ ≠ 0 ⟦ pe_set_byte⦅pe ⸴ idata_foff ⊕ 96 ⊕ dni ⸴ pe_get_byte⦅dn1 ⸴ dni⦆⦆ · dni ← dni ⊕ 1 · ⟧
     text dn2 ↦ "Secur32.dll" · dni ← 0 ·
     cycle pe_get_byte⦅dn2 ⸴ dni⦆ ≠ 0 ⟦ pe_set_byte⦅pe ⸴ idata_foff ⊕ 112 ⊕ dni ⸴ pe_get_byte⦅dn2 ⸴ dni⦆⦆ · dni ← dni ⊕ 1 · ⟧
-    int64 hn_cur ↦ 960 ·
+    int64 hn_cur ↦ 984 ·
     int64 k32_i ↦ 0 ·
-    cycle k32_i ≺ 22 ⟦
+    cycle k32_i ≺ 24 ⟦
         text k32_n ↦ "ExitProcess" ·
         when k32_i ≡ 1 ⟦ k32_n ← "GetStdHandle" · ⟧
         when k32_i ≡ 2 ⟦ k32_n ← "WriteFile" · ⟧
@@ -1444,6 +1481,8 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
         when k32_i ≡ 19 ⟦ k32_n ← "LoadLibraryA" · ⟧
         when k32_i ≡ 20 ⟦ k32_n ← "GetProcAddress" · ⟧
         when k32_i ≡ 21 ⟦ k32_n ← "TerminateProcess" · ⟧
+        when k32_i ≡ 22 ⟦ k32_n ← "QueryPerformanceCounter" · ⟧
+        when k32_i ≡ 23 ⟦ k32_n ← "QueryPerformanceFrequency" · ⟧
         pe_set_u64⦅pe ⸴ idata_foff ⊕ 512 ⊕ (k32_i ⊗ 8) ⸴ idata_rva ⊕ hn_cur⦆ ·
         pe_set_u64⦅pe ⸴ idata_foff ⊕ 128 ⊕ (k32_i ⊗ 8) ⸴ idata_rva ⊕ hn_cur⦆ ·
         pe_set_u16⦅pe ⸴ idata_foff ⊕ hn_cur ⸴ 0⦆ ·
@@ -1468,8 +1507,8 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
         when ws_i ≡ 7 ⟦ ws_n ← "recv" · ⟧
         when ws_i ≡ 8 ⟦ ws_n ← "closesocket" · ⟧
         when ws_i ≡ 9 ⟦ ws_n ← "WSACleanup" · ⟧
-        pe_set_u64⦅pe ⸴ idata_foff ⊕ 704 ⊕ (ws_i ⊗ 8) ⸴ idata_rva ⊕ hn_cur⦆ ·
-        pe_set_u64⦅pe ⸴ idata_foff ⊕ 312 ⊕ (ws_i ⊗ 8) ⸴ idata_rva ⊕ hn_cur⦆ ·
+        pe_set_u64⦅pe ⸴ idata_foff ⊕ 728 ⊕ (ws_i ⊗ 8) ⸴ idata_rva ⊕ hn_cur⦆ ·
+        pe_set_u64⦅pe ⸴ idata_foff ⊕ 336 ⊕ (ws_i ⊗ 8) ⸴ idata_rva ⊕ hn_cur⦆ ·
         pe_set_u16⦅pe ⸴ idata_foff ⊕ hn_cur ⸴ 0⦆ ·
         int64 wci ↦ 0 ·
         cycle pe_get_byte⦅ws_n ⸴ wci⦆ ≠ 0 ⟦
@@ -1491,8 +1530,8 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
         when sec_i ≡ 6 ⟦ sec_n ← "FreeCredentialsHandle" · ⟧
         when sec_i ≡ 7 ⟦ sec_n ← "QueryContextAttributesA" · ⟧
         when sec_i ≡ 8 ⟦ sec_n ← "AcceptSecurityContext" · ⟧
-        pe_set_u64⦅pe ⸴ idata_foff ⊕ 800 ⊕ (sec_i ⊗ 8) ⸴ idata_rva ⊕ hn_cur⦆ ·
-        pe_set_u64⦅pe ⸴ idata_foff ⊕ 400 ⊕ (sec_i ⊗ 8) ⸴ idata_rva ⊕ hn_cur⦆ ·
+        pe_set_u64⦅pe ⸴ idata_foff ⊕ 824 ⊕ (sec_i ⊗ 8) ⸴ idata_rva ⊕ hn_cur⦆ ·
+        pe_set_u64⦅pe ⸴ idata_foff ⊕ 424 ⊕ (sec_i ⊗ 8) ⸴ idata_rva ⊕ hn_cur⦆ ·
         pe_set_u16⦅pe ⸴ idata_foff ⊕ hn_cur ⸴ 0⦆ ·
         int64 sci ↦ 0 ·
         cycle pe_get_byte⦅sec_n ⸴ sci⦆ ≠ 0 ⟦

@@ -1,0 +1,178 @@
+// tools/qadav_release.ydv
+// Pure-Qadav v2.0.0 Standalone Windows x64 SDK Packager + FIPS-202 SHA3-256 Manifest Generator
+// Build: bin/qyn_native.exe tools/qadav_release.ydv -I internal/qadav_native --ir-backend -o bin/qadav_release.exe
+
+import sha3;
+
+declare i64 @CreateDirectoryA(i64, i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @GetFileSize(i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+
+process _rel_strlen(text s) -> int64 {
+    int64 n = 0;
+    cycle pe_get_byte(s, n) != 0 { n = n + 1; }
+    yield n;
+}
+
+process _rel_u32(int64 p, int64 off) -> int64 {
+    yield pe_get_byte(p, off) + (pe_get_byte(p, off + 1) * 256) + (pe_get_byte(p, off + 2) * 65536) + (pe_get_byte(p, off + 3) * 16777216);
+}
+
+process _rel_exec(text cmdline) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 ok = CreateProcessA(0, cmdline, 0, 0, 0, 0, 0, 0, si, pi);
+    when ok == 0 { VirtualFree(si, 0, 32768); VirtualFree(pi, 0, 32768); yield 0 - 1; }
+    int64 hp = pe_get_byte(pi, 0) + (pe_get_byte(pi, 1) * 256) + (pe_get_byte(pi, 2) * 65536) + (pe_get_byte(pi, 3) * 16777216) + ((pe_get_byte(pi, 4) + (pe_get_byte(pi, 5) * 256) + (pe_get_byte(pi, 6) * 65536) + (pe_get_byte(pi, 7) * 16777216)) * 4294967296);
+    int64 ht = pe_get_byte(pi, 8) + (pe_get_byte(pi, 9) * 256) + (pe_get_byte(pi, 10) * 65536) + (pe_get_byte(pi, 11) * 16777216) + ((pe_get_byte(pi, 12) + (pe_get_byte(pi, 13) * 256) + (pe_get_byte(pi, 14) * 65536) + (pe_get_byte(pi, 15) * 16777216)) * 4294967296);
+    WaitForSingleObject(hp, 60000);
+    int64 ec = VirtualAlloc(0, 16, 12288, 4);
+    GetExitCodeProcess(hp, ec);
+    int64 rc = _rel_u32(ec, 0);
+    CloseHandle(hp);
+    when ht != 0 { CloseHandle(ht); }
+    VirtualFree(si, 0, 32768); VirtualFree(pi, 0, 32768); VirtualFree(ec, 0, 32768);
+    yield rc;
+}
+
+process _rel_write_file(text path, int64 buf, int64 len) -> int64 {
+    int64 h = CreateFileA(path, 1073741824, 0, 0, 2, 128, 0);
+    when h == (0 - 1) || h == 0 { yield 0 - 1; }
+    int64 nw = VirtualAlloc(0, 16, 12288, 4);
+    int64 tot = 0;
+    cycle tot < len {
+        pe_set_u32(nw, 0, 0);
+        int64 ok = WriteFile(h, buf + tot, len - tot, nw, 0);
+        int64 put = _rel_u32(nw, 0);
+        when ok == 0 || put == 0 { CloseHandle(h); VirtualFree(nw, 0, 32768); yield 0 - 2; }
+        tot = tot + put;
+    }
+    CloseHandle(h);
+    VirtualFree(nw, 0, 32768);
+    yield 0;
+}
+
+process _rel_hex_char(int64 nib) -> int64 {
+    when nib < 10 { yield 48 + nib; }
+    yield 87 + nib;
+}
+
+process _rel_append_str(int64 mbuf, int64 mpos, text s) -> int64 {
+    int64 i = 0;
+    cycle pe_get_byte(s, i) != 0 {
+        pe_set_byte(mbuf, mpos + i, pe_get_byte(s, i));
+        i = i + 1;
+    }
+    yield mpos + i;
+}
+
+process _rel_append_word_hex(int64 mbuf, int64 mpos, int64 w) -> int64 {
+    int64 bi = 0;
+    cycle bi < 8 {
+        int64 b = (w >> (bi * 8)) & 255;
+        pe_set_byte(mbuf, mpos + (bi * 2), _rel_hex_char((b >> 4) & 15));
+        pe_set_byte(mbuf, mpos + (bi * 2) + 1, _rel_hex_char(b & 15));
+        bi = bi + 1;
+    }
+    yield mpos + 16;
+}
+
+process _rel_copy_and_hash(text src_path, text dst_path, text rel_name, int64 mbuf, int64 mpos) -> int64 {
+    int64 gen_rd = 0 - 2147483648;
+    int64 h = CreateFileA(src_path, gen_rd, 1, 0, 3, 128, 0);
+    when h == (0 - 1) || h == 0 { emit "FAIL_OPEN:"; emit src_path; emit "\n"; yield 0 - 1; }
+    int64 fsz = GetFileSize(h, 0);
+    when fsz <= 0 || fsz > 16777216 { CloseHandle(h); emit "FAIL_SIZE:"; emit src_path; emit "\n"; yield 0 - 2; }
+    int64 buf = VirtualAlloc(0, fsz + 64, 12288, 4);
+    int64 nr = VirtualAlloc(0, 16, 12288, 4);
+    int64 tot = 0;
+    cycle tot < fsz {
+        pe_set_u32(nr, 0, 0);
+        int64 ok = ReadFile(h, buf + tot, fsz - tot, nr, 0);
+        int64 got = _rel_u32(nr, 0);
+        when ok == 0 || got == 0 { break; }
+        tot = tot + got;
+    }
+    CloseHandle(h);
+    VirtualFree(nr, 0, 32768);
+    when tot != fsz { VirtualFree(buf, 0, 32768); yield 0 - 3; }
+    when _rel_write_file(dst_path, buf, fsz) != 0 { VirtualFree(buf, 0, 32768); yield 0 - 4; }
+    Sha3Digest dig = sha3_256_bytes(buf, fsz);
+    VirtualFree(buf, 0, 32768);
+    int64 p = _rel_append_word_hex(mbuf, mpos, dig.w0);
+    p = _rel_append_word_hex(mbuf, p, dig.w1);
+    p = _rel_append_word_hex(mbuf, p, dig.w2);
+    p = _rel_append_word_hex(mbuf, p, dig.w3);
+    p = _rel_append_str(mbuf, p, "  ");
+    p = _rel_append_str(mbuf, p, rel_name);
+    pe_set_byte(mbuf, p, 10);
+    yield p + 1;
+}
+
+process main() -> int64 {
+    CreateDirectoryA("dist", 0);
+    CreateDirectoryA("dist\\qadav-v2.0.0-windows-x64", 0);
+    CreateDirectoryA("dist\\qadav-v2.0.0-windows-x64\\bin", 0);
+    CreateDirectoryA("dist\\qadav-v2.0.0-windows-x64\\stdlib", 0);
+    CreateDirectoryA("dist\\qadav-v2.0.0-windows-x64\\examples", 0);
+    CreateDirectoryA("dist\\qadav-v2.0.0-windows-x64\\examples\\real_apps", 0);
+    CreateDirectoryA("dist\\qadav-v2.0.0-windows-x64\\docs", 0);
+
+    int64 mbuf = VirtualAlloc(0, 65536, 12288, 4);
+    int64 mpos = 0;
+    mpos = _rel_append_str(mbuf, mpos, "# Qadav v2.0.0 Windows x64 SDK - FIPS-202 SHA3-256 Manifest\n");
+
+    mpos = _rel_copy_and_hash("bin\\qyn_native.exe", "dist\\qadav-v2.0.0-windows-x64\\bin\\qyn_native.exe", "bin/qyn_native.exe", mbuf, mpos);
+    when mpos < 0 { yield 1; }
+    mpos = _rel_copy_and_hash("bin\\qyn_cli.exe", "dist\\qadav-v2.0.0-windows-x64\\bin\\qyn_cli.exe", "bin/qyn_cli.exe", mbuf, mpos);
+    when mpos < 0 { yield 2; }
+    mpos = _rel_copy_and_hash("bin\\qadav_lsp.exe", "dist\\qadav-v2.0.0-windows-x64\\bin\\qadav_lsp.exe", "bin/qadav_lsp.exe", mbuf, mpos);
+    when mpos < 0 { yield 3; }
+    mpos = _rel_copy_and_hash("bin\\qadav_dbg.exe", "dist\\qadav-v2.0.0-windows-x64\\bin\\qadav_dbg.exe", "bin/qadav_dbg.exe", mbuf, mpos);
+    when mpos < 0 { yield 4; }
+    mpos = _rel_copy_and_hash("bin\\qpk.exe", "dist\\qadav-v2.0.0-windows-x64\\bin\\qpk.exe", "bin/qpk.exe", mbuf, mpos);
+    when mpos < 0 { yield 5; }
+    mpos = _rel_copy_and_hash("bin\\qadav_build.exe", "dist\\qadav-v2.0.0-windows-x64\\bin\\qadav_build.exe", "bin/qadav_build.exe", mbuf, mpos);
+    when mpos < 0 { yield 6; }
+    mpos = _rel_copy_and_hash("bin\\qadav_boot.exe", "dist\\qadav-v2.0.0-windows-x64\\bin\\qadav_boot.exe", "bin/qadav_boot.exe", mbuf, mpos);
+    when mpos < 0 { yield 7; }
+
+    when _rel_write_file("dist\\qadav-v2.0.0-windows-x64\\MANIFEST_SHA3.txt", mbuf, mpos) != 0 {
+        VirtualFree(mbuf, 0, 32768);
+        yield 8;
+    }
+    VirtualFree(mbuf, 0, 32768);
+
+    // Copy stdlib/, examples/real_apps/, and docs/
+    when _rel_exec("cmd /c xcopy /Y /Q stdlib\\*.ydv dist\\qadav-v2.0.0-windows-x64\\stdlib\\") != 0 { yield 9; }
+    when _rel_exec("cmd /c xcopy /Y /Q examples\\real_apps\\*.ydv dist\\qadav-v2.0.0-windows-x64\\examples\\real_apps\\") != 0 { yield 10; }
+    when _rel_exec("cmd /c copy /Y docs\\QADAV_LANGUAGE_SPEC.md dist\\qadav-v2.0.0-windows-x64\\docs\\ >nul") != 0 { yield 11; }
+    when _rel_exec("cmd /c copy /Y docs\\QADAV_COMPLETE_LANGUAGE_REPORT.md dist\\qadav-v2.0.0-windows-x64\\docs\\ >nul") != 0 { yield 12; }
+    when _rel_exec("cmd /c copy /Y docs\\PROGRESS_LEDGER.md dist\\qadav-v2.0.0-windows-x64\\docs\\ >nul") != 0 { yield 13; }
+
+    text bat = "@echo off\r\nsetlocal\r\nset \"QADAV_HOME=%~dp0\"\r\nset \"PATH=%QADAV_HOME%bin;%PATH%\"\r\necho Qadav v2.0.0 SDK environment active: %QADAV_HOME%\r\n\"%QADAV_HOME%bin\\qyn_cli.exe\" doctor\r\n";
+    int64 blen = _rel_strlen(bat);
+    int64 bbuf = VirtualAlloc(0, blen + 16, 12288, 4);
+    int64 bi = 0;
+    cycle bi < blen { pe_set_byte(bbuf, bi, pe_get_byte(bat, bi)); bi = bi + 1; }
+    when _rel_write_file("dist\\qadav-v2.0.0-windows-x64\\install_qadav.bat", bbuf, blen) != 0 {
+        VirtualFree(bbuf, 0, 32768);
+        yield 14;
+    }
+    VirtualFree(bbuf, 0, 32768);
+
+    emit "[PASS] Staged dist/qadav-v2.0.0-windows-x64/ with FIPS-202 SHA3-256 MANIFEST_SHA3.txt\n";
+    yield 0;
+}
