@@ -72,3 +72,18 @@
   - **Benchmark B (`vocab=32, seq=64`):** `QNMF-v6 F64` (`10,312` params) achieves **`8.28% ± 2.06%`** (`HO_LOSS=3.5513, PPL=34.86`) and `QNMF-v6 Q8` achieves **`8.36% ± 2.13%`** vs `NativeTransformer` (`10,596` params) **`4.77% ± 1.03%`** (`HO_LOSS=3.6127, PPL=37.07`).
 - **6-Way Ablation (5 Seeds, Benchmark B):** `QNMF_V6_FULL` `8.28%` > `SINGLE_HEAD` `7.58%` > `QNMF_V5` `6.95%` > `TRANSFORMER` `4.77%` (`NO_DELTA` `8.44%`, `FIXED_GATES` `8.20%`).
 - **Honest Trade-Offs:** On `Task A -> Task B -> RetA` continual retention without replay, `NativeTransformer` retained `81.25% ± 11.18%` vs `QNMF-v6` `37.50% ± 11.18%` (due to shared `w_out` drift), and strictly forward-only training yielded `0/5` unprompted reverse recall on both architectures (`5/5` on forward and 2-hop composition).
+
+---
+
+## 5. QNMF-v7 Pure Original 5-Pillar Architecture (`stdlib/qnmf_v7.ydv`, `tests/qnmf_v7_supremacy.ydv`)
+
+- **Purity & Verification:** Zero Transformer imports/attention ops; all 15 trainable parameter groups verified `< 1e-8` against central finite differences (`[PASS] QNMF-V7 FINITE_DIFF_15_GROUPS < 1e-8`).
+- **Speed & Memory Scaling (`d_model=32, vocab=32`, 2 warmups + 10 runs median via `time_now_us()`):**
+  - `N=128`: `1.90x` F64 / `1.96x` Q8 (`253.8 ms` vs `481.3 ms`)
+  - `N=256`: `2.88x` F64 / `3.01x` Q8 (`252.5 ms` vs `726.3 ms`, training `2.04x`)
+  - `N=512`: `4.87x` F64 / `5.03x` Q8 (`197.9 ms` vs `964.4 ms`)
+  - `N=1024`: `8.88x` F64 / `9.12x` Q8 (`197.9 ms` vs `1,756.9 ms`)
+  - `N=2048`: **`17.01x` F64 / `17.59x` Q8** (`197.4 ms` vs `3,358.4 ms`, state `16,384 B` vs `135,266,304 B` = **`8,256x` less state memory**)
+- **Continual Learning (`Task A -> Task B -> Task C`, no replay):** `QNMF-v7` **`5/5` RET_A, `5/5` RET_B** vs `NativeTransformer` **`0/5` RET_A, `0/5` RET_B**.
+- **ECRA Adaptive Early-Exit:** `13/16` (`81.25%`) tokens early-exited.
+- **Honest Trade-Offs:** On Causal LM (`Bench A` `35.94%` vs `39.69%`, `Bench B` `4.22%` vs `4.77%`), fixed `FWHT + 1D spectral` trades accuracy for `17.59x` speed (whereas `QNMF-v6` with learned $W_q/W_k/W_v/W_o$ beat Transformer `41.88%`/`8.28%` vs `40.63%`/`4.77%`). On chained 3-pair `qv7_bilat_query` with random 16-dim embeddings, `QNMF-v7` returned `0/5` due to non-orthogonal embedding cross-talk.

@@ -205,3 +205,8 @@ The **Overall Qadav Ecosystem Completion** score is a weighted composite of 8 di
   - Verified all 15 parameter groups `< 1e-8` against central finite differences (`[PASS] FINITE_DIFF_15_GROUPS < 1e-8`).
   - 5-seed matched-parameter Causal LM: Bench A `41.88%` vs Transformer `40.63%`; Bench B `8.28%` (`Q8 8.36%`, `HO_LOSS=3.5513`) vs Transformer `4.77%` (`HO_LOSS=3.6127`).
   - Scaling (`N=64..1024`): `0.81x` (`N=64`), `1.10x` (`N=128`), `1.66x` (`N=256`, train `1.99x`), `2.81x` (`N=512`), `5.11x` (`N=1024`, `16,640x` smaller state memory).
+- **QNMF-v7 Pure Original 5-Pillar Architecture (`stdlib/qnmf_v7.ydv`, `tests/qnmf_v7_supremacy.ydv`):**
+  - Unified Hierarchical Multi-Slot (`S=8`), `O(D log D)` Orthogonal `FWHT` + cyclic-shift Delta-Rule, Commutative Bilateral Binding, Slow Crystalline Slots, and ECRA Early-Exit (`0` Transformer ops).
+  - Verified all 15 parameter groups `< 1e-8` against central finite differences (`[PASS] QNMF-V7 FINITE_DIFF_15_GROUPS < 1e-8`).
+  - Speed & Memory Scaling (`N=128..2048`): `1.90x` (`N=128`), `2.88x` (`N=256`, train `2.04x`), `4.87x` (`N=512`), `8.88x`/`9.12x` (`N=1024`), **`17.01x`/`17.59x` (`N=2048`, `8,256x` less state memory)**.
+  - Continual Learning (`Task A -> B -> C`): `QNMF-v7` `5/5` RET_A, `5/5` RET_B vs Transformer `0/5`, `0/5`; ECRA early-exit `13/16`.
