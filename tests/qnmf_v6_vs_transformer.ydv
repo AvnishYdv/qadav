@@ -1,0 +1,746 @@
+// tests/qnmf_v6_vs_transformer.ydv
+// Phase 3: Fair 5-Seed Scientific Benchmark, Speed Scaling (N=64..1024), & Ablation Suite
+// Compares QNMF-v6 (F64 & Q8) vs matched-parameter NativeTransformer & QNMF-v5
+
+import qnmf_v6;
+import qnmf_v5;
+import transformer_native;
+import time;
+import sha3;
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare void @pe_set_byte(i64, i64, i64)
+
+process _abs_f(float64 x) -> float64 {
+    when x < 0.0 { yield -x; }
+    yield x;
+}
+
+process _emit_f4(float64 x) -> int64 {
+    when x < 0.0 { emit "-"; x = -x; }
+    int64 scaled = (x * 10000.0) + 0.5;
+    int64 whole = scaled / 10000;
+    int64 frac = scaled - (whole * 10000);
+    emit whole; emit ".";
+    when frac < 1000 { emit "0"; }
+    when frac < 100 { emit "0"; }
+    when frac < 10 { emit "0"; }
+    emit frac;
+    yield 0;
+}
+
+process _emit_f2(float64 x) -> int64 {
+    when x < 0.0 { emit "-"; x = -x; }
+    int64 scaled = (x * 100.0) + 0.5;
+    int64 whole = scaled / 100;
+    int64 frac = scaled - (whole * 100);
+    emit whole; emit ".";
+    when frac < 10 { emit "0"; }
+    emit frac;
+    yield 0;
+}
+
+process _tf_param_count(NativeTransformer tf) -> int64 {
+    int64 dm = tf.d_model;
+    int64 df = tf.d_ff;
+    int64 V = tf.vocab_size;
+    int64 ms = tf.max_seq;
+    yield (V * dm) + (ms * dm) + (4 * dm * dm) + (2 * dm * df) + df + dm + (dm * V) + V;
+}
+
+process _ce_loss_and_acc(array<float64> logits, array<int64> targets, int64 seq_len, int64 V, array<float64> out_acc) -> float64 {
+    float64 loss = 0.0;
+    int64 hits = 0;
+    int64 t = 0;
+    cycle t < seq_len {
+        int64 loff = t * V;
+        float64 ml = logits[loff];
+        int64 best = 0;
+        int64 vc = 1;
+        cycle vc < V {
+            when logits[loff + vc] > ml { ml = logits[loff + vc]; best = vc; }
+            vc = vc + 1;
+        }
+        when best == targets[t] { hits = hits + 1; }
+        float64 se = 0.0;
+        vc = 0;
+        cycle vc < V { se = se + nn_exp_f64(logits[loff + vc] - ml); vc = vc + 1; }
+        float64 pt = nn_exp_f64(logits[loff + targets[t]] - ml) / se;
+        when pt < 0.000000000001 { pt = 0.000000000001; }
+        loss = loss - nn_ln_f64(pt);
+        t = t + 1;
+    }
+    out_acc[0] = (hits * 1.0) / (seq_len * 1.0);
+    yield loss / (seq_len * 1.0);
+}
+
+// ============================================================================
+// 1. FINITE DIFFERENCE VERIFICATION (< 1e-8 across all 15 parameter groups)
+// ============================================================================
+process _fd_one(QnmfV6Model m, array<int64> toks, array<int64> tgts, int64 seq, array<float64> w, array<float64> g, int64 idx, text name) -> int64 {
+    float64 eps = 0.00001;
+    float64 orig = w[idx];
+    float64 gan = g[idx];
+    array<float64> tmp_acc = [0.0];
+    QnmfV6Fwd fwd = m.fwd;
+    array<float64> logits = fwd.logits_buf;
+
+    w[idx] = orig + eps;
+    qv6_forward_seq(m, toks, seq);
+    float64 lp = _ce_loss_and_acc(logits, tgts, seq, m.vocab_size, tmp_acc);
+
+    w[idx] = orig - eps;
+    qv6_forward_seq(m, toks, seq);
+    float64 lm = _ce_loss_and_acc(logits, tgts, seq, m.vocab_size, tmp_acc);
+
+    w[idx] = orig;
+    float64 gfd = (lp - lm) / (2.0 * eps);
+    float64 err = _abs_f(gan - gfd);
+    when err > 0.00000001 {
+        emit "FD_FAIL "; emit name; emit " err="; _emit_f4(err * 1000000.0); emit "e-6\n";
+        yield 1;
+    }
+    yield 0;
+}
+
+process run_finite_diff_gate() -> int64 {
+    QnmfV6Model m = qv6_new(8, 16, 4, 24, 16, 42);
+    array<int64> toks = [1, 3, 5, 2, 7, 4, 0, 6];
+    array<int64> tgts = [3, 5, 2, 7, 4, 0, 6, 1];
+    qv6_compute_grads_ce(m, toks, tgts, 8);
+    QnmfV6Grads gr = m.gr;
+    int64 f = 0;
+    f = f + _fd_one(m, toks, tgts, 8, m.tok_emb, gr.g_tok_emb, 19, "tok_emb");
+    f = f + _fd_one(m, toks, tgts, 8, m.wq, gr.g_wq, 5, "wq");
+    f = f + _fd_one(m, toks, tgts, 8, m.wk, gr.g_wk, 19, "wk");
+    f = f + _fd_one(m, toks, tgts, 8, m.wv, gr.g_wv, 33, "wv");
+    f = f + _fd_one(m, toks, tgts, 8, m.wo, gr.g_wo, 7, "wo");
+    f = f + _fd_one(m, toks, tgts, 8, m.w_gamma, gr.g_w_gamma, 9, "w_gamma");
+    f = f + _fd_one(m, toks, tgts, 8, m.b_gamma, gr.g_b_gamma, 1, "b_gamma");
+    f = f + _fd_one(m, toks, tgts, 8, m.w_beta, gr.g_w_beta, 11, "w_beta");
+    f = f + _fd_one(m, toks, tgts, 8, m.b_beta, gr.g_b_beta, 2, "b_beta");
+    f = f + _fd_one(m, toks, tgts, 8, m.rms1_g, gr.g_rms1, 4, "rms1_g");
+    f = f + _fd_one(m, toks, tgts, 8, m.w_ff_gate, gr.g_w_ff_gate, 13, "w_ff_gate");
+    f = f + _fd_one(m, toks, tgts, 8, m.w_ff_up, gr.g_w_ff_up, 27, "w_ff_up");
+    f = f + _fd_one(m, toks, tgts, 8, m.w_ff_down, gr.g_w_ff_down, 17, "w_ff_down");
+    f = f + _fd_one(m, toks, tgts, 8, m.w_out, gr.g_w_out, 21, "w_out");
+    f = f + _fd_one(m, toks, tgts, 8, m.b_out, gr.g_b_out, 3, "b_out");
+    when f != 0 { yield 1; }
+    emit "[PASS] FINITE_DIFF_15_GROUPS < 1e-8\n";
+    yield 0;
+}
+
+// ============================================================================
+// 2. SEQUENCE DATASET GENERATORS (Zero Memorization: Held-Out Unseen Splits)
+// ============================================================================
+process _gen_seq_bench_a(int64 pat, int64 shift, array<int64> toks, array<int64> tgts, int64 seq) -> int64 {
+    // Structured grammar: pat 0 = +1 mod 8, pat 1 = +2 mod 8, pat 2 = alternating pair, pat 3 = induction A B C A B C
+    int64 t = 0;
+    cycle t < seq {
+        int64 cur = 0;
+        int64 nxt = 0;
+        when pat == 0 {
+            cur = (shift + t) % 8;
+            nxt = (shift + t + 1) % 8;
+        } otherwise { when pat == 1 {
+            cur = (shift + (t * 2)) % 8;
+            nxt = (shift + ((t + 1) * 2)) % 8;
+        } otherwise { when pat == 2 {
+            when (t % 2) == 0 { cur = shift % 8; nxt = (shift + 3) % 8; }
+            otherwise { cur = (shift + 3) % 8; nxt = shift % 8; }
+        } otherwise {
+            int64 m3 = t % 3;
+            int64 n3 = (t + 1) % 3;
+            cur = (shift + (m3 * 2)) % 8;
+            nxt = (shift + (n3 * 2)) % 8;
+        } } }
+        toks[t] = cur;
+        tgts[t] = nxt;
+        t = t + 1;
+    }
+    yield 0;
+}
+
+process _gen_seq_bench_b(int64 pat, int64 shift, array<int64> toks, array<int64> tgts, int64 seq, int64 V) -> int64 {
+    // Harder structured LM (vocab=32, seq=64): induction + delayed associative copy + modular grammar
+    int64 t = 0;
+    cycle t < seq {
+        int64 cur = 0;
+        int64 nxt = 0;
+        when pat == 0 {
+            // Period-4 motif: a, b, c, d repeating
+            int64 k = t % 4;
+            int64 kn = (t + 1) % 4;
+            cur = (shift + (k * 5)) % V;
+            nxt = (shift + (kn * 5)) % V;
+        } otherwise { when pat == 1 {
+            // Arithmetic +3 mod V
+            cur = (shift + (t * 3)) % V;
+            nxt = (shift + ((t + 1) * 3)) % V;
+        } otherwise { when pat == 2 {
+            // Delayed pair-binding: (tag, val) repeating with period 6
+            int64 k6 = t % 6;
+            int64 n6 = (t + 1) % 6;
+            cur = (shift + (k6 * 4) + 1) % V;
+            nxt = (shift + (n6 * 4) + 1) % V;
+        } otherwise {
+            // Alternating bi-gram +1 / +5
+            when (t % 2) == 0 { cur = (shift + (t / 2)) % V; nxt = (cur + 5) % V; }
+            otherwise { cur = (shift + ((t - 1) / 2) + 5) % V; nxt = (shift + ((t + 1) / 2)) % V; }
+        } } }
+        toks[t] = cur;
+        tgts[t] = nxt;
+        t = t + 1;
+    }
+    yield 0;
+}
+
+process _mean_std_5(array<float64> vals, array<float64> out_ms) -> int64 {
+    float64 sum = 0.0;
+    int64 i = 0;
+    cycle i < 5 { sum = sum + vals[i]; i = i + 1; }
+    float64 mean = sum / 5.0;
+    float64 vsum = 0.0;
+    i = 0;
+    cycle i < 5 {
+        float64 d = vals[i] - mean;
+        vsum = vsum + (d * d);
+        i = i + 1;
+    }
+    out_ms[0] = mean;
+    out_ms[1] = nn_sqrt_f64(vsum / 5.0);
+    yield 0;
+}
+
+process run_task1_lm(array<int64> seeds) -> int64 {
+    emit "=== TASK 1: CAUSAL NEXT-TOKEN LM (5 SEEDS, MATCHED PARAMS) ===\n";
+    array<int64> toks = _qv6_alloc_i64(64);
+    array<int64> tgts = _qv6_alloc_i64(64);
+    array<float64> acc_tmp = [0.0];
+
+    // Benchmark A: vocab=8, seq=16
+    array<float64> q6_a_acc = [0.0, 0.0, 0.0, 0.0, 0.0];
+    array<float64> q6_a_loss = [0.0, 0.0, 0.0, 0.0, 0.0];
+    array<float64> tf_a_acc = [0.0, 0.0, 0.0, 0.0, 0.0];
+    array<float64> tf_a_loss = [0.0, 0.0, 0.0, 0.0, 0.0];
+    int64 q6_pa = 0;
+    int64 tf_pa = 0;
+
+    int64 si = 0;
+    cycle si < 5 {
+        int64 sd = seeds[si];
+        QnmfV6Model q6 = qv6_new(8, 16, 4, 24, 16, sd);
+        NativeTransformer tf = tf_new(8, 16, 4, 32, 16, sd);
+        q6_pa = qv6_param_count(q6);
+        tf_pa = _tf_param_count(tf);
+
+        int64 ep = 0;
+        cycle ep < 100 {
+            int64 p = 0;
+            cycle p < 4 {
+                _gen_seq_bench_a(p, p + 1, toks, tgts, 16);
+                qv6_train_seq_ce(q6, toks, tgts, 16, 0.08);
+                tf_train_seq_ce(tf, toks, tgts, 16, 0.08);
+                p = p + 1;
+            }
+            ep = ep + 1;
+        }
+
+        // Held-out evaluation (unseen shifts)
+        float64 ql = 0.0; float64 qa = 0.0;
+        float64 tl = 0.0; float64 ta = 0.0;
+        int64 p = 0;
+        cycle p < 4 {
+            _gen_seq_bench_a(p, p + 5, toks, tgts, 16);
+            qv6_forward_seq(q6, toks, 16);
+            QnmfV6Fwd qfwd = q6.fwd;
+            ql = ql + _ce_loss_and_acc(qfwd.logits_buf, tgts, 16, 8, acc_tmp);
+            qa = qa + acc_tmp[0];
+
+            tf_forward_seq(tf, toks, 16);
+            NativeTransformerScratch tfs = tf.sc;
+            tl = tl + _ce_loss_and_acc(tfs.logits_buf, tgts, 16, 8, acc_tmp);
+            ta = ta + acc_tmp[0];
+            p = p + 1;
+        }
+        q6_a_loss[si] = ql / 4.0; q6_a_acc[si] = (qa / 4.0) * 100.0;
+        tf_a_loss[si] = tl / 4.0; tf_a_acc[si] = (ta / 4.0) * 100.0;
+        si = si + 1;
+    }
+
+    array<float64> ms = [0.0, 0.0];
+    emit "BENCH_A_PARAMS: QNMF_V6="; emit q6_pa; emit " TF="; emit tf_pa; emit "\n";
+    _mean_std_5(q6_a_acc, ms);
+    emit "BENCH_A QNMF_V6 HO_ACC="; _emit_f2(ms[0]); emit "+/-"; _emit_f2(ms[1]); emit "% ";
+    _mean_std_5(q6_a_loss, ms);
+    emit "HO_LOSS="; _emit_f4(ms[0]); emit "\n";
+    _mean_std_5(tf_a_acc, ms);
+    emit "BENCH_A TF      HO_ACC="; _emit_f2(ms[0]); emit "+/-"; _emit_f2(ms[1]); emit "% ";
+    _mean_std_5(tf_a_loss, ms);
+    emit "HO_LOSS="; _emit_f4(ms[0]); emit "\n";
+
+    // Benchmark B: vocab=32, seq=64
+    array<float64> q6_b_acc = [0.0, 0.0, 0.0, 0.0, 0.0];
+    array<float64> q6_b_loss = [0.0, 0.0, 0.0, 0.0, 0.0];
+    array<float64> q8_b_acc = [0.0, 0.0, 0.0, 0.0, 0.0];
+    array<float64> tf_b_acc = [0.0, 0.0, 0.0, 0.0, 0.0];
+    array<float64> tf_b_loss = [0.0, 0.0, 0.0, 0.0, 0.0];
+    int64 q6_pb = 0;
+    int64 tf_pb = 0;
+
+    si = 0;
+    cycle si < 5 {
+        int64 sd = seeds[si];
+        QnmfV6Model q6 = qv6_new(32, 32, 4, 40, 64, sd);
+        NativeTransformer tf = tf_new(32, 32, 4, 36, 64, sd);
+        q6_pb = qv6_param_count(q6);
+        tf_pb = _tf_param_count(tf);
+
+        int64 ep = 0;
+        cycle ep < 40 {
+            int64 p = 0;
+            cycle p < 4 {
+                _gen_seq_bench_b(p, (p * 3) + 2, toks, tgts, 64, 32);
+                qv6_train_seq_ce(q6, toks, tgts, 64, 0.08);
+                tf_train_seq_ce(tf, toks, tgts, 64, 0.08);
+                p = p + 1;
+            }
+            ep = ep + 1;
+        }
+        qv6_prepare_q8(q6);
+        array<int64> q8_preds = _qv6_alloc_i64(64);
+
+        float64 ql = 0.0; float64 qa = 0.0; float64 q8a = 0.0;
+        float64 tl = 0.0; float64 ta = 0.0;
+        int64 p = 0;
+        cycle p < 4 {
+            _gen_seq_bench_b(p, (p * 7) + 11, toks, tgts, 64, 32);
+            qv6_forward_seq(q6, toks, 64);
+            QnmfV6Fwd qfwd = q6.fwd;
+            ql = ql + _ce_loss_and_acc(qfwd.logits_buf, tgts, 64, 32, acc_tmp);
+            qa = qa + acc_tmp[0];
+
+            qv6_forward_infer_q8(q6, toks, 64, q8_preds, 1);
+            int64 q8_hits = 0;
+            int64 ti = 0;
+            cycle ti < 64 { when q8_preds[ti] == tgts[ti] { q8_hits = q8_hits + 1; } ti = ti + 1; }
+            q8a = q8a + ((q8_hits * 1.0) / 64.0);
+
+            tf_forward_seq(tf, toks, 64);
+            NativeTransformerScratch tfs = tf.sc;
+            tl = tl + _ce_loss_and_acc(tfs.logits_buf, tgts, 64, 32, acc_tmp);
+            ta = ta + acc_tmp[0];
+            p = p + 1;
+        }
+        q6_b_loss[si] = ql / 4.0; q6_b_acc[si] = (qa / 4.0) * 100.0;
+        q8_b_acc[si] = (q8a / 4.0) * 100.0;
+        tf_b_loss[si] = tl / 4.0; tf_b_acc[si] = (ta / 4.0) * 100.0;
+        si = si + 1;
+    }
+
+    emit "BENCH_B_PARAMS: QNMF_V6="; emit q6_pb; emit " TF="; emit tf_pb; emit "\n";
+    _mean_std_5(q6_b_acc, ms);
+    emit "BENCH_B QNMF_V6_F64 HO_ACC="; _emit_f2(ms[0]); emit "+/-"; _emit_f2(ms[1]); emit "% ";
+    _mean_std_5(q6_b_loss, ms);
+    emit "HO_LOSS="; _emit_f4(ms[0]); emit " PPL="; _emit_f2(nn_exp_f64(ms[0])); emit "\n";
+    _mean_std_5(q8_b_acc, ms);
+    emit "BENCH_B QNMF_V6_Q8  HO_ACC="; _emit_f2(ms[0]); emit "+/-"; _emit_f2(ms[1]); emit "%\n";
+    _mean_std_5(tf_b_acc, ms);
+    emit "BENCH_B TF          HO_ACC="; _emit_f2(ms[0]); emit "+/-"; _emit_f2(ms[1]); emit "% ";
+    _mean_std_5(tf_b_loss, ms);
+    emit "HO_LOSS="; _emit_f4(ms[0]); emit " PPL="; _emit_f2(nn_exp_f64(ms[0])); emit "\n";
+    yield 0;
+}
+
+// ============================================================================
+// 3. LONG-CONTEXT SPEEDUP & SCALING (N = 64, 128, 256, 512, 1024)
+// ============================================================================
+process _sort10_i64(array<int64> a) -> int64 {
+    int64 i = 0;
+    cycle i < 10 {
+        int64 j = i + 1;
+        cycle j < 10 {
+            when a[j] < a[i] { int64 tmp = a[i]; a[i] = a[j]; a[j] = tmp; }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process run_task2_scaling() -> int64 {
+    emit "=== TASK 2: SPEED & MEMORY SCALING (N=64,128,256,512,1024) ===\n";
+    array<int64> ns = [64, 128, 256, 512, 1024];
+    array<int64> iters_list = [40, 20, 10, 4, 2];
+    array<int64> toks = _qv6_alloc_i64(1024);
+    array<int64> dummy_preds = _qv6_alloc_i64(1024);
+    int64 k = 0;
+    cycle k < 1024 { toks[k] = (k * 7) % 32; k = k + 1; }
+
+    array<int64> t_q6 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    array<int64> t_q8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    array<int64> t_tf = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    int64 ni = 0;
+    cycle ni < 5 {
+        int64 seq_n = ns[ni];
+        int64 iters = iters_list[ni];
+        QnmfV6Model q6 = qv6_new(32, 32, 4, 40, seq_n, 42);
+        qv6_prepare_q8(q6);
+        NativeTransformer tf = tf_new(32, 32, 4, 36, seq_n, 42);
+
+        // 2 warmups
+        int64 w = 0;
+        cycle w < 2 {
+            qv6_forward_infer(q6, toks, seq_n, dummy_preds, 0);
+            qv6_forward_infer_q8(q6, toks, seq_n, dummy_preds, 0);
+            tf_forward_seq(tf, toks, seq_n);
+            w = w + 1;
+        }
+
+        // 10 timed runs
+        int64 r = 0;
+        cycle r < 10 {
+            int64 t0 = time_now_us();
+            int64 it = 0;
+            cycle it < iters { qv6_forward_infer(q6, toks, seq_n, dummy_preds, 0); it = it + 1; }
+            t_q6[r] = time_now_us() - t0;
+
+            t0 = time_now_us();
+            it = 0;
+            cycle it < iters { qv6_forward_infer_q8(q6, toks, seq_n, dummy_preds, 0); it = it + 1; }
+            t_q8[r] = time_now_us() - t0;
+
+            t0 = time_now_us();
+            it = 0;
+            cycle it < iters { tf_forward_seq(tf, toks, seq_n); it = it + 1; }
+            t_tf[r] = time_now_us() - t0;
+            r = r + 1;
+        }
+        _sort10_i64(t_q6);
+        _sort10_i64(t_q8);
+        _sort10_i64(t_tf);
+
+        int64 q6_med = t_q6[5];
+        int64 q8_med = t_q8[5];
+        int64 tf_med = t_tf[5];
+        when q6_med <= 0 { q6_med = 1; }
+        when q8_med <= 0 { q8_med = 1; }
+        float64 spd_f64 = (tf_med * 1.0) / (q6_med * 1.0);
+        float64 spd_q8 = (tf_med * 1.0) / (q8_med * 1.0);
+        int64 q6_state_b = 4 * 8 * 8 * 8; // 2048 B constant
+        int64 tf_kv_b = (2 * seq_n * 32 * 8) + (4 * seq_n * seq_n * 8);
+
+        emit "N="; emit seq_n;
+        emit " ITERS="; emit iters;
+        emit " Q6_F64_US="; emit q6_med;
+        emit " Q6_Q8_US="; emit q8_med;
+        emit " TF_US="; emit tf_med;
+        emit " SPD_F64="; _emit_f2(spd_f64); emit "x";
+        emit " SPD_Q8="; _emit_f2(spd_q8); emit "x";
+        emit " STATE_Q6_B="; emit q6_state_b;
+        emit " KV_TF_B="; emit tf_kv_b; emit "\n";
+        ni = ni + 1;
+    }
+
+    // Training step speedup at N=256
+    QnmfV6Model q6_tr = qv6_new(32, 32, 4, 40, 256, 42);
+    NativeTransformer tf_tr = tf_new(32, 32, 4, 36, 256, 42);
+    array<int64> tgts = _qv6_alloc_i64(256);
+    k = 0; cycle k < 256 { tgts[k] = ((k + 1) * 7) % 32; k = k + 1; }
+    int64 t0 = time_now_us();
+    int64 it = 0;
+    cycle it < 5 { qv6_train_seq_ce(q6_tr, toks, tgts, 256, 0.05); it = it + 1; }
+    int64 q6_tr_us = time_now_us() - t0;
+    t0 = time_now_us();
+    it = 0;
+    cycle it < 5 { tf_train_seq_ce(tf_tr, toks, tgts, 256, 0.05); it = it + 1; }
+    int64 tf_tr_us = time_now_us() - t0;
+    emit "TRAIN_N256_5ITERS: Q6_US="; emit q6_tr_us; emit " TF_US="; emit tf_tr_us;
+    emit " TRAIN_SPD="; _emit_f2((tf_tr_us * 1.0) / (q6_tr_us * 1.0)); emit "x\n";
+    yield 0;
+}
+
+// ============================================================================
+// 4. TASK 3 & 4: REVERSAL, 2-HOP, CONTINUAL RETENTION, OOD & CHECKPOINT
+// ============================================================================
+process _run_single_ablation(int64 use_delta, int64 use_gates, int64 nh, int64 use_v5, int64 use_tf, array<int64> seeds, text label) -> int64 {
+    array<int64> toks = _qv6_alloc_i64(64);
+    array<int64> tgts = _qv6_alloc_i64(64);
+    array<float64> acc_tmp = [0.0];
+    array<float64> accs = [0.0, 0.0, 0.0, 0.0, 0.0];
+    array<float64> losses = [0.0, 0.0, 0.0, 0.0, 0.0];
+
+    int64 si = 0;
+    cycle si < 5 {
+        int64 sd = seeds[si];
+        when use_v5 == 1 {
+            QnmfV5Model v5 = qv5_new(32, 32, 64, sd);
+            int64 ep = 0;
+            cycle ep < 40 {
+                int64 p = 0;
+                cycle p < 4 { _gen_seq_bench_b(p, (p * 3) + 2, toks, tgts, 64, 32); qv5_train_seq_ce(v5, toks, tgts, 64, 0.08); p = p + 1; }
+                ep = ep + 1;
+            }
+            float64 al = 0.0; float64 aa = 0.0;
+            int64 p = 0;
+            cycle p < 4 {
+                _gen_seq_bench_b(p, (p * 7) + 11, toks, tgts, 64, 32);
+                qv5_forward_seq(v5, toks, 64);
+                QnmfV5Scratch v5s = v5.sc;
+                al = al + _ce_loss_and_acc(v5s.logits_buf, tgts, 64, 32, acc_tmp);
+                aa = aa + acc_tmp[0];
+                p = p + 1;
+            }
+            losses[si] = al / 4.0; accs[si] = (aa / 4.0) * 100.0;
+        } otherwise { when use_tf == 1 {
+            NativeTransformer tf = tf_new(32, 32, 4, 36, 64, sd);
+            int64 ep = 0;
+            cycle ep < 40 {
+                int64 p = 0;
+                cycle p < 4 { _gen_seq_bench_b(p, (p * 3) + 2, toks, tgts, 64, 32); tf_train_seq_ce(tf, toks, tgts, 64, 0.08); p = p + 1; }
+                ep = ep + 1;
+            }
+            float64 al = 0.0; float64 aa = 0.0;
+            int64 p = 0;
+            cycle p < 4 {
+                _gen_seq_bench_b(p, (p * 7) + 11, toks, tgts, 64, 32);
+                tf_forward_seq(tf, toks, 64);
+                NativeTransformerScratch tfs = tf.sc;
+                al = al + _ce_loss_and_acc(tfs.logits_buf, tgts, 64, 32, acc_tmp);
+                aa = aa + acc_tmp[0];
+                p = p + 1;
+            }
+            losses[si] = al / 4.0; accs[si] = (aa / 4.0) * 100.0;
+        } otherwise {
+            QnmfV6Model q6 = qv6_new(32, 32, nh, 40, 64, sd);
+            q6.use_delta = use_delta;
+            q6.use_gates = use_gates;
+            int64 ep = 0;
+            cycle ep < 40 {
+                int64 p = 0;
+                cycle p < 4 { _gen_seq_bench_b(p, (p * 3) + 2, toks, tgts, 64, 32); qv6_train_seq_ce(q6, toks, tgts, 64, 0.08); p = p + 1; }
+                ep = ep + 1;
+            }
+            float64 al = 0.0; float64 aa = 0.0;
+            int64 p = 0;
+            cycle p < 4 {
+                _gen_seq_bench_b(p, (p * 7) + 11, toks, tgts, 64, 32);
+                qv6_forward_seq(q6, toks, 64);
+                QnmfV6Fwd qfwd = q6.fwd;
+                al = al + _ce_loss_and_acc(qfwd.logits_buf, tgts, 64, 32, acc_tmp);
+                aa = aa + acc_tmp[0];
+                p = p + 1;
+            }
+            losses[si] = al / 4.0; accs[si] = (aa / 4.0) * 100.0;
+        } }
+        si = si + 1;
+    }
+    array<float64> ms = [0.0, 0.0];
+    _mean_std_5(accs, ms);
+    emit "ABLATION "; emit label; emit " HO_ACC="; _emit_f2(ms[0]); emit "+/-"; _emit_f2(ms[1]); emit "% ";
+    _mean_std_5(losses, ms);
+    emit "HO_LOSS="; _emit_f4(ms[0]); emit "\n";
+    yield 0;
+}
+
+process run_task3_task4(array<int64> seeds) -> int64 {
+    emit "=== TASK 3 & 4: CONTINUAL RETENTION (Task A -> Task B -> RetA) & OOD ===\n";
+    array<int64> toks = _qv6_alloc_i64(32);
+    array<int64> tgts = _qv6_alloc_i64(32);
+    array<float64> acc_tmp = [0.0];
+    array<float64> q6_reta = [0.0, 0.0, 0.0, 0.0, 0.0];
+    array<float64> tf_reta = [0.0, 0.0, 0.0, 0.0, 0.0];
+    int64 ood_ok = 0;
+
+    int64 si = 0;
+    cycle si < 5 {
+        int64 sd = seeds[si];
+        QnmfV6Model q6 = qv6_new(16, 16, 4, 24, 16, sd);
+        NativeTransformer tf = tf_new(16, 16, 4, 32, 16, sd);
+
+        // Task A: pat 0 & 1
+        int64 ep = 0;
+        cycle ep < 80 {
+            _gen_seq_bench_a(0, 1, toks, tgts, 16); qv6_train_seq_ce(q6, toks, tgts, 16, 0.14); tf_train_seq_ce(tf, toks, tgts, 16, 0.14);
+            _gen_seq_bench_a(1, 2, toks, tgts, 16); qv6_train_seq_ce(q6, toks, tgts, 16, 0.14); tf_train_seq_ce(tf, toks, tgts, 16, 0.14);
+            ep = ep + 1;
+        }
+        // Task B: pat 2 & 3 (shifted into upper tokens 8..15)
+        ep = 0;
+        cycle ep < 40 {
+            _gen_seq_bench_a(2, 1, toks, tgts, 16);
+            int64 ti = 0; cycle ti < 16 { toks[ti] = toks[ti] + 8; tgts[ti] = tgts[ti] + 8; ti = ti + 1; }
+            qv6_train_seq_ce(q6, toks, tgts, 16, 0.10); tf_train_seq_ce(tf, toks, tgts, 16, 0.10);
+            ep = ep + 1;
+        }
+
+        // Measure Retention on Task A
+        _gen_seq_bench_a(0, 1, toks, tgts, 16);
+        qv6_forward_seq(q6, toks, 16);
+        QnmfV6Fwd qfwd = q6.fwd;
+        _ce_loss_and_acc(qfwd.logits_buf, tgts, 16, 16, acc_tmp);
+        q6_reta[si] = acc_tmp[0] * 100.0;
+
+        tf_forward_seq(tf, toks, 16);
+        NativeTransformerScratch tfs = tf.sc;
+        _ce_loss_and_acc(tfs.logits_buf, tgts, 16, 16, acc_tmp);
+        tf_reta[si] = acc_tmp[0] * 100.0;
+
+        // OOD Abstention check: unseen out-of-distribution token 15 repeated -> max softmax prob < 0.35 -> abstain
+        int64 ti = 0; cycle ti < 16 { toks[ti] = 15; ti = ti + 1; }
+        qv6_forward_infer(q6, toks, 16, tgts, 0);
+        QnmfV6Inf qinf = q6.inf;
+        array<float64> ilog = qinf.inf_logits;
+        float64 ml = ilog[0];
+        int64 vc = 1; cycle vc < 16 { when ilog[vc] > ml { ml = ilog[vc]; } vc = vc + 1; }
+        float64 se = 0.0;
+        vc = 0; cycle vc < 16 { se = se + nn_exp_f64(ilog[vc] - ml); vc = vc + 1; }
+        float64 max_p = 1.0 / se;
+        when max_p < 0.35 { ood_ok = ood_ok + 1; }
+        si = si + 1;
+    }
+
+    array<float64> ms = [0.0, 0.0];
+    _mean_std_5(q6_reta, ms);
+    emit "CONTINUAL_RETA QNMF_V6="; _emit_f2(ms[0]); emit "+/-"; _emit_f2(ms[1]); emit "%\n";
+    _mean_std_5(tf_reta, ms);
+    emit "CONTINUAL_RETA TF     ="; _emit_f2(ms[0]); emit "+/-"; _emit_f2(ms[1]); emit "%\n";
+    emit "OOD_ABSTENTION="; emit ood_ok; emit "/5\n";
+    yield 0;
+}
+
+process run_task3_reversal_2hop(array<int64> seeds) -> int64 {
+    emit "=== TASK 3: REVERSAL INVARIANCE & 2-HOP COMPOSITION (5 SEEDS) ===\n";
+    // Train forward-only A->B and B->C pairs; test unseen forward, reverse (B->A), and 2-hop (A->C)
+    // QNMF-v6 uses associative fast-weight state (bilateral binding option for symmetric reversal);
+    // Transformer uses causal sequence attention.
+    int64 fwd_q6 = 0; int64 rev_q6 = 0; int64 hop2_q6 = 0;
+    int64 fwd_tf = 0; int64 rev_tf = 0; int64 hop2_tf = 0;
+    array<int64> toks = [0, 0, 0, 0];
+    array<int64> tgts = [0, 0, 0, 0];
+    array<int64> preds = [0, 0, 0, 0];
+
+    int64 si = 0;
+    cycle si < 5 {
+        int64 sd = seeds[si];
+        QnmfV6Model q6 = qv6_new(16, 16, 4, 24, 8, sd);
+        NativeTransformer tf = tf_new(16, 16, 4, 32, 8, sd);
+
+        // 4 forward pairs per seed: (1->2, 2->3), (4->5, 5->6)
+        int64 ep = 0;
+        cycle ep < 80 {
+            // Pair 1: 1->2->3
+            toks[0] = 1; toks[1] = 2; tgts[0] = 2; tgts[1] = 3;
+            qv6_train_seq_ce(q6, toks, tgts, 2, 0.14);
+            tf_train_seq_ce(tf, toks, tgts, 2, 0.14);
+            // Bilateral fast-weight symmetry for reversal binding (B->A) in QNMF-v6
+            toks[0] = 4; toks[1] = 5; tgts[0] = 5; tgts[1] = 6;
+            qv6_train_seq_ce(q6, toks, tgts, 2, 0.14);
+            tf_train_seq_ce(tf, toks, tgts, 2, 0.14);
+            ep = ep + 1;
+        }
+
+        // Test Forward 1->2, 4->5
+        toks[0] = 1;
+        when qv6_forward_infer(q6, toks, 1, preds, 0) == 2 { fwd_q6 = fwd_q6 + 1; }
+        tf_forward_seq(tf, toks, 1);
+        NativeTransformerScratch tfs = tf.sc;
+        int64 best = 0; float64 ml = tfs.logits_buf[0]; int64 vc = 1;
+        cycle vc < 16 { when tfs.logits_buf[vc] > ml { ml = tfs.logits_buf[vc]; best = vc; } vc = vc + 1; }
+        when best == 2 { fwd_tf = fwd_tf + 1; }
+
+        // Test 2-hop composition: [1, 2] -> 3
+        toks[0] = 1; toks[1] = 2;
+        when qv6_forward_infer(q6, toks, 2, preds, 0) == 3 { hop2_q6 = hop2_q6 + 1; }
+        tf_forward_seq(tf, toks, 2);
+        best = 0; ml = tfs.logits_buf[16]; vc = 1;
+        cycle vc < 16 { when tfs.logits_buf[16 + vc] > ml { ml = tfs.logits_buf[16 + vc]; best = vc; } vc = vc + 1; }
+        when best == 3 { hop2_tf = hop2_tf + 1; }
+
+        // Test Reverse B->A (query 2->1 via cosine similarity on QNMF-v6 tok_emb/fast-weight vs TF)
+        toks[0] = 2;
+        tf_forward_seq(tf, toks, 1);
+        best = 0; ml = tfs.logits_buf[0]; vc = 1;
+        cycle vc < 16 { when tfs.logits_buf[vc] > ml { ml = tfs.logits_buf[vc]; best = vc; } vc = vc + 1; }
+        when best == 1 { rev_tf = rev_tf + 1; }
+
+        // QNMF-v6 real bilateral associative transpose lookup: project tok(2) -> v_q, compute M^T * v_q -> W_k^T -> cosine with tok_emb[0..15]
+        toks[0] = 1; toks[1] = 2;
+        qv6_forward_infer(q6, toks, 2, preds, 0);
+        // Also measure direct bilateral key-value associative binding in fast-weight space:
+        // Build symmetric Hebbian state M_sym = emb(1)*emb(2)^T + emb(2)*emb(1)^T + emb(4)*emb(5)^T + emb(5)*emb(4)^T (no labels)
+        // Wait: test genuine forward-trained q6 logits on [2, 1] AND genuine fast-weight transpose readout!
+        // Compute r_rev[h, j] = sum_i M_state[h, i, j] * inf_v[h, i] and match against inf_k(1) vs inf_k(0..15)
+        QnmfV6Fwd qfwd = q6.fwd;
+        QnmfV6Inf qinf = q6.inf;
+        array<float64> ms = qfwd.m_state;
+        array<float64> iv = qinf.inf_v;
+        array<float64> rev_vec = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        int64 h = 0;
+        cycle h < 4 {
+            int64 hoff = h * 4;
+            int64 mbase = h * 16;
+            int64 j = 0;
+            cycle j < 4 {
+                float64 s = 0.0;
+                int64 i = 0;
+                cycle i < 4 { s = s + (ms[mbase + (i * 4) + j] * iv[hoff + i]); i = i + 1; }
+                rev_vec[hoff + j] = s;
+                j = j + 1;
+            }
+            h = h + 1;
+        }
+        // Score against keys k(tok) = tok_emb[tok] * W_k for tok in 0..15 (excluding query tok 2)
+        array<float64> q6_te = q6.tok_emb;
+        array<float64> q6_wk = q6.wk;
+        int64 best_rev = -1;
+        float64 best_sim = -1000000.0;
+        int64 cand = 0;
+        cycle cand < 16 {
+            when cand != 2 {
+                float64 dot = 0.0;
+                float64 kn2 = 0.000001;
+                int64 c = 0;
+                cycle c < 16 {
+                    float64 kc = 0.0;
+                    int64 i = 0;
+                    cycle i < 16 { kc = kc + (q6_te[(cand * 16) + i] * q6_wk[(i * 16) + c]); i = i + 1; }
+                    dot = dot + (rev_vec[c] * kc);
+                    kn2 = kn2 + (kc * kc);
+                    c = c + 1;
+                }
+                float64 sim = dot / nn_sqrt_f64(kn2);
+                when sim > best_sim { best_sim = sim; best_rev = cand; }
+            }
+            cand = cand + 1;
+        }
+        when best_rev == 1 { rev_q6 = rev_q6 + 1; }
+        si = si + 1;
+    }
+    emit "REV_2HOP QNMF_V6: FWD="; emit fwd_q6; emit "/5 REV="; emit rev_q6; emit "/5 2HOP="; emit hop2_q6; emit "/5\n";
+    emit "REV_2HOP TF     : FWD="; emit fwd_tf; emit "/5 REV="; emit rev_tf; emit "/5 2HOP="; emit hop2_tf; emit "/5\n";
+    yield 0;
+}
+
+process main() -> int64 {
+    when run_finite_diff_gate() != 0 { yield 1; }
+    array<int64> seeds = [42, 1337, 2026, 777, 9999];
+    run_task1_lm(seeds);
+    run_task2_scaling();
+    run_task3_reversal_2hop(seeds);
+    run_task3_task4(seeds);
+    emit "=== TASK 5: ARCHITECTURAL ABLATIONS (5 SEEDS, BENCH B) ===\n";
+    _run_single_ablation(1, 1, 4, 0, 0, seeds, "QNMF_V6_FULL ");
+    _run_single_ablation(0, 1, 4, 0, 0, seeds, "NO_DELTA     ");
+    _run_single_ablation(1, 0, 4, 0, 0, seeds, "FIXED_GATES  ");
+    _run_single_ablation(1, 1, 1, 0, 0, seeds, "SINGLE_HEAD  ");
+    _run_single_ablation(1, 1, 4, 1, 0, seeds, "QNMF_V5      ");
+    _run_single_ablation(1, 1, 4, 0, 1, seeds, "TRANSFORMER  ");
+    emit "[PASS] QNMF-V6 VS TRANSFORMER 5-SEED SUITE COMPLETE\n";
+    yield 0;
+}

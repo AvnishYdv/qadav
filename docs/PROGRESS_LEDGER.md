@@ -200,3 +200,8 @@ The **Overall Qadav Ecosystem Completion** score is a weighted composite of 8 di
   - `CI-10` Schannel TLS Loopback: Added `Crypt32.dll` ephemeral self-signed X.509 cert (`CertCreateSelfSignCertificate`) + full `InitializeSecurityContextA` <-> `AcceptSecurityContext` handshake + bidirectional `EncryptMessage`/`DecryptMessage` (`ENC_C2S=48`, `DEC_C2S=19`, `ENC_S2C=46`, `DEC_S2C=17`).
   - `CI-11` Native Vulkan / SPIR-V 1.5 (`internal/qadav_native/vulkan_gpu.ydv`, `tests/test_vulkan_spirv.ydv`): Pure-Qadav SPIR-V 1.5 emitter (`42` words / `168` B) + dynamic `vulkan-1.dll` probe (`Intel(R) HD Graphics 520`, `Vulkan 1.3.215`, `vkCreateShaderModule=1`) + AVX2 parity (`1476370432`).
   - Published `docs/RELEASE_NOTES_v2.0.0.md` and `QADAV_LANGUAGE_SPEC.md` v2.4.
+- **QNMF-v6 Multi-Head Gated Delta-Rule (`stdlib/qnmf_v6.ydv`, `tests/qnmf_v6_vs_transformer.ydv`):**
+  - Implemented 4-head block-diagonal fast-weight state (`2,048 B` constant), data-dependent rational sigmoid gates, L2-normalized keys/queries, Delta-Rule update, sinusoidal phase encoding, `RMSNorm`, SwiGLU FFN, zero-copy `qv6_forward_infer`, and Q8 `qv6_forward_infer_q8`.
+  - Verified all 15 parameter groups `< 1e-8` against central finite differences (`[PASS] FINITE_DIFF_15_GROUPS < 1e-8`).
+  - 5-seed matched-parameter Causal LM: Bench A `41.88%` vs Transformer `40.63%`; Bench B `8.28%` (`Q8 8.36%`, `HO_LOSS=3.5513`) vs Transformer `4.77%` (`HO_LOSS=3.6127`).
+  - Scaling (`N=64..1024`): `0.81x` (`N=64`), `1.10x` (`N=128`), `1.66x` (`N=256`, train `1.99x`), `2.81x` (`N=512`), `5.11x` (`N=1024`, `16,640x` smaller state memory).

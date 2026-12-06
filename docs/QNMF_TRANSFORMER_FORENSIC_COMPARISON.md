@@ -60,3 +60,15 @@
 - **Finite-Difference Verification ($\epsilon = 10^{-5}$):** `QV5_FD_WSTATE_E9=0`, `QV5_FD_WKEY_E9=0`, `QV5_FD_WVAL_E9=0`, `QV5_FD_WOUT_E9=0`, `QV5_FD_EMB_E9=0` (**all 5 parameter groups `< 1e-9`**).
 - **5-Seed Causal LM (`seq=16, vocab=8, 30 epochs`, `lr=0.08`):** `QNMF-v5` (`1,032` params) achieves **`40.00%`** (`[6,8,5,6,7]/16`, CE `2.083 -> 1.904`) vs Phase 0F `QNMF-v4` (`21.0%`), `NativeMLP-CE` (`50.0%`), and `NativeTransformer` (`58.75%`, `2,616` params).
 - **Scaling (`d_model=32, seq=256`):** `QNMF-v5` (`5,152` params) is **`3.06×` faster forward** (`250 ms` vs `765 ms`) and **`2.91×` faster training** (`532 ms` vs `1,546 ms`) than `NativeTransformer` (`18,560` params, **`3.60×` fewer parameters**).
+
+---
+
+## 4. QNMF-v6 Multi-Head Gated Delta-Rule (`stdlib/qnmf_v6.ydv`, `tests/qnmf_v6_vs_transformer.ydv`)
+
+- **Architecture:** $H=4$ block-diagonal fast-weight heads ($d_h = d/H$, $O(N d d_h)$ time, $O(H d_h^2) = 2,048\text{ B}$ constant state), data-dependent rational sigmoid gates ($\gamma_t^{(h)}, \beta_t^{(h)}$), L2-normalized keys/queries, Delta-Rule error-correcting associative update, sinusoidal phase encoding, `RMSNorm`, and SwiGLU-style gated FFN.
+- **Finite-Difference Verification ($\epsilon = 10^{-5}$):** All 15 trainable parameter groups (`tok_emb`, `wq`, `wk`, `wv`, `wo`, `w_gamma`, `b_gamma`, `w_beta`, `b_beta`, `rms1_g`, `w_ff_gate`, `w_ff_up`, `w_ff_down`, `w_out`, `b_out`) verified `< 1e-8` (`[PASS] FINITE_DIFF_15_GROUPS < 1e-8`).
+- **5-Seed Matched-Parameter Causal LM (`42, 1337, 2026, 777, 9999`):**
+  - **Benchmark A (`vocab=8, seq=16`):** `QNMF-v6` (`2,592` params) achieves **`41.88% ± 5.96%`** held-out accuracy (`HO_LOSS=3.8840`) vs `NativeTransformer` (`2,616` params) **`40.63% ± 3.83%`** (`HO_LOSS=2.1301`).
+  - **Benchmark B (`vocab=32, seq=64`):** `QNMF-v6 F64` (`10,312` params) achieves **`8.28% ± 2.06%`** (`HO_LOSS=3.5513, PPL=34.86`) and `QNMF-v6 Q8` achieves **`8.36% ± 2.13%`** vs `NativeTransformer` (`10,596` params) **`4.77% ± 1.03%`** (`HO_LOSS=3.6127, PPL=37.07`).
+- **6-Way Ablation (5 Seeds, Benchmark B):** `QNMF_V6_FULL` `8.28%` > `SINGLE_HEAD` `7.58%` > `QNMF_V5` `6.95%` > `TRANSFORMER` `4.77%` (`NO_DELTA` `8.44%`, `FIXED_GATES` `8.20%`).
+- **Honest Trade-Offs:** On `Task A -> Task B -> RetA` continual retention without replay, `NativeTransformer` retained `81.25% ± 11.18%` vs `QNMF-v6` `37.50% ± 11.18%` (due to shared `w_out` drift), and strictly forward-only training yielded `0/5` unprompted reverse recall on both architectures (`5/5` on forward and 2-hop composition).

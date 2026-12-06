@@ -1,0 +1,116 @@
+import qnmf_v6;
+
+process _abs(float64 x) -> float64 {
+    when x < 0.0 { yield -x; }
+    yield x;
+}
+
+process _check_fd(QnmfV6Model m, array<int64> toks, array<int64> tgts, int64 seq, array<float64> w, array<float64> g, int64 idx, text name) -> int64 {
+    float64 eps = 0.00001;
+    float64 orig = w[idx];
+    float64 grad_an = g[idx];
+
+    w[idx] = orig + eps;
+    qv6_forward_seq(m, toks, seq);
+    // Compute CE loss without mutating g
+    int64 V = m.vocab_size;
+    QnmfV6Fwd fwd = m.fwd;
+    array<float64> logits = fwd.logits_buf;
+    float64 lp = 0.0;
+    int64 t = 0;
+    cycle t < seq {
+        int64 loff = t * V;
+        float64 ml = logits[loff];
+        int64 vc = 1;
+        cycle vc < V { when logits[loff + vc] > ml { ml = logits[loff + vc]; } vc = vc + 1; }
+        float64 se = 0.0;
+        vc = 0;
+        cycle vc < V { se = se + nn_exp_f64(logits[loff + vc] - ml); vc = vc + 1; }
+        float64 pt = nn_exp_f64(logits[loff + tgts[t]] - ml) / se;
+        lp = lp - nn_ln_f64(pt);
+        t = t + 1;
+    }
+    lp = lp / (seq * 1.0);
+
+    w[idx] = orig - eps;
+    qv6_forward_seq(m, toks, seq);
+    float64 lm = 0.0;
+    t = 0;
+    cycle t < seq {
+        int64 loff = t * V;
+        float64 ml = logits[loff];
+        int64 vc = 1;
+        cycle vc < V { when logits[loff + vc] > ml { ml = logits[loff + vc]; } vc = vc + 1; }
+        float64 se = 0.0;
+        vc = 0;
+        cycle vc < V { se = se + nn_exp_f64(logits[loff + vc] - ml); vc = vc + 1; }
+        float64 pt = nn_exp_f64(logits[loff + tgts[t]] - ml) / se;
+        lm = lm - nn_ln_f64(pt);
+        t = t + 1;
+    }
+    lm = lm / (seq * 1.0);
+
+    w[idx] = orig;
+    float64 grad_fd = (lp - lm) / (2.0 * eps);
+    float64 err = _abs(grad_an - grad_fd);
+    when err > 0.00000001 {
+        emit "FD_FAIL "; emit name; emit " an="; emit grad_an; emit " fd="; emit grad_fd; emit " err="; emit err; emit "\n";
+        yield 1;
+    }
+    yield 0;
+}
+
+process main() -> int64 {
+    QnmfV6Model m = qv6_new(8, 16, 4, 24, 16, 42);
+    array<int64> toks = [1, 3, 5, 2, 7, 4, 0, 6];
+    array<int64> tgts = [3, 5, 2, 7, 4, 0, 6, 1];
+    int64 seq = 8;
+
+    float64 loss = qv6_compute_grads_ce(m, toks, tgts, seq);
+    when loss <= 0.0 { emit "FAIL_LOSS\n"; yield 1; }
+
+    // Save gradients before FD calls (FD calls only run qv6_forward_seq so g_* is untouched!)
+    QnmfV6Grads gr = m.gr;
+    int64 fails = 0;
+    fails = fails + _check_fd(m, toks, tgts, seq, m.tok_emb, gr.g_tok_emb, (1 * 16) + 3, "tok_emb");
+    fails = fails + _check_fd(m, toks, tgts, seq, m.wq, gr.g_wq, 5, "wq");
+    fails = fails + _check_fd(m, toks, tgts, seq, m.wk, gr.g_wk, 19, "wk");
+    fails = fails + _check_fd(m, toks, tgts, seq, m.wv, gr.g_wv, 33, "wv");
+    fails = fails + _check_fd(m, toks, tgts, seq, m.wo, gr.g_wo, 7, "wo");
+    fails = fails + _check_fd(m, toks, tgts, seq, m.w_gamma, gr.g_w_gamma, 9, "w_gamma");
+    fails = fails + _check_fd(m, toks, tgts, seq, m.b_gamma, gr.g_b_gamma, 1, "b_gamma");
+    fails = fails + _check_fd(m, toks, tgts, seq, m.w_beta, gr.g_w_beta, 11, "w_beta");
+    fails = fails + _check_fd(m, toks, tgts, seq, m.b_beta, gr.g_b_beta, 2, "b_beta");
+    fails = fails + _check_fd(m, toks, tgts, seq, m.rms1_g, gr.g_rms1, 4, "rms1_g");
+    fails = fails + _check_fd(m, toks, tgts, seq, m.w_ff_gate, gr.g_w_ff_gate, 13, "w_ff_gate");
+    fails = fails + _check_fd(m, toks, tgts, seq, m.w_ff_up, gr.g_w_ff_up, 27, "w_ff_up");
+    fails = fails + _check_fd(m, toks, tgts, seq, m.w_ff_down, gr.g_w_ff_down, 17, "w_ff_down");
+    fails = fails + _check_fd(m, toks, tgts, seq, m.w_out, gr.g_w_out, 21, "w_out");
+    fails = fails + _check_fd(m, toks, tgts, seq, m.b_out, gr.g_b_out, 3, "b_out");
+
+    when fails != 0 { yield 2; }
+    emit "[PASS] ALL 15 QNMF-V6 PARAMETER GROUPS VERIFIED < 0.00000001 FINITE DIFFERENCE\n";
+
+    // Verify zero-copy inference matches training forward pass
+    array<int64> preds = [0, 0, 0, 0, 0, 0, 0, 0];
+    int64 lp = qv6_forward_infer(m, toks, seq, preds, 1);
+    qv6_forward_seq(m, toks, seq);
+    QnmfV6Fwd fwd = m.fwd;
+    array<float64> logits = fwd.logits_buf;
+    int64 t = 0;
+    cycle t < seq {
+        int64 best = 0;
+        float64 bl = logits[t * 8];
+        int64 vc = 1;
+        cycle vc < 8 {
+            when logits[(t * 8) + vc] > bl { bl = logits[(t * 8) + vc]; best = vc; }
+            vc = vc + 1;
+        }
+        when preds[t] != best { emit "INFER_MISMATCH t="; emit t; emit "\n"; yield 3; }
+        t = t + 1;
+    }
+    emit "[PASS] ZERO-COPY INFER == TRAINING FORWARD EXACT MATCH\n";
+    yield 0;
+}
+
+

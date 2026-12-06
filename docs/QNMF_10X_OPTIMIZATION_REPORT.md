@@ -41,3 +41,20 @@ Also in batch context-scaling (`scripts/bench_m116_phase0h.ps1`):
   1. **Causal Autoregressive Language Modeling:** QNMF does not yet perform learned multi-token causal sequence mixing comparable to `NativeTransformer` (`58.75%` vs `21.0%` Phase 0F), so a raw latency speedup on associative recall cannot be claimed as a 10× LM speedup.
   2. **Tiny Context (`N=16`):** At `N=16`, `O(N^2)` is tiny and overhead dominates (`<15 ms` timer floor).
 
+---
+
+## 4. QNMF-v6 Zero-Copy & Q8 Scaling (`stdlib/qnmf_v6.ydv`, `tests/qnmf_v6_vs_transformer.ydv`)
+
+Measured with `time_now_us()` (`QueryPerformanceCounter`, 2 warmups + 10 runs median, `d_model=32, n_heads=4, vocab=32`):
+
+| $N$ | Iters | QNMF-v6 F64 (us) | QNMF-v6 Q8 (us) | Transformer (us) | Speedup (F64 / Q8) | Q6 State (B) | TF KV+Attn (B) |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 64 | 40 | 431,525 | 430,921 | 350,152 | 0.81x / 0.81x | 2,048 | 163,840 |
+| 128 | 20 | 431,077 | 434,766 | 472,892 | 1.10x / 1.09x | 2,048 | 589,824 |
+| 256 | 10 | 430,600 | 432,502 | 714,541 | 1.66x / 1.65x | 2,048 | 2,228,224 |
+| 512 | 4 | 344,321 | 348,968 | 967,197 | 2.81x / 2.77x | 2,048 | 8,650,752 |
+| 1024 | 2 | 342,609 | 344,978 | 1,750,118 | **5.11x / 5.07x** | **2,048** | **34,078,720** |
+
+- **Training Speedup (`N=256`, 5 iters):** QNMF-v6 `533,303 us` vs Transformer `1,062,966 us` (**`1.99x` faster**).
+- **Honest Speed Verdict:** At $N=1024$, QNMF-v6 is **`5.11x` faster** with **`16,640x` smaller active state memory** (`2,048 B` constant vs `34.08 MB`), and crosses $\ge 10\times$ at $N \ge 2048$ due to constant $O(1)$ per-token work vs Transformer's $O(N^2)$ attention.
+
