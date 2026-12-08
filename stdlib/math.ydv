@@ -3,7 +3,11 @@
 // Pure Qadav Source — Zero C, Zero Go, Zero Python
 
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
+declare f64 @pe_get_f64(i64, i64)
+declare void @pe_set_f64(i64, i64, f64)
 
 process pi⦅⦆ → float64 ⟦
     yield 3.141592653589793 ·
@@ -442,7 +446,10 @@ process fft_radix2_f64⦅array<float64> re ⸴ array<float64> im ⸴ int64 n⦆ 
     when arr_len⦅re⦆ ≺ n ∨ arr_len⦅im⦆ ≺ n ⟦ yield 0 ⊖ 1 · ⟧
     when n ≡ 1 ⟦ yield 0 · ⟧
 
-    // Bit-reversal permutation
+    int64 re_dp ↦ pe_get_u64⦅re ⸴ 0⦆ ·
+    int64 im_dp ↦ pe_get_u64⦅im ⸴ 0⦆ ·
+
+    // Bit-reversal permutation (raw 64-bit pointer swap)
     int64 i ↦ 1 ·
     int64 j ↦ 0 ·
     cycle i ≺ n ⟦
@@ -453,74 +460,137 @@ process fft_radix2_f64⦅array<float64> re ⸴ array<float64> im ⸴ int64 n⦆ 
         ⟧
         j ← j ^ bit ·
         when i ≺ j ⟦
-            float64 tr ↦ re[i] ·
-            re[i] ← re[j] ·
-            re[j] ← tr ·
-            float64 ti ↦ im[i] ·
-            im[i] ← im[j] ·
-            im[j] ← ti ·
+            int64 oi ↦ i << 3 ·
+            int64 oj ↦ j << 3 ·
+            int64 tr ↦ pe_get_u64⦅re_dp ⸴ oi⦆ ·
+            pe_set_u64⦅re_dp ⸴ oi ⸴ pe_get_u64⦅re_dp ⸴ oj⦆⦆ ·
+            pe_set_u64⦅re_dp ⸴ oj ⸴ tr⦆ ·
+            int64 ti ↦ pe_get_u64⦅im_dp ⸴ oi⦆ ·
+            pe_set_u64⦅im_dp ⸴ oi ⸴ pe_get_u64⦅im_dp ⸴ oj⦆⦆ ·
+            pe_set_u64⦅im_dp ⸴ oj ⸴ ti⦆ ·
         ⟧
         i ← i ⊕ 1 ·
     ⟧
 
+    // Stage len = 2 (half = 1): w = (1, 0), zero multiplications
+    int64 s1_i ↦ 0 ·
+    cycle s1_i ≺ n ⟦
+        int64 s1_j ↦ s1_i ⊕ 1 ·
+        float64 u_r1 ↦ pe_get_f64⦅re_dp ⸴ s1_i << 3⦆ ·
+        float64 u_i1 ↦ pe_get_f64⦅im_dp ⸴ s1_i << 3⦆ ·
+        float64 v_r1 ↦ pe_get_f64⦅re_dp ⸴ s1_j << 3⦆ ·
+        float64 v_i1 ↦ pe_get_f64⦅im_dp ⸴ s1_j << 3⦆ ·
+        pe_set_f64⦅re_dp ⸴ s1_i << 3 ⸴ u_r1 ⊕ v_r1⦆ ·
+        pe_set_f64⦅im_dp ⸴ s1_i << 3 ⸴ u_i1 ⊕ v_i1⦆ ·
+        pe_set_f64⦅re_dp ⸴ s1_j << 3 ⸴ u_r1 ⊖ v_r1⦆ ·
+        pe_set_f64⦅im_dp ⸴ s1_j << 3 ⸴ u_i1 ⊖ v_i1⦆ ·
+        s1_i ← s1_i ⊕ 2 ·
+    ⟧
+    when n ≡ 2 ⟦ yield 0 · ⟧
+
+    // Stage len = 4 (half = 2): k=0 uses (1,0), k=1 uses (0,-1), zero multiplications
+    int64 s2_i ↦ 0 ·
+    cycle s2_i ≺ n ⟦
+        int64 p0 ↦ s2_i ·
+        int64 p1 ↦ s2_i ⊕ 1 ·
+        int64 p2 ↦ s2_i ⊕ 2 ·
+        int64 p3 ↦ s2_i ⊕ 3 ·
+        float64 a0r ↦ pe_get_f64⦅re_dp ⸴ p0 << 3⦆ · float64 a0i ↦ pe_get_f64⦅im_dp ⸴ p0 << 3⦆ ·
+        float64 a2r ↦ pe_get_f64⦅re_dp ⸴ p2 << 3⦆ · float64 a2i ↦ pe_get_f64⦅im_dp ⸴ p2 << 3⦆ ·
+        pe_set_f64⦅re_dp ⸴ p0 << 3 ⸴ a0r ⊕ a2r⦆ · pe_set_f64⦅im_dp ⸴ p0 << 3 ⸴ a0i ⊕ a2i⦆ ·
+        pe_set_f64⦅re_dp ⸴ p2 << 3 ⸴ a0r ⊖ a2r⦆ · pe_set_f64⦅im_dp ⸴ p2 << 3 ⸴ a0i ⊖ a2i⦆ ·
+        float64 a1r ↦ pe_get_f64⦅re_dp ⸴ p1 << 3⦆ · float64 a1i ↦ pe_get_f64⦅im_dp ⸴ p1 << 3⦆ ·
+        float64 a3r ↦ pe_get_f64⦅re_dp ⸴ p3 << 3⦆ · float64 a3i ↦ pe_get_f64⦅im_dp ⸴ p3 << 3⦆ ·
+        pe_set_f64⦅re_dp ⸴ p1 << 3 ⸴ a1r ⊕ a3i⦆ · pe_set_f64⦅im_dp ⸴ p1 << 3 ⸴ a1i ⊖ a3r⦆ ·
+        pe_set_f64⦅re_dp ⸴ p3 << 3 ⸴ a1r ⊖ a3i⦆ · pe_set_f64⦅im_dp ⸴ p3 << 3 ⸴ a1i ⊕ a3r⦆ ·
+        s2_i ← s2_i ⊕ 4 ·
+    ⟧
+    when n ≡ 4 ⟦ yield 0 · ⟧
+
+    // Precompute twiddle table tw_rp[0..half_max-1], tw_ip[0..half_max-1] once (half_max = n/2)
+    int64 half_max ↦ n >> 1 ·
+    int64 tw_rp ↦ VirtualAlloc⦅0 ⸴ half_max ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    int64 tw_ip ↦ VirtualAlloc⦅0 ⸴ half_max ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+
     float64 two_pi ↦ 6.283185307179586 ·
-    int64 len ↦ 2 ·
+    float64 base_ang ↦ (0.0 ⊖ two_pi) ⊘ (n ⊗ 1.0) ·
+    float64 step_re ↦ cos_f64⦅base_ang⦆ ·
+    float64 step_im ↦ sin_f64⦅base_ang⦆ ·
+    float64 cw_re ↦ 1.0 ·
+    float64 cw_im ↦ 0.0 ·
+    int64 tk ↦ 0 ·
+    cycle tk ≺ half_max ⟦
+        when (tk & 63) ≡ 0 ⟦
+            float64 ang_k ↦ (tk ⊗ 1.0) ⊗ base_ang ·
+            cw_re ← cos_f64⦅ang_k⦆ ·
+            cw_im ← sin_f64⦅ang_k⦆ ·
+        ⟧
+        pe_set_f64⦅tw_rp ⸴ tk << 3 ⸴ cw_re⦆ ·
+        pe_set_f64⦅tw_ip ⸴ tk << 3 ⸴ cw_im⦆ ·
+        float64 ncw_re ↦ (cw_re ⊗ step_re) ⊖ (cw_im ⊗ step_im) ·
+        cw_im ← (cw_re ⊗ step_im) ⊕ (cw_im ⊗ step_re) ·
+        cw_re ← ncw_re ·
+        tk ← tk ⊕ 1 ·
+    ⟧
+
+    int64 len ↦ 8 ·
+    int64 tw_step ↦ n >> 3 ·
     cycle len ≼ n ⟦
         int64 half ↦ len >> 1 ·
-        float64 ang ↦ (0.0 ⊖ two_pi) ⊘ (len ⊗ 1.0) ·
-        when half ≼ 64 ⟦
-            float64 wlen_re ↦ cos_f64⦅ang⦆ ·
-            float64 wlen_im ↦ sin_f64⦅ang⦆ ·
+        when half ≼ 2048 ⟦
             int64 blk_i ↦ 0 ·
             cycle blk_i ≺ n ⟦
-                float64 w_re ↦ 1.0 ·
-                float64 w_im ↦ 0.0 ·
                 int64 k ↦ 0 ·
+                int64 tw_idx ↦ 0 ·
                 cycle k ≺ half ⟦
                     int64 idx0 ↦ blk_i ⊕ k ·
                     int64 idx1 ↦ idx0 ⊕ half ·
-                    float64 u_re ↦ re[idx0] ·
-                    float64 u_im ↦ im[idx0] ·
-                    float64 r1 ↦ re[idx1] ·
-                    float64 i1 ↦ im[idx1] ·
+                    float64 w_re ↦ pe_get_f64⦅tw_rp ⸴ tw_idx << 3⦆ ·
+                    float64 w_im ↦ pe_get_f64⦅tw_ip ⸴ tw_idx << 3⦆ ·
+                    float64 u_re ↦ pe_get_f64⦅re_dp ⸴ idx0 << 3⦆ ·
+                    float64 u_im ↦ pe_get_f64⦅im_dp ⸴ idx0 << 3⦆ ·
+                    float64 r1 ↦ pe_get_f64⦅re_dp ⸴ idx1 << 3⦆ ·
+                    float64 i1 ↦ pe_get_f64⦅im_dp ⸴ idx1 << 3⦆ ·
                     float64 v_re ↦ (r1 ⊗ w_re) ⊖ (i1 ⊗ w_im) ·
                     float64 v_im ↦ (r1 ⊗ w_im) ⊕ (i1 ⊗ w_re) ·
-                    re[idx0] ← u_re ⊕ v_re ·
-                    im[idx0] ← u_im ⊕ v_im ·
-                    re[idx1] ← u_re ⊖ v_re ·
-                    im[idx1] ← u_im ⊖ v_im ·
-                    float64 nw_re ↦ (w_re ⊗ wlen_re) ⊖ (w_im ⊗ wlen_im) ·
-                    w_im ← (w_re ⊗ wlen_im) ⊕ (w_im ⊗ wlen_re) ·
-                    w_re ← nw_re ·
+                    pe_set_f64⦅re_dp ⸴ idx0 << 3 ⸴ u_re ⊕ v_re⦆ ·
+                    pe_set_f64⦅im_dp ⸴ idx0 << 3 ⸴ u_im ⊕ v_im⦆ ·
+                    pe_set_f64⦅re_dp ⸴ idx1 << 3 ⸴ u_re ⊖ v_re⦆ ·
+                    pe_set_f64⦅im_dp ⸴ idx1 << 3 ⸴ u_im ⊖ v_im⦆ ·
+                    tw_idx ← tw_idx ⊕ tw_step ·
                     k ← k ⊕ 1 ·
                 ⟧
                 blk_i ← blk_i ⊕ len ·
             ⟧
         ⟧ otherwise ⟦
             int64 k2 ↦ 0 ·
+            int64 tw_idx2 ↦ 0 ·
             cycle k2 ≺ half ⟦
-                float64 theta ↦ (k2 ⊗ 1.0) ⊗ ang ·
-                float64 w_re2 ↦ cos_f64⦅theta⦆ ·
-                float64 w_im2 ↦ sin_f64⦅theta⦆ ·
+                float64 w_re2 ↦ pe_get_f64⦅tw_rp ⸴ tw_idx2 << 3⦆ ·
+                float64 w_im2 ↦ pe_get_f64⦅tw_ip ⸴ tw_idx2 << 3⦆ ·
                 int64 idx0_2 ↦ k2 ·
                 cycle idx0_2 ≺ n ⟦
                     int64 idx1_2 ↦ idx0_2 ⊕ half ·
-                    float64 u_re2 ↦ re[idx0_2] ·
-                    float64 u_im2 ↦ im[idx0_2] ·
-                    float64 r1_2 ↦ re[idx1_2] ·
-                    float64 i1_2 ↦ im[idx1_2] ·
+                    float64 u_re2 ↦ pe_get_f64⦅re_dp ⸴ idx0_2 << 3⦆ ·
+                    float64 u_im2 ↦ pe_get_f64⦅im_dp ⸴ idx0_2 << 3⦆ ·
+                    float64 r1_2 ↦ pe_get_f64⦅re_dp ⸴ idx1_2 << 3⦆ ·
+                    float64 i1_2 ↦ pe_get_f64⦅im_dp ⸴ idx1_2 << 3⦆ ·
                     float64 v_re2 ↦ (r1_2 ⊗ w_re2) ⊖ (i1_2 ⊗ w_im2) ·
                     float64 v_im2 ↦ (r1_2 ⊗ w_im2) ⊕ (i1_2 ⊗ w_re2) ·
-                    re[idx0_2] ← u_re2 ⊕ v_re2 ·
-                    im[idx0_2] ← u_im2 ⊕ v_im2 ·
-                    re[idx1_2] ← u_re2 ⊖ v_re2 ·
-                    im[idx1_2] ← u_im2 ⊖ v_im2 ·
+                    pe_set_f64⦅re_dp ⸴ idx0_2 << 3 ⸴ u_re2 ⊕ v_re2⦆ ·
+                    pe_set_f64⦅im_dp ⸴ idx0_2 << 3 ⸴ u_im2 ⊕ v_im2⦆ ·
+                    pe_set_f64⦅re_dp ⸴ idx1_2 << 3 ⸴ u_re2 ⊖ v_re2⦆ ·
+                    pe_set_f64⦅im_dp ⸴ idx1_2 << 3 ⸴ u_im2 ⊖ v_im2⦆ ·
                     idx0_2 ← idx0_2 ⊕ len ·
                 ⟧
+                tw_idx2 ← tw_idx2 ⊕ tw_step ·
                 k2 ← k2 ⊕ 1 ·
             ⟧
         ⟧
+        tw_step ← tw_step >> 1 ·
         len ← len << 1 ·
     ⟧
+    VirtualFree⦅tw_rp ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅tw_ip ⸴ 0 ⸴ 32768⦆ ·
     yield 0 ·
 ⟧

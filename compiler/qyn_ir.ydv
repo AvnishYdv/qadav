@@ -234,6 +234,13 @@ process ir_verify⦅IRModule m⦆ → int64 ⟦
                 when dst ≺ 0 ∨ dst ≽ m.vreg_cnt ∨ s1 ≺ 0 ∨ s1 ≽ m.vreg_cnt ⟦ yield 6 · ⟧
                 when cflg ≠ 8 ∧ (s2 ≺ 0 ∨ s2 ≽ m.vreg_cnt) ⟦ yield 6 · ⟧
             ⟧
+            // 39=LOAD_SIB8 (dst, s1=base, s2=idx), 40=STORE_SIB8 (s1=base, s2=idx, imm=val)
+            when op ≡ 39 ⟦
+                when dst ≺ 0 ∨ dst ≽ m.vreg_cnt ∨ s1 ≺ 0 ∨ s1 ≽ m.vreg_cnt ∨ s2 ≺ 0 ∨ s2 ≽ m.vreg_cnt ⟦ yield 6 · ⟧
+            ⟧
+            when op ≡ 40 ⟦
+                when s1 ≺ 0 ∨ s1 ≽ m.vreg_cnt ∨ s2 ≺ 0 ∨ s2 ≽ m.vreg_cnt ∨ imm ≺ 0 ∨ imm ≽ m.vreg_cnt ⟦ yield 6 · ⟧
+            ⟧
 
             // JMP (19): imm=target block
             when op ≡ 19 ⟦
@@ -859,7 +866,7 @@ process ir_opt_unroll4⦅IRModule m⦆ → int64 ⟦
                         when sop ≠ 0 ⟦
                             int64 sblk ↦ ir_get_i32⦅m.insts ⸴ soff ⊕ 20⦆ ·
                             int64 sdst ↦ ir_get_i32⦅m.insts ⸴ soff ⊕ 8⦆ ·
-                            when sblk ≠ b_body ∨ sop ≡ 16 ∨ sop ≡ 18 ∨ sop ≡ 19 ∨ sop ≡ 20 ∨ sop ≡ 21 ∨ sop ≡ 23 ∨ sop ≡ 31 ∨ sop ≡ 33 ∨ sop ≡ 35 ∨ sop ≡ 36 ⟦
+                            when sblk ≠ b_body ∨ sop ≡ 16 ∨ sop ≡ 18 ∨ sop ≡ 19 ∨ sop ≡ 20 ∨ sop ≡ 21 ∨ sop ≡ 23 ∨ sop ≡ 31 ∨ sop ≡ 33 ∨ sop ≡ 35 ∨ sop ≡ 36 ∨ sop ≡ 40 ⟦
                                 body_ok ← 0 · break ·
                             ⟧
                             when u_mode ≡ 2 ∧ sdst ≡ lim_v ⟦ lim_defs ← lim_defs ⊕ 1 · ⟧
@@ -1105,7 +1112,7 @@ process ir_opt_leaf_save⦅IRModule m ⸴ int64 lcache ⸴ int64 fn_id⦆ → in
         int64 dst ↦ ir_get_i32⦅m.insts ⸴ off ⊕ 8⦆ ·
         int64 imm ↦ ir_get_u64⦅m.insts ⸴ off ⊕ 24⦆ ·
         int64 ok ↦ 0 ·
-        when op ≼ 14 ∨ op ≡ 21 ∨ op ≡ 24 ⟦ ok ← 1 · ⟧
+        when op ≼ 16 ∨ op ≡ 21 ∨ op ≡ 24 ⟦ ok ← 1 · ⟧
         when op ≡ 18 ∧ flg ≡ 2 ∧ dst ≽ 0 ∧ imm ≺ 8 ⟦ ok ← 1 · ⟧
         when ok ≡ 0 ⟦ yield 0 · ⟧
         i ← i ⊕ 1 ·
@@ -1266,21 +1273,21 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                     ⟧
                 ⟧
 
-                when ((op ≽ 2 ∧ op ≼ 16) ∨ op ≡ 20 ∨ op ≡ 21 ∨ op ≡ 23 ∨ op ≡ 24 ∨ (op ≽ 25 ∧ op ≼ 28) ∨ op ≡ 30 ∨ op ≡ 31 ∨ op ≡ 33 ∨ (op ≡ 18 ∧ (cflg ≡ 1 ∨ cflg ≡ 4))) ∧ s1 ≽ 0 ∧ s1 ≺ m.vreg_cnt ⟦
+                when ((op ≽ 2 ∧ op ≼ 16) ∨ op ≡ 20 ∨ op ≡ 21 ∨ op ≡ 23 ∨ op ≡ 24 ∨ (op ≽ 25 ∧ op ≼ 28) ∨ op ≡ 30 ∨ op ≡ 31 ∨ op ≡ 33 ∨ op ≡ 39 ∨ op ≡ 40 ∨ (op ≡ 18 ∧ (cflg ≡ 1 ∨ cflg ≡ 4))) ∧ s1 ≽ 0 ∧ s1 ≺ m.vreg_cnt ⟦
                     int64 c1 ↦ ir_get_u32⦅copy_of ⸴ s1 ⊗ 4⦆ ·
                     when c1 ≻ 0 ⟦
                         pe_set_u32⦅m.insts ⸴ off ⊕ 12 ⸴ c1 ⊖ 1⦆ ·
                         s1 ← c1 ⊖ 1 · changes ← changes ⊕ 1 ·
                     ⟧
                 ⟧
-                when ((op ≽ 3 ∧ op ≼ 16) ∨ op ≡ 25 ∨ op ≡ 26 ∨ op ≡ 28 ∨ op ≡ 30 ∨ op ≡ 31 ∨ op ≡ 33) ∧ s2 ≽ 0 ∧ s2 ≺ m.vreg_cnt ⟦
+                when ((op ≽ 3 ∧ op ≼ 16) ∨ op ≡ 25 ∨ op ≡ 26 ∨ op ≡ 28 ∨ op ≡ 30 ∨ op ≡ 31 ∨ op ≡ 33 ∨ op ≡ 39 ∨ op ≡ 40) ∧ s2 ≽ 0 ∧ s2 ≺ m.vreg_cnt ⟦
                     int64 c2 ↦ ir_get_u32⦅copy_of ⸴ s2 ⊗ 4⦆ ·
                     when c2 ≻ 0 ⟦
                         pe_set_u32⦅m.insts ⸴ off ⊕ 16 ⸴ c2 ⊖ 1⦆ ·
                         s2 ← c2 ⊖ 1 · changes ← changes ⊕ 1 ·
                     ⟧
                 ⟧
-                when (op ≡ 28 ∨ op ≡ 33) ∧ imm ≽ 0 ∧ imm ≺ m.vreg_cnt ⟦
+                when (op ≡ 28 ∨ op ≡ 33 ∨ op ≡ 40) ∧ imm ≽ 0 ∧ imm ≺ m.vreg_cnt ⟦
                     int64 c3 ↦ ir_get_u32⦅copy_of ⸴ imm ⊗ 4⦆ ·
                     when c3 ≻ 0 ⟦
                         pe_set_u64⦅m.insts ⸴ off ⊕ 24 ⸴ c3 ⊖ 1⦆ ·
@@ -1568,6 +1575,98 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
             j ← j ⊕ 1 ·
         ⟧
 
+        // Pass 2a-SIB: Fuse SHL(idx, 3) + ADD(base, off) + LOAD/STORE(ptr) -> LOAD_SIB8 / STORE_SIB8
+        int64 si ↦ 0 ·
+        cycle si ≺ m.inst_cnt ⟦
+            int64 soff ↦ si ⊗ 48 ·
+            int64 sop ↦ ir_get_u32⦅m.insts ⸴ soff⦆ ·
+            int64 sflg ↦ ir_get_u32⦅m.insts ⸴ soff ⊕ 32⦆ ·
+            int64 ss1 ↦ ir_get_i32⦅m.insts ⸴ soff ⊕ 12⦆ ·
+            int64 ss2 ↦ ir_get_i32⦅m.insts ⸴ soff ⊕ 16⦆ ·
+            int64 sblk ↦ ir_get_i32⦅m.insts ⸴ soff ⊕ 20⦆ ·
+            when (sop ≡ 15 ∨ sop ≡ 16) ∧ sflg ≡ 0 ∧ ss1 ≽ 0 ⟦
+                int64 ai ↦ si ⊖ 1 ·
+                int64 found_add ↦ 0 ⊖ 1 ·
+                cycle ai ≽ 0 ⟦
+                    int64 aoff ↦ ai ⊗ 48 ·
+                    int64 aop ↦ ir_get_u32⦅m.insts ⸴ aoff⦆ ·
+                    when aop ≠ 0 ⟦
+                        when ir_get_i32⦅m.insts ⸴ aoff ⊕ 20⦆ ≠ sblk ⟦ break · ⟧
+                        when ir_get_i32⦅m.insts ⸴ aoff ⊕ 8⦆ ≡ ss1 ⟦
+                            when aop ≡ 3 ∧ ir_get_u32⦅m.insts ⸴ aoff ⊕ 32⦆ ≡ 0 ⟦ found_add ← ai · ⟧
+                            break ·
+                        ⟧
+                    ⟧
+                    ai ← ai ⊖ 1 ·
+                ⟧
+                when found_add ≽ 0 ⟦
+                    int64 aoff2 ↦ found_add ⊗ 48 ·
+                    int64 as1 ↦ ir_get_i32⦅m.insts ⸴ aoff2 ⊕ 12⦆ ·
+                    int64 as2 ↦ ir_get_i32⦅m.insts ⸴ aoff2 ⊕ 16⦆ ·
+                    when as1 ≽ 0 ∧ as2 ≽ 0 ⟦
+                        int64 try_side ↦ 0 ·
+                        cycle try_side ≺ 2 ⟦
+                            int64 v_off ↦ as2 ·
+                            int64 v_base ↦ as1 ·
+                            when try_side ≡ 1 ⟦ v_off ← as1 · v_base ← as2 · ⟧
+                            int64 ki ↦ found_add ⊖ 1 ·
+                            int64 found_shl ↦ 0 ⊖ 1 ·
+                            cycle ki ≽ 0 ⟦
+                                int64 koff ↦ ki ⊗ 48 ·
+                                int64 kop ↦ ir_get_u32⦅m.insts ⸴ koff⦆ ·
+                                when kop ≠ 0 ⟦
+                                    when ir_get_i32⦅m.insts ⸴ koff ⊕ 20⦆ ≠ sblk ⟦ break · ⟧
+                                    when ir_get_i32⦅m.insts ⸴ koff ⊕ 8⦆ ≡ v_off ⟦
+                                        when kop ≡ 11 ∧ ir_get_u32⦅m.insts ⸴ koff ⊕ 32⦆ ≡ 8 ∧ ir_get_u64⦅m.insts ⸴ koff ⊕ 24⦆ ≡ 3 ⟦
+                                            found_shl ← ki ·
+                                        ⟧
+                                        break ·
+                                    ⟧
+                                ⟧
+                                ki ← ki ⊖ 1 ·
+                            ⟧
+                            when found_shl ≽ 0 ⟦
+                                int64 v_idx ↦ ir_get_i32⦅m.insts ⸴ (found_shl ⊗ 48) ⊕ 12⦆ ·
+                                when v_idx ≽ 0 ⟦
+                                    int64 clob_bi ↦ 0 ·
+                                    int64 chk ↦ found_add ⊕ 1 ·
+                                    cycle chk ≺ si ⟦
+                                        int64 chk_d ↦ ir_get_i32⦅m.insts ⸴ (chk ⊗ 48) ⊕ 8⦆ ·
+                                        when ir_get_u32⦅m.insts ⸴ chk ⊗ 48⦆ ≠ 0 ∧ chk_d ≡ v_base ⟦ clob_bi ← 1 · break · ⟧
+                                        chk ← chk ⊕ 1 ·
+                                    ⟧
+                                    chk ← found_shl ⊕ 1 ·
+                                    cycle chk ≺ si ⟦
+                                        int64 chk_d2 ↦ ir_get_i32⦅m.insts ⸴ (chk ⊗ 48) ⊕ 8⦆ ·
+                                        when ir_get_u32⦅m.insts ⸴ chk ⊗ 48⦆ ≠ 0 ∧ chk_d2 ≡ v_idx ⟦ clob_bi ← 1 · break · ⟧
+                                        chk ← chk ⊕ 1 ·
+                                    ⟧
+                                    when clob_bi ≡ 0 ⟦
+                                        when sop ≡ 15 ⟦
+                                            pe_set_u32⦅m.insts ⸴ soff ⸴ 39⦆ ·
+                                            pe_set_u32⦅m.insts ⸴ soff ⊕ 12 ⸴ v_base⦆ ·
+                                            pe_set_u32⦅m.insts ⸴ soff ⊕ 16 ⸴ v_idx⦆ ·
+                                            changes ← changes ⊕ 1 ·
+                                        ⟧ otherwise ⟦
+                                            pe_set_u32⦅m.insts ⸴ soff ⸴ 40⦆ ·
+                                            pe_set_u32⦅m.insts ⸴ soff ⊕ 8 ⸴ 0 ⊖ 1⦆ ·
+                                            pe_set_u32⦅m.insts ⸴ soff ⊕ 12 ⸴ v_base⦆ ·
+                                            pe_set_u32⦅m.insts ⸴ soff ⊕ 16 ⸴ v_idx⦆ ·
+                                            pe_set_u64⦅m.insts ⸴ soff ⊕ 24 ⸴ ss2⦆ ·
+                                            changes ← changes ⊕ 1 ·
+                                        ⟧
+                                        break ·
+                                    ⟧
+                                ⟧
+                            ⟧
+                            try_side ← try_side ⊕ 1 ·
+                        ⟧
+                    ⟧
+                ⟧
+            ⟧
+            si ← si ⊕ 1 ·
+        ⟧
+
         // Pass 2b: Single-Use MOV Copy-Coalescing (dst = OP(...) ; real = MOV dst -> real = OP(...))
         int64 uc_i ↦ 0 ·
         cycle uc_i ≺ m.vreg_cnt ⟦ pe_set_u32⦅v_used ⸴ uc_i ⊗ 4 ⸴ 0⦆ · uc_i ← uc_i ⊕ 1 · ⟧
@@ -1579,13 +1678,13 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                 int64 us1 ↦ ir_get_i32⦅m.insts ⸴ uoff ⊕ 12⦆ ·
                 int64 us2 ↦ ir_get_i32⦅m.insts ⸴ uoff ⊕ 16⦆ ·
                 int64 uflg ↦ ir_get_u32⦅m.insts ⸴ uoff ⊕ 32⦆ ·
-                when ((uop ≽ 2 ∧ uop ≼ 16) ∨ uop ≡ 20 ∨ uop ≡ 21 ∨ uop ≡ 23 ∨ uop ≡ 24 ∨ (uop ≽ 25 ∧ uop ≼ 28) ∨ uop ≡ 30 ∨ uop ≡ 31 ∨ uop ≡ 33 ∨ uop ≡ 35 ∨ uop ≡ 36 ∨ (uop ≡ 18 ∧ (uflg ≡ 1 ∨ uflg ≡ 4))) ∧ us1 ≽ 0 ∧ us1 ≺ m.vreg_cnt ⟦
+                when ((uop ≽ 2 ∧ uop ≼ 16) ∨ uop ≡ 20 ∨ uop ≡ 21 ∨ uop ≡ 23 ∨ uop ≡ 24 ∨ (uop ≽ 25 ∧ uop ≼ 28) ∨ uop ≡ 30 ∨ uop ≡ 31 ∨ uop ≡ 33 ∨ uop ≡ 35 ∨ uop ≡ 36 ∨ uop ≡ 39 ∨ uop ≡ 40 ∨ (uop ≡ 18 ∧ (uflg ≡ 1 ∨ uflg ≡ 4))) ∧ us1 ≽ 0 ∧ us1 ≺ m.vreg_cnt ⟦
                     pe_set_u32⦅v_used ⸴ us1 ⊗ 4 ⸴ ir_get_u32⦅v_used ⸴ us1 ⊗ 4⦆ ⊕ 1⦆ ·
                 ⟧
-                when ((uop ≽ 3 ∧ uop ≼ 16) ∨ uop ≡ 25 ∨ uop ≡ 26 ∨ uop ≡ 28 ∨ uop ≡ 30 ∨ uop ≡ 31 ∨ uop ≡ 33 ∨ uop ≡ 35 ∨ uop ≡ 36) ∧ us2 ≽ 0 ∧ us2 ≺ m.vreg_cnt ⟦
+                when ((uop ≽ 3 ∧ uop ≼ 16) ∨ uop ≡ 25 ∨ uop ≡ 26 ∨ uop ≡ 28 ∨ uop ≡ 30 ∨ uop ≡ 31 ∨ uop ≡ 33 ∨ uop ≡ 35 ∨ uop ≡ 36 ∨ uop ≡ 39 ∨ uop ≡ 40) ∧ us2 ≽ 0 ∧ us2 ≺ m.vreg_cnt ⟦
                     pe_set_u32⦅v_used ⸴ us2 ⊗ 4 ⸴ ir_get_u32⦅v_used ⸴ us2 ⊗ 4⦆ ⊕ 1⦆ ·
                 ⟧
-                when uop ≡ 28 ∨ uop ≡ 33 ⟦
+                when uop ≡ 28 ∨ uop ≡ 33 ∨ uop ≡ 40 ⟦
                     int64 uimm ↦ ir_get_u64⦅m.insts ⸴ uoff ⊕ 24⦆ ·
                     when uimm ≽ 0 ∧ uimm ≺ m.vreg_cnt ⟦ pe_set_u32⦅v_used ⸴ uimm ⊗ 4 ⸴ ir_get_u32⦅v_used ⸴ uimm ⊗ 4⦆ ⊕ 1⦆ · ⟧
                 ⟧
@@ -1598,7 +1697,7 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
             int64 mop ↦ ir_get_u32⦅m.insts ⸴ moff⦆ ·
             int64 mdst ↦ ir_get_i32⦅m.insts ⸴ moff ⊕ 8⦆ ·
             int64 mblk ↦ ir_get_i32⦅m.insts ⸴ moff ⊕ 20⦆ ·
-            when ((mop ≽ 1 ∧ mop ≼ 15) ∨ mop ≡ 24) ∧ mdst ≽ 0 ∧ mdst ≺ m.vreg_cnt ∧ ir_get_u32⦅v_used ⸴ mdst ⊗ 4⦆ ≡ 1 ⟦
+            when ((mop ≽ 1 ∧ mop ≼ 15) ∨ mop ≡ 24 ∨ mop ≡ 39) ∧ mdst ≽ 0 ∧ mdst ≺ m.vreg_cnt ∧ ir_get_u32⦅v_used ⸴ mdst ⊗ 4⦆ ≡ 1 ⟦
                 int64 nx_m ↦ mc_i ⊕ 1 ·
                 cycle nx_m ≺ m.inst_cnt ∧ ir_get_u32⦅m.insts ⸴ nx_m ⊗ 48⦆ ≡ 0 ⟦ nx_m ← nx_m ⊕ 1 · ⟧
                 when nx_m ≺ m.inst_cnt ⟦
@@ -1635,25 +1734,25 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                     int64 ds2 ↦ ir_get_i32⦅m.insts ⸴ doff ⊕ 16⦆ ·
                     int64 dflg ↦ ir_get_u32⦅m.insts ⸴ doff ⊕ 32⦆ ·
                     int64 side_fx ↦ 0 ·
-                    when dop ≡ 16 ∨ (dop ≽ 18 ∧ dop ≼ 21) ∨ dop ≡ 31 ∨ dop ≡ 33 ∨ dop ≡ 34 ∨ dop ≡ 37 ⟦ side_fx ← 1 · ⟧
+                    when dop ≡ 16 ∨ (dop ≽ 18 ∧ dop ≼ 21) ∨ dop ≡ 31 ∨ dop ≡ 33 ∨ dop ≡ 34 ∨ dop ≡ 37 ∨ dop ≡ 40 ⟦ side_fx ← 1 · ⟧
                     int64 is_live ↦ side_fx ·
                     when ddst ≽ 0 ∧ ddst ≺ m.vreg_cnt ∧ ir_get_u32⦅v_used ⸴ ddst ⊗ 4⦆ ≡ 1 ⟦ is_live ← 1 · ⟧
                     when is_live ≡ 1 ⟦
                         int64 uses_s1 ↦ 0 ·
-                        when (dop ≽ 2 ∧ dop ≼ 16) ∨ dop ≡ 20 ∨ dop ≡ 21 ∨ dop ≡ 23 ∨ dop ≡ 24 ∨ (dop ≽ 25 ∧ dop ≼ 28) ∨ dop ≡ 30 ∨ dop ≡ 31 ∨ dop ≡ 33 ∨ dop ≡ 35 ∨ dop ≡ 36 ∨ dop ≡ 37 ∨ dop ≡ 38 ∨ (dop ≡ 18 ∧ (dflg ≡ 1 ∨ dflg ≡ 4)) ⟦ uses_s1 ← 1 · ⟧
+                        when (dop ≽ 2 ∧ dop ≼ 16) ∨ dop ≡ 20 ∨ dop ≡ 21 ∨ dop ≡ 23 ∨ dop ≡ 24 ∨ (dop ≽ 25 ∧ dop ≼ 28) ∨ dop ≡ 30 ∨ dop ≡ 31 ∨ dop ≡ 33 ∨ dop ≡ 35 ∨ dop ≡ 36 ∨ dop ≡ 37 ∨ dop ≡ 38 ∨ dop ≡ 39 ∨ dop ≡ 40 ∨ (dop ≡ 18 ∧ (dflg ≡ 1 ∨ dflg ≡ 4)) ⟦ uses_s1 ← 1 · ⟧
                         when uses_s1 ≡ 1 ∧ ds1 ≽ 0 ∧ ds1 ≺ m.vreg_cnt ⟦
                             when ir_get_u32⦅v_used ⸴ ds1 ⊗ 4⦆ ≡ 0 ⟦
                                 pe_set_u32⦅v_used ⸴ ds1 ⊗ 4 ⸴ 1⦆ ·
                                 new_marks ← new_marks ⊕ 1 ·
                             ⟧
                         ⟧
-                        when ((dop ≽ 3 ∧ dop ≼ 16) ∨ dop ≡ 25 ∨ dop ≡ 26 ∨ dop ≡ 28 ∨ dop ≡ 30 ∨ dop ≡ 31 ∨ dop ≡ 33 ∨ dop ≡ 35 ∨ dop ≡ 36 ∨ dop ≡ 38) ∧ ds2 ≽ 0 ∧ ds2 ≺ m.vreg_cnt ⟦
+                        when ((dop ≽ 3 ∧ dop ≼ 16) ∨ dop ≡ 25 ∨ dop ≡ 26 ∨ dop ≡ 28 ∨ dop ≡ 30 ∨ dop ≡ 31 ∨ dop ≡ 33 ∨ dop ≡ 35 ∨ dop ≡ 36 ∨ dop ≡ 38 ∨ dop ≡ 39 ∨ dop ≡ 40) ∧ ds2 ≽ 0 ∧ ds2 ≺ m.vreg_cnt ⟦
                             when ir_get_u32⦅v_used ⸴ ds2 ⊗ 4⦆ ≡ 0 ⟦
                                 pe_set_u32⦅v_used ⸴ ds2 ⊗ 4 ⸴ 1⦆ ·
                                 new_marks ← new_marks ⊕ 1 ·
                             ⟧
                         ⟧
-                        when dop ≡ 28 ∨ dop ≡ 33 ⟦
+                        when dop ≡ 28 ∨ dop ≡ 33 ∨ dop ≡ 40 ⟦
                             int64 dimm ↦ ir_get_u64⦅m.insts ⸴ doff ⊕ 24⦆ ·
                             when dimm ≽ 0 ∧ dimm ≺ m.vreg_cnt ∧ ir_get_u32⦅v_used ⸴ dimm ⊗ 4⦆ ≡ 0 ⟦
                                 pe_set_u32⦅v_used ⸴ dimm ⊗ 4 ⸴ 1⦆ ·
@@ -1673,7 +1772,7 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
             int64 doff2 ↦ d2 ⊗ 48 ·
             int64 dop2 ↦ ir_get_u32⦅m.insts ⸴ doff2⦆ ·
             int64 ddst2 ↦ ir_get_i32⦅m.insts ⸴ doff2 ⊕ 8⦆ ·
-            when dop2 ≠ 0 ∧ dop2 ≠ 16 ∧ dop2 ≠ 31 ∧ dop2 ≠ 33 ∧ dop2 ≠ 34 ∧ dop2 ≠ 37 ∧ (dop2 ≺ 18 ∨ dop2 ≻ 21) ⟦
+            when dop2 ≠ 0 ∧ dop2 ≠ 16 ∧ dop2 ≠ 31 ∧ dop2 ≠ 33 ∧ dop2 ≠ 34 ∧ dop2 ≠ 37 ∧ dop2 ≠ 40 ∧ (dop2 ≺ 18 ∨ dop2 ≻ 21) ⟦
                 int64 live2 ↦ 0 ·
                 when ddst2 ≽ 0 ∧ ddst2 ≺ m.vreg_cnt ∧ ir_get_u32⦅v_used ⸴ ddst2 ⊗ 4⦆ ≡ 1 ⟦ live2 ← 1 · ⟧
                 when live2 ≡ 0 ⟦

@@ -529,6 +529,49 @@ process par_sum_i64⦅int64 data_ptr ⸴ int64 n⦆ → int64 ⟦
 ⟧
 
 // ============================================================================
+// 6. Cache-Line-Padded 4-Thread Atomic Counter (Zero False Sharing)
+// Layout: +0 = shared counter (64B line 0); +64*(w+1) = thread w descriptor
+// ============================================================================
+process _conc_atomic_inc_worker⦅int64 desc_ptr⦆ → int64 ⟦
+    int64 ctr_ptr ↦ pe_get_u64⦅desc_ptr ⸴ 0⦆ ·
+    int64 iters ↦ pe_get_u64⦅desc_ptr ⸴ 8⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ iters ⟦
+        atomic_add64⦅ctr_ptr ⸴ 1⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process par_atomic_inc_4t⦅int64 iters_per_thread⦆ → int64 ⟦
+    when iters_per_thread ≼ 0 ⟦ yield 0 · ⟧
+    int64 ws ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    when ws ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    pe_set_u64⦅ws ⸴ 0 ⸴ 0⦆ ·
+    int64 w ↦ 0 ·
+    cycle w ≺ 4 ⟦
+        int64 d ↦ ws ⊕ ((w ⊕ 1) ⊗ 64) ·
+        pe_set_u64⦅d ⸴ 0 ⸴ ws⦆ ·
+        pe_set_u64⦅d ⸴ 8 ⸴ iters_per_thread⦆ ·
+        w ← w ⊕ 1 ·
+    ⟧
+    int64 wrk_fn ↦ fn_addr⦅_conc_atomic_inc_worker⦆ ·
+    int64 h1 ↦ CreateThread⦅0 ⸴ 0 ⸴ wrk_fn ⸴ ws ⊕ 128 ⸴ 0 ⸴ 0⦆ ·
+    int64 h2 ↦ CreateThread⦅0 ⸴ 0 ⸴ wrk_fn ⸴ ws ⊕ 192 ⸴ 0 ⸴ 0⦆ ·
+    int64 h3 ↦ CreateThread⦅0 ⸴ 0 ⸴ wrk_fn ⸴ ws ⊕ 256 ⸴ 0 ⸴ 0⦆ ·
+    _conc_atomic_inc_worker⦅ws ⊕ 64⦆ ·
+    when h1 ≡ 0 ⟦ _conc_atomic_inc_worker⦅ws ⊕ 128⦆ · ⟧
+    when h2 ≡ 0 ⟦ _conc_atomic_inc_worker⦅ws ⊕ 192⦆ · ⟧
+    when h3 ≡ 0 ⟦ _conc_atomic_inc_worker⦅ws ⊕ 256⦆ · ⟧
+    when h1 ≠ 0 ⟦ WaitForSingleObject⦅h1 ⸴ 0 ⊖ 1⦆ · CloseHandle⦅h1⦆ · ⟧
+    when h2 ≠ 0 ⟦ WaitForSingleObject⦅h2 ⸴ 0 ⊖ 1⦆ · CloseHandle⦅h2⦆ · ⟧
+    when h3 ≠ 0 ⟦ WaitForSingleObject⦅h3 ⸴ 0 ⊖ 1⦆ · CloseHandle⦅h3⦆ · ⟧
+    int64 total ↦ pe_get_u64⦅ws ⸴ 0⦆ ·
+    VirtualFree⦅ws ⸴ 0 ⸴ 32768⦆ ·
+    yield total ·
+⟧
+
+// ============================================================================
 // Verification Entry Point (import-safe: does not collide with caller main)
 // ============================================================================
 process concurrency_verify⦅⦆ → int64 ⟦

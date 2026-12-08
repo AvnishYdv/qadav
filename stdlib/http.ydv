@@ -23,6 +23,22 @@ declare i64 @send(i64, i64, i64, i64)
 declare i64 @recv(i64, i64, i64, i64)
 declare i64 @closesocket(i64)
 declare i64 @WSACleanup()
+declare i64 @LoadLibraryA(i64)
+declare i64 @GetProcAddress(i64, i64)
+declare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64, i64, i64)
+
+process _http_enable_nodelay⦅int64 sock⦆ → int64 ⟦
+    int64 h ↦ LoadLibraryA⦅"ws2_32.dll"⦆ ·
+    when h ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 pfn ↦ GetProcAddress⦅h ⸴ "setsockopt"⦆ ·
+    when pfn ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 opt_buf ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when opt_buf ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
+    pe_set_u64⦅opt_buf ⸴ 0 ⸴ 1⦆ ·
+    int64 rc ↦ call_ptr⦅pfn ⸴ sock ⸴ 6 ⸴ 1 ⸴ opt_buf ⸴ 4 ⸴ 0 ⸴ 0 ⸴ 0⦆ ·
+    VirtualFree⦅opt_buf ⸴ 0 ⸴ 32768⦆ ·
+    yield rc ·
+⟧
 
 process _http_cstr_len⦅text s⦆ → int64 ⟦
     int64 n ↦ 0 ·
@@ -172,8 +188,10 @@ process http_find_header_end⦅int64 buf ⸴ int64 len⦆ → int64 ⟦
     int64 lim ↦ len ⊖ 3 ·
     int64 i ↦ 0 ·
     cycle i ≺ lim ⟦
-        when pe_get_byte⦅buf ⸴ i⦆ ≡ 13 ∧ pe_get_byte⦅buf ⸴ i ⊕ 1⦆ ≡ 10 ∧ pe_get_byte⦅buf ⸴ i ⊕ 2⦆ ≡ 13 ∧ pe_get_byte⦅buf ⸴ i ⊕ 3⦆ ≡ 10 ⟦
-            yield i ⊕ 4 ·
+        when pe_get_byte⦅buf ⸴ i⦆ ≡ 13 ⟦
+            when pe_get_byte⦅buf ⸴ i ⊕ 1⦆ ≡ 10 ∧ pe_get_byte⦅buf ⸴ i ⊕ 2⦆ ≡ 13 ∧ pe_get_byte⦅buf ⸴ i ⊕ 3⦆ ≡ 10 ⟦
+                yield i ⊕ 4 ·
+            ⟧
         ⟧
         i ← i ⊕ 1 ·
     ⟧
@@ -186,22 +204,8 @@ process http_parse_content_length⦅int64 buf ⸴ int64 hdr_end⦆ → int64 ⟦
     int64 i ↦ 0 ·
     cycle i ≺ lim ⟦
         when i ≡ 0 ∨ pe_get_byte⦅buf ⸴ i ⊖ 1⦆ ≡ 10 ⟦
-            int64 c0 ↦ pe_get_byte⦅buf ⸴ i⦆ | 32 ·
-            int64 c1 ↦ pe_get_byte⦅buf ⸴ i ⊕ 1⦆ | 32 ·
-            int64 c2 ↦ pe_get_byte⦅buf ⸴ i ⊕ 2⦆ | 32 ·
-            int64 c3 ↦ pe_get_byte⦅buf ⸴ i ⊕ 3⦆ | 32 ·
-            int64 c4 ↦ pe_get_byte⦅buf ⸴ i ⊕ 4⦆ | 32 ·
-            int64 c5 ↦ pe_get_byte⦅buf ⸴ i ⊕ 5⦆ | 32 ·
-            int64 c6 ↦ pe_get_byte⦅buf ⸴ i ⊕ 6⦆ | 32 ·
-            int64 c7 ↦ pe_get_byte⦅buf ⸴ i ⊕ 7⦆ ·
-            int64 c8 ↦ pe_get_byte⦅buf ⸴ i ⊕ 8⦆ | 32 ·
-            int64 c9 ↦ pe_get_byte⦅buf ⸴ i ⊕ 9⦆ | 32 ·
-            int64 c10 ↦ pe_get_byte⦅buf ⸴ i ⊕ 10⦆ | 32 ·
-            int64 c11 ↦ pe_get_byte⦅buf ⸴ i ⊕ 11⦆ | 32 ·
-            int64 c12 ↦ pe_get_byte⦅buf ⸴ i ⊕ 12⦆ | 32 ·
-            int64 c13 ↦ pe_get_byte⦅buf ⸴ i ⊕ 13⦆ | 32 ·
-            int64 c14 ↦ pe_get_byte⦅buf ⸴ i ⊕ 14⦆ ·
-            when c0 ≡ 99 ∧ c1 ≡ 111 ∧ c2 ≡ 110 ∧ c3 ≡ 116 ∧ c4 ≡ 101 ∧ c5 ≡ 110 ∧ c6 ≡ 116 ∧ c7 ≡ 45 ∧ c8 ≡ 108 ∧ c9 ≡ 101 ∧ c10 ≡ 110 ∧ c11 ≡ 103 ∧ c12 ≡ 116 ∧ c13 ≡ 104 ∧ c14 ≡ 58 ⟦
+            when (pe_get_byte⦅buf ⸴ i⦆ | 32) ≡ 99 ∧ (pe_get_byte⦅buf ⸴ i ⊕ 1⦆ | 32) ≡ 111 ∧ (pe_get_byte⦅buf ⸴ i ⊕ 2⦆ | 32) ≡ 110 ∧ (pe_get_byte⦅buf ⸴ i ⊕ 3⦆ | 32) ≡ 116 ⟦
+                when (pe_get_byte⦅buf ⸴ i ⊕ 7⦆) ≡ 45 ∧ (pe_get_byte⦅buf ⸴ i ⊕ 8⦆ | 32) ≡ 108 ∧ (pe_get_byte⦅buf ⸴ i ⊕ 14⦆) ≡ 58 ⟦
                 int64 p ↦ i ⊕ 15 ·
                 cycle p ≺ hdr_end ∧ (pe_get_byte⦅buf ⸴ p⦆ ≡ 32 ∨ pe_get_byte⦅buf ⸴ p⦆ ≡ 9) ⟦
                     p ← p ⊕ 1 ·
@@ -217,6 +221,7 @@ process http_parse_content_length⦅int64 buf ⸴ int64 hdr_end⦆ → int64 ⟦
                 ⟧
                 when digs ≻ 0 ⟦ yield val · ⟧
                 yield 0 ⊖ 1 ·
+            ⟧
             ⟧
         ⟧
         i ← i ⊕ 1 ·
@@ -296,6 +301,7 @@ process _http_bench_server_worker⦅int64 ctx⦆ → int64 ⟦
         pe_set_u64⦅ctx ⸴ 48 ⸴ 1⦆ ·
         yield 1 ·
     ⟧
+    _http_enable_nodelay⦅csock⦆ ·
 
     int64 rx_buf ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
     int64 tx_buf ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
@@ -430,6 +436,7 @@ process http_loopback_bench⦅int64 base_port ⸴ int64 rounds ⸴ int64 out_sta
         VirtualFree⦅wsa ⸴ 0 ⸴ 32768⦆ ·
         yield 0 ⊖ 8 ·
     ⟧
+    _http_enable_nodelay⦅csock⦆ ·
 
     int64 req_buf ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
     int64 resp_buf ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·

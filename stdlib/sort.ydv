@@ -8,6 +8,8 @@ declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @pe_get_u64(i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
+declare i64 @fast_get_u64(i64, i64)
+declare void @fast_set_u64(i64, i64, i64)
 
 process _sort_is_null(int64 p) -> int64 {
     when p == 0 { yield 1; }
@@ -93,116 +95,108 @@ process radix_sort_i64_with_scratch(array<int64> a, int64 n, RadixScratch rs) ->
     array<int64> b = rs.buf;
     array<int64> cnt = rs.counts;
 
-    // Zero the histogram table (10752 entries)
+    int64 cnt_dp = pe_get_u64(cnt, 0);
     int64 zi = 0;
     cycle zi < 10752 {
-        cnt[zi] = 0;
+        fast_set_u64(cnt_dp, zi << 3, 0);
         zi = zi + 1;
     }
 
-    // Single pass over `a` to compute all 6 histograms simultaneously:
-    // Pass 0: bits  0..10 (offset 0,    2048 buckets)
-    // Pass 1: bits 11..21 (offset 2048, 2048 buckets)
-    // Pass 2: bits 22..32 (offset 4096, 2048 buckets)
-    // Pass 3: bits 33..43 (offset 6144, 2048 buckets)
-    // Pass 4: bits 44..54 (offset 8192, 2048 buckets)
-    // Pass 5: bits 55..63 (offset 10240, 512 buckets, sign bit flipped via ^ 256)
     int64 a_dp = pe_get_u64(a, 0);
     int64 i = 0;
     cycle i < len {
-        int64 v = pe_get_u64(a_dp, i << 3);
+        int64 v = fast_get_u64(a_dp, i << 3);
         int64 k0 = v & 2047;
-        int64 k1 = (v >> 11) & 2047;
-        int64 k2 = (v >> 22) & 2047;
-        int64 k3 = (v >> 33) & 2047;
-        int64 k4 = (v >> 44) & 2047;
-        int64 k5 = ((v >> 55) & 511) ^ 256;
-        cnt[k0] = cnt[k0] + 1;
-        cnt[2048 + k1] = cnt[2048 + k1] + 1;
-        cnt[4096 + k2] = cnt[4096 + k2] + 1;
-        cnt[6144 + k3] = cnt[6144 + k3] + 1;
-        cnt[8192 + k4] = cnt[8192 + k4] + 1;
-        cnt[10240 + k5] = cnt[10240 + k5] + 1;
+        int64 k1 = 2048 + ((v >> 11) & 2047);
+        int64 k2 = 4096 + ((v >> 22) & 2047);
+        int64 k3 = 6144 + ((v >> 33) & 2047);
+        int64 k4 = 8192 + ((v >> 44) & 2047);
+        int64 k5 = 10240 + (((v >> 55) & 511) ^ 256);
+        fast_set_u64(cnt_dp, k0 << 3, fast_get_u64(cnt_dp, k0 << 3) + 1);
+        fast_set_u64(cnt_dp, k1 << 3, fast_get_u64(cnt_dp, k1 << 3) + 1);
+        fast_set_u64(cnt_dp, k2 << 3, fast_get_u64(cnt_dp, k2 << 3) + 1);
+        fast_set_u64(cnt_dp, k3 << 3, fast_get_u64(cnt_dp, k3 << 3) + 1);
+        fast_set_u64(cnt_dp, k4 << 3, fast_get_u64(cnt_dp, k4 << 3) + 1);
+        fast_set_u64(cnt_dp, k5 << 3, fast_get_u64(cnt_dp, k5 << 3) + 1);
         i = i + 1;
     }
 
-    // Determine which passes are non-trivial and build exclusive prefix sums
-    int64 v0 = pe_get_u64(a_dp, 0);
+    int64 v0 = fast_get_u64(a_dp, 0);
     int64 active_mask = 0;
 
     int64 p0_b0 = v0 & 2047;
-    when cnt[p0_b0] < len {
+    when fast_get_u64(cnt_dp, p0_b0 << 3) < len {
         active_mask = active_mask | 1;
         int64 acc0 = 0;
         int64 j0 = 0;
         cycle j0 < 2048 {
-            int64 c0 = cnt[j0];
-            cnt[j0] = acc0;
+            int64 c0 = fast_get_u64(cnt_dp, j0 << 3);
+            fast_set_u64(cnt_dp, j0 << 3, acc0);
             acc0 = acc0 + c0;
             j0 = j0 + 1;
         }
     }
 
     int64 p1_b0 = (v0 >> 11) & 2047;
-    when cnt[2048 + p1_b0] < len {
+    when fast_get_u64(cnt_dp, (2048 + p1_b0) << 3) < len {
         active_mask = active_mask | 2;
         int64 acc1 = 0;
         int64 j1 = 2048;
         cycle j1 < 4096 {
-            int64 c1 = cnt[j1];
-            cnt[j1] = acc1;
+            int64 c1 = fast_get_u64(cnt_dp, j1 << 3);
+            fast_set_u64(cnt_dp, j1 << 3, acc1);
             acc1 = acc1 + c1;
             j1 = j1 + 1;
         }
     }
 
     int64 p2_b0 = (v0 >> 22) & 2047;
-    when cnt[4096 + p2_b0] < len {
+    when fast_get_u64(cnt_dp, (4096 + p2_b0) << 3) < len {
         active_mask = active_mask | 4;
         int64 acc2 = 0;
         int64 j2 = 4096;
         cycle j2 < 6144 {
-            int64 c2 = cnt[j2];
-            cnt[j2] = acc2;
+            int64 c2 = fast_get_u64(cnt_dp, j2 << 3);
+            fast_set_u64(cnt_dp, j2 << 3, acc2);
             acc2 = acc2 + c2;
             j2 = j2 + 1;
         }
     }
 
     int64 p3_b0 = (v0 >> 33) & 2047;
-    when cnt[6144 + p3_b0] < len {
+    when fast_get_u64(cnt_dp, (6144 + p3_b0) << 3) < len {
         active_mask = active_mask | 8;
         int64 acc3 = 0;
         int64 j3 = 6144;
         cycle j3 < 8192 {
-            int64 c3 = cnt[j3];
-            cnt[j3] = acc3;
+            int64 c3 = fast_get_u64(cnt_dp, j3 << 3);
+            fast_set_u64(cnt_dp, j3 << 3, acc3);
             acc3 = acc3 + c3;
             j3 = j3 + 1;
         }
     }
 
     int64 p4_b0 = (v0 >> 44) & 2047;
-    when cnt[8192 + p4_b0] < len {
+    when fast_get_u64(cnt_dp, (8192 + p4_b0) << 3) < len {
         active_mask = active_mask | 16;
         int64 acc4 = 0;
         int64 j4 = 8192;
         cycle j4 < 10240 {
-            int64 c4 = cnt[j4];
-            cnt[j4] = acc4;
+            int64 c4 = fast_get_u64(cnt_dp, j4 << 3);
+            fast_set_u64(cnt_dp, j4 << 3, acc4);
             acc4 = acc4 + c4;
             j4 = j4 + 1;
         }
     }
 
     int64 p5_b0 = ((v0 >> 55) & 511) ^ 256;
-    when cnt[10240 + p5_b0] < len {
+    when fast_get_u64(cnt_dp, (10240 + p5_b0) << 3) < len {
         active_mask = active_mask | 32;
         int64 acc5 = 0;
         int64 j5 = 10240;
         cycle j5 < 10752 {
-            int64 c5 = cnt[j5];
-            cnt[j5] = acc5;
+            int64 c5 = fast_get_u64(cnt_dp, j5 << 3);
+            fast_set_u64(cnt_dp, j5 << 3, acc5);
             acc5 = acc5 + c5;
             j5 = j5 + 1;
         }
@@ -213,114 +207,111 @@ process radix_sort_i64_with_scratch(array<int64> a, int64 n, RadixScratch rs) ->
     array<int64> src = a;
     array<int64> dst = b;
     int64 in_b = 0;
-    int64 cnt_dp = pe_get_u64(cnt, 0);
 
-    // Pass 0 (shift 0)
     when (active_mask & 1) != 0 {
         int64 sdp0 = pe_get_u64(src, 0);
+        int64 ddp0 = pe_get_u64(dst, 0);
         i = 0;
         cycle i < len {
-            int64 val0 = pe_get_u64(sdp0, i << 3);
+            int64 val0 = fast_get_u64(sdp0, i << 3);
             int64 bk0 = val0 & 2047;
-            int64 pos0 = pe_get_u64(cnt_dp, bk0 << 3);
-            cnt[bk0] = pos0 + 1;
-            dst[pos0] = val0;
+            int64 pos0 = fast_get_u64(cnt_dp, bk0 << 3);
+            fast_set_u64(cnt_dp, bk0 << 3, pos0 + 1);
+            fast_set_u64(ddp0, pos0 << 3, val0);
             i = i + 1;
         }
         array<int64> tmp0 = src; src = dst; dst = tmp0;
         in_b = 1 - in_b;
     }
 
-    // Pass 1 (shift 11)
     when (active_mask & 2) != 0 {
         int64 sdp1 = pe_get_u64(src, 0);
+        int64 ddp1 = pe_get_u64(dst, 0);
         i = 0;
         cycle i < len {
-            int64 val1 = pe_get_u64(sdp1, i << 3);
+            int64 val1 = fast_get_u64(sdp1, i << 3);
             int64 bk1 = 2048 + ((val1 >> 11) & 2047);
-            int64 pos1 = pe_get_u64(cnt_dp, bk1 << 3);
-            cnt[bk1] = pos1 + 1;
-            dst[pos1] = val1;
+            int64 pos1 = fast_get_u64(cnt_dp, bk1 << 3);
+            fast_set_u64(cnt_dp, bk1 << 3, pos1 + 1);
+            fast_set_u64(ddp1, pos1 << 3, val1);
             i = i + 1;
         }
         array<int64> tmp1 = src; src = dst; dst = tmp1;
         in_b = 1 - in_b;
     }
 
-    // Pass 2 (shift 22)
     when (active_mask & 4) != 0 {
         int64 sdp2 = pe_get_u64(src, 0);
+        int64 ddp2 = pe_get_u64(dst, 0);
         i = 0;
         cycle i < len {
-            int64 val2 = pe_get_u64(sdp2, i << 3);
+            int64 val2 = fast_get_u64(sdp2, i << 3);
             int64 bk2 = 4096 + ((val2 >> 22) & 2047);
-            int64 pos2 = pe_get_u64(cnt_dp, bk2 << 3);
-            cnt[bk2] = pos2 + 1;
-            dst[pos2] = val2;
+            int64 pos2 = fast_get_u64(cnt_dp, bk2 << 3);
+            fast_set_u64(cnt_dp, bk2 << 3, pos2 + 1);
+            fast_set_u64(ddp2, pos2 << 3, val2);
             i = i + 1;
         }
         array<int64> tmp2 = src; src = dst; dst = tmp2;
         in_b = 1 - in_b;
     }
 
-    // Pass 3 (shift 33)
     when (active_mask & 8) != 0 {
         int64 sdp3 = pe_get_u64(src, 0);
+        int64 ddp3 = pe_get_u64(dst, 0);
         i = 0;
         cycle i < len {
-            int64 val3 = pe_get_u64(sdp3, i << 3);
+            int64 val3 = fast_get_u64(sdp3, i << 3);
             int64 bk3 = 6144 + ((val3 >> 33) & 2047);
-            int64 pos3 = pe_get_u64(cnt_dp, bk3 << 3);
-            cnt[bk3] = pos3 + 1;
-            dst[pos3] = val3;
+            int64 pos3 = fast_get_u64(cnt_dp, bk3 << 3);
+            fast_set_u64(cnt_dp, bk3 << 3, pos3 + 1);
+            fast_set_u64(ddp3, pos3 << 3, val3);
             i = i + 1;
         }
         array<int64> tmp3 = src; src = dst; dst = tmp3;
         in_b = 1 - in_b;
     }
 
-    // Pass 4 (shift 44)
     when (active_mask & 16) != 0 {
         int64 sdp4 = pe_get_u64(src, 0);
+        int64 ddp4 = pe_get_u64(dst, 0);
         i = 0;
         cycle i < len {
-            int64 val4 = pe_get_u64(sdp4, i << 3);
+            int64 val4 = fast_get_u64(sdp4, i << 3);
             int64 bk4 = 8192 + ((val4 >> 44) & 2047);
-            int64 pos4 = pe_get_u64(cnt_dp, bk4 << 3);
-            cnt[bk4] = pos4 + 1;
-            dst[pos4] = val4;
+            int64 pos4 = fast_get_u64(cnt_dp, bk4 << 3);
+            fast_set_u64(cnt_dp, bk4 << 3, pos4 + 1);
+            fast_set_u64(ddp4, pos4 << 3, val4);
             i = i + 1;
         }
         array<int64> tmp4 = src; src = dst; dst = tmp4;
         in_b = 1 - in_b;
     }
 
-    // Pass 5 (shift 55, top 9 bits with sign bit flipped via ^ 256)
     when (active_mask & 32) != 0 {
         int64 sdp5 = pe_get_u64(src, 0);
+        int64 ddp5 = pe_get_u64(dst, 0);
         i = 0;
         cycle i < len {
-            int64 val5 = pe_get_u64(sdp5, i << 3);
+            int64 val5 = fast_get_u64(sdp5, i << 3);
             int64 bk5 = 10240 + (((val5 >> 55) & 511) ^ 256);
-            int64 pos5 = pe_get_u64(cnt_dp, bk5 << 3);
-            cnt[bk5] = pos5 + 1;
-            dst[pos5] = val5;
+            int64 pos5 = fast_get_u64(cnt_dp, bk5 << 3);
+            fast_set_u64(cnt_dp, bk5 << 3, pos5 + 1);
+            fast_set_u64(ddp5, pos5 << 3, val5);
             i = i + 1;
         }
         array<int64> tmp5 = src; src = dst; dst = tmp5;
         in_b = 1 - in_b;
     }
 
-    // If result ended up in scratch buffer `b`, copy back to `a`
     when in_b != 0 {
         int64 bdp = pe_get_u64(b, 0);
         i = 0;
         cycle i < len {
-            a[i] = pe_get_u64(bdp, i << 3);
+            fast_set_u64(a_dp, i << 3, fast_get_u64(bdp, i << 3));
             i = i + 1;
         }
     }
-
     yield 0;
 }
 
@@ -347,10 +338,10 @@ process _insertion_sort_range(array<int64> a, int64 lo, int64 hi) -> int64 {
         cycle j >= lo {
             int64 vj = pe_get_u64(a_dp, j << 3);
             when vj <= key { break; }
-            a[j + 1] = vj;
+            pe_set_u64(a_dp, (j + 1) << 3, vj);
             j = j - 1;
         }
-        a[j + 1] = key;
+        pe_set_u64(a_dp, (j + 1) << 3, key);
         i = i + 1;
     }
     yield 0;
@@ -368,6 +359,7 @@ process quicksort_i64(array<int64> a, int64 n) -> int64 {
 
     int64 a_dp = pe_get_u64(a, 0);
     array<int64> stk = sort_alloc_i64(256);
+    int64 stk_dp = pe_get_u64(stk, 0);
     int64 sp = 0;
 
     int64 lo = 0;
@@ -381,8 +373,8 @@ process quicksort_i64(array<int64> a, int64 n) -> int64 {
             }
             when sp == 0 { break; }
             sp = sp - 2;
-            lo = stk[sp];
-            hi = stk[sp + 1];
+            lo = pe_get_u64(stk_dp, sp << 3);
+            hi = pe_get_u64(stk_dp, (sp + 1) << 3);
         } otherwise {
             // Median-of-3 pivot selection on (lo, mid, hi)
             int64 mid = lo + ((hi - lo) >> 1);
@@ -391,14 +383,14 @@ process quicksort_i64(array<int64> a, int64 n) -> int64 {
             int64 vhi = pe_get_u64(a_dp, hi << 3);
 
             when vlo > vmid {
-                a[lo] = vmid; a[mid] = vlo;
+                pe_set_u64(a_dp, lo << 3, vmid); pe_set_u64(a_dp, mid << 3, vlo);
                 int64 t1 = vlo; vlo = vmid; vmid = t1;
             }
             when vmid > vhi {
-                a[mid] = vhi; a[hi] = vmid;
+                pe_set_u64(a_dp, mid << 3, vhi); pe_set_u64(a_dp, hi << 3, vmid);
                 int64 t2 = vmid; vmid = vhi; vhi = t2;
                 when vlo > vmid {
-                    a[lo] = vmid; a[mid] = vlo;
+                    pe_set_u64(a_dp, lo << 3, vmid); pe_set_u64(a_dp, mid << 3, vlo);
                     int64 t3 = vlo; vlo = vmid; vmid = t3;
                 }
             }
@@ -412,15 +404,15 @@ process quicksort_i64(array<int64> a, int64 n) -> int64 {
                 int64 v = pe_get_u64(a_dp, i << 3);
                 when v < pivot {
                     int64 vlt = pe_get_u64(a_dp, lt << 3);
-                    a[lt] = v;
-                    a[i] = vlt;
+                    pe_set_u64(a_dp, lt << 3, v);
+                    pe_set_u64(a_dp, i << 3, vlt);
                     lt = lt + 1;
                     i = i + 1;
                 } otherwise {
                     when v > pivot {
                         int64 vgt = pe_get_u64(a_dp, gt << 3);
-                        a[i] = vgt;
-                        a[gt] = v;
+                        pe_set_u64(a_dp, i << 3, vgt);
+                        pe_set_u64(a_dp, gt << 3, v);
                         gt = gt - 1;
                     } otherwise {
                         i = i + 1;
@@ -433,8 +425,8 @@ process quicksort_i64(array<int64> a, int64 n) -> int64 {
             int64 right_len = hi - gt;
             when left_len < right_len {
                 when gt + 1 < hi {
-                    stk[sp] = gt + 1;
-                    stk[sp + 1] = hi;
+                    pe_set_u64(stk_dp, sp << 3, gt + 1);
+                    pe_set_u64(stk_dp, (sp + 1) << 3, hi);
                     sp = sp + 2;
                 }
                 when lo < lt - 1 {
@@ -442,13 +434,13 @@ process quicksort_i64(array<int64> a, int64 n) -> int64 {
                 } otherwise {
                     when sp == 0 { break; }
                     sp = sp - 2;
-                    lo = stk[sp];
-                    hi = stk[sp + 1];
+                    lo = pe_get_u64(stk_dp, sp << 3);
+                    hi = pe_get_u64(stk_dp, (sp + 1) << 3);
                 }
             } otherwise {
                 when lo < lt - 1 {
-                    stk[sp] = lo;
-                    stk[sp + 1] = lt - 1;
+                    pe_set_u64(stk_dp, sp << 3, lo);
+                    pe_set_u64(stk_dp, (sp + 1) << 3, lt - 1);
                     sp = sp + 2;
                 }
                 when gt + 1 < hi {
@@ -456,8 +448,8 @@ process quicksort_i64(array<int64> a, int64 n) -> int64 {
                 } otherwise {
                     when sp == 0 { break; }
                     sp = sp - 2;
-                    lo = stk[sp];
-                    hi = stk[sp + 1];
+                    lo = pe_get_u64(stk_dp, sp << 3);
+                    hi = pe_get_u64(stk_dp, (sp + 1) << 3);
                 }
             }
         }

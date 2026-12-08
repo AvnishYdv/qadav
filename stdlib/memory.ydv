@@ -4,6 +4,8 @@
 
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @fast_get_u64(i64, i64)
+declare void @fast_set_u64(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
@@ -80,6 +82,11 @@ process region_new⦅int64 cap_bytes⦆ → QRegion ⟦
     when p ≡ 0 ⟦
         yield record_init QRegion ⟦ base_ptr ↦ 0 ⸴ capacity ↦ 0 ⸴ offset ↦ 0 ⸴ peak_used ↦ 0 ⸴ alloc_count ↦ 0 ⸴ reset_count ↦ 0 ⸴ is_freed ↦ 0 ⊖ 1 ⟧ ·
     ⟧
+    int64 pg ↦ 0 ·
+    cycle pg ≺ aligned_cap ⟦
+        pe_set_byte⦅p ⸴ pg ⸴ 0⦆ ·
+        pg ← pg ⊕ 4096 ·
+    ⟧
     yield record_init QRegion ⟦ base_ptr ↦ p ⸴ capacity ↦ aligned_cap ⸴ offset ↦ 0 ⸴ peak_used ↦ 0 ⸴ alloc_count ↦ 0 ⸴ reset_count ↦ 0 ⸴ is_freed ↦ 0 ⟧ ·
 ⟧
 
@@ -95,6 +102,19 @@ process region_alloc⦅QRegion r ⸴ int64 size_bytes⦆ → int64 ⟦
     r.alloc_count ← r.alloc_count ⊕ 1 ·
     when next_off ≻ r.peak_used ⟦ r.peak_used ← next_off · ⟧
     yield ptr ·
+⟧
+
+// Branchless single-block fast-path bump allocator (eligible for leaf inlining)
+process region_alloc_fast⦅QRegion r ⸴ int64 size_bytes⦆ → int64 ⟦
+    int64 off ↦ fast_get_u64⦅r ⸴ 16⦆ ·
+    int64 cap ↦ fast_get_u64⦅r ⸴ 8⦆ ·
+    int64 aligned_sz ↦ (size_bytes ⊕ 15) & (0 ⊖ 16) ·
+    int64 next_off ↦ off ⊕ aligned_sz ·
+    int64 over ↦ next_off ≻ cap ·
+    int64 mask ↦ over ⊖ 1 ·
+    int64 base ↦ fast_get_u64⦅r ⸴ 0⦆ ·
+    fast_set_u64⦅r ⸴ 16 ⸴ (next_off & mask) | (off & (mask ^ (0 ⊖ 1)))⦆ ·
+    yield (base ⊕ off) & mask ·
 ⟧
 
 process region_reset⦅QRegion r⦆ → int64 ⟦

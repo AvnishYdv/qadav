@@ -4,6 +4,8 @@
 
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
+declare i64 @fast_get_u64(i64, i64)
+declare void @fast_set_u64(i64, i64, i64)
 
 record GraphCSR ⟦
     n_nodes ↦ int64 ·
@@ -172,30 +174,34 @@ process graph_bfs_with_buf⦅GraphCSR g ⸴ int64 src ⸴ array<int64> dist ⸴ 
     ⟧
     array<int64> head ↦ g.head ·
     array<int64> to ↦ g.to ·
+    int64 head_dp ↦ pe_get_u64⦅head ⸴ 0⦆ ·
+    int64 to_dp ↦ pe_get_u64⦅to ⸴ 0⦆ ·
+    int64 dist_dp ↦ pe_get_u64⦅dist ⸴ 0⦆ ·
+    int64 q_dp ↦ pe_get_u64⦅queue ⸴ 0⦆ ·
 
     int64 i ↦ 0 ·
     cycle i ≺ n ⟦
-        dist[i] ← 0 ⊖ 1 ·
+        fast_set_u64⦅dist_dp ⸴ i << 3 ⸴ 0 ⊖ 1⦆ ·
         i ← i ⊕ 1 ·
     ⟧
 
-    dist[src] ← 0 ·
-    queue[0] ← src ·
+    fast_set_u64⦅dist_dp ⸴ src << 3 ⸴ 0⦆ ·
+    fast_set_u64⦅q_dp ⸴ 0 ⸴ src⦆ ·
     int64 qh ↦ 0 ·
     int64 qt ↦ 1 ·
     int64 visited ↦ 1 ·
 
     cycle qh ≺ qt ⟦
-        int64 u ↦ queue[qh] ·
+        int64 u ↦ fast_get_u64⦅q_dp ⸴ qh << 3⦆ ·
         qh ← qh ⊕ 1 ·
-        int64 du1 ↦ dist[u] ⊕ 1 ·
-        int64 e ↦ head[u] ·
-        int64 end_e ↦ head[u ⊕ 1] ·
+        int64 du1 ↦ fast_get_u64⦅dist_dp ⸴ u << 3⦆ ⊕ 1 ·
+        int64 e ↦ fast_get_u64⦅head_dp ⸴ u << 3⦆ ·
+        int64 end_e ↦ fast_get_u64⦅head_dp ⸴ (u ⊕ 1) << 3⦆ ·
         cycle e ≺ end_e ⟦
-            int64 v ↦ to[e] ·
-            when dist[v] ≺ 0 ⟦
-                dist[v] ← du1 ·
-                queue[qt] ← v ·
+            int64 v ↦ fast_get_u64⦅to_dp ⸴ e << 3⦆ ·
+            when fast_get_u64⦅dist_dp ⸴ v << 3⦆ ≺ 0 ⟦
+                fast_set_u64⦅dist_dp ⸴ v << 3 ⸴ du1⦆ ·
+                fast_set_u64⦅q_dp ⸴ qt << 3 ⸴ v⦆ ·
                 qt ← qt ⊕ 1 ·
                 visited ← visited ⊕ 1 ·
             ⟧
@@ -206,7 +212,7 @@ process graph_bfs_with_buf⦅GraphCSR g ⸴ int64 src ⸴ array<int64> dist ⸴ 
     int64 chk ↦ 0 ·
     i ← 0 ·
     cycle i ≺ n ⟦
-        int64 dv ↦ dist[i] ·
+        int64 dv ↦ fast_get_u64⦅dist_dp ⸴ i << 3⦆ ·
         when dv ≽ 0 ⟦
             chk ← chk ⊕ ((i ⊕ 1) ⊗ dv) ·
         ⟧
@@ -239,64 +245,82 @@ process graph_dijkstra_with_buf⦅GraphCSR g ⸴ array<int64> w ⸴ int64 src �
     ⟧
     array<int64> head ↦ g.head ·
     array<int64> to ↦ g.to ·
+    int64 head_dp ↦ pe_get_u64⦅head ⸴ 0⦆ ·
+    int64 to_dp ↦ pe_get_u64⦅to ⸴ 0⦆ ·
+    int64 w_dp ↦ pe_get_u64⦅w ⸴ 0⦆ ·
+    int64 dist_dp ↦ pe_get_u64⦅dist ⸴ 0⦆ ·
+    int64 hd_dp ↦ pe_get_u64⦅heap_d ⸴ 0⦆ ·
+    int64 hv_dp ↦ pe_get_u64⦅heap_v ⸴ 0⦆ ·
     int64 inf ↦ 4611686018427387903 ·
 
     int64 i ↦ 0 ·
     cycle i ≺ n ⟦
-        dist[i] ← inf ·
+        fast_set_u64⦅dist_dp ⸴ i << 3 ⸴ inf⦆ ·
         i ← i ⊕ 1 ·
     ⟧
 
-    dist[src] ← 0 ·
-    heap_d[0] ← 0 ·
-    heap_v[0] ← src ·
+    fast_set_u64⦅dist_dp ⸴ src << 3 ⸴ 0⦆ ·
+    fast_set_u64⦅hd_dp ⸴ 0 ⸴ 0⦆ ·
+    fast_set_u64⦅hv_dp ⸴ 0 ⸴ src⦆ ·
     int64 h_sz ↦ 1 ·
 
     cycle h_sz ≻ 0 ⟦
-        int64 d ↦ heap_d[0] ·
-        int64 u ↦ heap_v[0] ·
+        int64 d ↦ fast_get_u64⦅hd_dp ⸴ 0⦆ ·
+        int64 u ↦ fast_get_u64⦅hv_dp ⸴ 0⦆ ·
         h_sz ← h_sz ⊖ 1 ·
         when h_sz ≻ 0 ⟦
-            int64 last_d ↦ heap_d[h_sz] ·
-            int64 last_v ↦ heap_v[h_sz] ·
+            int64 last_d ↦ fast_get_u64⦅hd_dp ⸴ h_sz << 3⦆ ·
+            int64 last_v ↦ fast_get_u64⦅hv_dp ⸴ h_sz << 3⦆ ·
             int64 idx ↦ 0 ·
             cycle 1 ≡ 1 ⟦
-                int64 left ↦ (idx << 1) ⊕ 1 ·
-                when left ≽ h_sz ⟦ break · ⟧
-                int64 best ↦ left ·
-                int64 right ↦ left ⊕ 1 ·
-                when right ≺ h_sz ∧ heap_d[right] ≺ heap_d[left] ⟦
-                    best ← right ·
+                int64 c1 ↦ (idx << 2) ⊕ 1 ·
+                when c1 ≽ h_sz ⟦ break · ⟧
+                int64 best ↦ c1 ·
+                int64 best_d ↦ fast_get_u64⦅hd_dp ⸴ c1 << 3⦆ ·
+                int64 c2 ↦ c1 ⊕ 1 ·
+                when c2 ≺ h_sz ⟦
+                    int64 d2 ↦ fast_get_u64⦅hd_dp ⸴ c2 << 3⦆ ·
+                    when d2 ≺ best_d ⟦ best ← c2 · best_d ← d2 · ⟧
+                    int64 c3 ↦ c1 ⊕ 2 ·
+                    when c3 ≺ h_sz ⟦
+                        int64 d3 ↦ fast_get_u64⦅hd_dp ⸴ c3 << 3⦆ ·
+                        when d3 ≺ best_d ⟦ best ← c3 · best_d ← d3 · ⟧
+                        int64 c4 ↦ c1 ⊕ 3 ·
+                        when c4 ≺ h_sz ⟦
+                            int64 d4 ↦ fast_get_u64⦅hd_dp ⸴ c4 << 3⦆ ·
+                            when d4 ≺ best_d ⟦ best ← c4 · best_d ← d4 · ⟧
+                        ⟧
+                    ⟧
                 ⟧
-                when last_d ≼ heap_d[best] ⟦ break · ⟧
-                heap_d[idx] ← heap_d[best] ·
-                heap_v[idx] ← heap_v[best] ·
+                when last_d ≼ best_d ⟦ break · ⟧
+                fast_set_u64⦅hd_dp ⸴ idx << 3 ⸴ best_d⦆ ·
+                fast_set_u64⦅hv_dp ⸴ idx << 3 ⸴ fast_get_u64⦅hv_dp ⸴ best << 3⦆⦆ ·
                 idx ← best ·
             ⟧
-            heap_d[idx] ← last_d ·
-            heap_v[idx] ← last_v ·
+            fast_set_u64⦅hd_dp ⸴ idx << 3 ⸴ last_d⦆ ·
+            fast_set_u64⦅hv_dp ⸴ idx << 3 ⸴ last_v⦆ ·
         ⟧
 
-        when d ≡ dist[u] ⟦
-            int64 e ↦ head[u] ·
-            int64 end_e ↦ head[u ⊕ 1] ·
+        when d ≡ fast_get_u64⦅dist_dp ⸴ u << 3⦆ ⟦
+            int64 e ↦ fast_get_u64⦅head_dp ⸴ u << 3⦆ ·
+            int64 end_e ↦ fast_get_u64⦅head_dp ⸴ (u ⊕ 1) << 3⦆ ·
             cycle e ≺ end_e ⟦
-                int64 v ↦ to[e] ·
-                int64 nd ↦ d ⊕ w[e] ·
-                when nd ≺ dist[v] ⟦
-                    dist[v] ← nd ·
+                int64 v ↦ fast_get_u64⦅to_dp ⸴ e << 3⦆ ·
+                int64 nd ↦ d ⊕ fast_get_u64⦅w_dp ⸴ e << 3⦆ ·
+                when nd ≺ fast_get_u64⦅dist_dp ⸴ v << 3⦆ ⟦
+                    fast_set_u64⦅dist_dp ⸴ v << 3 ⸴ nd⦆ ·
                     int64 cur ↦ h_sz ·
                     h_sz ← h_sz ⊕ 1 ·
                     cycle cur ≻ 0 ⟦
-                        int64 par ↦ (cur ⊖ 1) >> 1 ·
-                        int64 pd ↦ heap_d[par] ·
+                        int64 par ↦ (cur ⊖ 1) >> 2 ·
+                        int64 pd ↦ fast_get_u64⦅hd_dp ⸴ par << 3⦆ ·
                         when pd ≼ nd ⟦ break · ⟧
-                        heap_d[cur] ← pd ·
-                        heap_v[cur] ← heap_v[par] ·
+                        fast_set_u64⦅hd_dp ⸴ cur << 3 ⸴ pd⦆ ·
+                        fast_set_u64⦅hv_dp ⸴ cur << 3 ⸴ fast_get_u64⦅hv_dp ⸴ par << 3⦆⦆ ·
                         cur ← par ·
                     ⟧
-                    heap_d[cur] ← nd ·
-                    heap_v[cur] ← v ·
+                    fast_set_u64⦅hd_dp ⸴ cur << 3 ⸴ nd⦆ ·
+                    fast_set_u64⦅hv_dp ⸴ cur << 3 ⸴ v⦆ ·
                 ⟧
                 e ← e ⊕ 1 ·
             ⟧
@@ -307,7 +331,7 @@ process graph_dijkstra_with_buf⦅GraphCSR g ⸴ array<int64> w ⸴ int64 src �
     int64 chk ↦ 0 ·
     i ← 0 ·
     cycle i ≺ n ⟦
-        int64 dv ↦ dist[i] ·
+        int64 dv ↦ fast_get_u64⦅dist_dp ⸴ i << 3⦆ ·
         when dv ≺ inf ⟦
             visited ← visited ⊕ 1 ·
             chk ← chk ⊕ ((i ⊕ 1) ⊗ dv) ·

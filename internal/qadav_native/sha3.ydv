@@ -7,6 +7,8 @@ declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 declare i64 @pe_get_u64(i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
+declare i64 @fast_get_u64(i64, i64)
+declare void @fast_set_u64(i64, i64, i64)
 declare i64 @rol64_hw(i64, i64)
 
 record Sha3Digest ⟦
@@ -146,7 +148,6 @@ process keccak_f1600_buf⦅int64 st_buf⦆ → int64 ⟦
 
     int64 rnd ↦ 0 ·
     cycle rnd ≺ 24 ⟦
-        // 1. Theta
         int64 C0 ↦ s0 ^ s5 ^ s10 ^ s15 ^ s20 ·
         int64 C1 ↦ s1 ^ s6 ^ s11 ^ s16 ^ s21 ·
         int64 C2 ↦ s2 ^ s7 ^ s12 ^ s17 ^ s22 ·
@@ -159,7 +160,6 @@ process keccak_f1600_buf⦅int64 st_buf⦆ → int64 ⟦
         int64 D3 ↦ C2 ^ rol64_hw⦅C4 ⸴ 1⦆ ·
         int64 D4 ↦ C3 ^ rol64_hw⦅C0 ⸴ 1⦆ ·
 
-        // 2. Rho & Pi
         int64 B0  ↦ s0  ^ D0 ·
         int64 B10 ↦ rol64_hw⦅s1  ^ D1 ⸴ 1⦆ ·
         int64 B7  ↦ rol64_hw⦅s10 ^ D0 ⸴ 3⦆ ·
@@ -186,8 +186,7 @@ process keccak_f1600_buf⦅int64 st_buf⦆ → int64 ⟦
         int64 B6  ↦ rol64_hw⦅s9  ^ D4 ⸴ 20⦆ ·
         int64 B1  ↦ rol64_hw⦅s6  ^ D1 ⸴ 44⦆ ·
 
-        // 3. Chi + 4. Iota (in-register state update, direct RC table lookup)
-        int64 rc_val ↦ pe_get_u64⦅st_buf ⸴ 200 ⊕ (rnd << 3)⦆ ·
+        int64 rc_val ↦ fast_get_u64⦅st_buf ⸴ 200 ⊕ (rnd << 3)⦆ ·
         s0  ← (B0  ^ ((B1  ^ neg1) & B2))  ^ rc_val ·
         s1  ←  B1  ^ ((B2  ^ neg1) & B3) ·
         s2  ←  B2  ^ ((B3  ^ neg1) & B4) ·
@@ -272,9 +271,7 @@ process _sha3_sponge_absorb⦅int64 msg_ptr ⸴ int64 msg_len ⸴ int64 rate_byt
         int64 li ↦ 0 ·
         when align ≡ 0 ⟦
             cycle li ≺ rate_bytes ⟦
-                int64 lane ↦ pe_get_u64⦅blk_ptr ⸴ li⦆ ·
-                int64 old_s ↦ pe_get_u64⦅st_buf ⸴ li⦆ ·
-                pe_set_u64⦅st_buf ⸴ li ⸴ old_s ^ lane⦆ ·
+                fast_set_u64⦅st_buf ⸴ li ⸴ fast_get_u64⦅st_buf ⸴ li⦆ ^ fast_get_u64⦅blk_ptr ⸴ li⦆⦆ ·
                 li ← li ⊕ 8 ·
             ⟧
         ⟧ otherwise ⟦
