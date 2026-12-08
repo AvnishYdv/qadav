@@ -1,9 +1,28 @@
 // stdlib/http.ydv
-// Qadav Standard Library: HTTP/1.1 Request/Response Protocol Helpers (M102)
+// Qadav Standard Library: HTTP/1.1 Request/Response Protocol Helpers & Loopback Engine (M102+)
 
 declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u16(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @CreateThread(i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @CloseHandle(i64)
+declare void @cpu_pause()
+
+declare i64 @WSAStartup(i64, i64)
+declare i64 @socket(i64, i64, i64)
+declare i64 @bind(i64, i64, i64)
+declare i64 @listen(i64, i64)
+declare i64 @accept(i64, i64, i64)
+declare i64 @connect(i64, i64, i64)
+declare i64 @send(i64, i64, i64, i64)
+declare i64 @recv(i64, i64, i64, i64)
+declare i64 @closesocket(i64)
+declare i64 @WSACleanup()
 
 process _http_cstr_len⦅text s⦆ → int64 ⟦
     int64 n ↦ 0 ·
@@ -20,6 +39,7 @@ process _http_append_cstr⦅int64 buf ⸴ int64 pos ⸴ text s⦆ → int64 ⟦
     yield pos ⊕ i ·
 ⟧
 
+// Zero-allocation decimal i64 formatter
 process _http_append_i64⦅int64 buf ⸴ int64 pos ⸴ int64 v⦆ → int64 ⟦
     when v ≡ 0 ⟦
         pe_set_byte⦅buf ⸴ pos ⸴ 48⦆ ·
@@ -27,20 +47,21 @@ process _http_append_i64⦅int64 buf ⸴ int64 pos ⸴ int64 v⦆ → int64 ⟦
     ⟧
     int64 n ↦ v ·
     int64 p ↦ pos ·
-    when n ≺ 0 ⟦ pe_set_byte⦅buf ⸴ p ⸴ 45⦆ · p ← p ⊕ 1 · n ← 0 ⊖ n · ⟧
-    int64 tmp ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
-    int64 dc ↦ 0 ·
-    cycle n ≻ 0 ⟦
-        int64 q ↦ n ⊘ 10 ·
-        pe_set_byte⦅tmp ⸴ dc ⸴ 48 ⊕ (n ⊖ (q ⊗ 10))⦆ ·
-        dc ← dc ⊕ 1 ·
-        n ← q ·
-    ⟧
-    int64 k ↦ dc ⊖ 1 ·
-    cycle k ≽ 0 ⟦
-        pe_set_byte⦅buf ⸴ p ⸴ pe_get_byte⦅tmp ⸴ k⦆⦆ ·
+    when n ≺ 0 ⟦
+        pe_set_byte⦅buf ⸴ p ⸴ 45⦆ ·
         p ← p ⊕ 1 ·
-        k ← k ⊖ 1 ·
+        n ← 0 ⊖ n ·
+    ⟧
+    int64 div ↦ 1 ·
+    cycle (n ⊘ div) ≽ 10 ⟦
+        div ← div ⊗ 10 ·
+    ⟧
+    cycle div ≻ 0 ⟦
+        int64 d ↦ n ⊘ div ·
+        pe_set_byte⦅buf ⸴ p ⸴ 48 ⊕ d⦆ ·
+        p ← p ⊕ 1 ·
+        n ← n ⊖ (d ⊗ div) ·
+        div ← div ⊘ 10 ·
     ⟧
     yield p ·
 ⟧
@@ -100,4 +121,385 @@ process http_parse_body⦅text raw⦆ → text ⟦
         i ← i ⊕ 1 ·
     ⟧
     yield "" ·
+⟧
+
+// ============================================================================
+// Zero-Alloc HTTP/1.1 Builders, Framing Parsers & WS2_32 Loopback Engine
+// ============================================================================
+
+process http_build_get_into⦅int64 buf ⸴ text host ⸴ text path ⸴ int64 keep_alive⦆ → int64 ⟦
+    int64 p ↦ 0 ·
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ "GET "⦆ ·
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ path⦆ ·
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ " HTTP/1.1\r\nHost: "⦆ ·
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ host⦆ ·
+    when keep_alive ≠ 0 ⟦
+        p ← _http_append_cstr⦅buf ⸴ p ⸴ "\r\nConnection: keep-alive\r\n\r\n"⦆ ·
+    ⟧ otherwise ⟦
+        p ← _http_append_cstr⦅buf ⸴ p ⸴ "\r\nConnection: close\r\n\r\n"⦆ ·
+    ⟧
+    pe_set_byte⦅buf ⸴ p ⸴ 0⦆ ·
+    yield p ·
+⟧
+
+process http_build_response_into⦅int64 buf ⸴ int64 status_code ⸴ text content_type ⸴ int64 body ⸴ int64 body_len ⸴ int64 keep_alive⦆ → int64 ⟦
+    int64 p ↦ 0 ·
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ "HTTP/1.1 "⦆ ·
+    p ← _http_append_i64⦅buf ⸴ p ⸴ status_code⦆ ·
+    when status_code ≡ 200 ⟦ p ← _http_append_cstr⦅buf ⸴ p ⸴ " OK\r\n"⦆ · ⟧
+    otherwise ⟦ p ← _http_append_cstr⦅buf ⸴ p ⸴ " ERR\r\n"⦆ · ⟧
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ "Content-Type: "⦆ ·
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ content_type⦆ ·
+    p ← _http_append_cstr⦅buf ⸴ p ⸴ "\r\nContent-Length: "⦆ ·
+    p ← _http_append_i64⦅buf ⸴ p ⸴ body_len⦆ ·
+    when keep_alive ≠ 0 ⟦
+        p ← _http_append_cstr⦅buf ⸴ p ⸴ "\r\nConnection: keep-alive\r\n\r\n"⦆ ·
+    ⟧ otherwise ⟦
+        p ← _http_append_cstr⦅buf ⸴ p ⸴ "\r\nConnection: close\r\n\r\n"⦆ ·
+    ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ body_len ⟦
+        pe_set_byte⦅buf ⸴ p ⊕ i ⸴ pe_get_byte⦅body ⸴ i⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    p ← p ⊕ body_len ·
+    pe_set_byte⦅buf ⸴ p ⸴ 0⦆ ·
+    yield p ·
+⟧
+
+process http_find_header_end⦅int64 buf ⸴ int64 len⦆ → int64 ⟦
+    when buf ≡ 0 ∨ len ≺ 4 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 lim ↦ len ⊖ 3 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ lim ⟦
+        when pe_get_byte⦅buf ⸴ i⦆ ≡ 13 ∧ pe_get_byte⦅buf ⸴ i ⊕ 1⦆ ≡ 10 ∧ pe_get_byte⦅buf ⸴ i ⊕ 2⦆ ≡ 13 ∧ pe_get_byte⦅buf ⸴ i ⊕ 3⦆ ≡ 10 ⟦
+            yield i ⊕ 4 ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process http_parse_content_length⦅int64 buf ⸴ int64 hdr_end⦆ → int64 ⟦
+    when buf ≡ 0 ∨ hdr_end ≺ 16 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 lim ↦ hdr_end ⊖ 15 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ lim ⟦
+        when i ≡ 0 ∨ pe_get_byte⦅buf ⸴ i ⊖ 1⦆ ≡ 10 ⟦
+            int64 c0 ↦ pe_get_byte⦅buf ⸴ i⦆ | 32 ·
+            int64 c1 ↦ pe_get_byte⦅buf ⸴ i ⊕ 1⦆ | 32 ·
+            int64 c2 ↦ pe_get_byte⦅buf ⸴ i ⊕ 2⦆ | 32 ·
+            int64 c3 ↦ pe_get_byte⦅buf ⸴ i ⊕ 3⦆ | 32 ·
+            int64 c4 ↦ pe_get_byte⦅buf ⸴ i ⊕ 4⦆ | 32 ·
+            int64 c5 ↦ pe_get_byte⦅buf ⸴ i ⊕ 5⦆ | 32 ·
+            int64 c6 ↦ pe_get_byte⦅buf ⸴ i ⊕ 6⦆ | 32 ·
+            int64 c7 ↦ pe_get_byte⦅buf ⸴ i ⊕ 7⦆ ·
+            int64 c8 ↦ pe_get_byte⦅buf ⸴ i ⊕ 8⦆ | 32 ·
+            int64 c9 ↦ pe_get_byte⦅buf ⸴ i ⊕ 9⦆ | 32 ·
+            int64 c10 ↦ pe_get_byte⦅buf ⸴ i ⊕ 10⦆ | 32 ·
+            int64 c11 ↦ pe_get_byte⦅buf ⸴ i ⊕ 11⦆ | 32 ·
+            int64 c12 ↦ pe_get_byte⦅buf ⸴ i ⊕ 12⦆ | 32 ·
+            int64 c13 ↦ pe_get_byte⦅buf ⸴ i ⊕ 13⦆ | 32 ·
+            int64 c14 ↦ pe_get_byte⦅buf ⸴ i ⊕ 14⦆ ·
+            when c0 ≡ 99 ∧ c1 ≡ 111 ∧ c2 ≡ 110 ∧ c3 ≡ 116 ∧ c4 ≡ 101 ∧ c5 ≡ 110 ∧ c6 ≡ 116 ∧ c7 ≡ 45 ∧ c8 ≡ 108 ∧ c9 ≡ 101 ∧ c10 ≡ 110 ∧ c11 ≡ 103 ∧ c12 ≡ 116 ∧ c13 ≡ 104 ∧ c14 ≡ 58 ⟦
+                int64 p ↦ i ⊕ 15 ·
+                cycle p ≺ hdr_end ∧ (pe_get_byte⦅buf ⸴ p⦆ ≡ 32 ∨ pe_get_byte⦅buf ⸴ p⦆ ≡ 9) ⟦
+                    p ← p ⊕ 1 ·
+                ⟧
+                int64 val ↦ 0 ·
+                int64 digs ↦ 0 ·
+                cycle p ≺ hdr_end ⟦
+                    int64 ch ↦ pe_get_byte⦅buf ⸴ p⦆ ·
+                    when ch ≺ 48 ∨ ch ≻ 57 ⟦ break · ⟧
+                    val ← (val ⊗ 10) ⊕ (ch ⊖ 48) ·
+                    digs ← digs ⊕ 1 ·
+                    p ← p ⊕ 1 ·
+                ⟧
+                when digs ≻ 0 ⟦ yield val · ⟧
+                yield 0 ⊖ 1 ·
+            ⟧
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process http_fill_sockaddr_ipv4⦅int64 sa ⸴ int64 port ⸴ int64 a ⸴ int64 b ⸴ int64 c ⸴ int64 d⦆ → int64 ⟦
+    pe_set_u64⦅sa ⸴ 0 ⸴ 0⦆ ·
+    pe_set_u64⦅sa ⸴ 8 ⸴ 0⦆ ·
+    int64 hi ↦ port ⊘ 256 ·
+    int64 lo ↦ port ⊖ (hi ⊗ 256) ·
+    pe_set_u16⦅sa ⸴ 0 ⸴ 2⦆ ·
+    pe_set_byte⦅sa ⸴ 2 ⸴ hi⦆ ·
+    pe_set_byte⦅sa ⸴ 3 ⸴ lo⦆ ·
+    pe_set_byte⦅sa ⸴ 4 ⸴ a⦆ ·
+    pe_set_byte⦅sa ⸴ 5 ⸴ b⦆ ·
+    pe_set_byte⦅sa ⸴ 6 ⸴ c⦆ ·
+    pe_set_byte⦅sa ⸴ 7 ⸴ d⦆ ·
+    yield 0 ·
+⟧
+
+process http_send_all⦅int64 sock ⸴ int64 buf ⸴ int64 len⦆ → int64 ⟦
+    int64 sent ↦ 0 ·
+    cycle sent ≺ len ⟦
+        int64 n ↦ send⦅sock ⸴ buf ⊕ sent ⸴ len ⊖ sent ⸴ 0⦆ ·
+        when n ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        sent ← sent ⊕ n ·
+    ⟧
+    yield sent ·
+⟧
+
+process http_recv_message⦅int64 sock ⸴ int64 buf ⸴ int64 cap⦆ → int64 ⟦
+    int64 total ↦ 0 ·
+    int64 hdr_end ↦ 0 ⊖ 1 ·
+    cycle hdr_end ≺ 0 ⟦
+        when total ≽ cap ⊖ 1 ⟦ yield 0 ⊖ 1 · ⟧
+        int64 n ↦ recv⦅sock ⸴ buf ⊕ total ⸴ (cap ⊖ 1) ⊖ total ⸴ 0⦆ ·
+        when n ≼ 0 ⟦
+            when total ≡ 0 ⟦ yield 0 · ⟧
+            yield 0 ⊖ 1 ·
+        ⟧
+        total ← total ⊕ n ·
+        hdr_end ← http_find_header_end⦅buf ⸴ total⦆ ·
+    ⟧
+    int64 clen ↦ http_parse_content_length⦅buf ⸴ hdr_end⦆ ·
+    when clen ≻ 0 ⟦
+        int64 need ↦ hdr_end ⊕ clen ·
+        when need ≻ cap ⊖ 1 ⟦ yield 0 ⊖ 1 · ⟧
+        cycle total ≺ need ⟦
+            int64 n2 ↦ recv⦅sock ⸴ buf ⊕ total ⸴ need ⊖ total ⸴ 0⦆ ·
+            when n2 ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+            total ← total ⊕ n2 ·
+        ⟧
+    ⟧
+    pe_set_byte⦅buf ⸴ total ⸴ 0⦆ ·
+    yield total ·
+⟧
+
+process http_fnv1a_update⦅int64 h ⸴ int64 buf ⸴ int64 len⦆ → int64 ⟦
+    int64 acc ↦ h ·
+    int64 i ↦ 0 ·
+    cycle i ≺ len ⟦
+        acc ← (acc ^ pe_get_byte⦅buf ⸴ i⦆) ⊗ 1099511628211 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield acc ·
+⟧
+
+process _http_bench_server_worker⦅int64 ctx⦆ → int64 ⟦
+    int64 lsock ↦ pe_get_u64⦅ctx ⸴ 0⦆ ·
+    int64 rounds ↦ pe_get_u64⦅ctx ⸴ 8⦆ ·
+    pe_set_u64⦅ctx ⸴ 16 ⸴ 1⦆ ·
+
+    int64 csock ↦ accept⦅lsock ⸴ 0 ⸴ 0⦆ ·
+    when csock ≺ 0 ⟦
+        pe_set_u64⦅ctx ⸴ 48 ⸴ 1⦆ ·
+        yield 1 ·
+    ⟧
+
+    int64 rx_buf ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
+    int64 tx_buf ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
+    int64 body_buf ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
+    int64 bytes_rx ↦ 0 ·
+    int64 bytes_tx ↦ 0 ·
+    int64 ok_cnt ↦ 0 ·
+
+    int64 i ↦ 0 ·
+    cycle i ≺ rounds ⟦
+        int64 n ↦ http_recv_message⦅csock ⸴ rx_buf ⸴ 4096⦆ ·
+        when n ≼ 0 ⟦
+            pe_set_u64⦅ctx ⸴ 48 ⸴ 2⦆ ·
+            break ·
+        ⟧
+        bytes_rx ← bytes_rx ⊕ n ·
+
+        // Verify GET /ping/<seq>
+        when pe_get_byte⦅rx_buf ⸴ 0⦆ ≠ 71 ∨ pe_get_byte⦅rx_buf ⸴ 1⦆ ≠ 69 ∨ pe_get_byte⦅rx_buf ⸴ 2⦆ ≠ 84 ∨ pe_get_byte⦅rx_buf ⸴ 3⦆ ≠ 32 ⟦
+            pe_set_u64⦅ctx ⸴ 48 ⸴ 3⦆ ·
+            break ·
+        ⟧
+        int64 seq ↦ 0 ·
+        int64 sp ↦ 10 ·
+        cycle sp ≺ n ⟦
+            int64 ch ↦ pe_get_byte⦅rx_buf ⸴ sp⦆ ·
+            when ch ≺ 48 ∨ ch ≻ 57 ⟦ break · ⟧
+            seq ← (seq ⊗ 10) ⊕ (ch ⊖ 48) ·
+            sp ← sp ⊕ 1 ·
+        ⟧
+
+        int64 bp ↦ _http_append_cstr⦅body_buf ⸴ 0 ⸴ "{\"ok\":true,\"seq\":"⦆ ·
+        bp ← _http_append_i64⦅body_buf ⸴ bp ⸴ seq⦆ ·
+        pe_set_byte⦅body_buf ⸴ bp ⸴ 125⦆ ·
+        bp ← bp ⊕ 1 ·
+        pe_set_byte⦅body_buf ⸴ bp ⸴ 0⦆ ·
+
+        int64 ka ↦ 1 ·
+        when i ≡ (rounds ⊖ 1) ⟦ ka ← 0 · ⟧
+        int64 rlen ↦ http_build_response_into⦅tx_buf ⸴ 200 ⸴ "application/json" ⸴ body_buf ⸴ bp ⸴ ka⦆ ·
+        when http_send_all⦅csock ⸴ tx_buf ⸴ rlen⦆ ≠ rlen ⟦
+            pe_set_u64⦅ctx ⸴ 48 ⸴ 4⦆ ·
+            break ·
+        ⟧
+        bytes_tx ← bytes_tx ⊕ rlen ·
+        ok_cnt ← ok_cnt ⊕ 1 ·
+        i ← i ⊕ 1 ·
+    ⟧
+
+    closesocket⦅csock⦆ ·
+    VirtualFree⦅rx_buf ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅tx_buf ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅body_buf ⸴ 0 ⸴ 32768⦆ ·
+    pe_set_u64⦅ctx ⸴ 24 ⸴ bytes_rx⦆ ·
+    pe_set_u64⦅ctx ⸴ 32 ⸴ bytes_tx⦆ ·
+    pe_set_u64⦅ctx ⸴ 40 ⸴ ok_cnt⦆ ·
+    yield 0 ·
+⟧
+
+// Real 127.0.0.1 HTTP/1.1 Server+Client Roundtrip Benchmark over WS2_32.dll
+// out_stats_ptr (64B): +0=rounds_ok, +8=cli_tx, +16=cli_rx, +24=srv_rx, +32=srv_tx, +40=checksum, +48=port
+process http_loopback_bench⦅int64 base_port ⸴ int64 rounds ⸴ int64 out_stats_ptr⦆ → int64 ⟦
+    when rounds ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 wsa ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    when wsa ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    when WSAStartup⦅514 ⸴ wsa⦆ ≠ 0 ⟦
+        VirtualFree⦅wsa ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ⊖ 3 ·
+    ⟧
+
+    int64 lsock ↦ socket⦅2 ⸴ 1 ⸴ 6⦆ ·
+    when lsock ≺ 0 ⟦
+        WSACleanup⦅⦆ ·
+        VirtualFree⦅wsa ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ⊖ 4 ·
+    ⟧
+
+    int64 sa ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 bound_port ↦ 0 ·
+    int64 ptry ↦ 0 ·
+    cycle ptry ≺ 32 ⟦
+        int64 cand ↦ base_port ⊕ ptry ·
+        http_fill_sockaddr_ipv4⦅sa ⸴ cand ⸴ 127 ⸴ 0 ⸴ 0 ⸴ 1⦆ ·
+        when bind⦅lsock ⸴ sa ⸴ 16⦆ ≡ 0 ⟦
+            bound_port ← cand ·
+            break ·
+        ⟧
+        ptry ← ptry ⊕ 1 ·
+    ⟧
+    when bound_port ≡ 0 ⟦
+        closesocket⦅lsock⦆ ·
+        WSACleanup⦅⦆ ·
+        VirtualFree⦅sa ⸴ 0 ⸴ 32768⦆ ·
+        VirtualFree⦅wsa ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ⊖ 5 ·
+    ⟧
+    when listen⦅lsock ⸴ 16⦆ ≠ 0 ⟦
+        closesocket⦅lsock⦆ ·
+        WSACleanup⦅⦆ ·
+        VirtualFree⦅sa ⸴ 0 ⸴ 32768⦆ ·
+        VirtualFree⦅wsa ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ⊖ 6 ·
+    ⟧
+
+    int64 ctx ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅ctx ⸴ 0 ⸴ lsock⦆ ·
+    pe_set_u64⦅ctx ⸴ 8 ⸴ rounds⦆ ·
+    pe_set_u64⦅ctx ⸴ 16 ⸴ 0⦆ ·
+    pe_set_u64⦅ctx ⸴ 48 ⸴ 0⦆ ·
+
+    int64 th ↦ CreateThread⦅0 ⸴ 0 ⸴ fn_addr⦅_http_bench_server_worker⦆ ⸴ ctx ⸴ 0 ⸴ 0⦆ ·
+    when th ≡ 0 ⟦
+        closesocket⦅lsock⦆ ·
+        WSACleanup⦅⦆ ·
+        VirtualFree⦅ctx ⸴ 0 ⸴ 32768⦆ ·
+        VirtualFree⦅sa ⸴ 0 ⸴ 32768⦆ ·
+        VirtualFree⦅wsa ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ⊖ 7 ·
+    ⟧
+
+    cycle pe_get_u64⦅ctx ⸴ 16⦆ ≡ 0 ⟦ cpu_pause⦅⦆ · ⟧
+
+    int64 csock ↦ socket⦅2 ⸴ 1 ⸴ 6⦆ ·
+    when csock ≺ 0 ∨ connect⦅csock ⸴ sa ⸴ 16⦆ ≠ 0 ⟦
+        when csock ≽ 0 ⟦ closesocket⦅csock⦆ · ⟧
+        closesocket⦅lsock⦆ ·
+        WaitForSingleObject⦅th ⸴ 5000⦆ ·
+        CloseHandle⦅th⦆ ·
+        WSACleanup⦅⦆ ·
+        VirtualFree⦅ctx ⸴ 0 ⸴ 32768⦆ ·
+        VirtualFree⦅sa ⸴ 0 ⸴ 32768⦆ ·
+        VirtualFree⦅wsa ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ⊖ 8 ·
+    ⟧
+
+    int64 req_buf ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
+    int64 resp_buf ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
+    int64 path_buf ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    int64 cli_tx ↦ 0 ·
+    int64 cli_rx ↦ 0 ·
+    int64 cli_ok ↦ 0 ·
+    int64 csum ↦ 0 ⊖ 3750763034362895579 ·
+    int64 cli_err ↦ 0 ·
+
+    int64 i ↦ 0 ·
+    cycle i ≺ rounds ⟦
+        int64 pp ↦ _http_append_cstr⦅path_buf ⸴ 0 ⸴ "/ping/"⦆ ·
+        pp ← _http_append_i64⦅path_buf ⸴ pp ⸴ i⦆ ·
+        pe_set_byte⦅path_buf ⸴ pp ⸴ 0⦆ ·
+
+        int64 ka ↦ 1 ·
+        when i ≡ (rounds ⊖ 1) ⟦ ka ← 0 · ⟧
+        int64 qlen ↦ http_build_get_into⦅req_buf ⸴ "127.0.0.1" ⸴ path_buf ⸴ ka⦆ ·
+        when http_send_all⦅csock ⸴ req_buf ⸴ qlen⦆ ≠ qlen ⟦
+            cli_err ← 1 ·
+            break ·
+        ⟧
+        cli_tx ← cli_tx ⊕ qlen ·
+
+        int64 rlen ↦ http_recv_message⦅csock ⸴ resp_buf ⸴ 4096⦆ ·
+        when rlen ≼ 0 ⟦
+            cli_err ← 2 ·
+            break ·
+        ⟧
+        when http_parse_status⦅resp_buf⦆ ≠ 200 ⟦
+            cli_err ← 3 ·
+            break ·
+        ⟧
+        cli_rx ← cli_rx ⊕ rlen ·
+        csum ← http_fnv1a_update⦅csum ⸴ resp_buf ⸴ rlen⦆ ·
+        cli_ok ← cli_ok ⊕ 1 ·
+        i ← i ⊕ 1 ·
+    ⟧
+
+    closesocket⦅csock⦆ ·
+    WaitForSingleObject⦅th ⸴ 10000⦆ ·
+    CloseHandle⦅th⦆ ·
+    closesocket⦅lsock⦆ ·
+    WSACleanup⦅⦆ ·
+
+    int64 srv_rx ↦ pe_get_u64⦅ctx ⸴ 24⦆ ·
+    int64 srv_tx ↦ pe_get_u64⦅ctx ⸴ 32⦆ ·
+    int64 srv_ok ↦ pe_get_u64⦅ctx ⸴ 40⦆ ·
+    int64 srv_err ↦ pe_get_u64⦅ctx ⸴ 48⦆ ·
+
+    when out_stats_ptr ≠ 0 ⟦
+        pe_set_u64⦅out_stats_ptr ⸴ 0 ⸴ cli_ok⦆ ·
+        pe_set_u64⦅out_stats_ptr ⸴ 8 ⸴ cli_tx⦆ ·
+        pe_set_u64⦅out_stats_ptr ⸴ 16 ⸴ cli_rx⦆ ·
+        pe_set_u64⦅out_stats_ptr ⸴ 24 ⸴ srv_rx⦆ ·
+        pe_set_u64⦅out_stats_ptr ⸴ 32 ⸴ srv_tx⦆ ·
+        pe_set_u64⦅out_stats_ptr ⸴ 40 ⸴ csum⦆ ·
+        pe_set_u64⦅out_stats_ptr ⸴ 48 ⸴ bound_port⦆ ·
+    ⟧
+
+    VirtualFree⦅req_buf ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅resp_buf ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅path_buf ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅ctx ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅sa ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅wsa ⸴ 0 ⸴ 32768⦆ ·
+
+    when cli_err ≠ 0 ∨ srv_err ≠ 0 ∨ cli_ok ≠ rounds ∨ srv_ok ≠ rounds ∨ cli_tx ≠ srv_rx ∨ cli_rx ≠ srv_tx ⟦
+        yield 0 ⊖ 9 ·
+    ⟧
+    yield 0 ·
 ⟧

@@ -1,10 +1,15 @@
 // stdlib/map.ydv
-// Qadav Standard Library: Generic Open-Addressing HashMap Map<K, V> & TextMap<V> (M92)
-// Supports insert, lookup (Option<V>), tombstone deletion, and automatic rehashing at >70% load.
+// Qadav Standard Library: High-Performance Open-Addressing HashMaps
+// Generic Map<K, V>, TextMap<V>, and Flat Interleaved HashMapI64
+// Power-of-2 capacities with bitmask & (cap - 1), SplitMix64 mixing, and O(1) VirtualAlloc backing.
 
 import option ·
 
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
 
 process _map_is_null⦅int64 p⦆ → int64 ⟦
     when p ≡ 0 ⟦ yield 1 · ⟧
@@ -16,6 +21,28 @@ process _map_ptr_eq⦅int64 a ⸴ int64 b⦆ → int64 ⟦
     yield 0 ·
 ⟧
 
+process _map_next_pow2⦅int64 n⦆ → int64 ⟦
+    int64 p ↦ 16 ·
+    cycle p ≺ n ⟦ p ← p << 1 · ⟧
+    yield p ·
+⟧
+
+process _map_to_i64⦅int64 x⦆ → int64 ⟦
+    yield x ·
+⟧
+
+// SplitMix64 hash mixer returning index in [0 .. cap - 1] (cap must be power of 2)
+process _map_hash_key<K>⦅K key ⸴ int64 cap⦆ → int64 ⟦
+    when cap ≼ 0 ⟦ yield 0 · ⟧
+    int64 k ↦ _map_to_i64⦅key⦆ ·
+    int64 x ↦ k ^ (k >> 30) ·
+    x ← x ⊗ (0 ⊖ 4658895280553007687) ·
+    x ← x ^ (x >> 27) ·
+    x ← x ⊗ (0 ⊖ 7723592293110705685) ·
+    x ← x ^ (x >> 31) ·
+    yield x & (cap ⊖ 1) ·
+⟧
+
 record Map<K ⸴ V> ⟦
     keys   ↦ array<K> ·
     vals   ↦ array<V> ·
@@ -25,28 +52,17 @@ record Map<K ⸴ V> ⟦
     cap    ↦ int64 ·
 ⟧
 
-process _map_hash_key<K>⦅K key ⸴ int64 cap⦆ → int64 ⟦
-    when cap ≼ 0 ⟦ yield 0 · ⟧
-    int64 h ↦ key ⊗ 2654435761 ·
-    when h ≺ 0 ⟦ h ← 0 ⊖ h · ⟧
-    int64 q ↦ h ⊘ cap ·
-    int64 rem ↦ h ⊖ (q ⊗ cap) ·
-    when rem ≺ 0 ⟦ rem ← rem ⊕ cap · ⟧
-    yield rem ·
-⟧
-
 process map_new<K ⸴ V>⦅⦆ → Map<K ⸴ V> ⟦
-    array<K> ks ↦ [] ·
-    array<V> vs ↦ [] ·
-    array<int64> st ↦ [] ·
     int64 cap ↦ 16 ·
-    int64 i ↦ 0 ·
-    cycle i ≺ cap ⟦
-        arr_push⦅ks ⸴ 0⦆ ·
-        arr_push⦅vs ⸴ 0⦆ ·
-        arr_push⦅st ⸴ 0⦆ ·
-        i ← i ⊕ 1 ·
-    ⟧
+    array<K> ks ↦ [0] ·
+    array<V> vs ↦ [0] ·
+    array<int64> st ↦ [0] ·
+    int64 pks ↦ VirtualAlloc⦅0 ⸴ cap << 3 ⸴ 12288 ⸴ 4⦆ ·
+    int64 pvs ↦ VirtualAlloc⦅0 ⸴ cap << 3 ⸴ 12288 ⸴ 4⦆ ·
+    int64 pst ↦ VirtualAlloc⦅0 ⸴ cap << 3 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅ks ⸴ 0 ⸴ pks⦆ · pe_set_u64⦅ks ⸴ 8 ⸴ cap⦆ · pe_set_u64⦅ks ⸴ 16 ⸴ cap⦆ ·
+    pe_set_u64⦅vs ⸴ 0 ⸴ pvs⦆ · pe_set_u64⦅vs ⸴ 8 ⸴ cap⦆ · pe_set_u64⦅vs ⸴ 16 ⸴ cap⦆ ·
+    pe_set_u64⦅st ⸴ 0 ⸴ pst⦆ · pe_set_u64⦅st ⸴ 8 ⸴ cap⦆ · pe_set_u64⦅st ⸴ 16 ⸴ cap⦆ ·
     yield record_init Map<K ⸴ V> ⟦ keys ↦ ks ⸴ vals ↦ vs ⸴ states ↦ st ⸴ len ↦ 0 ⸴ tomb ↦ 0 ⸴ cap ↦ cap ⟧ ·
 ⟧
 
@@ -59,30 +75,52 @@ process _map_rehash<K: comparable ⸴ V>⦅Map<K ⸴ V> m⦆ → int64 ⟦
     array<K> old_ks ↦ m.keys ·
     array<V> old_vs ↦ m.vals ·
     array<int64> old_st ↦ m.states ·
-    int64 new_cap ↦ old_cap ⊗ 2 ·
-    array<K> n_ks ↦ [] ·
-    array<V> n_vs ↦ [] ·
-    array<int64> n_st ↦ [] ·
-    int64 i ↦ 0 ·
-    cycle i ≺ new_cap ⟦
-        arr_push⦅n_ks ⸴ 0⦆ ·
-        arr_push⦅n_vs ⸴ 0⦆ ·
-        arr_push⦅n_st ⸴ 0⦆ ·
-        i ← i ⊕ 1 ·
+    int64 old_pks ↦ pe_get_u64⦅old_ks ⸴ 0⦆ ·
+    int64 old_pvs ↦ pe_get_u64⦅old_vs ⸴ 0⦆ ·
+    int64 old_pst ↦ pe_get_u64⦅old_st ⸴ 0⦆ ·
+
+    int64 new_cap ↦ old_cap << 1 ·
+    when (m.len ⊗ 4) ≼ old_cap ⟦ new_cap ← old_cap · ⟧
+    int64 mask ↦ new_cap ⊖ 1 ·
+
+    array<K> n_ks ↦ [0] ·
+    array<V> n_vs ↦ [0] ·
+    array<int64> n_st ↦ [0] ·
+    int64 npks ↦ VirtualAlloc⦅0 ⸴ new_cap << 3 ⸴ 12288 ⸴ 4⦆ ·
+    int64 npvs ↦ VirtualAlloc⦅0 ⸴ new_cap << 3 ⸴ 12288 ⸴ 4⦆ ·
+    int64 npst ↦ VirtualAlloc⦅0 ⸴ new_cap << 3 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅n_ks ⸴ 0 ⸴ npks⦆ · pe_set_u64⦅n_ks ⸴ 8 ⸴ new_cap⦆ · pe_set_u64⦅n_ks ⸴ 16 ⸴ new_cap⦆ ·
+    pe_set_u64⦅n_vs ⸴ 0 ⸴ npvs⦆ · pe_set_u64⦅n_vs ⸴ 8 ⸴ new_cap⦆ · pe_set_u64⦅n_vs ⸴ 16 ⸴ new_cap⦆ ·
+    pe_set_u64⦅n_st ⸴ 0 ⸴ npst⦆ · pe_set_u64⦅n_st ⸴ 8 ⸴ new_cap⦆ · pe_set_u64⦅n_st ⸴ 16 ⸴ new_cap⦆ ·
+
+    int64 nlen ↦ 0 ·
+    int64 j ↦ 0 ·
+    cycle j ≺ old_cap ⟦
+        when pe_get_u64⦅old_pst ⸴ j << 3⦆ ≡ 1 ⟦
+            K ok ↦ old_ks[j] ·
+            V ov ↦ old_vs[j] ·
+            int64 idx ↦ _map_hash_key<K>⦅ok ⸴ new_cap⦆ ·
+            cycle pe_get_u64⦅npst ⸴ idx << 3⦆ ≡ 1 ⟦
+                idx ← (idx ⊕ 1) & mask ·
+            ⟧
+            n_ks[idx] ← ok ·
+            n_vs[idx] ← ov ·
+            n_st[idx] ← 1 ·
+            nlen ← nlen ⊕ 1 ·
+        ⟧
+        j ← j ⊕ 1 ·
     ⟧
+
     m.keys ← n_ks ·
     m.vals ← n_vs ·
     m.states ← n_st ·
     m.cap ← new_cap ·
-    m.len ← 0 ·
+    m.len ← nlen ·
     m.tomb ← 0 ·
-    int64 j ↦ 0 ·
-    cycle j ≺ old_cap ⟦
-        when old_st[j] ≡ 1 ⟦
-            map_put<K ⸴ V>⦅m ⸴ old_ks[j] ⸴ old_vs[j]⦆ ·
-        ⟧
-        j ← j ⊕ 1 ·
-    ⟧
+
+    when old_pks ≠ 0 ⟦ VirtualFree⦅old_pks ⸴ 0 ⸴ 32768⦆ · ⟧
+    when old_pvs ≠ 0 ⟦ VirtualFree⦅old_pvs ⸴ 0 ⸴ 32768⦆ · ⟧
+    when old_pst ≠ 0 ⟦ VirtualFree⦅old_pst ⸴ 0 ⸴ 32768⦆ · ⟧
     yield 0 ·
 ⟧
 
@@ -93,14 +131,16 @@ process map_put<K: comparable ⸴ V>⦅Map<K ⸴ V> m ⸴ K key ⸴ V val⦆ →
         _map_rehash<K ⸴ V>⦅m⦆ ·
     ⟧
     int64 cap ↦ m.cap ·
+    int64 mask ↦ cap ⊖ 1 ·
     array<K> ks ↦ m.keys ·
     array<V> vs ↦ m.vals ·
     array<int64> st ↦ m.states ·
+    int64 st_dp ↦ pe_get_u64⦅st ⸴ 0⦆ ·
     int64 idx ↦ _map_hash_key<K>⦅key ⸴ cap⦆ ·
     int64 first_tomb ↦ 0 ⊖ 1 ·
     int64 step ↦ 0 ·
     cycle step ≺ cap ⟦
-        int64 s ↦ st[idx] ·
+        int64 s ↦ pe_get_u64⦅st_dp ⸴ idx << 3⦆ ·
         when s ≡ 0 ⟦
             int64 ins ↦ idx ·
             when first_tomb ≽ 0 ⟦
@@ -120,8 +160,7 @@ process map_put<K: comparable ⸴ V>⦅Map<K ⸴ V> m ⸴ K key ⸴ V val⦆ →
         when s ≡ 2 ∧ first_tomb ≺ 0 ⟦
             first_tomb ← idx ·
         ⟧
-        idx ← idx ⊕ 1 ·
-        when idx ≽ cap ⟦ idx ← 0 · ⟧
+        idx ← (idx ⊕ 1) & mask ·
         step ← step ⊕ 1 ·
     ⟧
     yield 0 ⊖ 1 ·
@@ -130,36 +169,74 @@ process map_put<K: comparable ⸴ V>⦅Map<K ⸴ V> m ⸴ K key ⸴ V val⦆ →
 process map_get<K: comparable ⸴ V>⦅Map<K ⸴ V> m ⸴ K key⦆ → Option<V> ⟦
     when m.cap ≼ 0 ⟦ yield variant_init Option<V> ⦅ None ⦆ · ⟧
     int64 cap ↦ m.cap ·
+    int64 mask ↦ cap ⊖ 1 ·
     array<K> ks ↦ m.keys ·
     array<V> vs ↦ m.vals ·
     array<int64> st ↦ m.states ·
+    int64 st_dp ↦ pe_get_u64⦅st ⸴ 0⦆ ·
     int64 idx ↦ _map_hash_key<K>⦅key ⸴ cap⦆ ·
     int64 step ↦ 0 ·
     cycle step ≺ cap ⟦
-        int64 s ↦ st[idx] ·
+        int64 s ↦ pe_get_u64⦅st_dp ⸴ idx << 3⦆ ·
         when s ≡ 0 ⟦ yield variant_init Option<V> ⦅ None ⦆ · ⟧
         when s ≡ 1 ∧ ks[idx] ≡ key ⟦ yield variant_init Option<V> ⦅ Some ↦ vs[idx] ⦆ · ⟧
-        idx ← idx ⊕ 1 ·
-        when idx ≽ cap ⟦ idx ← 0 · ⟧
+        idx ← (idx ⊕ 1) & mask ·
         step ← step ⊕ 1 ·
     ⟧
     yield variant_init Option<V> ⦅ None ⦆ ·
 ⟧
 
+// Zero-allocation lookup with fallback
+process map_get_or<K: comparable ⸴ V>⦅Map<K ⸴ V> m ⸴ K key ⸴ V fallback⦆ → V ⟦
+    when m.cap ≼ 0 ⟦ yield fallback · ⟧
+    int64 cap ↦ m.cap ·
+    int64 mask ↦ cap ⊖ 1 ·
+    array<K> ks ↦ m.keys ·
+    array<V> vs ↦ m.vals ·
+    array<int64> st ↦ m.states ·
+    int64 st_dp ↦ pe_get_u64⦅st ⸴ 0⦆ ·
+    int64 idx ↦ _map_hash_key<K>⦅key ⸴ cap⦆ ·
+    int64 step ↦ 0 ·
+    cycle step ≺ cap ⟦
+        int64 s ↦ pe_get_u64⦅st_dp ⸴ idx << 3⦆ ·
+        when s ≡ 0 ⟦ yield fallback · ⟧
+        when s ≡ 1 ∧ ks[idx] ≡ key ⟦ yield vs[idx] · ⟧
+        idx ← (idx ⊕ 1) & mask ·
+        step ← step ⊕ 1 ·
+    ⟧
+    yield fallback ·
+⟧
+
 process map_has<K: comparable ⸴ V>⦅Map<K ⸴ V> m ⸴ K key⦆ → int64 ⟦
-    Option<V> r ↦ map_get<K ⸴ V>⦅m ⸴ key⦆ ·
-    yield opt_is_some<V>⦅r⦆ ·
+    when m.cap ≼ 0 ⟦ yield 0 · ⟧
+    int64 cap ↦ m.cap ·
+    int64 mask ↦ cap ⊖ 1 ·
+    array<K> ks ↦ m.keys ·
+    array<int64> st ↦ m.states ·
+    int64 st_dp ↦ pe_get_u64⦅st ⸴ 0⦆ ·
+    int64 idx ↦ _map_hash_key<K>⦅key ⸴ cap⦆ ·
+    int64 step ↦ 0 ·
+    cycle step ≺ cap ⟦
+        int64 s ↦ pe_get_u64⦅st_dp ⸴ idx << 3⦆ ·
+        when s ≡ 0 ⟦ yield 0 · ⟧
+        when s ≡ 1 ∧ ks[idx] ≡ key ⟦ yield 1 · ⟧
+        idx ← (idx ⊕ 1) & mask ·
+        step ← step ⊕ 1 ·
+    ⟧
+    yield 0 ·
 ⟧
 
 process map_remove<K: comparable ⸴ V>⦅Map<K ⸴ V> m ⸴ K key⦆ → int64 ⟦
     when m.cap ≼ 0 ⟦ yield 0 · ⟧
     int64 cap ↦ m.cap ·
+    int64 mask ↦ cap ⊖ 1 ·
     array<K> ks ↦ m.keys ·
     array<int64> st ↦ m.states ·
+    int64 st_dp ↦ pe_get_u64⦅st ⸴ 0⦆ ·
     int64 idx ↦ _map_hash_key<K>⦅key ⸴ cap⦆ ·
     int64 step ↦ 0 ·
     cycle step ≺ cap ⟦
-        int64 s ↦ st[idx] ·
+        int64 s ↦ pe_get_u64⦅st_dp ⸴ idx << 3⦆ ·
         when s ≡ 0 ⟦ yield 0 · ⟧
         when s ≡ 1 ∧ ks[idx] ≡ key ⟦
             st[idx] ← 2 ·
@@ -167,14 +244,240 @@ process map_remove<K: comparable ⸴ V>⦅Map<K ⸴ V> m ⸴ K key⦆ → int64 
             m.tomb ← m.tomb ⊕ 1 ·
             yield 1 ·
         ⟧
-        idx ← idx ⊕ 1 ·
-        when idx ≽ cap ⟦ idx ← 0 · ⟧
+        idx ← (idx ⊕ 1) & mask ·
         step ← step ⊕ 1 ·
     ⟧
     yield 0 ·
 ⟧
 
-// Text-keyed HashMap using FNV-1a byte hashing + content equality
+// ============================================================================
+// Flat Interleaved Open-Addressing HashMapI64 (Zero-Alloc Lookup/Insert/Delete)
+// Each slot stores 3 int64s: [state (0=empty, 1=occupied, 2=tombstone), key, val]
+// Single cache line per probe, power-of-2 capacity with & mask, SplitMix64 mixing.
+// ============================================================================
+
+record HashMapI64 ⟦
+    slots ↦ array<int64> ·
+    len   ↦ int64 ·
+    tomb  ↦ int64 ·
+    cap   ↦ int64 ·
+    mask  ↦ int64 ·
+⟧
+
+process _hmap_hash⦅int64 key ⸴ int64 mask⦆ → int64 ⟦
+    int64 x ↦ key ^ (key >> 30) ·
+    x ← x ⊗ (0 ⊖ 4658895280553007687) ·
+    x ← x ^ (x >> 27) ·
+    x ← x ⊗ (0 ⊖ 7723592293110705685) ·
+    x ← x ^ (x >> 31) ·
+    yield x & mask ·
+⟧
+
+process hmap_new_cap⦅int64 init_cap⦆ → HashMapI64 ⟦
+    int64 cap ↦ _map_next_pow2⦅init_cap⦆ ·
+    int64 total ↦ (cap ⊕ (cap << 1)) ·
+    array<int64> sl ↦ [0] ·
+    int64 psl ↦ VirtualAlloc⦅0 ⸴ total << 3 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅sl ⸴ 0 ⸴ psl⦆ ·
+    pe_set_u64⦅sl ⸴ 8 ⸴ total⦆ ·
+    pe_set_u64⦅sl ⸴ 16 ⸴ total⦆ ·
+    yield record_init HashMapI64 ⟦ slots ↦ sl ⸴ len ↦ 0 ⸴ tomb ↦ 0 ⸴ cap ↦ cap ⸴ mask ↦ cap ⊖ 1 ⟧ ·
+⟧
+
+process hmap_new⦅⦆ → HashMapI64 ⟦
+    yield hmap_new_cap⦅16⦆ ·
+⟧
+
+process hmap_len⦅HashMapI64 m⦆ → int64 ⟦
+    yield m.len ·
+⟧
+
+process hmap_free⦅HashMapI64 m⦆ → int64 ⟦
+    when _map_is_null⦅m⦆ ≠ 0 ⟦ yield 0 · ⟧
+    int64 p ↦ pe_get_u64⦅m.slots ⸴ 0⦆ ·
+    when p ≠ 0 ⟦
+        VirtualFree⦅p ⸴ 0 ⸴ 32768⦆ ·
+        pe_set_u64⦅m.slots ⸴ 0 ⸴ 0⦆ ·
+    ⟧
+    m.cap ← 0 ·
+    m.len ← 0 ·
+    yield 0 ·
+⟧
+
+process _hmap_rehash⦅HashMapI64 m⦆ → int64 ⟦
+    int64 old_cap ↦ m.cap ·
+    array<int64> old_sl ↦ m.slots ·
+    int64 old_dp ↦ pe_get_u64⦅old_sl ⸴ 0⦆ ·
+
+    int64 new_cap ↦ old_cap << 1 ·
+    when (m.len ⊗ 4) ≼ old_cap ⟦ new_cap ← old_cap · ⟧
+    int64 new_mask ↦ new_cap ⊖ 1 ·
+    int64 total ↦ new_cap ⊕ (new_cap << 1) ·
+
+    array<int64> n_sl ↦ [0] ·
+    int64 np ↦ VirtualAlloc⦅0 ⸴ total << 3 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅n_sl ⸴ 0 ⸴ np⦆ ·
+    pe_set_u64⦅n_sl ⸴ 8 ⸴ total⦆ ·
+    pe_set_u64⦅n_sl ⸴ 16 ⸴ total⦆ ·
+
+    int64 nlen ↦ 0 ·
+    int64 j ↦ 0 ·
+    cycle j ≺ old_cap ⟦
+        int64 obase ↦ j ⊕ (j << 1) ·
+        when pe_get_u64⦅old_dp ⸴ obase << 3⦆ ≡ 1 ⟦
+            int64 ok ↦ pe_get_u64⦅old_dp ⸴ (obase ⊕ 1) << 3⦆ ·
+            int64 ov ↦ pe_get_u64⦅old_dp ⸴ (obase ⊕ 2) << 3⦆ ·
+            int64 idx ↦ _hmap_hash⦅ok ⸴ new_mask⦆ ·
+            int64 nbase ↦ idx ⊕ (idx << 1) ·
+            cycle pe_get_u64⦅np ⸴ nbase << 3⦆ ≡ 1 ⟦
+                idx ← (idx ⊕ 1) & new_mask ·
+                nbase ← idx ⊕ (idx << 1) ·
+            ⟧
+            n_sl[nbase] ← 1 ·
+            n_sl[nbase ⊕ 1] ← ok ·
+            n_sl[nbase ⊕ 2] ← ov ·
+            nlen ← nlen ⊕ 1 ·
+        ⟧
+        j ← j ⊕ 1 ·
+    ⟧
+
+    m.slots ← n_sl ·
+    m.cap ← new_cap ·
+    m.mask ← new_mask ·
+    m.len ← nlen ·
+    m.tomb ← 0 ·
+
+    when old_dp ≠ 0 ⟦ VirtualFree⦅old_dp ⸴ 0 ⸴ 32768⦆ · ⟧
+    yield 0 ·
+⟧
+
+process hmap_put⦅HashMapI64 m ⸴ int64 key ⸴ int64 val⦆ → int64 ⟦
+    when m.cap ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 used ↦ (m.len ⊕ m.tomb) ⊗ 10 ·
+    when used ≽ (m.cap ⊗ 7) ⟦
+        _hmap_rehash⦅m⦆ ·
+    ⟧
+    int64 cap ↦ m.cap ·
+    int64 mask ↦ m.mask ·
+    array<int64> sl ↦ m.slots ·
+    int64 dp ↦ pe_get_u64⦅sl ⸴ 0⦆ ·
+    int64 idx ↦ _hmap_hash⦅key ⸴ mask⦆ ·
+    int64 first_tomb ↦ 0 ⊖ 1 ·
+    int64 step ↦ 0 ·
+    cycle step ≺ cap ⟦
+        int64 base ↦ idx ⊕ (idx << 1) ·
+        int64 s ↦ pe_get_u64⦅dp ⸴ base << 3⦆ ·
+        when s ≡ 0 ⟦
+            int64 ins ↦ idx ·
+            when first_tomb ≽ 0 ⟦
+                ins ← first_tomb ·
+                m.tomb ← m.tomb ⊖ 1 ·
+            ⟧
+            int64 ibase ↦ ins ⊕ (ins << 1) ·
+            sl[ibase] ← 1 ·
+            sl[ibase ⊕ 1] ← key ·
+            sl[ibase ⊕ 2] ← val ·
+            m.len ← m.len ⊕ 1 ·
+            yield 1 ·
+        ⟧
+        when s ≡ 1 ∧ pe_get_u64⦅dp ⸴ (base ⊕ 1) << 3⦆ ≡ key ⟦
+            sl[base ⊕ 2] ← val ·
+            yield 0 ·
+        ⟧
+        when s ≡ 2 ∧ first_tomb ≺ 0 ⟦
+            first_tomb ← idx ·
+        ⟧
+        idx ← (idx ⊕ 1) & mask ·
+        step ← step ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process hmap_get_or⦅HashMapI64 m ⸴ int64 key ⸴ int64 fallback⦆ → int64 ⟦
+    when m.cap ≼ 0 ⟦ yield fallback · ⟧
+    int64 cap ↦ m.cap ·
+    int64 mask ↦ m.mask ·
+    int64 dp ↦ pe_get_u64⦅m.slots ⸴ 0⦆ ·
+    int64 idx ↦ _hmap_hash⦅key ⸴ mask⦆ ·
+    int64 step ↦ 0 ·
+    cycle step ≺ cap ⟦
+        int64 base ↦ idx ⊕ (idx << 1) ·
+        int64 s ↦ pe_get_u64⦅dp ⸴ base << 3⦆ ·
+        when s ≡ 0 ⟦ yield fallback · ⟧
+        when s ≡ 1 ∧ pe_get_u64⦅dp ⸴ (base ⊕ 1) << 3⦆ ≡ key ⟦
+            yield pe_get_u64⦅dp ⸴ (base ⊕ 2) << 3⦆ ·
+        ⟧
+        idx ← (idx ⊕ 1) & mask ·
+        step ← step ⊕ 1 ·
+    ⟧
+    yield fallback ·
+⟧
+
+process hmap_has⦅HashMapI64 m ⸴ int64 key⦆ → int64 ⟦
+    when m.cap ≼ 0 ⟦ yield 0 · ⟧
+    int64 cap ↦ m.cap ·
+    int64 mask ↦ m.mask ·
+    int64 dp ↦ pe_get_u64⦅m.slots ⸴ 0⦆ ·
+    int64 idx ↦ _hmap_hash⦅key ⸴ mask⦆ ·
+    int64 step ↦ 0 ·
+    cycle step ≺ cap ⟦
+        int64 base ↦ idx ⊕ (idx << 1) ·
+        int64 s ↦ pe_get_u64⦅dp ⸴ base << 3⦆ ·
+        when s ≡ 0 ⟦ yield 0 · ⟧
+        when s ≡ 1 ∧ pe_get_u64⦅dp ⸴ (base ⊕ 1) << 3⦆ ≡ key ⟦ yield 1 · ⟧
+        idx ← (idx ⊕ 1) & mask ·
+        step ← step ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process hmap_get⦅HashMapI64 m ⸴ int64 key⦆ → Option<int64> ⟦
+    when m.cap ≼ 0 ⟦ yield variant_init Option<int64> ⦅ None ⦆ · ⟧
+    int64 cap ↦ m.cap ·
+    int64 mask ↦ m.mask ·
+    int64 dp ↦ pe_get_u64⦅m.slots ⸴ 0⦆ ·
+    int64 idx ↦ _hmap_hash⦅key ⸴ mask⦆ ·
+    int64 step ↦ 0 ·
+    cycle step ≺ cap ⟦
+        int64 base ↦ idx ⊕ (idx << 1) ·
+        int64 s ↦ pe_get_u64⦅dp ⸴ base << 3⦆ ·
+        when s ≡ 0 ⟦ yield variant_init Option<int64> ⦅ None ⦆ · ⟧
+        when s ≡ 1 ∧ pe_get_u64⦅dp ⸴ (base ⊕ 1) << 3⦆ ≡ key ⟦
+            yield variant_init Option<int64> ⦅ Some ↦ pe_get_u64⦅dp ⸴ (base ⊕ 2) << 3⦆ ⦆ ·
+        ⟧
+        idx ← (idx ⊕ 1) & mask ·
+        step ← step ⊕ 1 ·
+    ⟧
+    yield variant_init Option<int64> ⦅ None ⦆ ·
+⟧
+
+process hmap_remove⦅HashMapI64 m ⸴ int64 key⦆ → int64 ⟦
+    when m.cap ≼ 0 ⟦ yield 0 · ⟧
+    int64 cap ↦ m.cap ·
+    int64 mask ↦ m.mask ·
+    array<int64> sl ↦ m.slots ·
+    int64 dp ↦ pe_get_u64⦅sl ⸴ 0⦆ ·
+    int64 idx ↦ _hmap_hash⦅key ⸴ mask⦆ ·
+    int64 step ↦ 0 ·
+    cycle step ≺ cap ⟦
+        int64 base ↦ idx ⊕ (idx << 1) ·
+        int64 s ↦ pe_get_u64⦅dp ⸴ base << 3⦆ ·
+        when s ≡ 0 ⟦ yield 0 · ⟧
+        when s ≡ 1 ∧ pe_get_u64⦅dp ⸴ (base ⊕ 1) << 3⦆ ≡ key ⟦
+            sl[base] ← 2 ·
+            m.len ← m.len ⊖ 1 ·
+            m.tomb ← m.tomb ⊕ 1 ·
+            yield 1 ·
+        ⟧
+        idx ← (idx ⊕ 1) & mask ·
+        step ← step ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// ============================================================================
+// Text-keyed HashMap using FNV-1a byte hashing + content equality + pow2 mask
+// ============================================================================
 record TextMap<V> ⟦
     keys   ↦ array<text> ·
     vals   ↦ array<V> ·
@@ -186,19 +489,16 @@ record TextMap<V> ⟦
 
 process _tmap_hash⦅text s ⸴ int64 cap⦆ → int64 ⟦
     when cap ≼ 0 ∨ _map_is_null⦅s⦆ ≡ 1 ⟦ yield 0 · ⟧
-    int64 h ↦ 2166136261 ·
+    int64 h ↦ 0 ⊖ 3750763034362895579 ·
     int64 i ↦ 0 ·
     cycle i ≺ 4096 ⟦
         int64 b ↦ pe_get_byte⦅s ⸴ i⦆ ·
         when b ≡ 0 ⟦ break · ⟧
-        h ← (h ^ b) ⊗ 16777619 ·
-        h ← h & 2147483647 ·
+        h ← (h ^ b) ⊗ 1099511628211 ·
         i ← i ⊕ 1 ·
     ⟧
-    int64 q ↦ h ⊘ cap ·
-    int64 rem ↦ h ⊖ (q ⊗ cap) ·
-    when rem ≺ 0 ⟦ rem ← rem ⊕ cap · ⟧
-    yield rem ·
+    h ← h ^ (h >> 33) ·
+    yield h & (cap ⊖ 1) ·
 ⟧
 
 process _tmap_eq⦅text a ⸴ text b⦆ → int64 ⟦
@@ -216,17 +516,16 @@ process _tmap_eq⦅text a ⸴ text b⦆ → int64 ⟦
 ⟧
 
 process tmap_new<V>⦅⦆ → TextMap<V> ⟦
-    array<text> ks ↦ [] ·
-    array<V> vs ↦ [] ·
-    array<int64> st ↦ [] ·
     int64 cap ↦ 16 ·
-    int64 i ↦ 0 ·
-    cycle i ≺ cap ⟦
-        arr_push⦅ks ⸴ ""⦆ ·
-        arr_push⦅vs ⸴ 0⦆ ·
-        arr_push⦅st ⸴ 0⦆ ·
-        i ← i ⊕ 1 ·
-    ⟧
+    array<text> ks ↦ [""] ·
+    array<V> vs ↦ [0] ·
+    array<int64> st ↦ [0] ·
+    int64 pks ↦ VirtualAlloc⦅0 ⸴ cap << 3 ⸴ 12288 ⸴ 4⦆ ·
+    int64 pvs ↦ VirtualAlloc⦅0 ⸴ cap << 3 ⸴ 12288 ⸴ 4⦆ ·
+    int64 pst ↦ VirtualAlloc⦅0 ⸴ cap << 3 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅ks ⸴ 0 ⸴ pks⦆ · pe_set_u64⦅ks ⸴ 8 ⸴ cap⦆ · pe_set_u64⦅ks ⸴ 16 ⸴ cap⦆ ·
+    pe_set_u64⦅vs ⸴ 0 ⸴ pvs⦆ · pe_set_u64⦅vs ⸴ 8 ⸴ cap⦆ · pe_set_u64⦅vs ⸴ 16 ⸴ cap⦆ ·
+    pe_set_u64⦅st ⸴ 0 ⸴ pst⦆ · pe_set_u64⦅st ⸴ 8 ⸴ cap⦆ · pe_set_u64⦅st ⸴ 16 ⸴ cap⦆ ·
     yield record_init TextMap<V> ⟦ keys ↦ ks ⸴ vals ↦ vs ⸴ states ↦ st ⸴ len ↦ 0 ⸴ tomb ↦ 0 ⸴ cap ↦ cap ⟧ ·
 ⟧
 
@@ -235,30 +534,50 @@ process _tmap_rehash<V>⦅TextMap<V> m⦆ → int64 ⟦
     array<text> old_ks ↦ m.keys ·
     array<V> old_vs ↦ m.vals ·
     array<int64> old_st ↦ m.states ·
-    int64 new_cap ↦ old_cap ⊗ 2 ·
-    array<text> n_ks ↦ [] ·
-    array<V> n_vs ↦ [] ·
-    array<int64> n_st ↦ [] ·
-    int64 i ↦ 0 ·
-    cycle i ≺ new_cap ⟦
-        arr_push⦅n_ks ⸴ ""⦆ ·
-        arr_push⦅n_vs ⸴ 0⦆ ·
-        arr_push⦅n_st ⸴ 0⦆ ·
-        i ← i ⊕ 1 ·
+    int64 old_pks ↦ pe_get_u64⦅old_ks ⸴ 0⦆ ·
+    int64 old_pvs ↦ pe_get_u64⦅old_vs ⸴ 0⦆ ·
+    int64 old_pst ↦ pe_get_u64⦅old_st ⸴ 0⦆ ·
+
+    int64 new_cap ↦ old_cap << 1 ·
+    int64 mask ↦ new_cap ⊖ 1 ·
+    array<text> n_ks ↦ [""] ·
+    array<V> n_vs ↦ [0] ·
+    array<int64> n_st ↦ [0] ·
+    int64 npks ↦ VirtualAlloc⦅0 ⸴ new_cap << 3 ⸴ 12288 ⸴ 4⦆ ·
+    int64 npvs ↦ VirtualAlloc⦅0 ⸴ new_cap << 3 ⸴ 12288 ⸴ 4⦆ ·
+    int64 npst ↦ VirtualAlloc⦅0 ⸴ new_cap << 3 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅n_ks ⸴ 0 ⸴ npks⦆ · pe_set_u64⦅n_ks ⸴ 8 ⸴ new_cap⦆ · pe_set_u64⦅n_ks ⸴ 16 ⸴ new_cap⦆ ·
+    pe_set_u64⦅n_vs ⸴ 0 ⸴ npvs⦆ · pe_set_u64⦅n_vs ⸴ 8 ⸴ new_cap⦆ · pe_set_u64⦅n_vs ⸴ 16 ⸴ new_cap⦆ ·
+    pe_set_u64⦅n_st ⸴ 0 ⸴ npst⦆ · pe_set_u64⦅n_st ⸴ 8 ⸴ new_cap⦆ · pe_set_u64⦅n_st ⸴ 16 ⸴ new_cap⦆ ·
+
+    int64 nlen ↦ 0 ·
+    int64 j ↦ 0 ·
+    cycle j ≺ old_cap ⟦
+        when pe_get_u64⦅old_pst ⸴ j << 3⦆ ≡ 1 ⟦
+            text ok ↦ old_ks[j] ·
+            V ov ↦ old_vs[j] ·
+            int64 idx ↦ _tmap_hash⦅ok ⸴ new_cap⦆ ·
+            cycle pe_get_u64⦅npst ⸴ idx << 3⦆ ≡ 1 ⟦
+                idx ← (idx ⊕ 1) & mask ·
+            ⟧
+            n_ks[idx] ← ok ·
+            n_vs[idx] ← ov ·
+            n_st[idx] ← 1 ·
+            nlen ← nlen ⊕ 1 ·
+        ⟧
+        j ← j ⊕ 1 ·
     ⟧
+
     m.keys ← n_ks ·
     m.vals ← n_vs ·
     m.states ← n_st ·
     m.cap ← new_cap ·
-    m.len ← 0 ·
+    m.len ← nlen ·
     m.tomb ← 0 ·
-    int64 j ↦ 0 ·
-    cycle j ≺ old_cap ⟦
-        when old_st[j] ≡ 1 ⟦
-            tmap_put<V>⦅m ⸴ old_ks[j] ⸴ old_vs[j]⦆ ·
-        ⟧
-        j ← j ⊕ 1 ·
-    ⟧
+
+    when old_pks ≠ 0 ⟦ VirtualFree⦅old_pks ⸴ 0 ⸴ 32768⦆ · ⟧
+    when old_pvs ≠ 0 ⟦ VirtualFree⦅old_pvs ⸴ 0 ⸴ 32768⦆ · ⟧
+    when old_pst ≠ 0 ⟦ VirtualFree⦅old_pst ⸴ 0 ⸴ 32768⦆ · ⟧
     yield 0 ·
 ⟧
 
@@ -269,14 +588,16 @@ process tmap_put<V>⦅TextMap<V> m ⸴ text key ⸴ V val⦆ → int64 ⟦
         _tmap_rehash<V>⦅m⦆ ·
     ⟧
     int64 cap ↦ m.cap ·
+    int64 mask ↦ cap ⊖ 1 ·
     array<text> ks ↦ m.keys ·
     array<V> vs ↦ m.vals ·
     array<int64> st ↦ m.states ·
+    int64 st_dp ↦ pe_get_u64⦅st ⸴ 0⦆ ·
     int64 idx ↦ _tmap_hash⦅key ⸴ cap⦆ ·
     int64 first_tomb ↦ 0 ⊖ 1 ·
     int64 step ↦ 0 ·
     cycle step ≺ cap ⟦
-        int64 s ↦ st[idx] ·
+        int64 s ↦ pe_get_u64⦅st_dp ⸴ idx << 3⦆ ·
         when s ≡ 0 ⟦
             int64 ins ↦ idx ·
             when first_tomb ≽ 0 ⟦
@@ -296,8 +617,7 @@ process tmap_put<V>⦅TextMap<V> m ⸴ text key ⸴ V val⦆ → int64 ⟦
         when s ≡ 2 ∧ first_tomb ≺ 0 ⟦
             first_tomb ← idx ·
         ⟧
-        idx ← idx ⊕ 1 ·
-        when idx ≽ cap ⟦ idx ← 0 · ⟧
+        idx ← (idx ⊕ 1) & mask ·
         step ← step ⊕ 1 ·
     ⟧
     yield 0 ⊖ 1 ·
@@ -306,17 +626,18 @@ process tmap_put<V>⦅TextMap<V> m ⸴ text key ⸴ V val⦆ → int64 ⟦
 process tmap_get<V>⦅TextMap<V> m ⸴ text key⦆ → Option<V> ⟦
     when m.cap ≼ 0 ∨ _map_is_null⦅key⦆ ≡ 1 ⟦ yield variant_init Option<V> ⦅ None ⦆ · ⟧
     int64 cap ↦ m.cap ·
+    int64 mask ↦ cap ⊖ 1 ·
     array<text> ks ↦ m.keys ·
     array<V> vs ↦ m.vals ·
     array<int64> st ↦ m.states ·
+    int64 st_dp ↦ pe_get_u64⦅st ⸴ 0⦆ ·
     int64 idx ↦ _tmap_hash⦅key ⸴ cap⦆ ·
     int64 step ↦ 0 ·
     cycle step ≺ cap ⟦
-        int64 s ↦ st[idx] ·
+        int64 s ↦ pe_get_u64⦅st_dp ⸴ idx << 3⦆ ·
         when s ≡ 0 ⟦ yield variant_init Option<V> ⦅ None ⦆ · ⟧
         when s ≡ 1 ∧ _tmap_eq⦅ks[idx] ⸴ key⦆ ≡ 1 ⟦ yield variant_init Option<V> ⦅ Some ↦ vs[idx] ⦆ · ⟧
-        idx ← idx ⊕ 1 ·
-        when idx ≽ cap ⟦ idx ← 0 · ⟧
+        idx ← (idx ⊕ 1) & mask ·
         step ← step ⊕ 1 ·
     ⟧
     yield variant_init Option<V> ⦅ None ⦆ ·

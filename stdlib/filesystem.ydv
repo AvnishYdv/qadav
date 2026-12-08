@@ -177,16 +177,75 @@ process fs_write_bytes⦅text path ⸴ int64 buf ⸴ int64 len⦆ → int64 ⟦
     when buf ≡ 0 ∨ len ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 h ↦ CreateFileA⦅path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
+    when len ≡ 0 ⟦
+        CloseHandle⦅h⦆ ·
+        yield 0 ·
+    ⟧
     int64 wr_ptr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
     when wr_ptr ≡ 0 ⟦
         CloseHandle⦅h⦆ ·
         yield 0 ⊖ 2 ·
     ⟧
-    int64 ok ↦ WriteFile⦅h ⸴ buf ⸴ len ⸴ wr_ptr ⸴ 0⦆ ·
+    int64 written ↦ 0 ·
+    int64 err ↦ 0 ·
+    cycle written ≺ len ⟦
+        pe_set_byte⦅wr_ptr ⸴ 0 ⸴ 0⦆ ·
+        pe_set_byte⦅wr_ptr ⸴ 1 ⸴ 0⦆ ·
+        pe_set_byte⦅wr_ptr ⸴ 2 ⸴ 0⦆ ·
+        pe_set_byte⦅wr_ptr ⸴ 3 ⸴ 0⦆ ·
+        int64 chunk ↦ len ⊖ written ·
+        when chunk ≻ 1073741824 ⟦ chunk ← 1073741824 · ⟧
+        int64 ok ↦ WriteFile⦅h ⸴ buf ⊕ written ⸴ chunk ⸴ wr_ptr ⸴ 0⦆ ·
+        int64 nw ↦ pe_get_byte⦅wr_ptr ⸴ 0⦆ ⊕ (pe_get_byte⦅wr_ptr ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅wr_ptr ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅wr_ptr ⸴ 3⦆ ⊗ 16777216) ·
+        when ok ≡ 0 ∨ nw ≼ 0 ⟦
+            err ← 1 ·
+            break ·
+        ⟧
+        written ← written ⊕ nw ·
+    ⟧
     CloseHandle⦅h⦆ ·
     VirtualFree⦅wr_ptr ⸴ 0 ⸴ 32768⦆ ·
-    when ok ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
-    yield len ·
+    when err ≠ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    yield written ·
+⟧
+
+process fs_read_bytes_into⦅text path ⸴ int64 dst_buf ⸴ int64 max_bytes⦆ → int64 ⟦
+    when _fs_invalid_path⦅path⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when dst_buf ≡ 0 ∨ max_bytes ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 gen_rd ↦ 0 ⊖ 2147483648 ·
+    int64 h ↦ CreateFileA⦅path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when h ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
+    int64 sz ↦ GetFileSize⦅h ⸴ 0⦆ ·
+    when sz ≡ 4294967295 ∨ sz ≼ 0 ∨ sz ≻ max_bytes ⟦
+        CloseHandle⦅h⦆ ·
+        yield 0 ⊖ 1 ·
+    ⟧
+    int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when nr ≡ 0 ⟦
+        CloseHandle⦅h⦆ ·
+        yield 0 ⊖ 2 ·
+    ⟧
+    int64 total ↦ 0 ·
+    int64 err ↦ 0 ·
+    cycle total ≺ sz ⟦
+        pe_set_byte⦅nr ⸴ 0 ⸴ 0⦆ ·
+        pe_set_byte⦅nr ⸴ 1 ⸴ 0⦆ ·
+        pe_set_byte⦅nr ⸴ 2 ⸴ 0⦆ ·
+        pe_set_byte⦅nr ⸴ 3 ⸴ 0⦆ ·
+        int64 chunk ↦ sz ⊖ total ·
+        when chunk ≻ 1073741824 ⟦ chunk ← 1073741824 · ⟧
+        int64 ok ↦ ReadFile⦅h ⸴ dst_buf ⊕ total ⸴ chunk ⸴ nr ⸴ 0⦆ ·
+        int64 ngot ↦ pe_get_byte⦅nr ⸴ 0⦆ ⊕ (pe_get_byte⦅nr ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅nr ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅nr ⸴ 3⦆ ⊗ 16777216) ·
+        when ok ≡ 0 ∨ ngot ≼ 0 ⟦
+            err ← 1 ·
+            break ·
+        ⟧
+        total ← total ⊕ ngot ·
+    ⟧
+    CloseHandle⦅h⦆ ·
+    VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
+    when err ≠ 0 ∨ total ≠ sz ⟦ yield 0 ⊖ 2 · ⟧
+    yield total ·
 ⟧
 
 process fs_read_bytes⦅text path ⸴ int64 max_bytes ⸴ int64 out_len_ptr⦆ → int64 ⟦
@@ -196,7 +255,7 @@ process fs_read_bytes⦅text path ⸴ int64 max_bytes ⸴ int64 out_len_ptr⦆ �
     int64 h ↦ CreateFileA⦅path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ (0 ⊖ 1) ⟦ yield 0 · ⟧
     int64 sz ↦ GetFileSize⦅h ⸴ 0⦆ ·
-    when sz ≼ 0 ∨ sz ≻ max_bytes ⟦ CloseHandle⦅h⦆ · yield 0 · ⟧
+    when sz ≡ 4294967295 ∨ sz ≼ 0 ∨ sz ≻ max_bytes ⟦ CloseHandle⦅h⦆ · yield 0 · ⟧
     int64 buf ↦ VirtualAlloc⦅0 ⸴ sz ⊕ 16 ⸴ 12288 ⸴ 4⦆ ·
     when buf ≡ 0 ⟦ CloseHandle⦅h⦆ · yield 0 · ⟧
     int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
@@ -205,10 +264,26 @@ process fs_read_bytes⦅text path ⸴ int64 max_bytes ⸴ int64 out_len_ptr⦆ �
         CloseHandle⦅h⦆ ·
         yield 0 ·
     ⟧
-    int64 ok ↦ ReadFile⦅h ⸴ buf ⸴ sz ⸴ nr ⸴ 0⦆ ·
+    int64 total ↦ 0 ·
+    int64 err ↦ 0 ·
+    cycle total ≺ sz ⟦
+        pe_set_byte⦅nr ⸴ 0 ⸴ 0⦆ ·
+        pe_set_byte⦅nr ⸴ 1 ⸴ 0⦆ ·
+        pe_set_byte⦅nr ⸴ 2 ⸴ 0⦆ ·
+        pe_set_byte⦅nr ⸴ 3 ⸴ 0⦆ ·
+        int64 chunk ↦ sz ⊖ total ·
+        when chunk ≻ 1073741824 ⟦ chunk ← 1073741824 · ⟧
+        int64 ok ↦ ReadFile⦅h ⸴ buf ⊕ total ⸴ chunk ⸴ nr ⸴ 0⦆ ·
+        int64 ngot ↦ pe_get_byte⦅nr ⸴ 0⦆ ⊕ (pe_get_byte⦅nr ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅nr ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅nr ⸴ 3⦆ ⊗ 16777216) ·
+        when ok ≡ 0 ∨ ngot ≼ 0 ⟦
+            err ← 1 ·
+            break ·
+        ⟧
+        total ← total ⊕ ngot ·
+    ⟧
     CloseHandle⦅h⦆ ·
     VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
-    when ok ≡ 0 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 · ⟧
+    when err ≠ 0 ∨ total ≠ sz ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 · ⟧
     when out_len_ptr ≠ 0 ⟦
         pe_set_byte⦅out_len_ptr ⸴ 0 ⸴ sz & 255⦆ ·
         pe_set_byte⦅out_len_ptr ⸴ 1 ⸴ (sz >> 8) & 255⦆ ·

@@ -125,12 +125,17 @@ process chan_mpmc_slot_index⦅int64 pos ⸴ int64 capacity⦆ → int64 ⟦
 // Runtime MPMC Bounded Ring-Buffer Channel (Hardware Atomics)
 // ============================================================================
 declare i64 @qadav_alloc(i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
 declare i64 @atomic_add64(i64, i64)
 declare i64 @atomic_cas64(i64, i64, i64)
 declare void @cpu_pause()
 declare void @Sleep(i64)
+declare i64 @CreateThread(i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @CloseHandle(i64)
 
 process chan_create⦅int64 capacity⦆ → int64 ⟦
     when capacity ≼ 0 ⟦ yield 0 · ⟧
@@ -274,9 +279,259 @@ process chan_recv⦅int64 ch ⸴ int64 out_val_ptr⦆ → int64 ⟦
 ⟧
 
 // ============================================================================
-// Verification Entry Point
+// 4. Fast Cache-Line-Separated Lock-Free MPMC Ring Buffer (Vyukov)
+// Header: +0=cap(pow2), +8=mask, +16=magic(1297108291), +24=closed
+//         +64=enq_pos (isolated 64B cache line)
+//         +128=deq_pos (isolated 64B cache line)
+//         +192=slots[cap] (16B/slot: +0=seq, +8=val)
 // ============================================================================
-process main⦅⦆ → int64 ⟦
+
+process mpmc_new⦅int64 capacity⦆ → int64 ⟦
+    when capacity ≼ 0 ∨ capacity ≻ 67108864 ⟦ yield 0 · ⟧
+    int64 cap ↦ 2 ·
+    cycle cap ≺ capacity ⟦
+        when cap ≻ 33554432 ⟦ yield 0 · ⟧
+        cap ← cap ⊗ 2 ·
+    ⟧
+    int64 bytes ↦ 192 ⊕ (cap ⊗ 16) ·
+    int64 q ↦ VirtualAlloc⦅0 ⸴ bytes ⸴ 12288 ⸴ 4⦆ ·
+    when q ≡ 0 ⟦ yield 0 · ⟧
+    pe_set_u64⦅q ⸴ 0 ⸴ cap⦆ ·
+    pe_set_u64⦅q ⸴ 8 ⸴ cap ⊖ 1⦆ ·
+    pe_set_u64⦅q ⸴ 16 ⸴ 1297108291⦆ ·
+    pe_set_u64⦅q ⸴ 24 ⸴ 0⦆ ·
+    pe_set_u64⦅q ⸴ 64 ⸴ 0⦆ ·
+    pe_set_u64⦅q ⸴ 128 ⸴ 0⦆ ·
+    int64 slots_base ↦ q ⊕ 192 ·
+    int64 i ↦ 0 ·
+    int64 off ↦ 0 ·
+    cycle i ≺ cap ⟦
+        pe_set_u64⦅slots_base ⸴ off ⸴ i⦆ ·
+        pe_set_u64⦅slots_base ⸴ off ⊕ 8 ⸴ 0⦆ ·
+        off ← off ⊕ 16 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield q ·
+⟧
+
+process mpmc_close⦅int64 q⦆ → int64 ⟦
+    when q ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when pe_get_u64⦅q ⸴ 16⦆ ≠ 1297108291 ⟦ yield 0 ⊖ 1 · ⟧
+    pe_set_u64⦅q ⸴ 24 ⸴ 1⦆ ·
+    yield 0 ·
+⟧
+
+process mpmc_free⦅int64 q⦆ → int64 ⟦
+    when q ≡ 0 ⟦ yield 0 · ⟧
+    when pe_get_u64⦅q ⸴ 16⦆ ≠ 1297108291 ⟦ yield 0 ⊖ 1 · ⟧
+    pe_set_u64⦅q ⸴ 24 ⸴ 1⦆ ·
+    pe_set_u64⦅q ⸴ 16 ⸴ 0⦆ ·
+    yield VirtualFree⦅q ⸴ 0 ⸴ 32768⦆ ·
+⟧
+
+// Non-blocking try_push: returns 0 on success, 1 if full, -1 if invalid/closed
+process mpmc_try_push⦅int64 q ⸴ int64 val⦆ → int64 ⟦
+    when q ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when pe_get_u64⦅q ⸴ 16⦆ ≠ 1297108291 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 mask ↦ pe_get_u64⦅q ⸴ 8⦆ ·
+    int64 slots_base ↦ q ⊕ 192 ·
+    int64 pos ↦ pe_get_u64⦅q ⸴ 64⦆ ·
+    cycle 1 ≡ 1 ⟦
+        when pe_get_u64⦅q ⸴ 24⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        int64 slot ↦ slots_base ⊕ ((pos & mask) << 4) ·
+        int64 seq ↦ pe_get_u64⦅slot ⸴ 0⦆ ·
+        int64 diff ↦ seq ⊖ pos ·
+        when diff ≡ 0 ⟦
+            int64 old_p ↦ atomic_cas64⦅q ⊕ 64 ⸴ pos ⸴ pos ⊕ 1⦆ ·
+            when old_p ≡ pos ⟦
+                pe_set_u64⦅slot ⸴ 8 ⸴ val⦆ ·
+                pe_set_u64⦅slot ⸴ 0 ⸴ pos ⊕ 1⦆ ·
+                yield 0 ·
+            ⟧
+            pos ← old_p ·
+        ⟧ otherwise ⟦
+            when diff ≺ 0 ⟦ yield 1 · ⟧
+            pos ← pe_get_u64⦅q ⸴ 64⦆ ·
+        ⟧
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+// Blocking-spin push: returns 0 on success, -1 if invalid/closed, -2 on timeout
+process mpmc_push⦅int64 q ⸴ int64 val⦆ → int64 ⟦
+    when q ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when pe_get_u64⦅q ⸴ 16⦆ ≠ 1297108291 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 mask ↦ pe_get_u64⦅q ⸴ 8⦆ ·
+    int64 slots_base ↦ q ⊕ 192 ·
+    int64 pos ↦ pe_get_u64⦅q ⸴ 64⦆ ·
+    int64 spins ↦ 0 ·
+    cycle spins ≺ 50000000 ⟦
+        when pe_get_u64⦅q ⸴ 24⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        int64 slot ↦ slots_base ⊕ ((pos & mask) << 4) ·
+        int64 seq ↦ pe_get_u64⦅slot ⸴ 0⦆ ·
+        int64 diff ↦ seq ⊖ pos ·
+        when diff ≡ 0 ⟦
+            int64 old_p ↦ atomic_cas64⦅q ⊕ 64 ⸴ pos ⸴ pos ⊕ 1⦆ ·
+            when old_p ≡ pos ⟦
+                pe_set_u64⦅slot ⸴ 8 ⸴ val⦆ ·
+                pe_set_u64⦅slot ⸴ 0 ⸴ pos ⊕ 1⦆ ·
+                yield 0 ·
+            ⟧
+            pos ← old_p ·
+            cpu_pause⦅⦆ ·
+        ⟧ otherwise ⟦
+            when diff ≺ 0 ⟦
+                cpu_pause⦅⦆ ·
+                when (spins & 1023) ≡ 1023 ⟦ Sleep⦅0⦆ · ⟧
+            ⟧
+            pos ← pe_get_u64⦅q ⸴ 64⦆ ·
+        ⟧
+        spins ← spins ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 2 ·
+⟧
+
+// Non-blocking try_pop: returns 0 on success, 1 if empty, -1 if invalid/closed+empty
+process mpmc_try_pop⦅int64 q ⸴ int64 out_val_ptr⦆ → int64 ⟦
+    when q ≡ 0 ∨ out_val_ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when pe_get_u64⦅q ⸴ 16⦆ ≠ 1297108291 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 cap ↦ pe_get_u64⦅q ⸴ 0⦆ ·
+    int64 mask ↦ pe_get_u64⦅q ⸴ 8⦆ ·
+    int64 slots_base ↦ q ⊕ 192 ·
+    int64 pos ↦ pe_get_u64⦅q ⸴ 128⦆ ·
+    cycle 1 ≡ 1 ⟦
+        int64 slot ↦ slots_base ⊕ ((pos & mask) << 4) ·
+        int64 seq ↦ pe_get_u64⦅slot ⸴ 0⦆ ·
+        int64 diff ↦ seq ⊖ (pos ⊕ 1) ·
+        when diff ≡ 0 ⟦
+            int64 old_p ↦ atomic_cas64⦅q ⊕ 128 ⸴ pos ⸴ pos ⊕ 1⦆ ·
+            when old_p ≡ pos ⟦
+                int64 v ↦ pe_get_u64⦅slot ⸴ 8⦆ ·
+                pe_set_u64⦅slot ⸴ 0 ⸴ pos ⊕ cap⦆ ·
+                pe_set_u64⦅out_val_ptr ⸴ 0 ⸴ v⦆ ·
+                yield 0 ·
+            ⟧
+            pos ← old_p ·
+        ⟧ otherwise ⟦
+            when diff ≺ 0 ⟦
+                when pe_get_u64⦅q ⸴ 24⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+                yield 1 ·
+            ⟧
+            pos ← pe_get_u64⦅q ⸴ 128⦆ ·
+        ⟧
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+// Blocking-spin pop: returns 0 on success, -1 if invalid/closed+empty, -2 on timeout
+process mpmc_pop⦅int64 q ⸴ int64 out_val_ptr⦆ → int64 ⟦
+    when q ≡ 0 ∨ out_val_ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when pe_get_u64⦅q ⸴ 16⦆ ≠ 1297108291 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 cap ↦ pe_get_u64⦅q ⸴ 0⦆ ·
+    int64 mask ↦ pe_get_u64⦅q ⸴ 8⦆ ·
+    int64 slots_base ↦ q ⊕ 192 ·
+    int64 pos ↦ pe_get_u64⦅q ⸴ 128⦆ ·
+    int64 spins ↦ 0 ·
+    cycle spins ≺ 50000000 ⟦
+        int64 slot ↦ slots_base ⊕ ((pos & mask) << 4) ·
+        int64 seq ↦ pe_get_u64⦅slot ⸴ 0⦆ ·
+        int64 diff ↦ seq ⊖ (pos ⊕ 1) ·
+        when diff ≡ 0 ⟦
+            int64 old_p ↦ atomic_cas64⦅q ⊕ 128 ⸴ pos ⸴ pos ⊕ 1⦆ ·
+            when old_p ≡ pos ⟦
+                int64 v ↦ pe_get_u64⦅slot ⸴ 8⦆ ·
+                pe_set_u64⦅slot ⸴ 0 ⸴ pos ⊕ cap⦆ ·
+                pe_set_u64⦅out_val_ptr ⸴ 0 ⸴ v⦆ ·
+                yield 0 ·
+            ⟧
+            pos ← old_p ·
+            cpu_pause⦅⦆ ·
+        ⟧ otherwise ⟦
+            when diff ≺ 0 ⟦
+                when pe_get_u64⦅q ⸴ 24⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+                cpu_pause⦅⦆ ·
+                when (spins & 1023) ≡ 1023 ⟦ Sleep⦅0⦆ · ⟧
+            ⟧
+            pos ← pe_get_u64⦅q ⸴ 128⦆ ·
+        ⟧
+        spins ← spins ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 2 ·
+⟧
+
+// ============================================================================
+// 5. 4-Thread Parallel Map-Reduce: par_sum_i64
+// ============================================================================
+
+process _conc_seq_sum_i64⦅int64 data_ptr ⸴ int64 n⦆ → int64 ⟦
+    int64 acc ↦ 0 ·
+    int64 i ↦ 0 ·
+    int64 off ↦ 0 ·
+    cycle (i ⊕ 4) ≼ n ⟦
+        acc ← acc ⊕ pe_get_u64⦅data_ptr ⸴ off⦆ ⊕ pe_get_u64⦅data_ptr ⸴ off ⊕ 8⦆ ⊕ pe_get_u64⦅data_ptr ⸴ off ⊕ 16⦆ ⊕ pe_get_u64⦅data_ptr ⸴ off ⊕ 24⦆ ·
+        off ← off ⊕ 32 ·
+        i ← i ⊕ 4 ·
+    ⟧
+    cycle i ≺ n ⟦
+        acc ← acc ⊕ pe_get_u64⦅data_ptr ⸴ off⦆ ·
+        off ← off ⊕ 8 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield acc ·
+⟧
+
+process _conc_par_sum_worker⦅int64 desc_ptr⦆ → int64 ⟦
+    int64 ptr ↦ pe_get_u64⦅desc_ptr ⸴ 0⦆ ·
+    int64 cnt ↦ pe_get_u64⦅desc_ptr ⸴ 8⦆ ·
+    int64 s ↦ _conc_seq_sum_i64⦅ptr ⸴ cnt⦆ ·
+    pe_set_u64⦅desc_ptr ⸴ 16 ⸴ s⦆ ·
+    yield 0 ·
+⟧
+
+process par_sum_i64⦅int64 data_ptr ⸴ int64 n⦆ → int64 ⟦
+    when data_ptr ≡ 0 ∨ n ≼ 0 ⟦ yield 0 · ⟧
+    when n ≺ 4096 ⟦ yield _conc_seq_sum_i64⦅data_ptr ⸴ n⦆ · ⟧
+    int64 ws ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
+    when ws ≡ 0 ⟦ yield _conc_seq_sum_i64⦅data_ptr ⸴ n⦆ · ⟧
+
+    int64 base ↦ n ⊘ 4 ·
+    int64 rem ↦ n ⊖ (base ⊗ 4) ·
+    int64 cur ↦ 0 ·
+    int64 w ↦ 0 ·
+    cycle w ≺ 4 ⟦
+        int64 cnt ↦ base ·
+        when w ≺ rem ⟦ cnt ← cnt ⊕ 1 · ⟧
+        int64 d ↦ ws ⊕ (w ⊗ 64) ·
+        pe_set_u64⦅d ⸴ 0 ⸴ data_ptr ⊕ (cur ⊗ 8)⦆ ·
+        pe_set_u64⦅d ⸴ 8 ⸴ cnt⦆ ·
+        pe_set_u64⦅d ⸴ 16 ⸴ 0⦆ ·
+        cur ← cur ⊕ cnt ·
+        w ← w ⊕ 1 ·
+    ⟧
+
+    int64 wrk_fn ↦ fn_addr⦅_conc_par_sum_worker⦆ ·
+    int64 h1 ↦ CreateThread⦅0 ⸴ 0 ⸴ wrk_fn ⸴ ws ⊕ 64 ⸴ 0 ⸴ 0⦆ ·
+    int64 h2 ↦ CreateThread⦅0 ⸴ 0 ⸴ wrk_fn ⸴ ws ⊕ 128 ⸴ 0 ⸴ 0⦆ ·
+    int64 h3 ↦ CreateThread⦅0 ⸴ 0 ⸴ wrk_fn ⸴ ws ⊕ 192 ⸴ 0 ⸴ 0⦆ ·
+
+    _conc_par_sum_worker⦅ws⦆ ·
+    when h1 ≡ 0 ⟦ _conc_par_sum_worker⦅ws ⊕ 64⦆ · ⟧
+    when h2 ≡ 0 ⟦ _conc_par_sum_worker⦅ws ⊕ 128⦆ · ⟧
+    when h3 ≡ 0 ⟦ _conc_par_sum_worker⦅ws ⊕ 192⦆ · ⟧
+
+    when h1 ≠ 0 ⟦ WaitForSingleObject⦅h1 ⸴ 0 ⊖ 1⦆ · CloseHandle⦅h1⦆ · ⟧
+    when h2 ≠ 0 ⟦ WaitForSingleObject⦅h2 ⸴ 0 ⊖ 1⦆ · CloseHandle⦅h2⦆ · ⟧
+    when h3 ≠ 0 ⟦ WaitForSingleObject⦅h3 ⸴ 0 ⊖ 1⦆ · CloseHandle⦅h3⦆ · ⟧
+
+    int64 total ↦ pe_get_u64⦅ws ⸴ 16⦆ ⊕ pe_get_u64⦅ws ⊕ 64 ⸴ 16⦆ ⊕ pe_get_u64⦅ws ⊕ 128 ⸴ 16⦆ ⊕ pe_get_u64⦅ws ⊕ 192 ⸴ 16⦆ ·
+    VirtualFree⦅ws ⸴ 0 ⸴ 32768⦆ ·
+    yield total ·
+⟧
+
+// ============================================================================
+// Verification Entry Point (import-safe: does not collide with caller main)
+// ============================================================================
+process concurrency_verify⦅⦆ → int64 ⟦
     // 1. Atomic CAS check
     int64 cas_ok ↦ atomic_cas⦅100 ⸴ 100 ⸴ 200⦆ · // 1
     int64 cas_fail ↦ atomic_cas⦅100 ⸴ 999 ⸴ 200⦆ · // 0

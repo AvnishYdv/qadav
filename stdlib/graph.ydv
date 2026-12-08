@@ -1,0 +1,337 @@
+// stdlib/graph.ydv
+// Qadav Standard Library: High-Performance CSR Graph, BFS & Binary-Heap Dijkstra
+// Pure Qadav Source — Zero C, Zero Go, Zero Python
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+record GraphCSR ⟦
+    n_nodes ↦ int64 ·
+    n_edges ↦ int64 ·
+    head    ↦ array<int64> ·
+    to      ↦ array<int64> ·
+⟧
+
+record GraphResult ⟦
+    visited  ↦ int64 ·
+    checksum ↦ int64 ·
+⟧
+
+process graph_alloc_i64⦅int64 n⦆ → array<int64> ⟦
+    int64 safe_n ↦ n ·
+    when safe_n ≺ 0 ⟦ safe_n ← 0 · ⟧
+    int64 alloc_n ↦ safe_n ·
+    when alloc_n ≼ 0 ⟦ alloc_n ← 1 · ⟧
+    int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 data ↦ VirtualAlloc⦅0 ⸴ (alloc_n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ ·
+    pe_set_u64⦅hdr ⸴ 8 ⸴ safe_n⦆ ·
+    pe_set_u64⦅hdr ⸴ 16 ⸴ safe_n⦆ ·
+    yield hdr ·
+⟧
+
+process graph_csr_new⦅int64 n_nodes ⸴ int64 n_edges ⸴ array<int64> head ⸴ array<int64> to⦆ → GraphCSR ⟦
+    yield record_init GraphCSR ⟦
+        n_nodes ↦ n_nodes ⸴
+        n_edges ↦ n_edges ⸴
+        head    ↦ head ⸴
+        to      ↦ to
+    ⟧ ·
+⟧
+
+process graph_csr_from_edges⦅int64 n_nodes ⸴ int64 n_edges ⸴ array<int64> u_edges ⸴ array<int64> v_edges⦆ → GraphCSR ⟦
+    when n_nodes ≼ 0 ∨ n_edges ≺ 0 ⟦
+        array<int64> eh ↦ graph_alloc_i64⦅1⦆ ·
+        array<int64> et ↦ graph_alloc_i64⦅1⦆ ·
+        yield graph_csr_new⦅0 ⸴ 0 ⸴ eh ⸴ et⦆ ·
+    ⟧
+    array<int64> head ↦ graph_alloc_i64⦅n_nodes ⊕ 1⦆ ·
+    array<int64> cur ↦ graph_alloc_i64⦅n_nodes⦆ ·
+    array<int64> to ↦ graph_alloc_i64⦅n_edges⦆ ·
+
+    int64 e ↦ 0 ·
+    cycle e ≺ n_edges ⟦
+        int64 u ↦ u_edges[e] ·
+        when u ≽ 0 ∧ u ≺ n_nodes ⟦
+            head[u ⊕ 1] ← head[u ⊕ 1] ⊕ 1 ·
+        ⟧
+        e ← e ⊕ 1 ·
+    ⟧
+
+    int64 i ↦ 0 ·
+    cycle i ≺ n_nodes ⟦
+        head[i ⊕ 1] ← head[i ⊕ 1] ⊕ head[i] ·
+        cur[i] ← head[i] ·
+        i ← i ⊕ 1 ·
+    ⟧
+
+    e ← 0 ·
+    cycle e ≺ n_edges ⟦
+        int64 u2 ↦ u_edges[e] ·
+        when u2 ≽ 0 ∧ u2 ≺ n_nodes ⟦
+            int64 pos ↦ cur[u2] ·
+            to[pos] ← v_edges[e] ·
+            cur[u2] ← pos ⊕ 1 ·
+        ⟧
+        e ← e ⊕ 1 ·
+    ⟧
+
+    yield graph_csr_new⦅n_nodes ⸴ n_edges ⸴ head ⸴ to⦆ ·
+⟧
+
+process graph_csr_from_weighted_edges⦅int64 n_nodes ⸴ int64 n_edges ⸴ array<int64> u_edges ⸴ array<int64> v_edges ⸴ array<int64> w_in ⸴ array<int64> w_out⦆ → GraphCSR ⟦
+    when n_nodes ≼ 0 ∨ n_edges ≺ 0 ⟦
+        array<int64> eh ↦ graph_alloc_i64⦅1⦆ ·
+        array<int64> et ↦ graph_alloc_i64⦅1⦆ ·
+        yield graph_csr_new⦅0 ⸴ 0 ⸴ eh ⸴ et⦆ ·
+    ⟧
+    array<int64> head ↦ graph_alloc_i64⦅n_nodes ⊕ 1⦆ ·
+    array<int64> cur ↦ graph_alloc_i64⦅n_nodes⦆ ·
+    array<int64> to ↦ graph_alloc_i64⦅n_edges⦆ ·
+
+    int64 e ↦ 0 ·
+    cycle e ≺ n_edges ⟦
+        int64 u ↦ u_edges[e] ·
+        when u ≽ 0 ∧ u ≺ n_nodes ⟦
+            head[u ⊕ 1] ← head[u ⊕ 1] ⊕ 1 ·
+        ⟧
+        e ← e ⊕ 1 ·
+    ⟧
+
+    int64 i ↦ 0 ·
+    cycle i ≺ n_nodes ⟦
+        head[i ⊕ 1] ← head[i ⊕ 1] ⊕ head[i] ·
+        cur[i] ← head[i] ·
+        i ← i ⊕ 1 ·
+    ⟧
+
+    e ← 0 ·
+    cycle e ≺ n_edges ⟦
+        int64 u2 ↦ u_edges[e] ·
+        when u2 ≽ 0 ∧ u2 ≺ n_nodes ⟦
+            int64 pos ↦ cur[u2] ·
+            to[pos] ← v_edges[e] ·
+            w_out[pos] ← w_in[e] ·
+            cur[u2] ← pos ⊕ 1 ·
+        ⟧
+        e ← e ⊕ 1 ·
+    ⟧
+
+    yield graph_csr_new⦅n_nodes ⸴ n_edges ⸴ head ⸴ to⦆ ·
+⟧
+
+// Deterministic graph generator: builds spanning backbone + pseudo-random edges and positive weights
+process graph_build_deterministic⦅int64 n_nodes ⸴ int64 n_edges ⸴ int64 seed ⸴ array<int64> w_csr_out⦆ → GraphCSR ⟦
+    when n_nodes ≼ 0 ∨ n_edges ≺ 0 ⟦
+        array<int64> eh ↦ graph_alloc_i64⦅1⦆ ·
+        array<int64> et ↦ graph_alloc_i64⦅1⦆ ·
+        yield graph_csr_new⦅0 ⸴ 0 ⸴ eh ⸴ et⦆ ·
+    ⟧
+    array<int64> u_arr ↦ graph_alloc_i64⦅n_edges⦆ ·
+    array<int64> v_arr ↦ graph_alloc_i64⦅n_edges⦆ ·
+    array<int64> w_raw ↦ graph_alloc_i64⦅n_edges⦆ ·
+
+    int64 rng ↦ seed ·
+    when rng ≡ 0 ⟦ rng ← 123456789 · ⟧
+    int64 mask63 ↦ 9223372036854775807 ·
+
+    int64 e ↦ 0 ·
+    int64 ring_n ↦ n_nodes ·
+    when n_edges ≺ ring_n ⟦ ring_n ← n_edges · ⟧
+    cycle e ≺ ring_n ⟦
+        u_arr[e] ← e ·
+        int64 nxt ↦ e ⊕ 1 ·
+        when nxt ≽ n_nodes ⟦ nxt ← 0 · ⟧
+        v_arr[e] ← nxt ·
+        rng ← ((rng ⊗ 6364136223846793005) ⊕ 1442695040888963407) & mask63 ·
+        w_raw[e] ← 1 ⊕ ((rng >> 16) % 100) ·
+        e ← e ⊕ 1 ·
+    ⟧
+
+    cycle e ≺ n_edges ⟦
+        rng ← ((rng ⊗ 6364136223846793005) ⊕ 1442695040888963407) & mask63 ·
+        int64 uu ↦ (rng >> 16) % n_nodes ·
+        rng ← ((rng ⊗ 6364136223846793005) ⊕ 1442695040888963407) & mask63 ·
+        int64 vv ↦ (rng >> 16) % n_nodes ·
+        rng ← ((rng ⊗ 6364136223846793005) ⊕ 1442695040888963407) & mask63 ·
+        int64 ww ↦ 1 ⊕ ((rng >> 16) % 100) ·
+        u_arr[e] ← uu ·
+        v_arr[e] ← vv ·
+        w_raw[e] ← ww ·
+        e ← e ⊕ 1 ·
+    ⟧
+
+    yield graph_csr_from_weighted_edges⦅n_nodes ⸴ n_edges ⸴ u_arr ⸴ v_arr ⸴ w_raw ⸴ w_csr_out⦆ ·
+⟧
+
+// Zero-alloc BFS using caller-supplied dist[n_nodes] and queue[n_nodes] buffers
+process graph_bfs_with_buf⦅GraphCSR g ⸴ int64 src ⸴ array<int64> dist ⸴ array<int64> queue⦆ → GraphResult ⟦
+    int64 n ↦ g.n_nodes ·
+    when n ≼ 0 ∨ src ≺ 0 ∨ src ≽ n ⟦
+        yield record_init GraphResult ⟦ visited ↦ 0 ⸴ checksum ↦ 0 ⟧ ·
+    ⟧
+    array<int64> head ↦ g.head ·
+    array<int64> to ↦ g.to ·
+
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        dist[i] ← 0 ⊖ 1 ·
+        i ← i ⊕ 1 ·
+    ⟧
+
+    dist[src] ← 0 ·
+    queue[0] ← src ·
+    int64 qh ↦ 0 ·
+    int64 qt ↦ 1 ·
+    int64 visited ↦ 1 ·
+
+    cycle qh ≺ qt ⟦
+        int64 u ↦ queue[qh] ·
+        qh ← qh ⊕ 1 ·
+        int64 du1 ↦ dist[u] ⊕ 1 ·
+        int64 e ↦ head[u] ·
+        int64 end_e ↦ head[u ⊕ 1] ·
+        cycle e ≺ end_e ⟦
+            int64 v ↦ to[e] ·
+            when dist[v] ≺ 0 ⟦
+                dist[v] ← du1 ·
+                queue[qt] ← v ·
+                qt ← qt ⊕ 1 ·
+                visited ← visited ⊕ 1 ·
+            ⟧
+            e ← e ⊕ 1 ·
+        ⟧
+    ⟧
+
+    int64 chk ↦ 0 ·
+    i ← 0 ·
+    cycle i ≺ n ⟦
+        int64 dv ↦ dist[i] ·
+        when dv ≽ 0 ⟦
+            chk ← chk ⊕ ((i ⊕ 1) ⊗ dv) ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+
+    yield record_init GraphResult ⟦ visited ↦ visited ⸴ checksum ↦ chk ⟧ ·
+⟧
+
+process graph_bfs⦅GraphCSR g ⸴ int64 src⦆ → GraphResult ⟦
+    int64 n ↦ g.n_nodes ·
+    when n ≼ 0 ∨ src ≺ 0 ∨ src ≽ n ⟦
+        yield record_init GraphResult ⟦ visited ↦ 0 ⸴ checksum ↦ 0 ⟧ ·
+    ⟧
+    array<int64> dist ↦ graph_alloc_i64⦅n⦆ ·
+    array<int64> queue ↦ graph_alloc_i64⦅n⦆ ·
+    yield graph_bfs_with_buf⦅g ⸴ src ⸴ dist ⸴ queue⦆ ·
+⟧
+
+process graph_bfs_checksum⦅GraphCSR g ⸴ int64 src⦆ → int64 ⟦
+    GraphResult r ↦ graph_bfs⦅g ⸴ src⦆ ·
+    yield r.visited ⊕ r.checksum ·
+⟧
+
+// Zero-alloc Binary-Heap Dijkstra using caller-supplied dist[n], heap_d[m+n+4], heap_v[m+n+4]
+process graph_dijkstra_with_buf⦅GraphCSR g ⸴ array<int64> w ⸴ int64 src ⸴ array<int64> dist ⸴ array<int64> heap_d ⸴ array<int64> heap_v⦆ → GraphResult ⟦
+    int64 n ↦ g.n_nodes ·
+    when n ≼ 0 ∨ src ≺ 0 ∨ src ≽ n ⟦
+        yield record_init GraphResult ⟦ visited ↦ 0 ⸴ checksum ↦ 0 ⟧ ·
+    ⟧
+    array<int64> head ↦ g.head ·
+    array<int64> to ↦ g.to ·
+    int64 inf ↦ 4611686018427387903 ·
+
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        dist[i] ← inf ·
+        i ← i ⊕ 1 ·
+    ⟧
+
+    dist[src] ← 0 ·
+    heap_d[0] ← 0 ·
+    heap_v[0] ← src ·
+    int64 h_sz ↦ 1 ·
+
+    cycle h_sz ≻ 0 ⟦
+        int64 d ↦ heap_d[0] ·
+        int64 u ↦ heap_v[0] ·
+        h_sz ← h_sz ⊖ 1 ·
+        when h_sz ≻ 0 ⟦
+            int64 last_d ↦ heap_d[h_sz] ·
+            int64 last_v ↦ heap_v[h_sz] ·
+            int64 idx ↦ 0 ·
+            cycle 1 ≡ 1 ⟦
+                int64 left ↦ (idx << 1) ⊕ 1 ·
+                when left ≽ h_sz ⟦ break · ⟧
+                int64 best ↦ left ·
+                int64 right ↦ left ⊕ 1 ·
+                when right ≺ h_sz ∧ heap_d[right] ≺ heap_d[left] ⟦
+                    best ← right ·
+                ⟧
+                when last_d ≼ heap_d[best] ⟦ break · ⟧
+                heap_d[idx] ← heap_d[best] ·
+                heap_v[idx] ← heap_v[best] ·
+                idx ← best ·
+            ⟧
+            heap_d[idx] ← last_d ·
+            heap_v[idx] ← last_v ·
+        ⟧
+
+        when d ≡ dist[u] ⟦
+            int64 e ↦ head[u] ·
+            int64 end_e ↦ head[u ⊕ 1] ·
+            cycle e ≺ end_e ⟦
+                int64 v ↦ to[e] ·
+                int64 nd ↦ d ⊕ w[e] ·
+                when nd ≺ dist[v] ⟦
+                    dist[v] ← nd ·
+                    int64 cur ↦ h_sz ·
+                    h_sz ← h_sz ⊕ 1 ·
+                    cycle cur ≻ 0 ⟦
+                        int64 par ↦ (cur ⊖ 1) >> 1 ·
+                        int64 pd ↦ heap_d[par] ·
+                        when pd ≼ nd ⟦ break · ⟧
+                        heap_d[cur] ← pd ·
+                        heap_v[cur] ← heap_v[par] ·
+                        cur ← par ·
+                    ⟧
+                    heap_d[cur] ← nd ·
+                    heap_v[cur] ← v ·
+                ⟧
+                e ← e ⊕ 1 ·
+            ⟧
+        ⟧
+    ⟧
+
+    int64 visited ↦ 0 ·
+    int64 chk ↦ 0 ·
+    i ← 0 ·
+    cycle i ≺ n ⟦
+        int64 dv ↦ dist[i] ·
+        when dv ≺ inf ⟦
+            visited ← visited ⊕ 1 ·
+            chk ← chk ⊕ ((i ⊕ 1) ⊗ dv) ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+
+    yield record_init GraphResult ⟦ visited ↦ visited ⸴ checksum ↦ chk ⟧ ·
+⟧
+
+process graph_dijkstra⦅GraphCSR g ⸴ array<int64> w ⸴ int64 src⦆ → GraphResult ⟦
+    int64 n ↦ g.n_nodes ·
+    int64 m ↦ g.n_edges ·
+    when n ≼ 0 ∨ src ≺ 0 ∨ src ≽ n ⟦
+        yield record_init GraphResult ⟦ visited ↦ 0 ⸴ checksum ↦ 0 ⟧ ·
+    ⟧
+    int64 hcap ↦ m ⊕ n ⊕ 4 ·
+    array<int64> dist ↦ graph_alloc_i64⦅n⦆ ·
+    array<int64> heap_d ↦ graph_alloc_i64⦅hcap⦆ ·
+    array<int64> heap_v ↦ graph_alloc_i64⦅hcap⦆ ·
+    yield graph_dijkstra_with_buf⦅g ⸴ w ⸴ src ⸴ dist ⸴ heap_d ⸴ heap_v⦆ ·
+⟧
+
+process graph_dijkstra_checksum⦅GraphCSR g ⸴ array<int64> w ⸴ int64 src⦆ → int64 ⟦
+    GraphResult r ↦ graph_dijkstra⦅g ⸴ w ⸴ src⦆ ·
+    yield r.visited ⊕ r.checksum ·
+⟧

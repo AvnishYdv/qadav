@@ -4,6 +4,7 @@
 
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
+declare i64 @pe_get_u64(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 
 process _str_is_null⦅int64 p⦆ → int64 ⟦
@@ -224,4 +225,204 @@ process digit_to_val⦅int64 char_code⦆ → int64 ⟦
         yield v ·
     ⟧
     yield 0 ·
+⟧
+
+// ============================================================================
+// High-Performance 64-bit Word-at-a-Time String Search & Hashing (10 MB+ ready)
+// ============================================================================
+
+process _str_ptr_val⦅int64 p⦆ → int64 ⟦
+    yield p ·
+⟧
+
+// Page-safe SWAR 8-byte-at-a-time string byte length (no 1 MB cap)
+process str_byte_len_fast⦅text s⦆ → int64 ⟦
+    when _str_is_null⦅s⦆ ≡ 1 ⟦ yield 0 · ⟧
+    int64 ptr ↦ _str_ptr_val⦅s⦆ ·
+    int64 i ↦ 0 ·
+    cycle ((ptr ⊕ i) & 7) ≠ 0 ⟦
+        when pe_get_byte⦅s ⸴ i⦆ ≡ 0 ⟦ yield i · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    int64 mask01 ↦ 72340172838076673 ·
+    int64 mask80 ↦ 0 ⊖ 9187201950435737472 ·
+    cycle 1 ≡ 1 ⟦
+        int64 w ↦ pe_get_u64⦅s ⸴ i⦆ ·
+        int64 has_nul ↦ (w ⊖ mask01) & (w ^ (0 ⊖ 1)) & mask80 ·
+        when has_nul ≠ 0 ⟦
+            when (w & 255) ≡ 0 ⟦ yield i · ⟧
+            when ((w >> 8) & 255) ≡ 0 ⟦ yield i ⊕ 1 · ⟧
+            when ((w >> 16) & 255) ≡ 0 ⟦ yield i ⊕ 2 · ⟧
+            when ((w >> 24) & 255) ≡ 0 ⟦ yield i ⊕ 3 · ⟧
+            when ((w >> 32) & 255) ≡ 0 ⟦ yield i ⊕ 4 · ⟧
+            when ((w >> 40) & 255) ≡ 0 ⟦ yield i ⊕ 5 · ⟧
+            when ((w >> 48) & 255) ≡ 0 ⟦ yield i ⊕ 6 · ⟧
+            yield i ⊕ 7 ·
+        ⟧
+        i ← i ⊕ 8 ·
+    ⟧
+    yield i ·
+⟧
+
+process _str_eq_range⦅text haystack ⸴ int64 pos ⸴ text needle ⸴ int64 nlen⦆ → int64 ⟦
+    int64 j ↦ 0 ·
+    cycle j ⊕ 8 ≼ nlen ⟦
+        when pe_get_u64⦅haystack ⸴ pos ⊕ j⦆ ≠ pe_get_u64⦅needle ⸴ j⦆ ⟦ yield 0 · ⟧
+        j ← j ⊕ 8 ·
+    ⟧
+    cycle j ≺ nlen ⟦
+        when pe_get_byte⦅haystack ⸴ pos ⊕ j⦆ ≠ pe_get_byte⦅needle ⸴ j⦆ ⟦ yield 0 · ⟧
+        j ← j ⊕ 1 ·
+    ⟧
+    yield 1 ·
+⟧
+
+// Fast SWAR 64-bit word-at-a-time substring search with explicit lengths.
+// Returns byte offset of first occurrence, or -1 if not found.
+process str_find_fast_n⦅text haystack ⸴ int64 hlen ⸴ text needle ⸴ int64 nlen⦆ → int64 ⟦
+    when _str_is_null⦅needle⦆ ≡ 1 ∨ nlen ≼ 0 ⟦ yield 0 · ⟧
+    when _str_is_null⦅haystack⦆ ≡ 1 ∨ hlen ≺ nlen ⟦ yield 0 ⊖ 1 · ⟧
+
+    int64 b0 ↦ pe_get_byte⦅needle ⸴ 0⦆ ·
+    int64 mask01 ↦ 72340172838076673 ·
+    int64 mask80 ↦ 0 ⊖ 9187201950435737472 ·
+    int64 pat0 ↦ b0 ⊗ mask01 ·
+
+    when nlen ≡ 1 ⟦
+        int64 i1 ↦ 0 ·
+        int64 lim1 ↦ hlen ⊖ 8 ·
+        cycle i1 ≼ lim1 ⟦
+            int64 w1 ↦ pe_get_u64⦅haystack ⸴ i1⦆ ·
+            int64 x1 ↦ w1 ^ pat0 ·
+            int64 hit1 ↦ (x1 ⊖ mask01) & (x1 ^ (0 ⊖ 1)) & mask80 ·
+            when hit1 ≠ 0 ⟦
+                when (w1 & 255) ≡ b0 ⟦ yield i1 · ⟧
+                when ((w1 >> 8) & 255) ≡ b0 ⟦ yield i1 ⊕ 1 · ⟧
+                when ((w1 >> 16) & 255) ≡ b0 ⟦ yield i1 ⊕ 2 · ⟧
+                when ((w1 >> 24) & 255) ≡ b0 ⟦ yield i1 ⊕ 3 · ⟧
+                when ((w1 >> 32) & 255) ≡ b0 ⟦ yield i1 ⊕ 4 · ⟧
+                when ((w1 >> 40) & 255) ≡ b0 ⟦ yield i1 ⊕ 5 · ⟧
+                when ((w1 >> 48) & 255) ≡ b0 ⟦ yield i1 ⊕ 6 · ⟧
+                yield i1 ⊕ 7 ·
+            ⟧
+            i1 ← i1 ⊕ 8 ·
+        ⟧
+        cycle i1 ≺ hlen ⟦
+            when pe_get_byte⦅haystack ⸴ i1⦆ ≡ b0 ⟦ yield i1 · ⟧
+            i1 ← i1 ⊕ 1 ·
+        ⟧
+        yield 0 ⊖ 1 ·
+    ⟧
+
+    int64 last_off ↦ nlen ⊖ 1 ·
+    int64 blast ↦ pe_get_byte⦅needle ⸴ last_off⦆ ·
+    int64 mid_off ↦ nlen >> 1 ·
+    int64 bmid ↦ pe_get_byte⦅needle ⸴ mid_off⦆ ·
+    int64 pat_last ↦ blast ⊗ mask01 ·
+    int64 max_start ↦ hlen ⊖ nlen ·
+    int64 lim8 ↦ max_start ⊖ 7 ·
+    int64 i ↦ 0 ·
+
+    cycle i ≼ lim8 ⟦
+        int64 w0 ↦ pe_get_u64⦅haystack ⸴ i⦆ ·
+        int64 x0 ↦ w0 ^ pat0 ·
+        int64 h0 ↦ (x0 ⊖ mask01) & (x0 ^ (0 ⊖ 1)) & mask80 ·
+        when h0 ≠ 0 ⟦
+            int64 wl ↦ pe_get_u64⦅haystack ⸴ i ⊕ last_off⦆ ·
+            int64 xl ↦ wl ^ pat_last ·
+            int64 hl ↦ (xl ⊖ mask01) & (xl ^ (0 ⊖ 1)) & mask80 ·
+            int64 both ↦ h0 & hl ·
+            when both ≠ 0 ⟦
+                int64 k ↦ 0 ·
+                cycle k ≺ 8 ⟦
+                    when ((both >> ((k ⊗ 8) ⊕ 7)) & 1) ≠ 0 ⟦
+                        int64 pos ↦ i ⊕ k ·
+                        when pe_get_byte⦅haystack ⸴ pos ⊕ mid_off⦆ ≡ bmid ⟦
+                            when _str_eq_range⦅haystack ⸴ pos ⸴ needle ⸴ nlen⦆ ≡ 1 ⟦ yield pos · ⟧
+                        ⟧
+                    ⟧
+                    k ← k ⊕ 1 ·
+                ⟧
+            ⟧
+        ⟧
+        i ← i ⊕ 8 ·
+    ⟧
+
+    cycle i ≼ max_start ⟦
+        when pe_get_byte⦅haystack ⸴ i⦆ ≡ b0 ∧ pe_get_byte⦅haystack ⸴ i ⊕ last_off⦆ ≡ blast ∧ pe_get_byte⦅haystack ⸴ i ⊕ mid_off⦆ ≡ bmid ⟦
+            when _str_eq_range⦅haystack ⸴ i ⸴ needle ⸴ nlen⦆ ≡ 1 ⟦ yield i · ⟧
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+// Null-terminated convenience wrapper for fast substring search
+process str_find_fast⦅text haystack ⸴ text needle⦆ → int64 ⟦
+    when _str_is_null⦅needle⦆ ≡ 1 ⟦ yield 0 · ⟧
+    when _str_is_null⦅haystack⦆ ≡ 1 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 hlen ↦ str_byte_len_fast⦅haystack⦆ ·
+    int64 nlen ↦ str_byte_len_fast⦅needle⦆ ·
+    yield str_find_fast_n⦅haystack ⸴ hlen ⸴ needle ⸴ nlen⦆ ·
+⟧
+
+// Exact 64-bit FNV-1a hash using 8-byte loads to minimize memory roundtrips
+process str_hash_fnv1a⦅text s ⸴ int64 len⦆ → int64 ⟦
+    int64 h ↦ 0 ⊖ 3750763034362895579 ·
+    when _str_is_null⦅s⦆ ≡ 1 ∨ len ≼ 0 ⟦ yield h · ⟧
+    int64 prime ↦ 1099511628211 ·
+    int64 i ↦ 0 ·
+    cycle i ⊕ 8 ≼ len ⟦
+        int64 w ↦ pe_get_u64⦅s ⸴ i⦆ ·
+        h ← (h ^ (w & 255)) ⊗ prime ·
+        h ← (h ^ ((w >> 8) & 255)) ⊗ prime ·
+        h ← (h ^ ((w >> 16) & 255)) ⊗ prime ·
+        h ← (h ^ ((w >> 24) & 255)) ⊗ prime ·
+        h ← (h ^ ((w >> 32) & 255)) ⊗ prime ·
+        h ← (h ^ ((w >> 40) & 255)) ⊗ prime ·
+        h ← (h ^ ((w >> 48) & 255)) ⊗ prime ·
+        h ← (h ^ ((w >> 56) & 255)) ⊗ prime ·
+        i ← i ⊕ 8 ·
+    ⟧
+    cycle i ≺ len ⟦
+        h ← (h ^ pe_get_byte⦅s ⸴ i⦆) ⊗ prime ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield h ·
+⟧
+
+// Ultra-fast 64-bit word-at-a-time hash (8 bytes per multiply-xor step)
+process str_hash_word64⦅text s ⸴ int64 len⦆ → int64 ⟦
+    int64 h ↦ 0 ⊖ 3750763034362895579 ·
+    when _str_is_null⦅s⦆ ≡ 1 ∨ len ≼ 0 ⟦ yield h · ⟧
+    int64 m1 ↦ 7046029254386353131 ·
+    int64 m2 ↦ 0 ⊖ 4658895280553007687 ·
+    h ← h ^ len ·
+    int64 i ↦ 0 ·
+    cycle i ⊕ 8 ≼ len ⟦
+        int64 w ↦ pe_get_u64⦅s ⸴ i⦆ ·
+        h ← (h ^ w) ⊗ m1 ·
+        h ← h ^ (h >> 29) ·
+        i ← i ⊕ 8 ·
+    ⟧
+    when i ≺ len ⟦
+        int64 tail ↦ 0 ·
+        int64 sh ↦ 0 ·
+        cycle i ≺ len ⟦
+            tail ← tail | (pe_get_byte⦅s ⸴ i⦆ << sh) ·
+            sh ← sh ⊕ 8 ·
+            i ← i ⊕ 1 ·
+        ⟧
+        h ← (h ^ tail) ⊗ m1 ·
+    ⟧
+    h ← h ^ (h >> 30) ·
+    h ← h ⊗ m2 ·
+    h ← h ^ (h >> 27) ·
+    yield h ·
+⟧
+
+process str_hash_fnv1a_cstr⦅text s⦆ → int64 ⟦
+    when _str_is_null⦅s⦆ ≡ 1 ⟦ yield 0 ⊖ 3750763034362895579 · ⟧
+    int64 n ↦ str_byte_len_fast⦅s⦆ ·
+    yield str_hash_fnv1a⦅s ⸴ n⦆ ·
 ⟧

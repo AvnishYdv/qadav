@@ -87,6 +87,35 @@ process keccak_rc⦅int64 r⦆ → int64 ⟦
     yield 0 ·
 ⟧
 
+process _sha3_init_rc⦅int64 st_buf⦆ → int64 ⟦
+    int64 hb ↦ 0 ⊖ 9223372036854775807 ⊖ 1 ·
+    pe_set_u64⦅st_buf ⸴ 200 ⸴ 1⦆ ·
+    pe_set_u64⦅st_buf ⸴ 208 ⸴ 32898⦆ ·
+    pe_set_u64⦅st_buf ⸴ 216 ⸴ hb ⊕ 32906⦆ ·
+    pe_set_u64⦅st_buf ⸴ 224 ⸴ hb ⊕ 2147516416⦆ ·
+    pe_set_u64⦅st_buf ⸴ 232 ⸴ 32907⦆ ·
+    pe_set_u64⦅st_buf ⸴ 240 ⸴ 2147483649⦆ ·
+    pe_set_u64⦅st_buf ⸴ 248 ⸴ hb ⊕ 2147516545⦆ ·
+    pe_set_u64⦅st_buf ⸴ 256 ⸴ hb ⊕ 32777⦆ ·
+    pe_set_u64⦅st_buf ⸴ 264 ⸴ 138⦆ ·
+    pe_set_u64⦅st_buf ⸴ 272 ⸴ 136⦆ ·
+    pe_set_u64⦅st_buf ⸴ 280 ⸴ 2147516425⦆ ·
+    pe_set_u64⦅st_buf ⸴ 288 ⸴ 2147483658⦆ ·
+    pe_set_u64⦅st_buf ⸴ 296 ⸴ 2147516555⦆ ·
+    pe_set_u64⦅st_buf ⸴ 304 ⸴ hb ⊕ 139⦆ ·
+    pe_set_u64⦅st_buf ⸴ 312 ⸴ hb ⊕ 32905⦆ ·
+    pe_set_u64⦅st_buf ⸴ 320 ⸴ hb ⊕ 32771⦆ ·
+    pe_set_u64⦅st_buf ⸴ 328 ⸴ hb ⊕ 32770⦆ ·
+    pe_set_u64⦅st_buf ⸴ 336 ⸴ hb ⊕ 128⦆ ·
+    pe_set_u64⦅st_buf ⸴ 344 ⸴ 32778⦆ ·
+    pe_set_u64⦅st_buf ⸴ 352 ⸴ hb ⊕ 2147483658⦆ ·
+    pe_set_u64⦅st_buf ⸴ 360 ⸴ hb ⊕ 2147516545⦆ ·
+    pe_set_u64⦅st_buf ⸴ 368 ⸴ hb ⊕ 32896⦆ ·
+    pe_set_u64⦅st_buf ⸴ 376 ⸴ 2147483649⦆ ·
+    pe_set_u64⦅st_buf ⸴ 384 ⸴ hb ⊕ 2147516424⦆ ·
+    yield 0 ·
+⟧
+
 process keccak_f1600_buf⦅int64 st_buf⦆ → int64 ⟦
     int64 neg1 ↦ 0 ⊖ 1 ·
     int64 s0  ↦ pe_get_u64⦅st_buf ⸴ 0⦆ ·
@@ -157,8 +186,8 @@ process keccak_f1600_buf⦅int64 st_buf⦆ → int64 ⟦
         int64 B6  ↦ rol64_hw⦅s9  ^ D4 ⸴ 20⦆ ·
         int64 B1  ↦ rol64_hw⦅s6  ^ D1 ⸴ 44⦆ ·
 
-        // 3. Chi + 4. Iota (in-register state update)
-        int64 rc_val ↦ keccak_rc⦅rnd⦆ ·
+        // 3. Chi + 4. Iota (in-register state update, direct RC table lookup)
+        int64 rc_val ↦ pe_get_u64⦅st_buf ⸴ 200 ⊕ (rnd << 3)⦆ ·
         s0  ← (B0  ^ ((B1  ^ neg1) & B2))  ^ rc_val ·
         s1  ←  B1  ^ ((B2  ^ neg1) & B3) ·
         s2  ←  B2  ^ ((B3  ^ neg1) & B4) ·
@@ -233,6 +262,7 @@ process _sha3_load_u64_unaligned⦅int64 ptr ⸴ int64 off⦆ → int64 ⟦
 process _sha3_sponge_absorb⦅int64 msg_ptr ⸴ int64 msg_len ⸴ int64 rate_bytes ⸴ int64 st_buf⦆ → int64 ⟦
     int64 zi ↦ 0 ·
     cycle zi ≺ 200 ⟦ pe_set_u64⦅st_buf ⸴ zi ⸴ 0⦆ · zi ← zi ⊕ 8 · ⟧
+    _sha3_init_rc⦅st_buf⦆ ·
 
     int64 pos ↦ 0 ·
     // 1. Fast path for full blocks (8 bytes/op)
@@ -301,8 +331,144 @@ process sha3_256_bytes⦅int64 msg_ptr ⸴ int64 msg_len⦆ → Sha3Digest ⟦
     when msg_len ≺ 0 ∨ (msg_ptr ≡ 0 ∧ msg_len ≻ 0) ⟦
         yield record_init Sha3Digest ⟦ w0 ↦ 0 ⸴ w1 ↦ 0 ⸴ w2 ↦ 0 ⸴ w3 ↦ 0 ⟧ ·
     ⟧
-    int64 st_buf ↦ qadav_alloc⦅208⦆ ·
-    _sha3_sponge_absorb⦅msg_ptr ⸴ msg_len ⸴ 136 ⸴ st_buf⦆ ·
+    int64 st_buf ↦ qadav_alloc⦅400⦆ ·
+    _sha3_init_rc⦅st_buf⦆ ·
+    int64 pos ↦ 0 ·
+    when msg_len ≽ 136 ∧ (msg_ptr & 7) ≡ 0 ⟦
+        int64 neg1 ↦ 0 ⊖ 1 ·
+        int64 s0  ↦ 0 · int64 s1  ↦ 0 · int64 s2  ↦ 0 · int64 s3  ↦ 0 · int64 s4  ↦ 0 ·
+        int64 s5  ↦ 0 · int64 s6  ↦ 0 · int64 s7  ↦ 0 · int64 s8  ↦ 0 · int64 s9  ↦ 0 ·
+        int64 s10 ↦ 0 · int64 s11 ↦ 0 · int64 s12 ↦ 0 · int64 s13 ↦ 0 · int64 s14 ↦ 0 ·
+        int64 s15 ↦ 0 · int64 s16 ↦ 0 · int64 s17 ↦ 0 · int64 s18 ↦ 0 · int64 s19 ↦ 0 ·
+        int64 s20 ↦ 0 · int64 s21 ↦ 0 · int64 s22 ↦ 0 · int64 s23 ↦ 0 · int64 s24 ↦ 0 ·
+        cycle (pos ⊕ 136) ≼ msg_len ⟦
+            int64 bp ↦ msg_ptr ⊕ pos ·
+            s0  ← s0  ^ pe_get_u64⦅bp ⸴ 0⦆ ·
+            s1  ← s1  ^ pe_get_u64⦅bp ⸴ 8⦆ ·
+            s2  ← s2  ^ pe_get_u64⦅bp ⸴ 16⦆ ·
+            s3  ← s3  ^ pe_get_u64⦅bp ⸴ 24⦆ ·
+            s4  ← s4  ^ pe_get_u64⦅bp ⸴ 32⦆ ·
+            s5  ← s5  ^ pe_get_u64⦅bp ⸴ 40⦆ ·
+            s6  ← s6  ^ pe_get_u64⦅bp ⸴ 48⦆ ·
+            s7  ← s7  ^ pe_get_u64⦅bp ⸴ 56⦆ ·
+            s8  ← s8  ^ pe_get_u64⦅bp ⸴ 64⦆ ·
+            s9  ← s9  ^ pe_get_u64⦅bp ⸴ 72⦆ ·
+            s10 ← s10 ^ pe_get_u64⦅bp ⸴ 80⦆ ·
+            s11 ← s11 ^ pe_get_u64⦅bp ⸴ 88⦆ ·
+            s12 ← s12 ^ pe_get_u64⦅bp ⸴ 96⦆ ·
+            s13 ← s13 ^ pe_get_u64⦅bp ⸴ 104⦆ ·
+            s14 ← s14 ^ pe_get_u64⦅bp ⸴ 112⦆ ·
+            s15 ← s15 ^ pe_get_u64⦅bp ⸴ 120⦆ ·
+            s16 ← s16 ^ pe_get_u64⦅bp ⸴ 128⦆ ·
+            pos ← pos ⊕ 136 ·
+            int64 rnd ↦ 0 ·
+            cycle rnd ≺ 24 ⟦
+                int64 C0 ↦ s0 ^ s5 ^ s10 ^ s15 ^ s20 ·
+                int64 C1 ↦ s1 ^ s6 ^ s11 ^ s16 ^ s21 ·
+                int64 C2 ↦ s2 ^ s7 ^ s12 ^ s17 ^ s22 ·
+                int64 C3 ↦ s3 ^ s8 ^ s13 ^ s18 ^ s23 ·
+                int64 C4 ↦ s4 ^ s9 ^ s14 ^ s19 ^ s24 ·
+                int64 D0 ↦ C4 ^ rol64_hw⦅C1 ⸴ 1⦆ ·
+                int64 D1 ↦ C0 ^ rol64_hw⦅C2 ⸴ 1⦆ ·
+                int64 D2 ↦ C1 ^ rol64_hw⦅C3 ⸴ 1⦆ ·
+                int64 D3 ↦ C2 ^ rol64_hw⦅C4 ⸴ 1⦆ ·
+                int64 D4 ↦ C3 ^ rol64_hw⦅C0 ⸴ 1⦆ ·
+                int64 B0  ↦ s0  ^ D0 ·
+                int64 B10 ↦ rol64_hw⦅s1  ^ D1 ⸴ 1⦆ ·
+                int64 B7  ↦ rol64_hw⦅s10 ^ D0 ⸴ 3⦆ ·
+                int64 B11 ↦ rol64_hw⦅s7  ^ D2 ⸴ 6⦆ ·
+                int64 B17 ↦ rol64_hw⦅s11 ^ D1 ⸴ 10⦆ ·
+                int64 B18 ↦ rol64_hw⦅s17 ^ D2 ⸴ 15⦆ ·
+                int64 B3  ↦ rol64_hw⦅s18 ^ D3 ⸴ 21⦆ ·
+                int64 B5  ↦ rol64_hw⦅s3  ^ D3 ⸴ 28⦆ ·
+                int64 B16 ↦ rol64_hw⦅s5  ^ D0 ⸴ 36⦆ ·
+                int64 B8  ↦ rol64_hw⦅s16 ^ D1 ⸴ 45⦆ ·
+                int64 B21 ↦ rol64_hw⦅s8  ^ D3 ⸴ 55⦆ ·
+                int64 B24 ↦ rol64_hw⦅s21 ^ D1 ⸴ 2⦆ ·
+                int64 B4  ↦ rol64_hw⦅s24 ^ D4 ⸴ 14⦆ ·
+                int64 B15 ↦ rol64_hw⦅s4  ^ D4 ⸴ 27⦆ ·
+                int64 B23 ↦ rol64_hw⦅s15 ^ D0 ⸴ 41⦆ ·
+                int64 B19 ↦ rol64_hw⦅s23 ^ D3 ⸴ 56⦆ ·
+                int64 B13 ↦ rol64_hw⦅s19 ^ D4 ⸴ 8⦆ ·
+                int64 B12 ↦ rol64_hw⦅s13 ^ D3 ⸴ 25⦆ ·
+                int64 B2  ↦ rol64_hw⦅s12 ^ D2 ⸴ 43⦆ ·
+                int64 B20 ↦ rol64_hw⦅s2  ^ D2 ⸴ 62⦆ ·
+                int64 B14 ↦ rol64_hw⦅s20 ^ D0 ⸴ 18⦆ ·
+                int64 B22 ↦ rol64_hw⦅s14 ^ D4 ⸴ 39⦆ ·
+                int64 B9  ↦ rol64_hw⦅s22 ^ D2 ⸴ 61⦆ ·
+                int64 B6  ↦ rol64_hw⦅s9  ^ D4 ⸴ 20⦆ ·
+                int64 B1  ↦ rol64_hw⦅s6  ^ D1 ⸴ 44⦆ ·
+                int64 rc_val ↦ pe_get_u64⦅st_buf ⸴ 200 ⊕ (rnd << 3)⦆ ·
+                s0  ← (B0  ^ ((B1  ^ neg1) & B2))  ^ rc_val ·
+                s1  ←  B1  ^ ((B2  ^ neg1) & B3) ·
+                s2  ←  B2  ^ ((B3  ^ neg1) & B4) ·
+                s3  ←  B3  ^ ((B4  ^ neg1) & B0) ·
+                s4  ←  B4  ^ ((B0  ^ neg1) & B1) ·
+                s5  ←  B5  ^ ((B6  ^ neg1) & B7) ·
+                s6  ←  B6  ^ ((B7  ^ neg1) & B8) ·
+                s7  ←  B7  ^ ((B8  ^ neg1) & B9) ·
+                s8  ←  B8  ^ ((B9  ^ neg1) & B5) ·
+                s9  ←  B9  ^ ((B5  ^ neg1) & B6) ·
+                s10 ←  B10 ^ ((B11 ^ neg1) & B12) ·
+                s11 ←  B11 ^ ((B12 ^ neg1) & B13) ·
+                s12 ←  B12 ^ ((B13 ^ neg1) & B14) ·
+                s13 ←  B13 ^ ((B14 ^ neg1) & B10) ·
+                s14 ←  B14 ^ ((B10 ^ neg1) & B11) ·
+                s15 ←  B15 ^ ((B16 ^ neg1) & B17) ·
+                s16 ←  B16 ^ ((B17 ^ neg1) & B18) ·
+                s17 ←  B17 ^ ((B18 ^ neg1) & B19) ·
+                s18 ←  B18 ^ ((B19 ^ neg1) & B15) ·
+                s19 ←  B19 ^ ((B15 ^ neg1) & B16) ·
+                s20 ←  B20 ^ ((B21 ^ neg1) & B22) ·
+                s21 ←  B21 ^ ((B22 ^ neg1) & B23) ·
+                s22 ←  B22 ^ ((B23 ^ neg1) & B24) ·
+                s23 ←  B23 ^ ((B24 ^ neg1) & B20) ·
+                s24 ←  B24 ^ ((B20 ^ neg1) & B21) ·
+                rnd ← rnd ⊕ 1 ·
+            ⟧
+        ⟧
+        pe_set_u64⦅st_buf ⸴ 0   ⸴ s0⦆ ·  pe_set_u64⦅st_buf ⸴ 8   ⸴ s1⦆ ·
+        pe_set_u64⦅st_buf ⸴ 16  ⸴ s2⦆ ·  pe_set_u64⦅st_buf ⸴ 24  ⸴ s3⦆ ·
+        pe_set_u64⦅st_buf ⸴ 32  ⸴ s4⦆ ·  pe_set_u64⦅st_buf ⸴ 40  ⸴ s5⦆ ·
+        pe_set_u64⦅st_buf ⸴ 48  ⸴ s6⦆ ·  pe_set_u64⦅st_buf ⸴ 56  ⸴ s7⦆ ·
+        pe_set_u64⦅st_buf ⸴ 64  ⸴ s8⦆ ·  pe_set_u64⦅st_buf ⸴ 72  ⸴ s9⦆ ·
+        pe_set_u64⦅st_buf ⸴ 80  ⸴ s10⦆ · pe_set_u64⦅st_buf ⸴ 88  ⸴ s11⦆ ·
+        pe_set_u64⦅st_buf ⸴ 96  ⸴ s12⦆ · pe_set_u64⦅st_buf ⸴ 104 ⸴ s13⦆ ·
+        pe_set_u64⦅st_buf ⸴ 112 ⸴ s14⦆ · pe_set_u64⦅st_buf ⸴ 120 ⸴ s15⦆ ·
+        pe_set_u64⦅st_buf ⸴ 128 ⸴ s16⦆ · pe_set_u64⦅st_buf ⸴ 136 ⸴ s17⦆ ·
+        pe_set_u64⦅st_buf ⸴ 144 ⸴ s18⦆ · pe_set_u64⦅st_buf ⸴ 152 ⸴ s19⦆ ·
+        pe_set_u64⦅st_buf ⸴ 160 ⸴ s20⦆ · pe_set_u64⦅st_buf ⸴ 168 ⸴ s21⦆ ·
+        pe_set_u64⦅st_buf ⸴ 176 ⸴ s22⦆ · pe_set_u64⦅st_buf ⸴ 184 ⸴ s23⦆ ·
+        pe_set_u64⦅st_buf ⸴ 192 ⸴ s24⦆ ·
+        // Process remaining tail (< 136 bytes)
+        int64 blk_t ↦ qadav_alloc⦅144⦆ ·
+        int64 zbt ↦ 0 ·
+        cycle zbt ≺ 136 ⟦ pe_set_u64⦅blk_t ⸴ zbt ⸴ 0⦆ · zbt ← zbt ⊕ 8 · ⟧
+        int64 rem_t ↦ msg_len ⊖ pos ·
+        int64 cit ↦ 0 ·
+        when rem_t ≽ 8 ⟦
+            int64 tptr ↦ msg_ptr ⊕ pos ·
+            cycle (cit ⊕ 8) ≼ rem_t ⟦
+                pe_set_u64⦅blk_t ⸴ cit ⸴ pe_get_u64⦅tptr ⸴ cit⦆⦆ ·
+                cit ← cit ⊕ 8 ·
+            ⟧
+        ⟧
+        cycle cit ≺ rem_t ⟦
+            pe_set_byte⦅blk_t ⸴ cit ⸴ pe_get_byte⦅msg_ptr ⸴ pos ⊕ cit⦆⦆ ·
+            cit ← cit ⊕ 1 ·
+        ⟧
+        pe_set_byte⦅blk_t ⸴ rem_t ⸴ 6⦆ ·
+        int64 blast_t ↦ pe_get_byte⦅blk_t ⸴ 135⦆ ·
+        pe_set_byte⦅blk_t ⸴ 135 ⸴ blast_t ^ 128⦆ ·
+        int64 lft ↦ 0 ·
+        cycle lft ≺ 136 ⟦
+            pe_set_u64⦅st_buf ⸴ lft ⸴ pe_get_u64⦅st_buf ⸴ lft⦆ ^ pe_get_u64⦅blk_t ⸴ lft⦆⦆ ·
+            lft ← lft ⊕ 8 ·
+        ⟧
+        keccak_f1600_buf⦅st_buf⦆ ·
+    ⟧ otherwise ⟦
+        _sha3_sponge_absorb⦅msg_ptr ⸴ msg_len ⸴ 136 ⸴ st_buf⦆ ·
+    ⟧
     Sha3Digest dig ↦ record_init Sha3Digest ⟦
         w0 ↦ pe_get_u64⦅st_buf ⸴ 0⦆ ⸴
         w1 ↦ pe_get_u64⦅st_buf ⸴ 8⦆ ⸴
@@ -320,7 +486,7 @@ process sha3_512_bytes⦅int64 msg_ptr ⸴ int64 msg_len⦆ → Sha3_512Digest �
             w4 ↦ 0 ⸴ w5 ↦ 0 ⸴ w6 ↦ 0 ⸴ w7 ↦ 0
         ⟧ ·
     ⟧
-    int64 st_buf ↦ qadav_alloc⦅208⦆ ·
+    int64 st_buf ↦ qadav_alloc⦅400⦆ ·
     _sha3_sponge_absorb⦅msg_ptr ⸴ msg_len ⸴ 72 ⸴ st_buf⦆ ·
     Sha3_512Digest dig ↦ record_init Sha3_512Digest ⟦
         w0 ↦ pe_get_u64⦅st_buf ⸴ 0⦆ ⸴

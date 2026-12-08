@@ -2,6 +2,9 @@
 // Qadav Standard Library: Expanded Math & Numerical Foundation
 // Pure Qadav Source — Zero C, Zero Go, Zero Python
 
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
 process pi⦅⦆ → float64 ⟦
     yield 3.141592653589793 ·
 ⟧
@@ -187,4 +190,337 @@ process dot_product_vec4⦅int64 a1 ⸴ int64 a2 ⸴ int64 a3 ⸴ int64 a4 ⸴ i
 process norm_squared_vec4⦅int64 a1 ⸴ int64 a2 ⸴ int64 a3 ⸴ int64 a4⦆ → int64 ⟦
     int64 dot ↦ dot_product_vec4⦅a1 ⸴ a2 ⸴ a3 ⸴ a4 ⸴ a1 ⸴ a2 ⸴ a3 ⸴ a4⦆ ·
     yield dot ·
+⟧
+
+// ============================================================================
+// High-Precision Float64 Square Root, Trigonometry, N-Body & Radix-2 FFT
+// ============================================================================
+
+process _math_alloc_f64⦅int64 n⦆ → array<float64> ⟦
+    int64 safe_n ↦ n ·
+    when safe_n ≺ 0 ⟦ safe_n ← 0 · ⟧
+    int64 alloc_n ↦ safe_n ·
+    when alloc_n ≼ 0 ⟦ alloc_n ← 1 · ⟧
+    int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 data ↦ VirtualAlloc⦅0 ⸴ (alloc_n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ ·
+    pe_set_u64⦅hdr ⸴ 8 ⸴ safe_n⦆ ·
+    pe_set_u64⦅hdr ⸴ 16 ⸴ safe_n⦆ ·
+    yield hdr ·
+⟧
+
+process _math_sqrt⦅float64 x⦆ → float64 ⟦
+    when x ≼ 0.0 ⟦ yield 0.0 · ⟧
+    when x ≽ 0.25 ∧ x ≺ 4.0 ⟦
+        float64 g0 ↦ 0.41731 ⊕ (0.59016 ⊗ x) ·
+        g0 ← 0.5 ⊗ (g0 ⊕ (x ⊘ g0)) ·
+        g0 ← 0.5 ⊗ (g0 ⊕ (x ⊘ g0)) ·
+        g0 ← 0.5 ⊗ (g0 ⊕ (x ⊘ g0)) ·
+        g0 ← 0.5 ⊗ (g0 ⊕ (x ⊘ g0)) ·
+        g0 ← 0.5 ⊗ (g0 ⊕ (x ⊘ g0)) ·
+        yield g0 ·
+    ⟧
+    float64 prod ↦ x ·
+    float64 scale ↦ 1.0 ·
+    int64 it ↦ 0 ·
+    cycle prod ≽ 16.0 ∧ it ≺ 64 ⟦
+        prod ← prod ⊗ 0.0625 ·
+        scale ← scale ⊗ 4.0 ·
+        it ← it ⊕ 1 ·
+    ⟧
+    cycle prod ≽ 1.0 ∧ it ≺ 64 ⟦
+        prod ← prod ⊗ 0.25 ·
+        scale ← scale ⊗ 2.0 ·
+        it ← it ⊕ 1 ·
+    ⟧
+    it ← 0 ·
+    cycle prod ≺ 0.0625 ∧ it ≺ 64 ⟦
+        prod ← prod ⊗ 16.0 ·
+        scale ← scale ⊗ 0.25 ·
+        it ← it ⊕ 1 ·
+    ⟧
+    cycle prod ≺ 0.25 ∧ it ≺ 64 ⟦
+        prod ← prod ⊗ 4.0 ·
+        scale ← scale ⊗ 0.5 ·
+        it ← it ⊕ 1 ·
+    ⟧
+    float64 g ↦ 0.41731 ⊕ (0.59016 ⊗ prod) ·
+    g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) ·
+    g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) ·
+    g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) ·
+    g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) ·
+    g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) ·
+    yield g ⊗ scale ·
+⟧
+
+process sqrt_f64⦅float64 x⦆ → float64 ⟦
+    yield _math_sqrt⦅x⦆ ·
+⟧
+
+process _math_sin_core⦅float64 t⦆ → float64 ⟦
+    float64 t2 ↦ t ⊗ t ·
+    float64 p ↦ 1.0 ⊖ (t2 ⊗ 0.004761904761904762) ·
+    p ← 1.0 ⊖ (t2 ⊗ 0.00641025641025641 ⊗ p) ·
+    p ← 1.0 ⊖ (t2 ⊗ 0.00909090909090909 ⊗ p) ·
+    p ← 1.0 ⊖ (t2 ⊗ 0.013888888888888888 ⊗ p) ·
+    p ← 1.0 ⊖ (t2 ⊗ 0.023809523809523808 ⊗ p) ·
+    p ← 1.0 ⊖ (t2 ⊗ 0.05 ⊗ p) ·
+    p ← 1.0 ⊖ (t2 ⊗ 0.16666666666666666 ⊗ p) ·
+    yield t ⊗ p ·
+⟧
+
+process _math_cos_core⦅float64 t⦆ → float64 ⟦
+    float64 t2 ↦ t ⊗ t ·
+    float64 p ↦ 1.0 ⊖ (t2 ⊗ 0.004166666666666667) ·
+    p ← 1.0 ⊖ (t2 ⊗ 0.005494505494505495 ⊗ p) ·
+    p ← 1.0 ⊖ (t2 ⊗ 0.007575757575757576 ⊗ p) ·
+    p ← 1.0 ⊖ (t2 ⊗ 0.011111111111111112 ⊗ p) ·
+    p ← 1.0 ⊖ (t2 ⊗ 0.017857142857142856 ⊗ p) ·
+    p ← 1.0 ⊖ (t2 ⊗ 0.03333333333333333 ⊗ p) ·
+    p ← 1.0 ⊖ (t2 ⊗ 0.08333333333333333 ⊗ p) ·
+    p ← 1.0 ⊖ (t2 ⊗ 0.5 ⊗ p) ·
+    yield p ·
+⟧
+
+process _math_reduce_pi⦅float64 x⦆ → float64 ⟦
+    float64 two_pi ↦ 6.283185307179586 ·
+    float64 pi_v ↦ 3.141592653589793 ·
+    float64 y ↦ x ·
+    when y ≻ two_pi ∨ y ≺ (0.0 ⊖ two_pi) ⟦
+        int64 q ↦ y ⊘ two_pi ·
+        float64 qf ↦ q ·
+        y ← y ⊖ (qf ⊗ two_pi) ·
+    ⟧
+    cycle y ≻ pi_v ⟦ y ← y ⊖ two_pi · ⟧
+    cycle y ≺ (0.0 ⊖ pi_v) ⟦ y ← y ⊕ two_pi · ⟧
+    yield y ·
+⟧
+
+process sin_f64⦅float64 x⦆ → float64 ⟦
+    float64 pi_v ↦ 3.141592653589793 ·
+    float64 half_pi ↦ 1.5707963267948966 ·
+    float64 qtr_pi ↦ 0.7853981633974483 ·
+    float64 tq_pi ↦ 2.356194490192345 ·
+    float64 y ↦ _math_reduce_pi⦅x⦆ ·
+    when y ≻ tq_pi ⟦
+        y ← pi_v ⊖ y ·
+    ⟧ otherwise ⟦
+        when y ≺ (0.0 ⊖ tq_pi) ⟦
+            y ← (0.0 ⊖ pi_v) ⊖ y ·
+        ⟧
+    ⟧
+    when y ≻ qtr_pi ⟦
+        yield _math_cos_core⦅half_pi ⊖ y⦆ ·
+    ⟧
+    when y ≺ (0.0 ⊖ qtr_pi) ⟦
+        yield 0.0 ⊖ _math_cos_core⦅half_pi ⊕ y⦆ ·
+    ⟧
+    yield _math_sin_core⦅y⦆ ·
+⟧
+
+process cos_f64⦅float64 x⦆ → float64 ⟦
+    float64 pi_v ↦ 3.141592653589793 ·
+    float64 half_pi ↦ 1.5707963267948966 ·
+    float64 qtr_pi ↦ 0.7853981633974483 ·
+    float64 tq_pi ↦ 2.356194490192345 ·
+    float64 y ↦ _math_reduce_pi⦅x⦆ ·
+    when y ≺ 0.0 ⟦ y ← 0.0 ⊖ y · ⟧
+    when y ≻ tq_pi ⟦
+        yield 0.0 ⊖ _math_cos_core⦅pi_v ⊖ y⦆ ·
+    ⟧
+    when y ≻ qtr_pi ⟦
+        yield _math_sin_core⦅half_pi ⊖ y⦆ ·
+    ⟧
+    yield _math_cos_core⦅y⦆ ·
+⟧
+
+// Real float64 N-Body gravitational simulation using _math_sqrt and symmetric force accumulation.
+// Returns total mechanical energy (KE + PE) after `steps` timesteps.
+process nbody_bench_f64⦅int64 n_bodies ⸴ int64 steps⦆ → float64 ⟦
+    when n_bodies ≼ 0 ∨ steps ≺ 0 ⟦ yield 0.0 · ⟧
+    array<float64> px ↦ _math_alloc_f64⦅n_bodies⦆ ·
+    array<float64> py ↦ _math_alloc_f64⦅n_bodies⦆ ·
+    array<float64> pz ↦ _math_alloc_f64⦅n_bodies⦆ ·
+    array<float64> vx ↦ _math_alloc_f64⦅n_bodies⦆ ·
+    array<float64> vy ↦ _math_alloc_f64⦅n_bodies⦆ ·
+    array<float64> vz ↦ _math_alloc_f64⦅n_bodies⦆ ·
+    array<float64> mass ↦ _math_alloc_f64⦅n_bodies⦆ ·
+
+    int64 rng ↦ 1337 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n_bodies ⟦
+        rng ← ((rng ⊗ 1103515245) ⊕ 12345) & 2147483647 ·
+        px[i] ← (((rng ⊖ 1073741824) ⊗ 1.0) ⊘ 1073741824.0) ⊗ 10.0 ·
+        rng ← ((rng ⊗ 1103515245) ⊕ 12345) & 2147483647 ·
+        py[i] ← (((rng ⊖ 1073741824) ⊗ 1.0) ⊘ 1073741824.0) ⊗ 10.0 ·
+        rng ← ((rng ⊗ 1103515245) ⊕ 12345) & 2147483647 ·
+        pz[i] ← (((rng ⊖ 1073741824) ⊗ 1.0) ⊘ 1073741824.0) ⊗ 10.0 ·
+        rng ← ((rng ⊗ 1103515245) ⊕ 12345) & 2147483647 ·
+        vx[i] ← (((rng ⊖ 1073741824) ⊗ 1.0) ⊘ 1073741824.0) ⊗ 0.25 ·
+        rng ← ((rng ⊗ 1103515245) ⊕ 12345) & 2147483647 ·
+        vy[i] ← (((rng ⊖ 1073741824) ⊗ 1.0) ⊘ 1073741824.0) ⊗ 0.25 ·
+        rng ← ((rng ⊗ 1103515245) ⊕ 12345) & 2147483647 ·
+        vz[i] ← (((rng ⊖ 1073741824) ⊗ 1.0) ⊘ 1073741824.0) ⊗ 0.25 ·
+        rng ← ((rng ⊗ 1103515245) ⊕ 12345) & 2147483647 ·
+        mass[i] ← 0.5 ⊕ ((rng ⊗ 1.0) ⊘ 2147483647.0) ·
+        i ← i ⊕ 1 ·
+    ⟧
+
+    float64 dt ↦ 0.01 ·
+    float64 eps2 ↦ 0.01 ·
+    int64 s ↦ 0 ·
+    cycle s ≺ steps ⟦
+        i ← 0 ·
+        cycle i ≺ n_bodies ⟦
+            float64 pxi ↦ px[i] ·
+            float64 pyi ↦ py[i] ·
+            float64 pzi ↦ pz[i] ·
+            float64 mi ↦ mass[i] ·
+            float64 dvxi ↦ 0.0 ·
+            float64 dvyi ↦ 0.0 ·
+            float64 dvzi ↦ 0.0 ·
+            int64 j ↦ i ⊕ 1 ·
+            cycle j ≺ n_bodies ⟦
+                float64 dx ↦ pxi ⊖ px[j] ·
+                float64 dy ↦ pyi ⊖ py[j] ·
+                float64 dz ↦ pzi ⊖ pz[j] ·
+                float64 dsq ↦ (dx ⊗ dx) ⊕ (dy ⊗ dy) ⊕ (dz ⊗ dz) ⊕ eps2 ·
+                float64 dist ↦ _math_sqrt⦅dsq⦆ ·
+                float64 mag ↦ dt ⊘ (dsq ⊗ dist) ·
+                float64 fm_j ↦ mass[j] ⊗ mag ·
+                float64 fm_i ↦ mi ⊗ mag ·
+                dvxi ← dvxi ⊖ (dx ⊗ fm_j) ·
+                dvyi ← dvyi ⊖ (dy ⊗ fm_j) ·
+                dvzi ← dvzi ⊖ (dz ⊗ fm_j) ·
+                vx[j] ← vx[j] ⊕ (dx ⊗ fm_i) ·
+                vy[j] ← vy[j] ⊕ (dy ⊗ fm_i) ·
+                vz[j] ← vz[j] ⊕ (dz ⊗ fm_i) ·
+                j ← j ⊕ 1 ·
+            ⟧
+            vx[i] ← vx[i] ⊕ dvxi ·
+            vy[i] ← vy[i] ⊕ dvyi ·
+            vz[i] ← vz[i] ⊕ dvzi ·
+            i ← i ⊕ 1 ·
+        ⟧
+        i ← 0 ·
+        cycle i ≺ n_bodies ⟦
+            px[i] ← px[i] ⊕ (dt ⊗ vx[i]) ·
+            py[i] ← py[i] ⊕ (dt ⊗ vy[i]) ·
+            pz[i] ← pz[i] ⊕ (dt ⊗ vz[i]) ·
+            i ← i ⊕ 1 ·
+        ⟧
+        s ← s ⊕ 1 ·
+    ⟧
+
+    float64 ke ↦ 0.0 ·
+    float64 pe ↦ 0.0 ·
+    i ← 0 ·
+    cycle i ≺ n_bodies ⟦
+        float64 vxi ↦ vx[i] ·
+        float64 vyi ↦ vy[i] ·
+        float64 vzi ↦ vz[i] ·
+        ke ← ke ⊕ (0.5 ⊗ mass[i] ⊗ ((vxi ⊗ vxi) ⊕ (vyi ⊗ vyi) ⊕ (vzi ⊗ vzi))) ·
+        int64 j2 ↦ i ⊕ 1 ·
+        cycle j2 ≺ n_bodies ⟦
+            float64 dx2 ↦ px[i] ⊖ px[j2] ·
+            float64 dy2 ↦ py[i] ⊖ py[j2] ·
+            float64 dz2 ↦ pz[i] ⊖ pz[j2] ·
+            float64 r ↦ _math_sqrt⦅(dx2 ⊗ dx2) ⊕ (dy2 ⊗ dy2) ⊕ (dz2 ⊗ dz2) ⊕ eps2⦆ ·
+            pe ← pe ⊖ ((mass[i] ⊗ mass[j2]) ⊘ r) ·
+            j2 ← j2 ⊕ 1 ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield ke ⊕ pe ·
+⟧
+
+// In-place Radix-2 Cooley-Tukey DIT FFT on N complex points (re, im of length >= n, n power of 2).
+// Returns 0 on success, -1 on invalid arguments.
+process fft_radix2_f64⦅array<float64> re ⸴ array<float64> im ⸴ int64 n⦆ → int64 ⟦
+    when n ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when (n & (n ⊖ 1)) ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when arr_len⦅re⦆ ≺ n ∨ arr_len⦅im⦆ ≺ n ⟦ yield 0 ⊖ 1 · ⟧
+    when n ≡ 1 ⟦ yield 0 · ⟧
+
+    // Bit-reversal permutation
+    int64 i ↦ 1 ·
+    int64 j ↦ 0 ·
+    cycle i ≺ n ⟦
+        int64 bit ↦ n >> 1 ·
+        cycle (j & bit) ≠ 0 ⟦
+            j ← j ^ bit ·
+            bit ← bit >> 1 ·
+        ⟧
+        j ← j ^ bit ·
+        when i ≺ j ⟦
+            float64 tr ↦ re[i] ·
+            re[i] ← re[j] ·
+            re[j] ← tr ·
+            float64 ti ↦ im[i] ·
+            im[i] ← im[j] ·
+            im[j] ← ti ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+
+    float64 two_pi ↦ 6.283185307179586 ·
+    int64 len ↦ 2 ·
+    cycle len ≼ n ⟦
+        int64 half ↦ len >> 1 ·
+        float64 ang ↦ (0.0 ⊖ two_pi) ⊘ (len ⊗ 1.0) ·
+        when half ≼ 64 ⟦
+            float64 wlen_re ↦ cos_f64⦅ang⦆ ·
+            float64 wlen_im ↦ sin_f64⦅ang⦆ ·
+            int64 blk_i ↦ 0 ·
+            cycle blk_i ≺ n ⟦
+                float64 w_re ↦ 1.0 ·
+                float64 w_im ↦ 0.0 ·
+                int64 k ↦ 0 ·
+                cycle k ≺ half ⟦
+                    int64 idx0 ↦ blk_i ⊕ k ·
+                    int64 idx1 ↦ idx0 ⊕ half ·
+                    float64 u_re ↦ re[idx0] ·
+                    float64 u_im ↦ im[idx0] ·
+                    float64 r1 ↦ re[idx1] ·
+                    float64 i1 ↦ im[idx1] ·
+                    float64 v_re ↦ (r1 ⊗ w_re) ⊖ (i1 ⊗ w_im) ·
+                    float64 v_im ↦ (r1 ⊗ w_im) ⊕ (i1 ⊗ w_re) ·
+                    re[idx0] ← u_re ⊕ v_re ·
+                    im[idx0] ← u_im ⊕ v_im ·
+                    re[idx1] ← u_re ⊖ v_re ·
+                    im[idx1] ← u_im ⊖ v_im ·
+                    float64 nw_re ↦ (w_re ⊗ wlen_re) ⊖ (w_im ⊗ wlen_im) ·
+                    w_im ← (w_re ⊗ wlen_im) ⊕ (w_im ⊗ wlen_re) ·
+                    w_re ← nw_re ·
+                    k ← k ⊕ 1 ·
+                ⟧
+                blk_i ← blk_i ⊕ len ·
+            ⟧
+        ⟧ otherwise ⟦
+            int64 k2 ↦ 0 ·
+            cycle k2 ≺ half ⟦
+                float64 theta ↦ (k2 ⊗ 1.0) ⊗ ang ·
+                float64 w_re2 ↦ cos_f64⦅theta⦆ ·
+                float64 w_im2 ↦ sin_f64⦅theta⦆ ·
+                int64 idx0_2 ↦ k2 ·
+                cycle idx0_2 ≺ n ⟦
+                    int64 idx1_2 ↦ idx0_2 ⊕ half ·
+                    float64 u_re2 ↦ re[idx0_2] ·
+                    float64 u_im2 ↦ im[idx0_2] ·
+                    float64 r1_2 ↦ re[idx1_2] ·
+                    float64 i1_2 ↦ im[idx1_2] ·
+                    float64 v_re2 ↦ (r1_2 ⊗ w_re2) ⊖ (i1_2 ⊗ w_im2) ·
+                    float64 v_im2 ↦ (r1_2 ⊗ w_im2) ⊕ (i1_2 ⊗ w_re2) ·
+                    re[idx0_2] ← u_re2 ⊕ v_re2 ·
+                    im[idx0_2] ← u_im2 ⊕ v_im2 ·
+                    re[idx1_2] ← u_re2 ⊖ v_re2 ·
+                    im[idx1_2] ← u_im2 ⊖ v_im2 ·
+                    idx0_2 ← idx0_2 ⊕ len ·
+                ⟧
+                k2 ← k2 ⊕ 1 ·
+            ⟧
+        ⟧
+        len ← len << 1 ·
+    ⟧
+    yield 0 ·
 ⟧

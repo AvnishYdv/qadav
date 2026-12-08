@@ -1,0 +1,61 @@
+// stdlib/qadav_dll_exports.ydv
+// Qadav Standard Library: Zero-Copy Cross-Language Win64 DLL Exports (--dll --ir-backend)
+// Exports AVX2+FMA MatMul+ReLU and FIPS-202 SHA3-256 for C/Python/Rust FFI
+
+import sha3 ·
+
+declare i64 @avx2_fma_mm_relu(i64)
+declare i64 @cpuid_leaf7_ebx()
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+// Zero-copy MatMul+Bias+ReLU on caller-owned row-major float64 buffers:
+//   C[M x N] = max(0.0, A[M x K] * B[K x N] + (bias != 0 ? bias[N] : 0))
+// Returns 0 on success, -1 on invalid args, -2 if AVX2 is unsupported, -3 on alloc fail.
+export process qadav_mm_relu_f64⦅int64 a_ptr ⸴ int64 b_ptr ⸴ int64 bias_ptr ⸴ int64 c_ptr ⸴ int64 m ⸴ int64 k ⸴ int64 n⦆ → int64 ⟦
+    when a_ptr ≡ 0 ∨ b_ptr ≡ 0 ∨ c_ptr ≡ 0 ∨ m ≼ 0 ∨ k ≼ 0 ∨ n ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when (cpuid_leaf7_ebx⦅⦆ & 32) ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 ws ↦ VirtualAlloc⦅0 ⸴ 128 ⸴ 12288 ⸴ 4⦆ ·
+    when ws ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
+    int64 ahdr ↦ ws ⊕ 64 ·
+    int64 bhdr ↦ ws ⊕ 72 ·
+    int64 biashdr ↦ ws ⊕ 80 ·
+    int64 chdr ↦ ws ⊕ 88 ·
+    pe_set_u64⦅ahdr ⸴ 0 ⸴ a_ptr⦆ ·
+    pe_set_u64⦅bhdr ⸴ 0 ⸴ b_ptr⦆ ·
+    pe_set_u64⦅chdr ⸴ 0 ⸴ c_ptr⦆ ·
+    pe_set_u64⦅ws ⸴ 0 ⸴ ahdr⦆ ·
+    pe_set_u64⦅ws ⸴ 8 ⸴ bhdr⦆ ·
+    when bias_ptr ≠ 0 ⟦
+        pe_set_u64⦅biashdr ⸴ 0 ⸴ bias_ptr⦆ ·
+        pe_set_u64⦅ws ⸴ 16 ⸴ biashdr⦆ ·
+    ⟧ otherwise ⟦
+        pe_set_u64⦅ws ⸴ 16 ⸴ 0⦆ ·
+    ⟧
+    pe_set_u64⦅ws ⸴ 24 ⸴ chdr⦆ ·
+    pe_set_u64⦅ws ⸴ 32 ⸴ m⦆ ·
+    pe_set_u64⦅ws ⸴ 40 ⸴ k⦆ ·
+    pe_set_u64⦅ws ⸴ 48 ⸴ n⦆ ·
+    pe_set_u64⦅ws ⸴ 56 ⸴ 1⦆ ·
+    int64 _rc ↦ avx2_fma_mm_relu⦅ws⦆ ·
+    VirtualFree⦅ws ⸴ 0 ⸴ 32768⦆ ·
+    yield 0 ·
+⟧
+
+// Zero-copy FIPS-202 SHA3-256 returning first 64-bit digest word (little-endian w0)
+export process qadav_sha3_256_w0⦅int64 msg_ptr ⸴ int64 msg_len⦆ → int64 ⟦
+    Sha3Digest dig ↦ sha3_256_bytes⦅msg_ptr ⸴ msg_len⦆ ·
+    yield dig.w0 ·
+⟧
+
+// Zero-copy FIPS-202 SHA3-256 writing full 32-byte digest (w0..w3) to out_32_ptr
+export process qadav_sha3_256_into⦅int64 msg_ptr ⸴ int64 msg_len ⸴ int64 out_32_ptr⦆ → int64 ⟦
+    when out_32_ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    Sha3Digest dig ↦ sha3_256_bytes⦅msg_ptr ⸴ msg_len⦆ ·
+    pe_set_u64⦅out_32_ptr ⸴ 0 ⸴ dig.w0⦆ ·
+    pe_set_u64⦅out_32_ptr ⸴ 8 ⸴ dig.w1⦆ ·
+    pe_set_u64⦅out_32_ptr ⸴ 16 ⸴ dig.w2⦆ ·
+    pe_set_u64⦅out_32_ptr ⸴ 24 ⸴ dig.w3⦆ ·
+    yield 0 ·
+⟧

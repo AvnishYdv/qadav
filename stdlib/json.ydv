@@ -479,3 +479,95 @@ process json_stringify_kv_str⦅text k1 ⸴ text v1 ⸴ text k2 ⸴ text v2⦆ �
     sb_append_cstr⦅sb ⸴ "\"}"⦆ ·
     yield sb_to_cstr⦅sb⦆ ·
 ⟧
+
+// ============================================================================
+// Zero-Allocation Streaming JSON Scanners
+// ============================================================================
+
+// Single-pass zero-allocation streaming scanner that finds all occurrences of
+// object key `key` across NDJSON or JSON arrays/objects and sums integer values.
+// Respects string literals and escape sequences without any heap allocation.
+process json_scan_sum_i64_n⦅text data ⸴ int64 len ⸴ text key⦆ → int64 ⟦
+    when _json_is_null⦅data⦆ ≠ 0 ∨ _json_is_null⦅key⦆ ≠ 0 ⟦ yield 0 · ⟧
+    int64 klen ↦ 0 ·
+    cycle pe_get_byte⦅key ⸴ klen⦆ ≠ 0 ⟦ klen ← klen ⊕ 1 · ⟧
+    when klen ≼ 0 ⟦ yield 0 · ⟧
+    int64 k0 ↦ pe_get_byte⦅key ⸴ 0⦆ ·
+    int64 sum ↦ 0 ·
+    int64 i ↦ 0 ·
+    cycle len ≺ 0 ∨ i ≺ len ⟦
+        int64 c ↦ pe_get_byte⦅data ⸴ i⦆ ·
+        when c ≡ 0 ⟦ break · ⟧
+        when c ≠ 34 ⟦
+            i ← i ⊕ 1 ·
+        ⟧ otherwise ⟦
+            int64 s_start ↦ i ⊕ 1 ·
+            int64 matched ↦ 0 ·
+            when (len ≺ 0 ∨ s_start ⊕ klen ≺ len) ∧ pe_get_byte⦅data ⸴ s_start⦆ ≡ k0 ∧ pe_get_byte⦅data ⸴ s_start ⊕ klen⦆ ≡ 34 ⟦
+                matched ← 1 ·
+                int64 ki ↦ 1 ·
+                cycle ki ≺ klen ⟦
+                    when pe_get_byte⦅data ⸴ s_start ⊕ ki⦆ ≠ pe_get_byte⦅key ⸴ ki⦆ ⟦
+                        matched ← 0 ·
+                        break ·
+                    ⟧
+                    ki ← ki ⊕ 1 ·
+                ⟧
+            ⟧
+            when matched ≡ 1 ⟦
+                i ← s_start ⊕ klen ⊕ 1 ·
+                cycle len ≺ 0 ∨ i ≺ len ⟦
+                    int64 wc ↦ pe_get_byte⦅data ⸴ i⦆ ·
+                    when wc ≡ 32 ∨ wc ≡ 9 ∨ wc ≡ 10 ∨ wc ≡ 13 ⟦ i ← i ⊕ 1 · ⟧ otherwise ⟦ break · ⟧
+                ⟧
+                when (len ≺ 0 ∨ i ≺ len) ∧ pe_get_byte⦅data ⸴ i⦆ ≡ 58 ⟦
+                    i ← i ⊕ 1 ·
+                    cycle len ≺ 0 ∨ i ≺ len ⟦
+                        int64 wc2 ↦ pe_get_byte⦅data ⸴ i⦆ ·
+                        when wc2 ≡ 32 ∨ wc2 ≡ 9 ∨ wc2 ≡ 10 ∨ wc2 ≡ 13 ⟦ i ← i ⊕ 1 · ⟧ otherwise ⟦ break · ⟧
+                    ⟧
+                    int64 neg ↦ 0 ·
+                    when (len ≺ 0 ∨ i ≺ len) ∧ pe_get_byte⦅data ⸴ i⦆ ≡ 45 ⟦
+                        neg ← 1 ·
+                        i ← i ⊕ 1 ·
+                    ⟧
+                    when len ≺ 0 ∨ i ≺ len ⟦
+                        int64 d0 ↦ pe_get_byte⦅data ⸴ i⦆ ·
+                        when d0 ≽ 48 ∧ d0 ≼ 57 ⟦
+                            int64 val ↦ d0 ⊖ 48 ·
+                            i ← i ⊕ 1 ·
+                            cycle len ≺ 0 ∨ i ≺ len ⟦
+                                int64 d ↦ pe_get_byte⦅data ⸴ i⦆ ·
+                                when d ≽ 48 ∧ d ≼ 57 ⟦
+                                    val ← (val ⊗ 10) ⊕ (d ⊖ 48) ·
+                                    i ← i ⊕ 1 ·
+                                ⟧ otherwise ⟦
+                                    break ·
+                                ⟧
+                            ⟧
+                            when neg ≡ 1 ⟦ sum ← sum ⊖ val · ⟧ otherwise ⟦ sum ← sum ⊕ val · ⟧
+                        ⟧
+                    ⟧
+                ⟧
+            ⟧ otherwise ⟦
+                // Skip string literal without heap allocation (handling \" and \\ escapes)
+                i ← s_start ·
+                cycle len ≺ 0 ∨ i ≺ len ⟦
+                    int64 sc ↦ pe_get_byte⦅data ⸴ i⦆ ·
+                    when sc ≡ 0 ⟦ break · ⟧
+                    when sc ≡ 34 ⟦ i ← i ⊕ 1 · break · ⟧
+                    when sc ≡ 92 ⟦
+                        i ← i ⊕ 2 ·
+                    ⟧ otherwise ⟦
+                        i ← i ⊕ 1 ·
+                    ⟧
+                ⟧
+            ⟧
+        ⟧
+    ⟧
+    yield sum ·
+⟧
+
+process json_scan_sum_i64⦅text data ⸴ text key⦆ → int64 ⟦
+    yield json_scan_sum_i64_n⦅data ⸴ 0 ⊖ 1 ⸴ key⦆ ·
+⟧
