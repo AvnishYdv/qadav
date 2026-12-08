@@ -7,8 +7,12 @@ declare i64 @GetTickCount64()
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
 declare i64 @cpuid_leaf7_ebx()
 declare i64 @avx2_fma_mm_relu(i64)
+declare i64 @CreateThread(i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @CloseHandle(i64)
 
 process _ai_alloc_i64_arr⦅int64 n⦆ → array<int64> ⟦
     when n ≺ 0 ∨ n ≻ 1152921504606846974 ⟦ yield 0 · ⟧
@@ -78,6 +82,101 @@ process ai_fused_linear_relu_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D bias 
         ⟧
         r ← r ⊕ 1 ·
     ⟧
+    yield 0 ·
+⟧
+
+process _ai_get_u64⦅int64 base ⸴ int64 off⦆ → int64 ⟦
+    int64 res ↦ 0 ·
+    int64 mul ↦ 1 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        res ← res ⊕ (pe_get_byte⦅base ⸴ off ⊕ i⦆ ⊗ mul) ·
+        mul ← mul ⊗ 256 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield res ·
+⟧
+
+process _ai_mm_relu_worker⦅int64 desc_ptr⦆ → int64 ⟦
+    int64 _rc ↦ avx2_fma_mm_relu⦅desc_ptr⦆ ·
+    yield 0 ·
+⟧
+
+// 4-Thread Parallel Fused Linear + Bias + ReLU (AVX2+FMA per-slice)
+process ai_fused_linear_relu_mt_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D bias ⸴ Tensor2D out⦆ → int64 ⟦
+    when a.rows ≼ 0 ∨ a.cols ≼ 0 ∨ b.rows ≼ 0 ∨ b.cols ≼ 0 ∨ out.rows ≼ 0 ∨ out.cols ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when a.cols ≠ b.rows ⟦ yield 0 ⊖ 1 · ⟧
+    when out.rows ≠ a.rows ∨ out.cols ≠ b.cols ⟦ yield 0 ⊖ 2 · ⟧
+    when bias.rows ≼ 0 ∨ bias.cols ≠ b.cols ⟦ yield 0 ⊖ 3 · ⟧
+    int64 pa ↦ a.data ·
+    int64 pb ↦ b.data ·
+    int64 pbi ↦ bias.data ·
+    int64 pc ↦ out.data ·
+    when pa ≡ 0 ∨ pb ≡ 0 ∨ pbi ≡ 0 ∨ pc ≡ 0 ⟦ yield 0 ⊖ 4 · ⟧
+    array<float64> da ↦ a.data ·
+    array<float64> db ↦ b.data ·
+    array<float64> dbi ↦ bias.data ·
+    array<float64> dc ↦ out.data ·
+    when arr_len⦅da⦆ ≺ (a.rows ⊗ a.cols) ∨ arr_len⦅db⦆ ≺ (b.rows ⊗ b.cols) ∨ arr_len⦅dbi⦆ ≺ b.cols ∨ arr_len⦅dc⦆ ≺ (out.rows ⊗ out.cols) ⟦ yield 0 ⊖ 4 · ⟧
+
+    int64 m ↦ a.rows ·
+    int64 kdim ↦ a.cols ·
+    int64 ndim ↦ b.cols ·
+    int64 mk ↦ m ⊗ kdim ·
+    when m ≺ 16 ∨ (mk ≺ 32768 ∧ (mk ⊗ ndim) ≺ 32768) ⟦
+        yield ai_fused_linear_relu_into⦅a ⸴ b ⸴ bias ⸴ out⦆ ·
+    ⟧
+    when (cpuid_leaf7_ebx⦅⦆ & 32) ≡ 0 ⟦
+        yield ai_fused_linear_relu_into⦅a ⸴ b ⸴ bias ⸴ out⦆ ·
+    ⟧
+
+    int64 ws ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    when ws ≡ 0 ⟦
+        yield ai_fused_linear_relu_into⦅a ⸴ b ⸴ bias ⸴ out⦆ ·
+    ⟧
+
+    int64 pa_data ↦ _ai_get_u64⦅pa ⸴ 0⦆ ·
+    int64 pc_data ↦ _ai_get_u64⦅pc ⸴ 0⦆ ·
+    int64 base_r ↦ m ⊘ 4 ·
+    int64 rem_r ↦ m ⊖ (base_r ⊗ 4) ·
+    int64 r_cur ↦ 0 ·
+    int64 w ↦ 0 ·
+    cycle w ≺ 4 ⟦
+        int64 rows_w ↦ base_r ·
+        when w ≺ rem_r ⟦ rows_w ← rows_w ⊕ 1 · ⟧
+        int64 off ↦ w ⊗ 128 ·
+        int64 desc_w ↦ ws ⊕ off ·
+        int64 ahdr_w ↦ desc_w ⊕ 64 ·
+        int64 chdr_w ↦ desc_w ⊕ 96 ·
+        pe_set_u64⦅ahdr_w ⸴ 0 ⸴ pa_data ⊕ ((r_cur ⊗ kdim) ⊗ 8)⦆ ·
+        pe_set_u64⦅chdr_w ⸴ 0 ⸴ pc_data ⊕ ((r_cur ⊗ ndim) ⊗ 8)⦆ ·
+        pe_set_u64⦅desc_w ⸴ 0 ⸴ ahdr_w⦆ ·
+        pe_set_u64⦅desc_w ⸴ 8 ⸴ pb⦆ ·
+        pe_set_u64⦅desc_w ⸴ 16 ⸴ pbi⦆ ·
+        pe_set_u64⦅desc_w ⸴ 24 ⸴ chdr_w⦆ ·
+        pe_set_u64⦅desc_w ⸴ 32 ⸴ rows_w⦆ ·
+        pe_set_u64⦅desc_w ⸴ 40 ⸴ kdim⦆ ·
+        pe_set_u64⦅desc_w ⸴ 48 ⸴ ndim⦆ ·
+        pe_set_u64⦅desc_w ⸴ 56 ⸴ 1⦆ ·
+        r_cur ← r_cur ⊕ rows_w ·
+        w ← w ⊕ 1 ·
+    ⟧
+
+    int64 wrk_fn ↦ fn_addr⦅_ai_mm_relu_worker⦆ ·
+    int64 h1 ↦ CreateThread⦅0 ⸴ 0 ⸴ wrk_fn ⸴ ws ⊕ 128 ⸴ 0 ⸴ 0⦆ ·
+    int64 h2 ↦ CreateThread⦅0 ⸴ 0 ⸴ wrk_fn ⸴ ws ⊕ 256 ⸴ 0 ⸴ 0⦆ ·
+    int64 h3 ↦ CreateThread⦅0 ⸴ 0 ⸴ wrk_fn ⸴ ws ⊕ 384 ⸴ 0 ⸴ 0⦆ ·
+
+    int64 _rc0 ↦ avx2_fma_mm_relu⦅ws⦆ ·
+    when h1 ≡ 0 ⟦ int64 _rc1 ↦ avx2_fma_mm_relu⦅ws ⊕ 128⦆ · ⟧
+    when h2 ≡ 0 ⟦ int64 _rc2 ↦ avx2_fma_mm_relu⦅ws ⊕ 256⦆ · ⟧
+    when h3 ≡ 0 ⟦ int64 _rc3 ↦ avx2_fma_mm_relu⦅ws ⊕ 384⦆ · ⟧
+
+    when h1 ≠ 0 ⟦ WaitForSingleObject⦅h1 ⸴ 0 ⊖ 1⦆ · CloseHandle⦅h1⦆ · ⟧
+    when h2 ≠ 0 ⟦ WaitForSingleObject⦅h2 ⸴ 0 ⊖ 1⦆ · CloseHandle⦅h2⦆ · ⟧
+    when h3 ≠ 0 ⟦ WaitForSingleObject⦅h3 ⸴ 0 ⊖ 1⦆ · CloseHandle⦅h3⦆ · ⟧
+
+    VirtualFree⦅ws ⸴ 0 ⸴ 32768⦆ ·
     yield 0 ·
 ⟧
 
@@ -241,44 +340,9 @@ process ai_sparse_matmul_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D out ⸴ f
     yield skipped ·
 ⟧
 
-// M116 Phase 0H: Cache-Friendly ikj Fused Linear + Bias + ReLU (sequential db & dc strides)
+// M116 Phase 0H: Cache-Friendly Fused Linear + Bias + ReLU (AVX2+FMA with scalar fallback)
 process ai_fused_linear_relu_fast_into⦅Tensor2D a ⸴ Tensor2D b ⸴ Tensor2D bias ⸴ Tensor2D out⦆ → int64 ⟦
-    when a.rows ≼ 0 ∨ a.cols ≼ 0 ∨ b.rows ≼ 0 ∨ b.cols ≼ 0 ∨ out.rows ≼ 0 ∨ out.cols ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
-    when a.cols ≠ b.rows ⟦ yield 0 ⊖ 1 · ⟧
-    when out.rows ≠ a.rows ∨ out.cols ≠ b.cols ⟦ yield 0 ⊖ 2 · ⟧
-    when bias.rows ≼ 0 ∨ bias.cols ≠ b.cols ⟦ yield 0 ⊖ 3 · ⟧
-    int64 pa ↦ a.data · int64 pb ↦ b.data · int64 pbi ↦ bias.data · int64 pc ↦ out.data ·
-    when pa ≡ 0 ∨ pb ≡ 0 ∨ pbi ≡ 0 ∨ pc ≡ 0 ⟦ yield 0 ⊖ 4 · ⟧
-    array<float64> da ↦ a.data · array<float64> db ↦ b.data · array<float64> dbi ↦ bias.data · array<float64> dc ↦ out.data ·
-    when arr_len⦅da⦆ ≺ (a.rows ⊗ a.cols) ∨ arr_len⦅db⦆ ≺ (b.rows ⊗ b.cols) ∨ arr_len⦅dbi⦆ ≺ b.cols ∨ arr_len⦅dc⦆ ≺ (out.rows ⊗ out.cols) ⟦ yield 0 ⊖ 4 · ⟧
-    int64 m ↦ a.rows · int64 kdim ↦ a.cols · int64 ndim ↦ b.cols ·
-    int64 r ↦ 0 ·
-    cycle r ≺ m ⟦
-        int64 cbase ↦ r ⊗ ndim ·
-        int64 c ↦ 0 ·
-        cycle c ≺ ndim ⟦ dc[cbase ⊕ c] ← dbi[c] · c ← c ⊕ 1 · ⟧
-        int64 abase ↦ r ⊗ kdim ·
-        int64 k ↦ 0 ·
-        cycle k ≺ kdim ⟦
-            float64 av ↦ da[abase ⊕ k] ·
-            when av ≠ 0.0 ⟦
-                int64 bbase ↦ k ⊗ ndim ·
-                c ← 0 ·
-                cycle c ≺ ndim ⟦
-                    dc[cbase ⊕ c] ← dc[cbase ⊕ c] ⊕ (av ⊗ db[bbase ⊕ c]) ·
-                    c ← c ⊕ 1 ·
-                ⟧
-            ⟧
-            k ← k ⊕ 1 ·
-        ⟧
-        c ← 0 ·
-        cycle c ≺ ndim ⟦
-            when dc[cbase ⊕ c] ≺ 0.0 ⟦ dc[cbase ⊕ c] ← 0.0 · ⟧
-            c ← c ⊕ 1 ·
-        ⟧
-        r ← r ⊕ 1 ·
-    ⟧
-    yield 0 ·
+    yield ai_fused_linear_relu_into⦅a ⸴ b ⸴ bias ⸴ out⦆ ·
 ⟧
 
 process _ai_fast_sqrt(float64 x) -> float64 {

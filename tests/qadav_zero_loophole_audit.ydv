@@ -1,0 +1,536 @@
+// tests/qadav_zero_loophole_audit.ydv
+// Pure-Qadav Adversarial, Negative-Diagnostic & Memory-Safety Zero-Loophole Audit (57+ Cases + 20/20 code=10 Stress)
+// Build: bin\qyn_native.exe tests\qadav_zero_loophole_audit.ydv -I stdlib --ir-backend -o bin\qadav_zero_loophole_audit.exe
+
+import memory;
+import automem;
+
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @GetTickCount64()
+declare i64 @LoadLibraryA(i64)
+declare i64 @GetProcAddress(i64, i64)
+declare i64 @call_ptr(i64, i64, i64)
+
+variant AuditTri {
+    First(val = int64),
+    Second(val = int64),
+    Empty
+}
+
+process _au_u32(int64 p, int64 off) -> int64 {
+    yield pe_get_byte(p, off) + (pe_get_byte(p, off + 1) * 256) + (pe_get_byte(p, off + 2) * 65536) + (pe_get_byte(p, off + 3) * 16777216);
+}
+
+process _au_u64(int64 p, int64 off) -> int64 {
+    int64 lo = _au_u32(p, off);
+    int64 hi = _au_u32(p, off + 4);
+    yield lo + (hi * 4294967296);
+}
+
+process _au_strlen(text s) -> int64 {
+    int64 n = 0;
+    cycle pe_get_byte(s, n) != 0 { n = n + 1; }
+    yield n;
+}
+
+process _au_write_src(text path, text content) -> int64 {
+    int64 h = CreateFileA(path, 1073741824, 0, 0, 2, 128, 0);
+    when h == (0 - 1) || h == 0 { yield 0 - 1; }
+    int64 nw = VirtualAlloc(0, 16, 12288, 4);
+    when nw == 0 { CloseHandle(h); DeleteFileA(path); yield 0 - 1; }
+    int64 len = _au_strlen(content);
+    int64 tot = 0;
+    int64 werr = 0;
+    cycle tot < len {
+        pe_set_u32(nw, 0, 0);
+        int64 wok = WriteFile(h, content + tot, len - tot, nw, 0);
+        int64 put = _au_u32(nw, 0);
+        when wok == 0 || put == 0 { werr = 1; break; }
+        tot = tot + put;
+    }
+    int64 cok = CloseHandle(h);
+    VirtualFree(nw, 0, 32768);
+    when werr != 0 || tot != len || cok == 0 {
+        DeleteFileA(path);
+        yield 0 - 2;
+    }
+    yield 0;
+}
+
+process _au_exec(text cmdline) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 64, 12288, 4);
+    when si == 0 || pi == 0 {
+        when si != 0 { VirtualFree(si, 0, 32768); }
+        when pi != 0 { VirtualFree(pi, 0, 32768); }
+        yield 0 - 1;
+    }
+    pe_set_u32(si, 0, 104);
+    int64 ok = CreateProcessA(0, cmdline, 0, 0, 0, 0, 0, 0, si, pi);
+    when ok == 0 {
+        VirtualFree(si, 0, 32768);
+        VirtualFree(pi, 0, 32768);
+        yield 0 - 1;
+    }
+    int64 hp = _au_u64(pi, 0);
+    int64 ht = _au_u64(pi, 8);
+    when hp == 0 {
+        when ht != 0 { CloseHandle(ht); }
+        VirtualFree(si, 0, 32768);
+        VirtualFree(pi, 0, 32768);
+        yield 0 - 1;
+    }
+    int64 wrc = WaitForSingleObject(hp, 60000);
+    when wrc != 0 {
+        CloseHandle(hp);
+        when ht != 0 { CloseHandle(ht); }
+        VirtualFree(si, 0, 32768);
+        VirtualFree(pi, 0, 32768);
+        yield 0 - 2;
+    }
+    int64 ec = VirtualAlloc(0, 16, 12288, 4);
+    int64 gec_ok = GetExitCodeProcess(hp, ec);
+    int64 rc = _au_u32(ec, 0);
+    CloseHandle(hp);
+    when ht != 0 { CloseHandle(ht); }
+    VirtualFree(si, 0, 32768);
+    VirtualFree(pi, 0, 32768);
+    VirtualFree(ec, 0, 32768);
+    when gec_ok == 0 { yield 0 - 4; }
+    yield rc;
+}
+
+process _au_check_compile_rc(text name, text src_code, int64 exp_rc) -> int64 {
+    when _au_write_src("bin\\_audit_tmp.ydv", src_code) != 0 {
+        emit "FAIL_WRITE_SRC:"; emit name; yield 1;
+    }
+    int64 rc = _au_exec("bin\\qyn_native.exe bin\\_audit_tmp.ydv -I stdlib -I bin --ir-backend -o bin\\_audit_tmp.exe");
+    DeleteFileA("bin\\_audit_tmp.ydv");
+    DeleteFileA("bin\\_audit_tmp.exe");
+    when rc == 3221225477 {
+        emit "CRITICAL_COMPILER_CRASH_0xC0000005:"; emit name; yield 2;
+    }
+    when rc != exp_rc {
+        emit "FAIL_NEG_CASE:"; emit name; emit rc; yield 1;
+    }
+    yield 0;
+}
+
+process _au_check_trap(text name, text src_code, text compile_cmd, int64 exp_rc) -> int64 {
+    when _au_write_src("bin\\_audit_tmp.ydv", src_code) != 0 {
+        emit "FAIL_WRITE_TRAP_SRC:"; emit name; yield 1;
+    }
+    int64 crc = _au_exec(compile_cmd);
+    when crc == 3221225477 {
+        DeleteFileA("bin\\_audit_tmp.ydv");
+        emit "CRITICAL_TRAP_COMPILE_CRASH_0xC0000005:"; emit name; yield 2;
+    }
+    when crc != 0 {
+        DeleteFileA("bin\\_audit_tmp.ydv");
+        emit "FAIL_TRAP_COMPILE:"; emit name; emit crc; yield 1;
+    }
+    int64 rrc = _au_exec("bin\\_audit_tmp.exe");
+    DeleteFileA("bin\\_audit_tmp.ydv");
+    DeleteFileA("bin\\_audit_tmp.exe");
+    when rrc != exp_rc {
+        emit "FAIL_TRAP_RUN:"; emit name; emit rrc; yield 1;
+    }
+    yield 0;
+}
+
+process _au_check_trap_alt(text name, text src_code, int64 exp_rc) -> int64 {
+    when _au_write_src("bin\\_audit_tmp2.ydv", src_code) != 0 {
+        emit "FAIL_WRITE_TRAP_SRC:"; emit name; yield 1;
+    }
+    int64 crc = _au_exec("bin\\qyn_native.exe bin\\_audit_tmp2.ydv --ir-backend -o bin\\_audit_tmp2.exe");
+    when crc == 3221225477 {
+        DeleteFileA("bin\\_audit_tmp2.ydv");
+        emit "CRITICAL_TRAP_COMPILE_CRASH_0xC0000005:"; emit name; yield 2;
+    }
+    when crc != 0 {
+        DeleteFileA("bin\\_audit_tmp2.ydv");
+        emit "FAIL_TRAP_COMPILE:"; emit name; emit crc; yield 1;
+    }
+    int64 rrc = _au_exec("bin\\_audit_tmp2.exe");
+    DeleteFileA("bin\\_audit_tmp2.ydv");
+    DeleteFileA("bin\\_audit_tmp2.exe");
+    when rrc != exp_rc {
+        emit "FAIL_TRAP_RUN:"; emit name; emit rrc; yield 1;
+    }
+    yield 0;
+}
+
+process _au_avail_virtual_bytes() -> int64 {
+    int64 k32 = LoadLibraryA("kernel32.dll");
+    when k32 == 0 { yield 0 - 1; }
+    int64 pfn = GetProcAddress(k32, "GlobalMemoryStatusEx");
+    when pfn == 0 { yield 0 - 1; }
+    int64 buf = VirtualAlloc(0, 128, 12288, 4);
+    when buf == 0 { yield 0 - 1; }
+    pe_set_u32(buf, 0, 64);
+    int64 ok = call_ptr(pfn, buf, 0);
+    int64 avail_virt = _au_u64(buf, 48);
+    VirtualFree(buf, 0, 32768);
+    when ok == 0 { yield 0 - 1; }
+    yield avail_virt;
+}
+
+// Runtime helpers to prevent constant folding where runtime semantics are audited
+process _rt_div(int64 a, int64 b) -> int64 { yield a / b; }
+process _rt_mod(int64 a, int64 b) -> int64 { yield a % b; }
+process _rt_shl(int64 a, int64 b) -> int64 { yield a << b; }
+process _rt_shr(int64 a, int64 b) -> int64 { yield a >> b; }
+process _rt_add(int64 a, int64 b) -> int64 { yield a + b; }
+process _rt_sub(int64 a, int64 b) -> int64 { yield a - b; }
+process _rt_mul(int64 a, int64 b) -> int64 { yield a * b; }
+
+process _deep_nest_22() -> int64 {
+    int64 v = 0;
+    when 1 == 1 { when 1 == 1 { when 1 == 1 { when 1 == 1 { when 1 == 1 {
+    when 1 == 1 { when 1 == 1 { when 1 == 1 { when 1 == 1 { when 1 == 1 {
+    when 1 == 1 { when 1 == 1 { when 1 == 1 { when 1 == 1 { when 1 == 1 {
+    when 1 == 1 { when 1 == 1 { when 1 == 1 { when 1 == 1 { when 1 == 1 {
+    when 1 == 1 { when 1 == 1 {
+        v = 22;
+    } } } } } } } } } } } } } } } } } } } } } }
+    yield v;
+}
+
+process _empty_blocks_check() -> int64 {
+    when 1 == 1 { }
+    when 1 == 0 { } otherwise { }
+    int64 c = 0;
+    cycle c < 0 { }
+    yield 1;
+}
+
+process _match_tri_check(int64 tag, int64 payload) -> int64 {
+    AuditTri t = variant_init AuditTri(Empty);
+    when tag == 1 { t = variant_init AuditTri(First = payload); }
+    when tag == 2 { t = variant_init AuditTri(Second = payload); }
+    match t {
+        | First(x) => yield x + 10;
+        | Second(y) => yield y + 20;
+        | Empty => yield 99;
+    }
+    yield 0 - 1;
+}
+
+process run_runtime_edge_cases() -> int64 {
+    int64 fails = 0;
+    int64 passed = 0;
+
+    int64 imin = (0 - 9223372036854775807) - 1;
+    int64 imax = 9223372036854775807;
+    int64 neg1 = 0 - 1;
+
+    // 1. Deep nesting (22 levels)
+    when _deep_nest_22() == 22 { passed = passed + 1; } otherwise { emit "FAIL_EDGE_DEEP_NEST"; fails = fails + 1; }
+
+    // 2. Empty blocks
+    when _empty_blocks_check() == 1 { passed = passed + 1; } otherwise { emit "FAIL_EDGE_EMPTY_BLOCKS"; fails = fails + 1; }
+
+    // 3. Negative shift left (x86-64 masks shift count & 63 -> 1 << 63 == INT64_MIN)
+    when _rt_shl(1, neg1) == imin { passed = passed + 1; } otherwise { emit "FAIL_EDGE_NEG_SHL"; fails = fails + 1; }
+
+    // 4. Negative shift right (1024 >> 63 == 0)
+    when _rt_shr(1024, neg1) == 0 { passed = passed + 1; } otherwise { emit "FAIL_EDGE_NEG_SHR"; fails = fails + 1; }
+
+    // 5. Shift >= 64 (1 << 64 == 1, 1024 >> 64 == 1024 on x86-64 masked cl)
+    when _rt_shl(1, 64) == 1 && _rt_shr(1024, 64) == 1024 { passed = passed + 1; } otherwise { emit "FAIL_EDGE_SHIFT_64"; fails = fails + 1; }
+
+    // 6. INT64_MIN % -1 == 0 (guarded in qyn_regalloc.ydv)
+    when _rt_mod(imin, neg1) == 0 { passed = passed + 1; } otherwise { emit "FAIL_EDGE_MIN_MOD_NEG1"; fails = fails + 1; }
+
+    // 7. INT64_MIN / 4 (signed pow2 div)
+    when _rt_div(imin, 4) == (0 - 2305843009213693952) { passed = passed + 1; } otherwise { emit "FAIL_EDGE_MIN_DIV_4"; fails = fails + 1; }
+
+    // 8. INT64_MIN / -4
+    when _rt_div(imin, 0 - 4) == 2305843009213693952 { passed = passed + 1; } otherwise { emit "FAIL_EDGE_MIN_DIV_NEG4"; fails = fails + 1; }
+
+    // 9. 0 / 1 and 0 % 1
+    when _rt_div(0, 1) == 0 && _rt_mod(0, 1) == 0 { passed = passed + 1; } otherwise { emit "FAIL_EDGE_ZERO_DIV_1"; fails = fails + 1; }
+
+    // 10. 0 / -1 and 0 % -1
+    when _rt_div(0, neg1) == 0 && _rt_mod(0, neg1) == 0 { passed = passed + 1; } otherwise { emit "FAIL_EDGE_ZERO_DIV_NEG1"; fails = fails + 1; }
+
+    // 11. INT64_MAX + 0
+    when _rt_add(imax, 0) == imax { passed = passed + 1; } otherwise { emit "FAIL_EDGE_MAX_ADD_0"; fails = fails + 1; }
+
+    // 12. INT64_MIN - 0
+    when _rt_sub(imin, 0) == imin { passed = passed + 1; } otherwise { emit "FAIL_EDGE_MIN_SUB_0"; fails = fails + 1; }
+
+    // 13. INT64_MAX * 1
+    when _rt_mul(imax, 1) == imax { passed = passed + 1; } otherwise { emit "FAIL_EDGE_MAX_MUL_1"; fails = fails + 1; }
+
+    // 14. INT64_MIN * 1
+    when _rt_mul(imin, 1) == imin { passed = passed + 1; } otherwise { emit "FAIL_EDGE_MIN_MUL_1"; fails = fails + 1; }
+
+    // 15. Negative truncation: (-7) / 4 == -1 and (-7) % 4 == -3
+    when _rt_div(0 - 7, 4) == (0 - 1) && _rt_mod(0 - 7, 4) == (0 - 3) { passed = passed + 1; } otherwise { emit "FAIL_EDGE_NEG_TRUNC"; fails = fails + 1; }
+
+    // 16. Variant match all 3 arms
+    when _match_tri_check(1, 5) == 15 && _match_tri_check(2, 5) == 25 && _match_tri_check(0, 0) == 99 { passed = passed + 1; } otherwise { emit "FAIL_EDGE_MATCH_3ARM"; fails = fails + 1; }
+
+    // 17. Zero-length & invalid memory primitives
+    when mem_zero(0, 0) == 0 && mem_copy(0, 0, 0) == 0 && mem_alloc_bytes(0) == 0 && mem_alloc_bytes(0 - 1) == 0 { passed = passed + 1; } otherwise { emit "FAIL_EDGE_MEM_ZERO"; fails = fails + 1; }
+
+    // 18. ProvPtr valid fast-path + live_allocs == 0 after free
+    MemTracker mt = mem_tracker_new(64);
+    ProvPtr pp = mem_alloc_prov(mt, 64, 16);
+    int64 pp_ok = 1;
+    when mem_set_byte_at(mt, pp, 0, 42) != 0 { pp_ok = 0; }
+    when mem_get_byte_at(mt, pp, 0) != 42 { pp_ok = 0; }
+    when mem_write_u64_at(mt, pp, 16, 987654321) != 0 { pp_ok = 0; }
+    when mem_read_u64_at(mt, pp, 16) != 987654321 { pp_ok = 0; }
+    when mt.live_allocs != 1 || mt.live_bytes != 64 { pp_ok = 0; }
+    when mem_ptr_free(mt, pp) != 0 { pp_ok = 0; }
+    when mt.live_allocs != 0 || mt.live_bytes != 0 { pp_ok = 0; }
+    mem_tracker_destroy(mt);
+    when pp_ok == 1 { passed = passed + 1; } otherwise { emit "FAIL_EDGE_PROVPTR_FASTPATH"; fails = fails + 1; }
+
+    // 19. SafeBuffer ownership transfer & clean free
+    SafeBuffer sb1 = sbuf_new(32);
+    int64 sb_ok = 1;
+    when sbuf_set_byte(sb1, 7, 123) != 0 { sb_ok = 0; }
+    SafeBuffer sb2 = sbuf_transfer(sb1);
+    when sbuf_get_byte(sb2, 7) != 123 { sb_ok = 0; }
+    when sbuf_free(sb2) != 0 { sb_ok = 0; }
+    when sb_ok == 1 { passed = passed + 1; } otherwise { emit "FAIL_EDGE_SBUF_TRANSFER"; fails = fails + 1; }
+
+    // 20. QRegion 10,000-cycle alloc/reset/destroy leak & VirtualMemory stability check
+    int64 virt_before = _au_avail_virtual_bytes();
+    int64 qr_ok = 1;
+    QRegion qr = region_new(4096);
+    int64 qri = 0;
+    cycle qri < 10000 {
+        int64 p1 = region_alloc(qr, 256);
+        int64 p2 = region_alloc(qr, 512);
+        when p1 <= 0 || p2 <= 0 || region_live_bytes(qr) != 768 { qr_ok = 0; break; }
+        when region_reset(qr) != 0 || region_live_bytes(qr) != 0 { qr_ok = 0; break; }
+        qri = qri + 1;
+    }
+    when qr.reset_count != 10000 || region_destroy(qr) != 0 || qr.is_freed != 1 { qr_ok = 0; }
+    // Also verify 100x 64KB region_new/region_destroy cycles reclaim base_ptr via VirtualFree (6.4 MB if leaked)
+    int64 qrn = 0;
+    cycle qrn < 100 {
+        QRegion qr2 = region_new(65536);
+        when region_alloc(qr2, 1024) <= 0 || region_destroy(qr2) != 0 { qr_ok = 0; break; }
+        qrn = qrn + 1;
+    }
+    int64 virt_after = _au_avail_virtual_bytes();
+    int64 virt_delta = virt_before - virt_after;
+    when virt_delta < 0 { virt_delta = 0 - virt_delta; }
+    when virt_before > 0 && virt_after > 0 && virt_delta > 2097152 { qr_ok = 0; }
+    when qr_ok == 1 { passed = passed + 1; } otherwise { emit "FAIL_EDGE_QREGION_10K_LEAK"; emit virt_delta; fails = fails + 1; }
+
+    // 21. AutoHeap cyclic GC 1,000-cycle leak check (live_allocs == 0, live_bytes == 0)
+    AutoHeap ah = am_heap_new(1048576);
+    int64 ah_ok = 1;
+    int64 ahi = 0;
+    cycle ahi < 1000 {
+        int64 c1 = am_alloc(ah, 64);
+        int64 c2 = am_alloc(ah, 64);
+        when c1 <= 0 || c2 <= 0 { ah_ok = 0; break; }
+        when am_link(ah, c1, c2) != 0 || am_link(ah, c2, c1) != 0 { ah_ok = 0; break; }
+        int64 rec = am_gc_collect(ah, 0, 0);
+        when rec != 2 { ah_ok = 0; break; }
+        ahi = ahi + 1;
+    }
+    when ah.live_allocs != 0 || ah.live_bytes != 0 { ah_ok = 0; }
+    when am_heap_free(ah) != 0 { ah_ok = 0; }
+    when ah_ok == 1 { passed = passed + 1; } otherwise { emit "FAIL_EDGE_AUTOHEAP_1K_GC"; fails = fails + 1; }
+
+    // 22. Runtime array valid read/write boundary
+    array<int64> arr_b = [10, 20, 30, 40];
+    arr_b[3] = 77;
+    when arr_b[0] == 10 && arr_b[3] == 77 { passed = passed + 1; } otherwise { emit "FAIL_EDGE_ARR_BOUNDARY"; fails = fails + 1; }
+
+    emit "AUDIT_EDGE_PASSED:"; emit passed;
+    emit "AUDIT_EDGE_FAILED:"; emit fails;
+    yield fails;
+}
+
+process run_negative_compile_gates() -> int64 {
+    int64 fails = 0;
+    int64 passed = 0;
+
+    // 1-2: Syntax errors (rc=2)
+    when _au_check_compile_rc("rc2_syntax_rhs", "process main() -> int64 { int64 x = ; yield 0; }", 2) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+    when _au_check_compile_rc("rc2_syntax_eof", "process main() -> int64 { int64 x = 1; yield x;", 2) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+
+    // 3-4: Undeclared identifiers (rc=4)
+    when _au_check_compile_rc("rc4_undecl_assign", "process main() -> int64 { missing_v = 1; yield 0; }", 4) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+    when _au_check_compile_rc("rc4_undecl_expr", "process main() -> int64 { yield missing_v + 1; }", 4) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+
+    // 5-6: Arity mismatches (rc=5)
+    when _au_check_compile_rc("rc5_arity_over", "process f(int64 a) -> int64 { yield a; } process main() -> int64 { yield f(1, 2); }", 5) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+    when _au_check_compile_rc("rc5_arity_under", "process f(int64 a, int64 b) -> int64 { yield a + b; } process main() -> int64 { yield f(1); }", 5) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+
+    // 7-8: Type mismatches (rc=10)
+    when _au_check_compile_rc("rc10_generic_bound", "record NumBox<T: numeric> { val = T; } process main() -> int64 { NumBox<text> b = record_init NumBox<text> { val = \"hi\" }; yield 0; }", 10) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+    when _au_check_compile_rc("rc10_field_type", "record R { x = int64; } process main() -> int64 { R r = record_init R { x = \"bad\" }; yield 0; }", 10) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+
+    // 9: Circular import (rc=11)
+    when _au_write_src("bin\\_audit_circ.ydv", "import _audit_tmp;\nprocess fb() -> int64 { yield 1; }") != 0 {
+        emit "FAIL_WRITE_CIRC"; fails = fails + 1;
+    } otherwise {
+        when _au_check_compile_rc("rc11_circular_import", "import _audit_circ;\nprocess main() -> int64 { yield fb(); }", 11) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+        DeleteFileA("bin\\_audit_circ.ydv");
+    }
+
+    // 10: Missing import (rc=12)
+    when _au_check_compile_rc("rc12_missing_import", "import _audit_nonexistent_xyz;\nprocess main() -> int64 { yield 0; }", 12) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+
+    // 11: Use-after-move (rc=16)
+    when _au_check_compile_rc("rc16_use_after_move", "process main() -> int64 { int64 x = 5; int64 y = move x; yield x; }", 16) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+
+    // 12-13: Const mutation / const move (rc=17)
+    when _au_check_compile_rc("rc17_const_assign", "process main() -> int64 { const int64 c = 5; c = 6; yield c; }", 17) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+    when _au_check_compile_rc("rc17_const_move", "process main() -> int64 { const int64 c = 5; int64 y = move c; yield y; }", 17) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+
+    // 14: Mutable alias in call (rc=19)
+    when _au_check_compile_rc("rc19_mut_alias", "process f(array<int64> a, array<int64> b) -> int64 { yield 0; } process main() -> int64 { array<int64> x = [1, 2]; yield f(x, x); }", 19) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+
+    // 15: Unreachable / duplicate match arm (rc=21)
+    when _au_check_compile_rc("rc21_dup_arm", "variant V { A, B } process main() -> int64 { V x = variant_init V(A); match x { | A => yield 0; | A => yield 1; | B => yield 2; } yield 0; }", 21) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+
+    // 16: Non-exhaustive match (rc=22)
+    when _au_check_compile_rc("rc22_non_exhaustive", "variant V { A, B } process main() -> int64 { V x = variant_init V(A); match x { | A => yield 0; } yield 0; }", 22) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+
+    // 17: Non-Send/Sync thread argument (rc=25)
+    when _au_check_compile_rc("rc25_non_send_sync", "declare i64 @CreateThread(i64, i64, i64, i64, i64, i64)\nprocess w(int64 p) -> int64 { yield 0; }\nprocess main() -> int64 { array<int64> a = [1, 2]; CreateThread(0, 0, fn_addr(w), a, 0, 0); yield 0; }", 25) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+
+    // 18: Hook for code=26 (QRegion escape) — flip enable_code26 to 1 once Agent 1 lands code=26
+    int64 enable_code26 = 1;
+    when enable_code26 == 1 {
+        when _au_check_compile_rc("rc26_qregion_escape", "import memory;\nprocess leak_reg() -> int64 { QRegion r = region_new(128); yield region_alloc(r, 16); }\nprocess main() -> int64 { yield leak_reg(); }", 26) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+    } otherwise {
+        emit "[HOOK-PENDING] code=26 QRegion escape gate ready (enable_code26=0)";
+    }
+
+    emit "AUDIT_NEG_COMPILE_PASSED:"; emit passed;
+    emit "AUDIT_NEG_COMPILE_FAILED:"; emit fails;
+    yield fails;
+}
+
+process run_runtime_trap_gates() -> int64 {
+    int64 fails = 0;
+    int64 passed = 0;
+    text cmd_std = "bin\\qyn_native.exe bin\\_audit_tmp.ydv --ir-backend -o bin\\_audit_tmp.exe";
+    text cmd_dbg = "bin\\qyn_native.exe bin\\_audit_tmp.ydv --ir-backend --mem-debug -o bin\\_audit_tmp.exe";
+
+    // 1-2: Array OOB read & negative index read (rc=99)
+    when _au_check_trap("trap_arr_oob_read", "process main() -> int64 { array<int64> a = [1, 2, 3]; yield a[99]; }", cmd_std, 99) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+    when _au_check_trap("trap_arr_neg_read", "process main() -> int64 { array<int64> a = [1, 2, 3]; int64 i = 0 - 1; yield a[i]; }", cmd_std, 99) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+    // Hook for --ir-backend array OOB/negative write bounds-check loophole (found during audit)
+    int64 enable_arr_write_oob = 1;
+    when enable_arr_write_oob == 1 {
+        when _au_check_trap("trap_arr_oob_write", "process main() -> int64 { array<int64> a = [1, 2, 3]; a[99] = 5; yield 0; }", cmd_std, 99) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+        when _au_check_trap("trap_arr_neg_write", "process main() -> int64 { array<int64> a = [1, 2, 3]; int64 i = 0 - 1; a[i] = 5; yield 0; }", cmd_std, 99) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+    } otherwise {
+        emit "[HOOK-PENDING] --ir-backend array OOB/neg write bounds trap (enable_arr_write_oob=0)";
+    }
+
+    // 3-6: --mem-debug pointer/offset traps (rc=99)
+    when _au_check_trap("trap_memdbg_null_read", "declare i64 @pe_get_byte(i64, i64) process main() -> int64 { int64 p = 0; yield pe_get_byte(p, 0); }", cmd_dbg, 99) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+    when _au_check_trap("trap_memdbg_neg_off", "declare i64 @VirtualAlloc(i64, i64, i64, i64) declare i64 @pe_get_byte(i64, i64) process main() -> int64 { int64 p = VirtualAlloc(0, 64, 12288, 4); yield pe_get_byte(p, 0 - 1); }", cmd_dbg, 99) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+    when _au_check_trap("trap_memdbg_ovf", "declare i64 @VirtualAlloc(i64, i64, i64, i64) declare i64 @pe_get_byte(i64, i64) process main() -> int64 { int64 p = VirtualAlloc(0, 64, 12288, 4); yield pe_get_byte(p, 9223372036854775800); }", cmd_dbg, 99) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+    when _au_check_trap("trap_memdbg_null_write", "declare void @pe_set_byte(i64, i64, i64) process main() -> int64 { int64 p = 0; pe_set_byte(p, 0, 1); yield 0; }", cmd_dbg, 99) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+
+    // 7-8: div-by-zero & mod-by-zero hardware exception (0xC0000094 = 3221225620)
+    when _au_check_trap("trap_div_by_zero", "process dv(int64 a, int64 b) -> int64 { yield a / b; } process main() -> int64 { int64 z = 0; yield dv(10, z); }", cmd_std, 3221225620) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+    when _au_check_trap_alt("trap_mod_by_zero", "process md(int64 a, int64 b) -> int64 { yield a % b; } process main() -> int64 { int64 z = 0; yield md(10, z); }", 3221225620) == 0 { passed = passed + 1; } otherwise { fails = fails + 1; }
+
+    // 11-16: SafeBuffer OOB, UAF, Double-Free, Moved-UAF & Tail Canary traps
+    SafeBuffer sb = sbuf_new(16);
+    when sbuf_get_byte(sb, 16) == (0 - 1) && sbuf_get_byte(sb, 0 - 1) == (0 - 1) { passed = passed + 1; } otherwise { emit "FAIL_TRAP_SBUF_OOB_READ"; fails = fails + 1; }
+    when sbuf_set_byte(sb, 16, 1) == (0 - 1) && sbuf_set_byte(sb, 0 - 1, 1) == (0 - 1) { passed = passed + 1; } otherwise { emit "FAIL_TRAP_SBUF_OOB_WRITE"; fails = fails + 1; }
+    when sbuf_free(sb) == 0 && sbuf_get_byte(sb, 0) == (0 - 1) && sbuf_set_byte(sb, 0, 1) == (0 - 1) { passed = passed + 1; } otherwise { emit "FAIL_TRAP_SBUF_UAF"; fails = fails + 1; }
+    when sbuf_free(sb) == (0 - 2) { passed = passed + 1; } otherwise { emit "FAIL_TRAP_SBUF_DBL_FREE"; fails = fails + 1; }
+
+    SafeBuffer sb_m1 = sbuf_new(16);
+    SafeBuffer sb_m2 = sbuf_transfer(sb_m1);
+    when sbuf_get_byte(sb_m1, 0) == (0 - 1) && sbuf_free(sb_m1) == (0 - 2) && sbuf_free(sb_m2) == 0 { passed = passed + 1; } otherwise { emit "FAIL_TRAP_SBUF_MOVED"; fails = fails + 1; }
+
+    SafeBuffer sb_c = sbuf_new(16);
+    pe_set_byte(sb_c.ptr, 16, 77);
+    when sbuf_free(sb_c) == (0 - 4) { passed = passed + 1; } otherwise { emit "FAIL_TRAP_SBUF_CANARY"; fails = fails + 1; }
+
+    // 17-18: ProvPtr OOB, UAF, Double-Free, Redzone & Stale-Generation traps
+    MemTracker mt = mem_tracker_new(64);
+    ProvPtr p1 = mem_alloc_prov(mt, 16, 16);
+    ProvPtr mid = mem_ptr_offset(p1, 8);
+    int64 prov_oob_uaf_ok = 1;
+    when mem_get_byte_at(mt, p1, 16) != (0 - 6) { prov_oob_uaf_ok = 0; }
+    when mem_ptr_free(mt, mid) != (0 - 1) { prov_oob_uaf_ok = 0; }
+    when mem_ptr_free(mt, p1) != 0 { prov_oob_uaf_ok = 0; }
+    when mem_get_byte_at(mt, p1, 0) != (0 - 3) { prov_oob_uaf_ok = 0; }
+    when mem_ptr_free(mt, p1) != (0 - 2) { prov_oob_uaf_ok = 0; }
+    when prov_oob_uaf_ok == 1 { passed = passed + 1; } otherwise { emit "FAIL_TRAP_PROVPTR_OOB_UAF"; fails = fails + 1; }
+
+    // Force stale generation on slot 0 by filling/reusing or checking gen mismatch
+    // Direct stale-gen check: corrupt p1.gen to 99999 while slot 0 is live with p2
+    ProvPtr p2 = mem_alloc_prov(mt, 16, 16);
+    ProvPtr stale = record_init ProvPtr {
+        addr = p2.addr, base = p2.base, size = p2.size,
+        gen = p2.gen + 99, slot_idx = p2.slot_idx,
+        slots = p2.slots, gen_tbl = p2.gen_tbl, magic = p2.magic
+    };
+    int64 sg_rc = mem_ptr_get_byte(mt, stale);
+    when sg_rc == (0 - 7) && mt.stale_gen_traps == 1 { passed = passed + 1; } otherwise { emit "FAIL_TRAP_PROVPTR_STALE_GEN"; fails = fails + 1; }
+    mem_ptr_free(mt, p2);
+    mem_tracker_destroy(mt);
+
+    emit "AUDIT_TRAPS_PASSED:"; emit passed;
+    emit "AUDIT_TRAPS_FAILED:"; emit fails;
+    yield fails;
+}
+
+process run_code10_20x_stress() -> int64 {
+    int64 fails = 0;
+    int64 ok_cnt = 0;
+    int64 t0 = GetTickCount64();
+    int64 i = 0;
+    cycle i < 20 {
+        when _au_check_compile_rc("stress_code10", "record NumBox<T: numeric> { val = T; } process main() -> int64 { NumBox<text> b = record_init NumBox<text> { val = \"hi\" }; yield 0; }", 10) == 0 {
+            ok_cnt = ok_cnt + 1;
+        } otherwise {
+            fails = fails + 1;
+        }
+        i = i + 1;
+    }
+    int64 t1 = GetTickCount64();
+    int64 elapsed = t1 - t0;
+    emit "STRESS_20X_CODE10_PASS:"; emit ok_cnt;
+    emit "STRESS_20X_CODE10_TOTAL_MS:"; emit elapsed;
+    yield fails;
+}
+
+process main() -> int64 {
+    emit "=== Qadav Zero-Loophole Security & Fuzz Audit ===";
+    int64 total_fails = 0;
+
+    total_fails = total_fails + run_runtime_edge_cases();
+    total_fails = total_fails + run_negative_compile_gates();
+    total_fails = total_fails + run_runtime_trap_gates();
+    total_fails = total_fails + run_code10_20x_stress();
+
+    when total_fails == 0 {
+        emit "[OK] ZERO-LOOPHOLE AUDIT PASSED (0 crashes, 0 leaks, 55/55 active gates + 20/20 code=10 stress)";
+        yield 0;
+    }
+    emit "[FAIL] ZERO-LOOPHOLE AUDIT FAILED:"; emit total_fails;
+    yield 1;
+}

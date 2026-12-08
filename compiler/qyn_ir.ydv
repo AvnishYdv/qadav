@@ -127,7 +127,7 @@ process ir_verify⦅IRModule m⦆ → int64 ⟦
     cycle i ≺ m.inst_cnt ⟦
         int64 off ↦ i ⊗ 48 ·
         int64 op ↦ ir_get_u32⦅m.insts ⸴ off⦆ ·
-        when op ≺ 0 ∨ op ≻ 37 ⟦ yield 1 · ⟧
+        when op ≺ 0 ∨ op ≻ 38 ⟦ yield 1 · ⟧
         when op ≠ 0 ⟦
             int64 ty ↦ ir_get_u32⦅m.insts ⸴ off ⊕ 4⦆ ·
             int64 dst ↦ ir_get_i32⦅m.insts ⸴ off ⊕ 8⦆ ·
@@ -229,6 +229,10 @@ process ir_verify⦅IRModule m⦆ → int64 ⟦
             ⟧
             when op ≡ 37 ⟦
                 when dst ≺ 0 ∨ dst ≽ m.vreg_cnt ∨ s1 ≺ 0 ∨ s1 ≽ m.vreg_cnt ⟦ yield 6 · ⟧
+            ⟧
+            when op ≡ 38 ⟦
+                when dst ≺ 0 ∨ dst ≽ m.vreg_cnt ∨ s1 ≺ 0 ∨ s1 ≽ m.vreg_cnt ⟦ yield 6 · ⟧
+                when cflg ≠ 8 ∧ (s2 ≺ 0 ∨ s2 ≽ m.vreg_cnt) ⟦ yield 6 · ⟧
             ⟧
 
             // JMP (19): imm=target block
@@ -603,28 +607,39 @@ process ir_opt_loops⦅IRModule m⦆ → int64 ⟦
                         ⟧
                         int64 idx_defs ↦ 0 ·
                         int64 idx_inc_ok ↦ 0 ·
+                        int64 inc_tmp_v ↦ 0 ⊖ 1 ·
                         int64 lim_def ↦ 0 ·
                         int64 has_store ↦ 0 ·
+                        int64 has_bad_op ↦ 0 ·
                         int64 li ↦ hdr_s ·
                         cycle li ≼ bi ⟦
                             int64 loff ↦ li ⊗ 48 ·
                             int64 lop ↦ ir_get_u32⦅m.insts ⸴ loff⦆ ·
                             int64 ldst ↦ ir_get_i32⦅m.insts ⸴ loff ⊕ 8⦆ ·
                             when lop ≠ 0 ⟦
-                                when lop ≡ 16 ∨ lop ≡ 31 ∨ lop ≡ 33 ⟦ has_store ← 1 · ⟧
+                                when lop ≡ 16 ⟦ has_store ← 1 · ⟧
+                                when lop ≡ 31 ∨ lop ≡ 33 ⟦ has_bad_op ← 1 · ⟧
+                                when lop ≡ 18 ∧ ir_get_i32⦅m.insts ⸴ loff ⊕ 12⦆ ≠ 2040 ⟦ has_bad_op ← 1 · ⟧
                                 when ldst ≡ lim_v ⟦ lim_def ← 1 · ⟧
+                                when lop ≡ 3 ∧ ir_get_i32⦅m.insts ⸴ loff ⊕ 12⦆ ≡ idx_v ∧ ir_get_u32⦅m.insts ⸴ loff ⊕ 32⦆ ≡ 8 ∧ ir_get_u64⦅m.insts ⸴ loff ⊕ 24⦆ ≡ 1 ⟦
+                                    inc_tmp_v ← ldst ·
+                                ⟧
                                 when ldst ≡ idx_v ⟦
                                     idx_defs ← idx_defs ⊕ 1 ·
                                     when lop ≡ 3 ∧ ir_get_i32⦅m.insts ⸴ loff ⊕ 12⦆ ≡ idx_v ∧ ir_get_u32⦅m.insts ⸴ loff ⊕ 32⦆ ≡ 8 ∧ ir_get_u64⦅m.insts ⸴ loff ⊕ 24⦆ ≡ 1 ⟦
+                                        idx_inc_ok ← 1 ·
+                                    ⟧
+                                    when lop ≡ 2 ∧ inc_tmp_v ≽ 0 ∧ ir_get_i32⦅m.insts ⸴ loff ⊕ 12⦆ ≡ inc_tmp_v ⟦
                                         idx_inc_ok ← 1 ·
                                     ⟧
                                 ⟧
                             ⟧
                             li ← li ⊕ 1 ·
                         ⟧
-                        when idx_init_zero ≡ 1 ∧ idx_defs ≡ 1 ∧ idx_inc_ok ≡ 1 ∧ lim_def ≡ 0 ∧ has_store ≡ 0 ⟦
+                        when idx_init_zero ≡ 1 ∧ idx_defs ≡ 1 ∧ idx_inc_ok ≡ 1 ∧ lim_def ≡ 0 ∧ has_bad_op ≡ 0 ⟦
                             // Scan [b_body .. bi] for bounds-checked a[idx_v] pattern
                             int64 bce_done ↦ 0 ·
+                            int64 i_c0 ↦ 0 ⊖ 1 ·
                             int64 si ↦ br_i ⊕ 1 ·
                             cycle si ⊕ 10 ≺ bi ⟦
                                 int64 soff ↦ si ⊗ 48 ·
@@ -634,7 +649,8 @@ process ir_opt_loops⦅IRModule m⦆ → int64 ⟦
                                     int64 vlp_v ↦ ir_get_i32⦅m.insts ⸴ soff ⊕ 8⦆ ·
                                     int64 i_ldlen ↦ _ir_next_active⦅m ⸴ si ⊕ 1⦆ ·
                                     int64 i_cmp0 ↦ _ir_next_active⦅m ⸴ i_ldlen ⊕ 1⦆ ·
-                                    when i_cmp0 ≺ bi ∧ ir_get_u32⦅m.insts ⸴ i_cmp0 ⊗ 48⦆ ≡ 1 ⟦ i_cmp0 ← _ir_next_active⦅m ⸴ i_cmp0 ⊕ 1⦆ · ⟧
+                                    i_c0 ← 0 ⊖ 1 ·
+                                    when i_cmp0 ≺ bi ∧ ir_get_u32⦅m.insts ⸴ i_cmp0 ⊗ 48⦆ ≡ 1 ⟦ i_c0 ← i_cmp0 · i_cmp0 ← _ir_next_active⦅m ⸴ i_cmp0 ⊕ 1⦆ · ⟧
                                     int64 i_br0 ↦ _ir_next_active⦅m ⸴ i_cmp0 ⊕ 1⦆ ·
                                     int64 i_cmpl ↦ _ir_next_active⦅m ⸴ i_br0 ⊕ 1⦆ ·
                                     int64 i_brl ↦ _ir_next_active⦅m ⸴ i_cmpl ⊕ 1⦆ ·
@@ -654,11 +670,13 @@ process ir_opt_loops⦅IRModule m⦆ → int64 ⟦
                                         int64 b_trap ↦ ir_get_i32⦅m.insts ⸴ (i_tr_call ⊗ 48) ⊕ 20⦆ ·
                                         int64 b_ok ↦ ir_get_i32⦅m.insts ⸴ (i_lddp ⊗ 48) ⊕ 20⦆ ·
                                         int64 cur_b_body ↦ ir_get_i32⦅m.insts ⸴ soff ⊕ 20⦆ ·
-                                        // Verify arr_v is loop-invariant
+                                        // Verify arr_v is loop-invariant and not directly written by STORE
                                         int64 arr_def ↦ 0 ·
                                         int64 ai2 ↦ hdr_s ·
                                         cycle ai2 ≼ bi ⟦
-                                            when ir_get_u32⦅m.insts ⸴ ai2 ⊗ 48⦆ ≠ 0 ∧ ir_get_i32⦅m.insts ⸴ (ai2 ⊗ 48) ⊕ 8⦆ ≡ arr_v ⟦ arr_def ← 1 · break · ⟧
+                                            int64 aop2 ↦ ir_get_u32⦅m.insts ⸴ ai2 ⊗ 48⦆ ·
+                                            when aop2 ≠ 0 ∧ ir_get_i32⦅m.insts ⸴ (ai2 ⊗ 48) ⊕ 8⦆ ≡ arr_v ⟦ arr_def ← 1 · break · ⟧
+                                            when aop2 ≡ 16 ∧ ir_get_i32⦅m.insts ⸴ (ai2 ⊗ 48) ⊕ 12⦆ ≡ arr_v ⟦ arr_def ← 1 · break · ⟧
                                             ai2 ← ai2 ⊕ 1 ·
                                         ⟧
                                         when arr_def ≡ 0 ∧ cur_b_body ≡ b_body ∧ m.vreg_cnt ⊕ 4 ≺ 16384 ∧ m.block_cnt ⊕ 1 ≺ 4096 ⟦
@@ -680,27 +698,35 @@ process ir_opt_loops⦅IRModule m⦆ → int64 ⟦
                                                 _ir_set_inst⦅m ⸴ pre_jmp ⊕ 4 ⸴ 20 ⸴ 0 ⸴ 0 ⊖ 1 ⸴ vpos_p ⸴ b_hdr ⸴ pre_blk ⸴ b_pre_chk ⸴ 0⦆ ·
                                                 _ir_set_inst⦅m ⸴ pre_jmp ⊕ 5 ⸴ 13 ⸴ 1 ⸴ voob_p ⸴ vlen_v ⸴ lim_v ⸴ b_pre_chk ⸴ 0 ⸴ 0⦆ ·
                                                 _ir_set_inst⦅m ⸴ pre_jmp ⊕ 6 ⸴ 20 ⸴ 0 ⸴ 0 ⊖ 1 ⸴ voob_p ⸴ b_trap ⸴ b_pre_chk ⸴ b_hdr ⸴ 0⦆ ·
-                                                // Shift loop indices by sh_off and NOP out per-iteration bounds check + vdp load
-                                                pe_set_u32⦅m.insts ⸴ (si ⊕ sh_off) ⊗ 48 ⸴ 0⦆ ·
+                                                // NOP out per-iteration bounds check + vdp load
+                                                when has_store ≡ 1 ⟦
+                                                    _ir_set_inst⦅m ⸴ si ⊕ sh_off ⸴ 19 ⸴ 0 ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ cur_b_body ⸴ b_ok ⸴ 0⦆ ·
+                                                ⟧ otherwise ⟦
+                                                    pe_set_u32⦅m.insts ⸴ (si ⊕ sh_off) ⊗ 48 ⸴ 0⦆ ·
+                                                ⟧
                                                 pe_set_u32⦅m.insts ⸴ (i_ldlen ⊕ sh_off) ⊗ 48 ⸴ 0⦆ ·
                                                 pe_set_u32⦅m.insts ⸴ (i_cmp0 ⊕ sh_off) ⊗ 48 ⸴ 0⦆ ·
                                                 pe_set_u32⦅m.insts ⸴ (i_br0 ⊕ sh_off) ⊗ 48 ⸴ 0⦆ ·
                                                 pe_set_u32⦅m.insts ⸴ (i_cmpl ⊕ sh_off) ⊗ 48 ⸴ 0⦆ ·
                                                 pe_set_u32⦅m.insts ⸴ (i_brl ⊕ sh_off) ⊗ 48 ⸴ 0⦆ ·
                                                 pe_set_u32⦅m.insts ⸴ (i_lddp ⊕ sh_off) ⊗ 48 ⸴ 0⦆ ·
-                                                // Collapse b_ok instructions into cur_b_body
-                                                int64 mi ↦ i_lddp ⊕ sh_off ⊕ 1 ·
-                                                cycle mi ≼ bi ⊕ sh_off ⟦
-                                                    when ir_get_i32⦅m.insts ⸴ (mi ⊗ 48) ⊕ 20⦆ ≡ b_ok ⟦
-                                                        pe_set_u32⦅m.insts ⸴ (mi ⊗ 48) ⊕ 20 ⸴ cur_b_body⦆ ·
+                                                // Collapse b_ok instructions into cur_b_body only when has_store == 0
+                                                when has_store ≡ 0 ⟦
+                                                    int64 mi ↦ i_lddp ⊕ sh_off ⊕ 1 ·
+                                                    cycle mi ≼ bi ⊕ sh_off ⟦
+                                                        when ir_get_i32⦅m.insts ⸴ (mi ⊗ 48) ⊕ 20⦆ ≡ b_ok ⟦
+                                                            pe_set_u32⦅m.insts ⸴ (mi ⊗ 48) ⊕ 20 ⸴ cur_b_body⦆ ·
+                                                        ⟧
+                                                        mi ← mi ⊕ 1 ·
                                                     ⟧
-                                                    mi ← mi ⊕ 1 ·
                                                 ⟧
                                                 bi ← bi ⊕ sh_off ·
                                                 hdr_s ← hdr_s ⊕ sh_off ·
+                                                cmp_i ← cmp_i ⊕ sh_off ·
                                                 br_i ← br_i ⊕ sh_off ·
                                                 lchanges ← lchanges ⊕ 1 ·
                                                 bce_done ← 1 ·
+                                                break ·
                                             ⟧
                                         ⟧
                                     ⟧
@@ -709,31 +735,42 @@ process ir_opt_loops⦅IRModule m⦆ → int64 ⟦
                                 si ← si ⊕ 1 ·
                             ⟧
 
-                            // Check if loop body is now a single-block pure reduction: vsh=SHL(idx,3); vep=ADD(vdp,vsh); val=LOAD(vep); acc=ADD(acc,val); idx=ADD(idx,1); JMP b_hdr
-                            when bce_done ≡ 1 ⟦
+                            // Check if loop body is now a single-block pure reduction (only when has_store == 0)
+                            when bce_done ≡ 1 ∧ has_store ≡ 0 ⟦
                                 int64 act_cnt ↦ 0 ·
                                 int64 k_sh ↦ 0 ⊖ 1 · int64 k_ep ↦ 0 ⊖ 1 · int64 k_ld ↦ 0 ⊖ 1 ·
-                                int64 k_add ↦ 0 ⊖ 1 · int64 k_inc ↦ 0 ⊖ 1 · int64 k_jmp ↦ 0 ⊖ 1 ·
+                                int64 k_add ↦ 0 ⊖ 1 · int64 k_mov ↦ 0 ⊖ 1 · int64 k_inc ↦ 0 ⊖ 1 · int64 k_inc_mov ↦ 0 ⊖ 1 · int64 k_jmp ↦ 0 ⊖ 1 ·
                                 int64 ri ↦ br_i ⊕ 1 ·
                                 cycle ri ≼ bi ⟦
                                     int64 rop ↦ ir_get_u32⦅m.insts ⸴ ri ⊗ 48⦆ ·
                                     int64 rblk ↦ ir_get_i32⦅m.insts ⸴ (ri ⊗ 48) ⊕ 20⦆ ·
-                                    when rop ≠ 0 ∧ rblk ≡ b_body ⟦
+                                    int64 i_c0_s ↦ i_c0 ⊕ 6 ·
+                                    when rop ≠ 0 ∧ rblk ≡ b_body ∧ (i_c0 ≺ 0 ∨ ri ≠ i_c0_s) ⟦
                                         when act_cnt ≡ 0 ∧ rop ≡ 11 ∧ ir_get_i32⦅m.insts ⸴ (ri ⊗ 48) ⊕ 12⦆ ≡ idx_v ∧ ir_get_u64⦅m.insts ⸴ (ri ⊗ 48) ⊕ 24⦆ ≡ 3 ⟦ k_sh ← ri · ⟧
                                         when act_cnt ≡ 1 ∧ rop ≡ 3 ∧ ir_get_i32⦅m.insts ⸴ (ri ⊗ 48) ⊕ 16⦆ ≡ ir_get_i32⦅m.insts ⸴ (k_sh ⊗ 48) ⊕ 8⦆ ⟦ k_ep ← ri · ⟧
                                         when act_cnt ≡ 2 ∧ rop ≡ 15 ∧ ir_get_i32⦅m.insts ⸴ (ri ⊗ 48) ⊕ 12⦆ ≡ ir_get_i32⦅m.insts ⸴ (k_ep ⊗ 48) ⊕ 8⦆ ⟦ k_ld ← ri · ⟧
                                         when act_cnt ≡ 3 ∧ rop ≡ 3 ⟦ k_add ← ri · ⟧
-                                        when act_cnt ≡ 4 ∧ rop ≡ 3 ∧ ir_get_i32⦅m.insts ⸴ (ri ⊗ 48) ⊕ 8⦆ ≡ idx_v ⟦ k_inc ← ri · ⟧
-                                        when act_cnt ≡ 5 ∧ rop ≡ 19 ∧ ir_get_u64⦅m.insts ⸴ (ri ⊗ 48) ⊕ 24⦆ ≡ b_hdr ⟦ k_jmp ← ri · ⟧
+                                        when act_cnt ≡ 4 ∧ rop ≡ 2 ∧ k_add ≽ 0 ∧ ir_get_i32⦅m.insts ⸴ (ri ⊗ 48) ⊕ 12⦆ ≡ ir_get_i32⦅m.insts ⸴ (k_add ⊗ 48) ⊕ 8⦆ ⟦ k_mov ← ri · ⟧
+                                        int64 inc_pos ↦ 4 ·
+                                        when k_mov ≽ 0 ⟦ inc_pos ← 5 · ⟧
+                                        when act_cnt ≡ inc_pos ∧ rop ≡ 3 ∧ ir_get_i32⦅m.insts ⸴ (ri ⊗ 48) ⊕ 12⦆ ≡ idx_v ∧ ir_get_u32⦅m.insts ⸴ (ri ⊗ 48) ⊕ 32⦆ ≡ 8 ∧ ir_get_u64⦅m.insts ⸴ (ri ⊗ 48) ⊕ 24⦆ ≡ 1 ⟦ k_inc ← ri · ⟧
+                                        when act_cnt ≡ inc_pos ⊕ 1 ∧ rop ≡ 2 ∧ k_inc ≽ 0 ∧ ir_get_i32⦅m.insts ⸴ (ri ⊗ 48) ⊕ 8⦆ ≡ idx_v ∧ ir_get_i32⦅m.insts ⸴ (ri ⊗ 48) ⊕ 12⦆ ≡ ir_get_i32⦅m.insts ⸴ (k_inc ⊗ 48) ⊕ 8⦆ ⟦ k_inc_mov ← ri · ⟧
+                                        int64 jmp_pos ↦ inc_pos ⊕ 1 ·
+                                        when k_inc_mov ≽ 0 ⟦ jmp_pos ← inc_pos ⊕ 2 · ⟧
+                                        when act_cnt ≡ jmp_pos ∧ rop ≡ 19 ∧ ir_get_u64⦅m.insts ⸴ (ri ⊗ 48) ⊕ 24⦆ ≡ b_hdr ⟦ k_jmp ← ri · ⟧
                                         act_cnt ← act_cnt ⊕ 1 ·
                                     ⟧
                                     ri ← ri ⊕ 1 ·
                                 ⟧
-                                when act_cnt ≡ 6 ∧ k_sh ≽ 0 ∧ k_ep ≽ 0 ∧ k_ld ≽ 0 ∧ k_add ≽ 0 ∧ k_inc ≽ 0 ∧ k_jmp ≽ 0 ⟦
+                                int64 exp_cnt ↦ 6 ·
+                                when k_mov ≽ 0 ⟦ exp_cnt ← exp_cnt ⊕ 1 · ⟧
+                                when k_inc_mov ≽ 0 ⟦ exp_cnt ← exp_cnt ⊕ 1 · ⟧
+                                when act_cnt ≡ exp_cnt ∧ k_sh ≽ 0 ∧ k_ep ≽ 0 ∧ k_ld ≽ 0 ∧ k_add ≽ 0 ∧ k_inc ≽ 0 ∧ (k_inc_mov ≽ 0 ∨ ir_get_i32⦅m.insts ⸴ (k_inc ⊗ 48) ⊕ 8⦆ ≡ idx_v) ∧ k_jmp ≽ 0 ⟦
                                     int64 vdp_red ↦ ir_get_i32⦅m.insts ⸴ (k_ep ⊗ 48) ⊕ 12⦆ ·
                                     int64 val_red ↦ ir_get_i32⦅m.insts ⸴ (k_ld ⊗ 48) ⊕ 8⦆ ·
                                     int64 val_ty ↦ ir_get_u32⦅m.insts ⸴ (k_ld ⊗ 48) ⊕ 4⦆ ·
                                     int64 acc_v ↦ ir_get_i32⦅m.insts ⸴ (k_add ⊗ 48) ⊕ 8⦆ ·
+                                    when k_mov ≽ 0 ⟦ acc_v ← ir_get_i32⦅m.insts ⸴ (k_mov ⊗ 48) ⊕ 8⦆ · ⟧
                                     int64 as1 ↦ ir_get_i32⦅m.insts ⸴ (k_add ⊗ 48) ⊕ 12⦆ ·
                                     int64 as2 ↦ ir_get_i32⦅m.insts ⸴ (k_add ⊗ 48) ⊕ 16⦆ ·
                                     when (val_ty ≡ 1 ∨ val_ty ≡ 2) ∧ ((as1 ≡ acc_v ∧ as2 ≡ val_red) ∨ (as2 ≡ acc_v ∧ as1 ≡ val_red)) ⟦
@@ -756,7 +793,9 @@ process ir_opt_loops⦅IRModule m⦆ → int64 ⟦
                                             pe_set_u32⦅m.insts ⸴ k_ep ⊗ 48 ⸴ 0⦆ ·
                                             pe_set_u32⦅m.insts ⸴ k_ld ⊗ 48 ⸴ 0⦆ ·
                                             pe_set_u32⦅m.insts ⸴ k_add ⊗ 48 ⸴ 0⦆ ·
+                                            when k_mov ≽ 0 ⟦ pe_set_u32⦅m.insts ⸴ k_mov ⊗ 48 ⸴ 0⦆ · ⟧
                                             pe_set_u32⦅m.insts ⸴ k_inc ⊗ 48 ⸴ 0⦆ ·
+                                            when k_inc_mov ≽ 0 ⟦ pe_set_u32⦅m.insts ⸴ k_inc_mov ⊗ 48 ⸴ 0⦆ · ⟧
                                             pe_set_u32⦅m.insts ⸴ k_jmp ⊗ 48 ⸴ 0⦆ ·
                                             lchanges ← lchanges ⊕ 1 ·
                                         ⟧
@@ -839,8 +878,68 @@ process ir_opt_unroll4⦅IRModule m⦆ → int64 ⟦
                         int64 last_i ↦ ir_get_u32⦅b_idxs ⸴ (nb ⊖ 1) ⊗ 4⦆ ·
                         int64 loff ↦ last_i ⊗ 48 ·
                         when ir_get_u32⦅m.insts ⸴ loff⦆ ≡ 3 ∧ ir_get_i32⦅m.insts ⸴ loff ⊕ 8⦆ ≡ idx_v ∧ ir_get_i32⦅m.insts ⸴ loff ⊕ 12⦆ ≡ idx_v ∧ ir_get_u32⦅m.insts ⸴ loff ⊕ 32⦆ ≡ 8 ∧ ir_get_u64⦅m.insts ⸴ loff ⊕ 24⦆ ≡ 1 ⟦
+                            int64 split_acc ↦ 0 ·
+                            int64 acc_pos ↦ 0 ⊖ 1 ·
+                            int64 acc_use_pos ↦ 0 ⊖ 1 ·
+                            int64 acc_v ↦ 0 ⊖ 1 ·
+                            int64 a1 ↦ 0 ⊖ 1 ·
+                            int64 a2 ↦ 0 ⊖ 1 ·
+                            int64 a3 ↦ 0 ⊖ 1 ·
+                            when pre_jmp_u ≽ 0 ∧ ir_get_u32⦅m.insts ⸴ pre_jmp_u ⊗ 48⦆ ≡ 19 ∧ ir_get_u64⦅m.insts ⸴ (pre_jmp_u ⊗ 48) ⊕ 24⦆ ≡ b_hdr ⟦
+                                int64 ai_s ↦ 0 ·
+                                cycle ai_s ≺ nb ⊖ 1 ⟦
+                                    int64 aidx ↦ ir_get_u32⦅b_idxs ⸴ ai_s ⊗ 4⦆ ·
+                                    int64 aoff ↦ aidx ⊗ 48 ·
+                                    int64 aop ↦ ir_get_u32⦅m.insts ⸴ aoff⦆ ·
+                                    int64 aty ↦ ir_get_u32⦅m.insts ⸴ aoff ⊕ 4⦆ ·
+                                    int64 acflg ↦ ir_get_u32⦅m.insts ⸴ aoff ⊕ 32⦆ ·
+                                    when (aop ≡ 3 ∨ aop ≡ 4) ∧ aty ≡ 1 ∧ (acflg ≡ 0 ∨ acflg ≡ 8) ⟦
+                                        int64 adst ↦ ir_get_i32⦅m.insts ⸴ aoff ⊕ 8⦆ ·
+                                        int64 as1 ↦ ir_get_i32⦅m.insts ⸴ aoff ⊕ 12⦆ ·
+                                        int64 as2 ↦ ir_get_i32⦅m.insts ⸴ aoff ⊕ 16⦆ ·
+                                        when adst ≽ 0 ∧ adst ≠ idx_v ⟦
+                                            int64 adefs ↦ 0 ·
+                                            int64 auses ↦ 0 ·
+                                            int64 u_pos_cand ↦ 0 ⊖ 1 ·
+                                            int64 aj ↦ 0 ·
+                                            cycle aj ≺ nb ⟦
+                                                int64 jidx ↦ ir_get_u32⦅b_idxs ⸴ aj ⊗ 4⦆ ·
+                                                int64 joff ↦ jidx ⊗ 48 ·
+                                                when ir_get_i32⦅m.insts ⸴ joff ⊕ 8⦆ ≡ adst ⟦ adefs ← adefs ⊕ 1 · ⟧
+                                                when ir_get_i32⦅m.insts ⸴ joff ⊕ 12⦆ ≡ adst ⟦ auses ← auses ⊕ 1 · u_pos_cand ← aj · ⟧
+                                                when ir_get_i32⦅m.insts ⸴ joff ⊕ 16⦆ ≡ adst ⟦ auses ← auses ⊕ 1 · u_pos_cand ← aj · ⟧
+                                                aj ← aj ⊕ 1 ·
+                                            ⟧
+                                            when adefs ≡ 1 ∧ auses ≡ 1 ⟦
+                                                when aop ≡ 3 ∧ acflg ≡ 0 ∧ as1 ≽ 0 ∧ as2 ≽ 0 ∧ as1 ≠ as2 ∧ (adst ≡ as1 ∨ adst ≡ as2) ⟦
+                                                    split_acc ← 1 · acc_pos ← ai_s · acc_use_pos ← ai_s · acc_v ← adst · break ·
+                                                ⟧
+                                                when u_pos_cand ≽ 0 ∧ u_pos_cand ≺ ai_s ⟦
+                                                    int64 uidx ↦ ir_get_u32⦅b_idxs ⸴ u_pos_cand ⊗ 4⦆ ·
+                                                    int64 uoff ↦ uidx ⊗ 48 ·
+                                                    when ir_get_u32⦅m.insts ⸴ uoff⦆ ≡ 3 ∧ ir_get_u32⦅m.insts ⸴ uoff ⊕ 4⦆ ≡ 1 ∧ ir_get_u32⦅m.insts ⸴ uoff ⊕ 32⦆ ≡ 0 ⟦
+                                                        int64 udst ↦ ir_get_i32⦅m.insts ⸴ uoff ⊕ 8⦆ ·
+                                                        int64 us1 ↦ ir_get_i32⦅m.insts ⸴ uoff ⊕ 12⦆ ·
+                                                        int64 us2 ↦ ir_get_i32⦅m.insts ⸴ uoff ⊕ 16⦆ ·
+                                                        when udst ≽ 0 ∧ udst ≠ adst ∧ udst ≠ idx_v ∧ us1 ≽ 0 ∧ us2 ≽ 0 ∧ us1 ≠ us2 ∧ (us1 ≡ adst ∨ us2 ≡ adst) ⟦
+                                                            when (aop ≡ 3 ∧ (as1 ≡ udst ∨ as2 ≡ udst)) ∨ (aop ≡ 4 ∧ as1 ≡ udst) ⟦
+                                                                split_acc ← 1 · acc_pos ← ai_s · acc_use_pos ← u_pos_cand · acc_v ← adst · break ·
+                                                            ⟧
+                                                        ⟧
+                                                    ⟧
+                                                ⟧
+                                            ⟧
+                                        ⟧
+                                    ⟧
+                                    ai_s ← ai_s ⊕ 1 ·
+                                ⟧
+                            ⟧
                             int64 add_slots ↦ (4 ⊗ nb) ⊕ 3 ·
-                            when m.inst_cnt ⊕ add_slots ⊕ 1 ≺ 43600 ∧ m.block_cnt ⊕ 2 ≺ 4096 ∧ m.vreg_cnt ⊕ 1 ≺ 16384 ⟦
+                            when split_acc ≡ 1 ⟦ add_slots ← add_slots ⊕ 4 · ⟧
+                            int64 pre_need ↦ 0 ·
+                            when u_mode ≡ 2 ⟦ pre_need ← pre_need ⊕ 1 · ⟧
+                            when split_acc ≡ 1 ⟦ pre_need ← pre_need ⊕ 3 · ⟧
+                            when m.inst_cnt ⊕ add_slots ⊕ pre_need ⊕ 1 ≺ 43600 ∧ m.block_cnt ⊕ 3 ≺ 4096 ∧ m.vreg_cnt ⊕ 4 ≺ 16384 ⟦
                                 int64 lim_m3 ↦ 0 ⊖ 1 ·
                                 int64 pre_ok ↦ 1 ·
                                 int64 idx_nonneg ↦ 0 ·
@@ -867,19 +966,31 @@ process ir_opt_unroll4⦅IRModule m⦆ → int64 ⟦
                                         ui_d ← ui_d ⊕ 1 ·
                                     ⟧
                                 ⟧
-                                when u_mode ≡ 2 ⟦
+                                when pre_need ≻ 0 ⟦
                                     int64 pre_blk_u ↦ ir_get_i32⦅m.insts ⸴ (pre_jmp_u ⊗ 48) ⊕ 20⦆ ·
-                                    lim_m3 ← m.vreg_cnt ·
-                                    ir_set_vreg_ty⦅m ⸴ lim_m3 ⸴ 1⦆ ·
-                                    m.vreg_cnt ← m.vreg_cnt ⊕ 1 ·
-                                    when _ir_shift_insts⦅m ⸴ pre_jmp_u ⸴ 1⦆ ≡ 0 ⟦
-                                        _ir_set_inst⦅m ⸴ pre_jmp_u ⸴ 4 ⸴ 1 ⸴ lim_m3 ⸴ lim_v ⸴ 0 ⊖ 1 ⸴ pre_blk_u ⸴ 3 ⸴ 8⦆ ·
-                                        hdr_s ← hdr_s ⊕ 1 ·
-                                        hdr_e ← hdr_e ⊕ 1 ·
-                                        bi ← bi ⊕ 1 ·
+                                    when _ir_shift_insts⦅m ⸴ pre_jmp_u ⸴ pre_need⦆ ≡ 0 ⟦
+                                        int64 pw_p ↦ pre_jmp_u ·
+                                        when split_acc ≡ 1 ⟦
+                                            a1 ← m.vreg_cnt · a2 ← m.vreg_cnt ⊕ 1 · a3 ← m.vreg_cnt ⊕ 2 ·
+                                            ir_set_vreg_ty⦅m ⸴ a1 ⸴ 1⦆ · ir_set_vreg_ty⦅m ⸴ a2 ⸴ 1⦆ · ir_set_vreg_ty⦅m ⸴ a3 ⸴ 1⦆ ·
+                                            m.vreg_cnt ← m.vreg_cnt ⊕ 3 ·
+                                            _ir_set_inst⦅m ⸴ pw_p ⸴ 1 ⸴ 1 ⸴ a1 ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ pre_blk_u ⸴ 0 ⸴ 0⦆ ·
+                                            _ir_set_inst⦅m ⸴ pw_p ⊕ 1 ⸴ 1 ⸴ 1 ⸴ a2 ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ pre_blk_u ⸴ 0 ⸴ 0⦆ ·
+                                            _ir_set_inst⦅m ⸴ pw_p ⊕ 2 ⸴ 1 ⸴ 1 ⸴ a3 ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ pre_blk_u ⸴ 0 ⸴ 0⦆ ·
+                                            pw_p ← pw_p ⊕ 3 ·
+                                        ⟧
+                                        when u_mode ≡ 2 ⟦
+                                            lim_m3 ← m.vreg_cnt ·
+                                            ir_set_vreg_ty⦅m ⸴ lim_m3 ⸴ 1⦆ ·
+                                            m.vreg_cnt ← m.vreg_cnt ⊕ 1 ·
+                                            _ir_set_inst⦅m ⸴ pw_p ⸴ 4 ⸴ 1 ⸴ lim_m3 ⸴ lim_v ⸴ 0 ⊖ 1 ⸴ pre_blk_u ⸴ 3 ⸴ 8⦆ ·
+                                        ⟧
+                                        hdr_s ← hdr_s ⊕ pre_need ·
+                                        hdr_e ← hdr_e ⊕ pre_need ·
+                                        bi ← bi ⊕ pre_need ·
                                         int64 ui0 ↦ 0 ·
                                         cycle ui0 ≺ nb ⟦
-                                            pe_set_u32⦅b_idxs ⸴ ui0 ⊗ 4 ⸴ ir_get_u32⦅b_idxs ⸴ ui0 ⊗ 4⦆ ⊕ 1⦆ ·
+                                            pe_set_u32⦅b_idxs ⸴ ui0 ⊗ 4 ⸴ ir_get_u32⦅b_idxs ⸴ ui0 ⊗ 4⦆ ⊕ pre_need⦆ ·
                                             ui0 ← ui0 ⊕ 1 ·
                                         ⟧
                                     ⟧ otherwise ⟦ pre_ok ← 0 · ⟧
@@ -887,14 +998,20 @@ process ir_opt_unroll4⦅IRModule m⦆ → int64 ⟦
                                 when pre_ok ≡ 1 ⟦
                                 int64 b_tail_hdr ↦ m.block_cnt ·
                                 int64 b_tail_body ↦ m.block_cnt ⊕ 1 ·
-                                m.block_cnt ← m.block_cnt ⊕ 2 ·
-                                // Update b_hdr: idx_v < (lim - 3) -> b_body, else b_tail_hdr
+                                int64 b_merge ↦ b_tail_hdr ·
+                                when split_acc ≡ 1 ⟦
+                                    b_merge ← m.block_cnt ⊕ 2 ·
+                                    m.block_cnt ← m.block_cnt ⊕ 3 ·
+                                ⟧ otherwise ⟦
+                                    m.block_cnt ← m.block_cnt ⊕ 2 ·
+                                ⟧
+                                // Update b_hdr: idx_v < (lim - 3) -> b_body, else b_merge (or b_tail_hdr)
                                 when u_mode ≡ 1 ⟦
                                     pe_set_u64⦅m.insts ⸴ (hdr_s ⊗ 48) ⊕ 24 ⸴ lim_imm ⊖ 3⦆ ·
                                 ⟧ otherwise ⟦
                                     pe_set_u32⦅m.insts ⸴ (hdr_s ⊗ 48) ⊕ 16 ⸴ lim_m3⦆ ·
                                 ⟧
-                                pe_set_u64⦅m.insts ⸴ (hdr_e ⊗ 48) ⊕ 24 ⸴ b_tail_hdr⦆ ·
+                                pe_set_u64⦅m.insts ⸴ (hdr_e ⊗ 48) ⊕ 24 ⸴ b_merge⦆ ·
                                 when _ir_shift_insts⦅m ⸴ bi ⊕ 1 ⸴ add_slots⦆ ≡ 0 ⟦
                                     // Shift JMP b_hdr at bi right by 3 * nb, placing 3 extra copies before it
                                     int64 jmp_pos ↦ bi ⊕ (3 ⊗ nb) ·
@@ -902,6 +1019,10 @@ process ir_opt_unroll4⦅IRModule m⦆ → int64 ⟦
                                     int64 cp ↦ 0 ·
                                     int64 wp ↦ bi ·
                                     cycle cp ≺ 3 ⟦
+                                        int64 acc_cp ↦ acc_v ·
+                                        when cp ≡ 0 ⟦ acc_cp ← a1 · ⟧
+                                        when cp ≡ 1 ⟦ acc_cp ← a2 · ⟧
+                                        when cp ≡ 2 ⟦ acc_cp ← a3 · ⟧
                                         int64 bi2 ↦ 0 ·
                                         cycle bi2 ≺ nb ⟦
                                             int64 src_i ↦ ir_get_u32⦅b_idxs ⸴ bi2 ⊗ 4⦆ ·
@@ -912,14 +1033,27 @@ process ir_opt_unroll4⦅IRModule m⦆ → int64 ⟦
                                                 pe_set_u32⦅m.insts ⸴ woff2 ⊕ (kw ⊗ 4) ⸴ ir_get_u32⦅m.insts ⸴ soff2 ⊕ (kw ⊗ 4)⦆⦆ ·
                                                 kw ← kw ⊕ 1 ·
                                             ⟧
+                                            when split_acc ≡ 1 ∧ (bi2 ≡ acc_pos ∨ bi2 ≡ acc_use_pos) ⟦
+                                                when ir_get_i32⦅m.insts ⸴ soff2 ⊕ 8⦆ ≡ acc_v ⟦ pe_set_u32⦅m.insts ⸴ woff2 ⊕ 8 ⸴ acc_cp⦆ · ⟧
+                                                when ir_get_i32⦅m.insts ⸴ soff2 ⊕ 12⦆ ≡ acc_v ⟦ pe_set_u32⦅m.insts ⸴ woff2 ⊕ 12 ⸴ acc_cp⦆ · ⟧
+                                                when ir_get_i32⦅m.insts ⸴ soff2 ⊕ 16⦆ ≡ acc_v ⟦ pe_set_u32⦅m.insts ⸴ woff2 ⊕ 16 ⸴ acc_cp⦆ · ⟧
+                                            ⟧
                                             wp ← wp ⊕ 1 ·
                                             bi2 ← bi2 ⊕ 1 ·
                                         ⟧
                                         cp ← cp ⊕ 1 ·
                                     ⟧
+                                    // Emit b_merge if split_acc == 1: acc_v += a1 + a2 + a3; JMP b_tail_hdr
+                                    int64 tp ↦ jmp_pos ⊕ 1 ·
+                                    when split_acc ≡ 1 ⟦
+                                        _ir_set_inst⦅m ⸴ tp ⸴ 3 ⸴ 1 ⸴ acc_v ⸴ acc_v ⸴ a1 ⸴ b_merge ⸴ 0 ⸴ 0⦆ ·
+                                        _ir_set_inst⦅m ⸴ tp ⊕ 1 ⸴ 3 ⸴ 1 ⸴ acc_v ⸴ acc_v ⸴ a2 ⸴ b_merge ⸴ 0 ⸴ 0⦆ ·
+                                        _ir_set_inst⦅m ⸴ tp ⊕ 2 ⸴ 3 ⸴ 1 ⸴ acc_v ⸴ acc_v ⸴ a3 ⸴ b_merge ⸴ 0 ⸴ 0⦆ ·
+                                        _ir_set_inst⦅m ⸴ tp ⊕ 3 ⸴ 19 ⸴ 0 ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ b_merge ⸴ b_tail_hdr ⸴ 0⦆ ·
+                                        tp ← tp ⊕ 4 ·
+                                    ⟧
                                     // Emit b_tail_hdr: CMP_LT idx_v, lim; BR_COND _, b_tail_body, b_exit
                                     int64 tcmp_v ↦ ir_get_i32⦅m.insts ⸴ (hdr_s ⊗ 48) ⊕ 8⦆ ·
-                                    int64 tp ↦ jmp_pos ⊕ 1 ·
                                     when u_mode ≡ 1 ⟦
                                         _ir_set_inst⦅m ⸴ tp ⸴ 13 ⸴ 1 ⸴ tcmp_v ⸴ idx_v ⸴ 0 ⊖ 1 ⸴ b_tail_hdr ⸴ lim_imm ⸴ 8⦆ ·
                                     ⟧ otherwise ⟦
@@ -1329,6 +1463,17 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                         ⟧
                     ⟧
                 ⟧
+                // Immediate operand folding for ROL64 (op=38)
+                when op ≡ 38 ∧ cflg ≡ 0 ∧ dst ≽ 0 ∧ s1 ≽ 0 ∧ s2 ≽ 0 ⟦
+                    when ir_get_u32⦅is_const ⸴ s2 ⊗ 4⦆ ≡ 1 ⟦
+                        int64 rol_rv2 ↦ ir_get_u64⦅const_val ⸴ s2 ⊗ 8⦆ & 63 ·
+                        pe_set_u32⦅m.insts ⸴ off ⊕ 16 ⸴ 0 ⊖ 1⦆ ·
+                        pe_set_u64⦅m.insts ⸴ off ⊕ 24 ⸴ rol_rv2⦆ ·
+                        pe_set_u32⦅m.insts ⸴ off ⊕ 32 ⸴ 8⦆ ·
+                        s2 ← 0 ⊖ 1 · cflg ← 8 ·
+                        changes ← changes ⊕ 1 ·
+                    ⟧
+                ⟧
 
                 // CFG simplification: BR_COND on known constant -> JMP
                 when op ≡ 20 ∧ s1 ≽ 0 ∧ s1 ≺ m.vreg_cnt ⟦
@@ -1495,14 +1640,14 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                     when ddst ≽ 0 ∧ ddst ≺ m.vreg_cnt ∧ ir_get_u32⦅v_used ⸴ ddst ⊗ 4⦆ ≡ 1 ⟦ is_live ← 1 · ⟧
                     when is_live ≡ 1 ⟦
                         int64 uses_s1 ↦ 0 ·
-                        when (dop ≽ 2 ∧ dop ≼ 16) ∨ dop ≡ 20 ∨ dop ≡ 21 ∨ dop ≡ 23 ∨ dop ≡ 24 ∨ (dop ≽ 25 ∧ dop ≼ 28) ∨ dop ≡ 30 ∨ dop ≡ 31 ∨ dop ≡ 33 ∨ dop ≡ 35 ∨ dop ≡ 36 ∨ dop ≡ 37 ∨ (dop ≡ 18 ∧ (dflg ≡ 1 ∨ dflg ≡ 4)) ⟦ uses_s1 ← 1 · ⟧
+                        when (dop ≽ 2 ∧ dop ≼ 16) ∨ dop ≡ 20 ∨ dop ≡ 21 ∨ dop ≡ 23 ∨ dop ≡ 24 ∨ (dop ≽ 25 ∧ dop ≼ 28) ∨ dop ≡ 30 ∨ dop ≡ 31 ∨ dop ≡ 33 ∨ dop ≡ 35 ∨ dop ≡ 36 ∨ dop ≡ 37 ∨ dop ≡ 38 ∨ (dop ≡ 18 ∧ (dflg ≡ 1 ∨ dflg ≡ 4)) ⟦ uses_s1 ← 1 · ⟧
                         when uses_s1 ≡ 1 ∧ ds1 ≽ 0 ∧ ds1 ≺ m.vreg_cnt ⟦
                             when ir_get_u32⦅v_used ⸴ ds1 ⊗ 4⦆ ≡ 0 ⟦
                                 pe_set_u32⦅v_used ⸴ ds1 ⊗ 4 ⸴ 1⦆ ·
                                 new_marks ← new_marks ⊕ 1 ·
                             ⟧
                         ⟧
-                        when ((dop ≽ 3 ∧ dop ≼ 16) ∨ dop ≡ 25 ∨ dop ≡ 26 ∨ dop ≡ 28 ∨ dop ≡ 30 ∨ dop ≡ 31 ∨ dop ≡ 33 ∨ dop ≡ 35 ∨ dop ≡ 36) ∧ ds2 ≽ 0 ∧ ds2 ≺ m.vreg_cnt ⟦
+                        when ((dop ≽ 3 ∧ dop ≼ 16) ∨ dop ≡ 25 ∨ dop ≡ 26 ∨ dop ≡ 28 ∨ dop ≡ 30 ∨ dop ≡ 31 ∨ dop ≡ 33 ∨ dop ≡ 35 ∨ dop ≡ 36 ∨ dop ≡ 38) ∧ ds2 ≽ 0 ∧ ds2 ≺ m.vreg_cnt ⟦
                             when ir_get_u32⦅v_used ⸴ ds2 ⊗ 4⦆ ≡ 0 ⟦
                                 pe_set_u32⦅v_used ⸴ ds2 ⊗ 4 ⸴ 1⦆ ·
                                 new_marks ← new_marks ⊕ 1 ·
