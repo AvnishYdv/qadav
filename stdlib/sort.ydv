@@ -96,25 +96,34 @@ process radix_sort_i64_with_scratch(array<int64> a, int64 n, RadixScratch rs) ->
     array<int64> cnt = rs.counts;
 
     int64 cnt_dp = pe_get_u64(cnt, 0);
+    int64 a_dp = pe_get_u64(a, 0);
+    int64 b_dp = pe_get_u64(b, 0);
+
+    // 11-bit 6-pass LSD radix sort with split 3-way L1-friendly histograms (fits in 12 GPRs)
     int64 zi = 0;
     cycle zi < 10752 {
         fast_set_u64(cnt_dp, zi << 3, 0);
         zi = zi + 1;
     }
 
-    int64 a_dp = pe_get_u64(a, 0);
     int64 i = 0;
     cycle i < len {
         int64 v = fast_get_u64(a_dp, i << 3);
         int64 k0 = v & 2047;
         int64 k1 = 2048 + ((v >> 11) & 2047);
         int64 k2 = 4096 + ((v >> 22) & 2047);
-        int64 k3 = 6144 + ((v >> 33) & 2047);
-        int64 k4 = 8192 + ((v >> 44) & 2047);
-        int64 k5 = 10240 + (((v >> 55) & 511) ^ 256);
         fast_set_u64(cnt_dp, k0 << 3, fast_get_u64(cnt_dp, k0 << 3) + 1);
         fast_set_u64(cnt_dp, k1 << 3, fast_get_u64(cnt_dp, k1 << 3) + 1);
         fast_set_u64(cnt_dp, k2 << 3, fast_get_u64(cnt_dp, k2 << 3) + 1);
+        i = i + 1;
+    }
+
+    i = 0;
+    cycle i < len {
+        int64 vh = fast_get_u64(a_dp, i << 3);
+        int64 k3 = 6144 + ((vh >> 33) & 2047);
+        int64 k4 = 8192 + ((vh >> 44) & 2047);
+        int64 k5 = 10240 + (((vh >> 55) & 511) ^ 256);
         fast_set_u64(cnt_dp, k3 << 3, fast_get_u64(cnt_dp, k3 << 3) + 1);
         fast_set_u64(cnt_dp, k4 << 3, fast_get_u64(cnt_dp, k4 << 3) + 1);
         fast_set_u64(cnt_dp, k5 << 3, fast_get_u64(cnt_dp, k5 << 3) + 1);
@@ -122,193 +131,59 @@ process radix_sort_i64_with_scratch(array<int64> a, int64 n, RadixScratch rs) ->
     }
 
     int64 v0 = fast_get_u64(a_dp, 0);
-    int64 active_mask = 0;
-
-    int64 p0_b0 = v0 & 2047;
-    when fast_get_u64(cnt_dp, p0_b0 << 3) < len {
-        active_mask = active_mask | 1;
-        int64 acc0 = 0;
-        int64 j0 = 0;
-        cycle j0 < 2048 {
-            int64 c0 = fast_get_u64(cnt_dp, j0 << 3);
-            fast_set_u64(cnt_dp, j0 << 3, acc0);
-            acc0 = acc0 + c0;
-            j0 = j0 + 1;
-        }
-    }
-
-    int64 p1_b0 = (v0 >> 11) & 2047;
-    when fast_get_u64(cnt_dp, (2048 + p1_b0) << 3) < len {
-        active_mask = active_mask | 2;
-        int64 acc1 = 0;
-        int64 j1 = 2048;
-        cycle j1 < 4096 {
-            int64 c1 = fast_get_u64(cnt_dp, j1 << 3);
-            fast_set_u64(cnt_dp, j1 << 3, acc1);
-            acc1 = acc1 + c1;
-            j1 = j1 + 1;
-        }
-    }
-
-    int64 p2_b0 = (v0 >> 22) & 2047;
-    when fast_get_u64(cnt_dp, (4096 + p2_b0) << 3) < len {
-        active_mask = active_mask | 4;
-        int64 acc2 = 0;
-        int64 j2 = 4096;
-        cycle j2 < 6144 {
-            int64 c2 = fast_get_u64(cnt_dp, j2 << 3);
-            fast_set_u64(cnt_dp, j2 << 3, acc2);
-            acc2 = acc2 + c2;
-            j2 = j2 + 1;
-        }
-    }
-
-    int64 p3_b0 = (v0 >> 33) & 2047;
-    when fast_get_u64(cnt_dp, (6144 + p3_b0) << 3) < len {
-        active_mask = active_mask | 8;
-        int64 acc3 = 0;
-        int64 j3 = 6144;
-        cycle j3 < 8192 {
-            int64 c3 = fast_get_u64(cnt_dp, j3 << 3);
-            fast_set_u64(cnt_dp, j3 << 3, acc3);
-            acc3 = acc3 + c3;
-            j3 = j3 + 1;
-        }
-    }
-
-    int64 p4_b0 = (v0 >> 44) & 2047;
-    when fast_get_u64(cnt_dp, (8192 + p4_b0) << 3) < len {
-        active_mask = active_mask | 16;
-        int64 acc4 = 0;
-        int64 j4 = 8192;
-        cycle j4 < 10240 {
-            int64 c4 = fast_get_u64(cnt_dp, j4 << 3);
-            fast_set_u64(cnt_dp, j4 << 3, acc4);
-            acc4 = acc4 + c4;
-            j4 = j4 + 1;
-        }
-    }
-
-    int64 p5_b0 = ((v0 >> 55) & 511) ^ 256;
-    when fast_get_u64(cnt_dp, (10240 + p5_b0) << 3) < len {
-        active_mask = active_mask | 32;
-        int64 acc5 = 0;
-        int64 j5 = 10240;
-        cycle j5 < 10752 {
-            int64 c5 = fast_get_u64(cnt_dp, j5 << 3);
-            fast_set_u64(cnt_dp, j5 << 3, acc5);
-            acc5 = acc5 + c5;
-            j5 = j5 + 1;
-        }
-    }
-
-    when active_mask == 0 { yield 0; }
-
-    array<int64> src = a;
-    array<int64> dst = b;
+    int64 src_p = a_dp;
+    int64 dst_p = b_dp;
     int64 in_b = 0;
 
-    when (active_mask & 1) != 0 {
-        int64 sdp0 = pe_get_u64(src, 0);
-        int64 ddp0 = pe_get_u64(dst, 0);
-        i = 0;
-        cycle i < len {
-            int64 val0 = fast_get_u64(sdp0, i << 3);
-            int64 bk0 = val0 & 2047;
-            int64 pos0 = fast_get_u64(cnt_dp, bk0 << 3);
-            fast_set_u64(cnt_dp, bk0 << 3, pos0 + 1);
-            fast_set_u64(ddp0, pos0 << 3, val0);
-            i = i + 1;
+    int64 p = 0;
+    cycle p < 6 {
+        int64 base_c = p * 2048;
+        int64 sh = p * 11;
+        int64 cnt_n = 2048;
+        int64 b0 = (v0 >> sh) & 2047;
+        when p == 5 {
+            cnt_n = 512;
+            b0 = ((v0 >> 55) & 511) ^ 256;
         }
-        array<int64> tmp0 = src; src = dst; dst = tmp0;
-        in_b = 1 - in_b;
-    }
-
-    when (active_mask & 2) != 0 {
-        int64 sdp1 = pe_get_u64(src, 0);
-        int64 ddp1 = pe_get_u64(dst, 0);
-        i = 0;
-        cycle i < len {
-            int64 val1 = fast_get_u64(sdp1, i << 3);
-            int64 bk1 = 2048 + ((val1 >> 11) & 2047);
-            int64 pos1 = fast_get_u64(cnt_dp, bk1 << 3);
-            fast_set_u64(cnt_dp, bk1 << 3, pos1 + 1);
-            fast_set_u64(ddp1, pos1 << 3, val1);
-            i = i + 1;
+        when fast_get_u64(cnt_dp, (base_c + b0) << 3) < len {
+            int64 acc = 0;
+            int64 j = 0;
+            cycle j < cnt_n {
+                int64 c = fast_get_u64(cnt_dp, (base_c + j) << 3);
+                fast_set_u64(cnt_dp, (base_c + j) << 3, acc);
+                acc = acc + c;
+                j = j + 1;
+            }
+            i = 0;
+            when p == 5 {
+                cycle i < len {
+                    int64 val5 = fast_get_u64(src_p, i << 3);
+                    int64 bk5 = 10240 + (((val5 >> 55) & 511) ^ 256);
+                    int64 pos5 = fast_get_u64(cnt_dp, bk5 << 3);
+                    fast_set_u64(cnt_dp, bk5 << 3, pos5 + 1);
+                    fast_set_u64(dst_p, pos5 << 3, val5);
+                    i = i + 1;
+                }
+            } otherwise {
+                cycle i < len {
+                    int64 val = fast_get_u64(src_p, i << 3);
+                    int64 bk = base_c + ((val >> sh) & 2047);
+                    int64 pos = fast_get_u64(cnt_dp, bk << 3);
+                    fast_set_u64(cnt_dp, bk << 3, pos + 1);
+                    fast_set_u64(dst_p, pos << 3, val);
+                    i = i + 1;
+                }
+            }
+            int64 tmp_p = src_p; src_p = dst_p; dst_p = tmp_p;
+            in_b = 1 - in_b;
         }
-        array<int64> tmp1 = src; src = dst; dst = tmp1;
-        in_b = 1 - in_b;
-    }
-
-    when (active_mask & 4) != 0 {
-        int64 sdp2 = pe_get_u64(src, 0);
-        int64 ddp2 = pe_get_u64(dst, 0);
-        i = 0;
-        cycle i < len {
-            int64 val2 = fast_get_u64(sdp2, i << 3);
-            int64 bk2 = 4096 + ((val2 >> 22) & 2047);
-            int64 pos2 = fast_get_u64(cnt_dp, bk2 << 3);
-            fast_set_u64(cnt_dp, bk2 << 3, pos2 + 1);
-            fast_set_u64(ddp2, pos2 << 3, val2);
-            i = i + 1;
-        }
-        array<int64> tmp2 = src; src = dst; dst = tmp2;
-        in_b = 1 - in_b;
-    }
-
-    when (active_mask & 8) != 0 {
-        int64 sdp3 = pe_get_u64(src, 0);
-        int64 ddp3 = pe_get_u64(dst, 0);
-        i = 0;
-        cycle i < len {
-            int64 val3 = fast_get_u64(sdp3, i << 3);
-            int64 bk3 = 6144 + ((val3 >> 33) & 2047);
-            int64 pos3 = fast_get_u64(cnt_dp, bk3 << 3);
-            fast_set_u64(cnt_dp, bk3 << 3, pos3 + 1);
-            fast_set_u64(ddp3, pos3 << 3, val3);
-            i = i + 1;
-        }
-        array<int64> tmp3 = src; src = dst; dst = tmp3;
-        in_b = 1 - in_b;
-    }
-
-    when (active_mask & 16) != 0 {
-        int64 sdp4 = pe_get_u64(src, 0);
-        int64 ddp4 = pe_get_u64(dst, 0);
-        i = 0;
-        cycle i < len {
-            int64 val4 = fast_get_u64(sdp4, i << 3);
-            int64 bk4 = 8192 + ((val4 >> 44) & 2047);
-            int64 pos4 = fast_get_u64(cnt_dp, bk4 << 3);
-            fast_set_u64(cnt_dp, bk4 << 3, pos4 + 1);
-            fast_set_u64(ddp4, pos4 << 3, val4);
-            i = i + 1;
-        }
-        array<int64> tmp4 = src; src = dst; dst = tmp4;
-        in_b = 1 - in_b;
-    }
-
-    when (active_mask & 32) != 0 {
-        int64 sdp5 = pe_get_u64(src, 0);
-        int64 ddp5 = pe_get_u64(dst, 0);
-        i = 0;
-        cycle i < len {
-            int64 val5 = fast_get_u64(sdp5, i << 3);
-            int64 bk5 = 10240 + (((val5 >> 55) & 511) ^ 256);
-            int64 pos5 = fast_get_u64(cnt_dp, bk5 << 3);
-            fast_set_u64(cnt_dp, bk5 << 3, pos5 + 1);
-            fast_set_u64(ddp5, pos5 << 3, val5);
-            i = i + 1;
-        }
-        array<int64> tmp5 = src; src = dst; dst = tmp5;
-        in_b = 1 - in_b;
+        p = p + 1;
     }
 
     when in_b != 0 {
-        int64 bdp = pe_get_u64(b, 0);
         i = 0;
         cycle i < len {
-            fast_set_u64(a_dp, i << 3, fast_get_u64(bdp, i << 3));
+            fast_set_u64(a_dp, i << 3, fast_get_u64(b_dp, i << 3));
             i = i + 1;
         }
     }
