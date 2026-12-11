@@ -654,6 +654,19 @@ process par_for_range(int64 pool, int64 total_n, int64 worker_fn, int64 ctx_ptr)
     yield 0;
 }
 
+process _conc_atomic_worker(int64 lo, int64 hi, int64 ctx_ptr) -> int64 {
+    int64 i = lo;
+    cycle i < hi {
+        atomic_add64(ctx_ptr, 1);
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process conc_parallel_atomic_add64(int64 pool, int64 counter_ptr, int64 total_ops) -> int64 {
+    yield par_for_range(pool, total_ops, fn_addr(_conc_atomic_worker), counter_ptr);
+}
+
 process conc_pool_destroy(int64 pool) -> int64 {
     when pool == 0 { yield 0; }
     atomic_add64(pool + 16, 1);

@@ -108,7 +108,7 @@ process _af_msb_sort(int64 a_dp, int64 lo_in, int64 hi_in, int64 bp_in, int64 st
     int64 bp = bp_in;
     cycle bp >= 0 {
         int64 blen = hi - lo;
-        when blen <= 24 {
+        when blen <= 20 {
             _af_ins_sort(a_dp, lo, hi);
             yield 0;
         }
@@ -156,7 +156,7 @@ process _af_msb_sort(int64 a_dp, int64 lo_in, int64 hi_in, int64 bp_in, int64 st
             // In-place American-Flag permutation
             int64 cur_bk = 0;
             when bp == 7 {
-                cycle cur_bk < 256 {
+                cycle cur_bk < 255 {
                     int64 e_bk = fast_get_u64(ends, cur_bk << 3);
                     int64 s_bk = fast_get_u64(starts, cur_bk << 3);
                     cycle s_bk < e_bk {
@@ -181,7 +181,7 @@ process _af_msb_sort(int64 a_dp, int64 lo_in, int64 hi_in, int64 bp_in, int64 st
                     cur_bk = cur_bk + 1;
                 }
             } otherwise {
-                cycle cur_bk < 256 {
+                cycle cur_bk < 255 {
                     int64 e_bk2 = fast_get_u64(ends, cur_bk << 3);
                     int64 s_bk2 = fast_get_u64(starts, cur_bk << 3);
                     cycle s_bk2 < e_bk2 {
@@ -211,8 +211,13 @@ process _af_msb_sort(int64 a_dp, int64 lo_in, int64 hi_in, int64 bp_in, int64 st
             j = 0;
             cycle j < 256 {
                 int64 next_e = fast_get_u64(ends, j << 3);
-                when (next_e - prev_e) > 1 {
+                int64 sub_len = next_e - prev_e;
+                when sub_len > 20 {
                     _af_msb_sort(a_dp, prev_e, next_e, bp - 1, stk_buf);
+                } otherwise {
+                    when sub_len > 1 {
+                        _af_ins_sort(a_dp, prev_e, next_e);
+                    }
                 }
                 prev_e = next_e;
                 j = j + 1;
