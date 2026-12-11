@@ -368,21 +368,22 @@ process _http_bench_server_worker⦅int64 ctx⦆ → int64 ⟦
 // out_stats_ptr (64B): +0=rounds_ok, +8=cli_tx, +16=cli_rx, +24=srv_rx, +32=srv_tx, +40=checksum, +48=port
 process http_loopback_bench⦅int64 base_port ⸴ int64 rounds ⸴ int64 out_stats_ptr⦆ → int64 ⟦
     when rounds ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
-    int64 wsa ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
-    when wsa ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 bench_mem ↦ VirtualAlloc⦅0 ⸴ 16384 ⸴ 12288 ⸴ 4⦆ ·
+    when bench_mem ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 wsa ↦ bench_mem ·
     when WSAStartup⦅514 ⸴ wsa⦆ ≠ 0 ⟦
-        VirtualFree⦅wsa ⸴ 0 ⸴ 32768⦆ ·
+        VirtualFree⦅bench_mem ⸴ 0 ⸴ 32768⦆ ·
         yield 0 ⊖ 3 ·
     ⟧
 
     int64 lsock ↦ socket⦅2 ⸴ 1 ⸴ 6⦆ ·
     when lsock ≺ 0 ⟦
         WSACleanup⦅⦆ ·
-        VirtualFree⦅wsa ⸴ 0 ⸴ 32768⦆ ·
+        VirtualFree⦅bench_mem ⸴ 0 ⸴ 32768⦆ ·
         yield 0 ⊖ 4 ·
     ⟧
 
-    int64 sa ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 sa ↦ bench_mem ⊕ 512 ·
     int64 bound_port ↦ 0 ·
     int64 ptry ↦ 0 ·
     cycle ptry ≺ 32 ⟦
@@ -397,19 +398,17 @@ process http_loopback_bench⦅int64 base_port ⸴ int64 rounds ⸴ int64 out_sta
     when bound_port ≡ 0 ⟦
         closesocket⦅lsock⦆ ·
         WSACleanup⦅⦆ ·
-        VirtualFree⦅sa ⸴ 0 ⸴ 32768⦆ ·
-        VirtualFree⦅wsa ⸴ 0 ⸴ 32768⦆ ·
+        VirtualFree⦅bench_mem ⸴ 0 ⸴ 32768⦆ ·
         yield 0 ⊖ 5 ·
     ⟧
     when listen⦅lsock ⸴ 16⦆ ≠ 0 ⟦
         closesocket⦅lsock⦆ ·
         WSACleanup⦅⦆ ·
-        VirtualFree⦅sa ⸴ 0 ⸴ 32768⦆ ·
-        VirtualFree⦅wsa ⸴ 0 ⸴ 32768⦆ ·
+        VirtualFree⦅bench_mem ⸴ 0 ⸴ 32768⦆ ·
         yield 0 ⊖ 6 ·
     ⟧
 
-    int64 ctx ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    int64 ctx ↦ bench_mem ⊕ 576 ·
     pe_set_u64⦅ctx ⸴ 0 ⸴ lsock⦆ ·
     pe_set_u64⦅ctx ⸴ 8 ⸴ rounds⦆ ·
     pe_set_u64⦅ctx ⸴ 16 ⸴ 0⦆ ·
@@ -419,9 +418,7 @@ process http_loopback_bench⦅int64 base_port ⸴ int64 rounds ⸴ int64 out_sta
     when th ≡ 0 ⟦
         closesocket⦅lsock⦆ ·
         WSACleanup⦅⦆ ·
-        VirtualFree⦅ctx ⸴ 0 ⸴ 32768⦆ ·
-        VirtualFree⦅sa ⸴ 0 ⸴ 32768⦆ ·
-        VirtualFree⦅wsa ⸴ 0 ⸴ 32768⦆ ·
+        VirtualFree⦅bench_mem ⸴ 0 ⸴ 32768⦆ ·
         yield 0 ⊖ 7 ·
     ⟧
 
@@ -434,16 +431,14 @@ process http_loopback_bench⦅int64 base_port ⸴ int64 rounds ⸴ int64 out_sta
         WaitForSingleObject⦅th ⸴ 5000⦆ ·
         CloseHandle⦅th⦆ ·
         WSACleanup⦅⦆ ·
-        VirtualFree⦅ctx ⸴ 0 ⸴ 32768⦆ ·
-        VirtualFree⦅sa ⸴ 0 ⸴ 32768⦆ ·
-        VirtualFree⦅wsa ⸴ 0 ⸴ 32768⦆ ·
+        VirtualFree⦅bench_mem ⸴ 0 ⸴ 32768⦆ ·
         yield 0 ⊖ 8 ·
     ⟧
     _http_enable_nodelay⦅csock⦆ ·
 
-    int64 req_buf ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
-    int64 resp_buf ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
-    int64 path_buf ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    int64 path_buf ↦ bench_mem ⊕ 640 ·
+    int64 req_buf ↦ bench_mem ⊕ 1024 ·
+    int64 resp_buf ↦ bench_mem ⊕ 5120 ·
     int64 cli_tx ↦ 0 ·
     int64 cli_rx ↦ 0 ·
     int64 cli_ok ↦ 0 ·
@@ -501,12 +496,7 @@ process http_loopback_bench⦅int64 base_port ⸴ int64 rounds ⸴ int64 out_sta
         pe_set_u64⦅out_stats_ptr ⸴ 48 ⸴ bound_port⦆ ·
     ⟧
 
-    VirtualFree⦅req_buf ⸴ 0 ⸴ 32768⦆ ·
-    VirtualFree⦅resp_buf ⸴ 0 ⸴ 32768⦆ ·
-    VirtualFree⦅path_buf ⸴ 0 ⸴ 32768⦆ ·
-    VirtualFree⦅ctx ⸴ 0 ⸴ 32768⦆ ·
-    VirtualFree⦅sa ⸴ 0 ⸴ 32768⦆ ·
-    VirtualFree⦅wsa ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅bench_mem ⸴ 0 ⸴ 32768⦆ ·
 
     when cli_err ≠ 0 ∨ srv_err ≠ 0 ∨ cli_ok ≠ rounds ∨ srv_ok ≠ rounds ∨ cli_tx ≠ srv_rx ∨ cli_rx ≠ srv_tx ⟦
         yield 0 ⊖ 9 ·
