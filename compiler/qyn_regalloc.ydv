@@ -454,9 +454,26 @@ process regalloc_run⦅IRModule m ⸴ int64 max_regs⦆ → RegAllocResult ⟦
             ⟧ otherwise ⟦
             int64 r_lim ↦ max_regs ·
             when ir_get_u32⦅call_clob ⸴ cur ⊗ 4⦆ ≡ 1 ∧ r_lim ≻ 7 ⟦ r_lim ← 7 · ⟧
+            int64 free_r ↦ 999999 ·
+            // Destructive-operand register coalescing: if cur is defined at st by a 2-addr GPR op
+            // whose s1 dies at st (iv_end[s1] == st) and s1 != s2, reuse s1's physical GPR directly.
+            when st ≺ m.inst_cnt ⟦
+                int64 coff_c ↦ st ⊗ 48 ·
+                int64 cop_c ↦ ir_get_u32⦅m.insts ⸴ coff_c⦆ ·
+                when cop_c ≡ 2 ∨ cop_c ≡ 3 ∨ cop_c ≡ 4 ∨ cop_c ≡ 8 ∨ cop_c ≡ 9 ∨ cop_c ≡ 10 ∨ cop_c ≡ 11 ∨ cop_c ≡ 12 ⟦
+                    int64 cdst_c ↦ ir_get_i32⦅m.insts ⸴ coff_c ⊕ 8⦆ ·
+                    int64 cs1_c ↦ ir_get_i32⦅m.insts ⸴ coff_c ⊕ 12⦆ ·
+                    int64 cs2_c ↦ ir_get_i32⦅m.insts ⸴ coff_c ⊕ 16⦆ ·
+                    when cdst_c ≡ cur ∧ cs1_c ≽ 0 ∧ cs1_c ≺ n ∧ cs1_c ≠ cs2_c ∧ ir_get_u32⦅iv_end ⸴ cs1_c ⊗ 4⦆ ≡ st ⟦
+                        int64 sr_c ↦ ir_get_u32⦅v_reg ⸴ cs1_c ⊗ 4⦆ ·
+                        when sr_c ≺ r_lim ∧ ir_get_u32⦅reg_owner ⸴ sr_c ⊗ 4⦆ ≡ cs1_c ⟦
+                            free_r ← sr_c ·
+                        ⟧
+                    ⟧
+                ⟧
+            ⟧
             int64 rj ↦ 0 ·
             int64 active_cnt ↦ 0 ·
-            int64 free_r ↦ 999999 ·
             cycle rj ≺ max_regs ⟦
                 int64 own ↦ ir_get_u32⦅reg_owner ⸴ rj ⊗ 4⦆ ·
                 when own ≺ n ⟦
@@ -1007,7 +1024,7 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                 p ← _emit_store_xmm⦅code_buf ⸴ p ⊕ 15 ⸴ ra ⸴ dst⦆ ·
             ⟧ otherwise ⟦
                 int64 reg_c ↦ ir_get_u32⦅ra.vreg_reg ⸴ dst ⊗ 4⦆ ·
-                when reg_c ≺ 11 ⟦
+                when reg_c ≺ 12 ⟦
                     int64 hwc ↦ _phys_hw_num⦅reg_c⦆ ·
                     int64 extc ↦ _phys_is_ext⦅reg_c⦆ ·
                     when imm ≡ 0 ⟦
@@ -1042,7 +1059,7 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                     p ← _emit_store_xmm⦅code_buf ⸴ p ⸴ ra ⸴ dst⦆ ·
                 ⟧
             ⟧ otherwise ⟦
-                when r_dst_m ≺ 11 ∧ r_s1_m ≺ 11 ⟦
+                when r_dst_m ≺ 12 ∧ r_s1_m ≺ 12 ⟦
                     when r_dst_m ≠ r_s1_m ⟦
                         int64 hw_dm ↦ _phys_hw_num⦅r_dst_m⦆ · int64 ext_dm ↦ _phys_is_ext⦅r_dst_m⦆ ·
                         int64 hw_sm ↦ _phys_hw_num⦅r_s1_m⦆ · int64 ext_sm ↦ _phys_is_ext⦅r_s1_m⦆ ·
@@ -1074,7 +1091,7 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                     when op ≡ 8 ⟦ modrm_ext ← 224 · ⟧
                     when op ≡ 9 ⟦ modrm_ext ← 200 · ⟧
                     when op ≡ 10 ⟦ modrm_ext ← 240 · ⟧
-                    when r_da ≺ 11 ∧ r_da ≡ r_s1a ⟦
+                    when r_da ≺ 12 ∧ r_da ≡ r_s1a ⟦
                         when imm ≠ 0 ∨ op ≡ 8 ⟦
                             int64 hw_da ↦ _phys_hw_num⦅r_da⦆ · int64 ext_da ↦ _phys_is_ext⦅r_da⦆ ·
                             when imm ≽ (0 ⊖ 128) ∧ imm ≼ 127 ⟦
@@ -1087,21 +1104,44 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                                 p ← p ⊕ 7 ·
                             ⟧
                         ⟧
-                    ⟧ otherwise ⟦ when r_da ≺ 11 ∧ r_s1a ≺ 11 ⟦
+                    ⟧ otherwise ⟦ when r_da ≺ 12 ∧ r_s1a ≺ 12 ⟦
                         int64 hw_da3 ↦ _phys_hw_num⦅r_da⦆ · int64 ext_da3 ↦ _phys_is_ext⦅r_da⦆ ·
                         int64 hw_s1a3 ↦ _phys_hw_num⦅r_s1a⦆ · int64 ext_s1a3 ↦ _phys_is_ext⦅r_s1a⦆ ·
-                        pe_set_byte⦅code_buf ⸴ p ⸴ 72 ⊕ ext_da3 ⊕ (ext_s1a3 ⊗ 4)⦆ ·
-                        pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 137⦆ ·
-                        pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 192 ⊕ (hw_s1a3 ⊗ 8) ⊕ hw_da3⦆ ·
-                        p ← p ⊕ 3 ·
-                        when imm ≽ (0 ⊖ 128) ∧ imm ≼ 127 ⟦
-                            pe_set_byte⦅code_buf ⸴ p ⸴ 72 ⊕ ext_da3⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 131⦆ ·
-                            pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ modrm_ext ⊕ hw_da3⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ imm & 255⦆ ·
-                            p ← p ⊕ 4 ·
+                        when op ≡ 3 ⟦
+                            // 3-address LEA: lea rDst, [rS1 + imm]
+                            int64 lea_rex ↦ 72 ⊕ (ext_da3 ⊗ 4) ⊕ ext_s1a3 ·
+                            when imm ≡ 0 ∧ hw_s1a3 ≠ 5 ⟦
+                                pe_set_byte⦅code_buf ⸴ p ⸴ lea_rex⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 141⦆ ·
+                                pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ (hw_da3 ⊗ 8) ⊕ hw_s1a3⦆ ·
+                                p ← p ⊕ 3 ·
+                                when hw_s1a3 ≡ 4 ⟦ pe_set_byte⦅code_buf ⸴ p ⸴ 36⦆ · p ← p ⊕ 1 · ⟧
+                            ⟧ otherwise ⟦ when imm ≽ (0 ⊖ 128) ∧ imm ≼ 127 ⟦
+                                pe_set_byte⦅code_buf ⸴ p ⸴ lea_rex⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 141⦆ ·
+                                pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 64 ⊕ (hw_da3 ⊗ 8) ⊕ hw_s1a3⦆ ·
+                                p ← p ⊕ 3 ·
+                                when hw_s1a3 ≡ 4 ⟦ pe_set_byte⦅code_buf ⸴ p ⸴ 36⦆ · p ← p ⊕ 1 · ⟧
+                                pe_set_byte⦅code_buf ⸴ p ⸴ imm & 255⦆ · p ← p ⊕ 1 ·
+                            ⟧ otherwise ⟦
+                                pe_set_byte⦅code_buf ⸴ p ⸴ lea_rex⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 141⦆ ·
+                                pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 128 ⊕ (hw_da3 ⊗ 8) ⊕ hw_s1a3⦆ ·
+                                p ← p ⊕ 3 ·
+                                when hw_s1a3 ≡ 4 ⟦ pe_set_byte⦅code_buf ⸴ p ⸴ 36⦆ · p ← p ⊕ 1 · ⟧
+                                pe_set_u32⦅code_buf ⸴ p ⸴ imm⦆ · p ← p ⊕ 4 ·
+                            ⟧ ⟧
                         ⟧ otherwise ⟦
-                            pe_set_byte⦅code_buf ⸴ p ⸴ 72 ⊕ ext_da3⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 129⦆ ·
-                            pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ modrm_ext ⊕ hw_da3⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 3 ⸴ imm⦆ ·
-                            p ← p ⊕ 7 ·
+                            pe_set_byte⦅code_buf ⸴ p ⸴ 72 ⊕ ext_da3 ⊕ (ext_s1a3 ⊗ 4)⦆ ·
+                            pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 137⦆ ·
+                            pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 192 ⊕ (hw_s1a3 ⊗ 8) ⊕ hw_da3⦆ ·
+                            p ← p ⊕ 3 ·
+                            when imm ≽ (0 ⊖ 128) ∧ imm ≼ 127 ⟦
+                                pe_set_byte⦅code_buf ⸴ p ⸴ 72 ⊕ ext_da3⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 131⦆ ·
+                                pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ modrm_ext ⊕ hw_da3⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ imm & 255⦆ ·
+                                p ← p ⊕ 4 ·
+                            ⟧ otherwise ⟦
+                                pe_set_byte⦅code_buf ⸴ p ⸴ 72 ⊕ ext_da3⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 129⦆ ·
+                                pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ modrm_ext ⊕ hw_da3⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 3 ⸴ imm⦆ ·
+                                p ← p ⊕ 7 ·
+                            ⟧
                         ⟧
                     ⟧ otherwise ⟦
                         p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s1 ⸴ 0⦆ ·
@@ -1122,24 +1162,40 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                     when op ≡ 8 ⟦ opc_alu ← 33 · ⟧
                     when op ≡ 9 ⟦ opc_alu ← 9 · ⟧
                     when op ≡ 10 ⟦ opc_alu ← 49 · ⟧
-                    when r_da ≺ 11 ∧ r_da ≡ r_s1a ∧ r_s2a ≺ 11 ⟦
+                    when r_da ≺ 12 ∧ r_da ≡ r_s1a ∧ r_s2a ≺ 12 ⟦
                         int64 hw_da2 ↦ _phys_hw_num⦅r_da⦆ · int64 ext_da2 ↦ _phys_is_ext⦅r_da⦆ ·
                         int64 hw_s2a ↦ _phys_hw_num⦅r_s2a⦆ · int64 ext_s2a ↦ _phys_is_ext⦅r_s2a⦆ ·
                         pe_set_byte⦅code_buf ⸴ p ⸴ 72 ⊕ ext_da2 ⊕ (ext_s2a ⊗ 4)⦆ ·
                         pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ opc_alu⦆ ·
                         pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 192 ⊕ (hw_s2a ⊗ 8) ⊕ hw_da2⦆ ·
                         p ← p ⊕ 3 ·
-                    ⟧ otherwise ⟦ when r_da ≺ 11 ∧ r_s1a ≺ 11 ∧ r_s2a ≺ 11 ∧ r_da ≠ r_s2a ⟦
+                    ⟧ otherwise ⟦ when r_da ≺ 12 ∧ r_s1a ≺ 12 ∧ r_s2a ≺ 12 ∧ r_da ≠ r_s2a ⟦
                         int64 hw_da4 ↦ _phys_hw_num⦅r_da⦆ · int64 ext_da4 ↦ _phys_is_ext⦅r_da⦆ ·
                         int64 hw_s1a4 ↦ _phys_hw_num⦅r_s1a⦆ · int64 ext_s1a4 ↦ _phys_is_ext⦅r_s1a⦆ ·
                         int64 hw_s2a4 ↦ _phys_hw_num⦅r_s2a⦆ · int64 ext_s2a4 ↦ _phys_is_ext⦅r_s2a⦆ ·
-                        pe_set_byte⦅code_buf ⸴ p ⸴ 72 ⊕ ext_da4 ⊕ (ext_s1a4 ⊗ 4)⦆ ·
-                        pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 137⦆ ·
-                        pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 192 ⊕ (hw_s1a4 ⊗ 8) ⊕ hw_da4⦆ ·
-                        pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 72 ⊕ ext_da4 ⊕ (ext_s2a4 ⊗ 4)⦆ ·
-                        pe_set_byte⦅code_buf ⸴ p ⊕ 4 ⸴ opc_alu⦆ ·
-                        pe_set_byte⦅code_buf ⸴ p ⊕ 5 ⸴ 192 ⊕ (hw_s2a4 ⊗ 8) ⊕ hw_da4⦆ ·
-                        p ← p ⊕ 6 ·
+                        when op ≡ 3 ∧ hw_s1a4 ≠ 5 ∧ hw_s2a4 ≠ 4 ⟦
+                            // 3-address LEA: lea rDst, [rS1 + rS2]
+                            pe_set_byte⦅code_buf ⸴ p ⸴ 72 ⊕ (ext_da4 ⊗ 4) ⊕ (ext_s2a4 ⊗ 2) ⊕ ext_s1a4⦆ ·
+                            pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 141⦆ ·
+                            pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 4 ⊕ (hw_da4 ⊗ 8)⦆ ·
+                            pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ (hw_s2a4 ⊗ 8) ⊕ hw_s1a4⦆ ·
+                            p ← p ⊕ 4 ·
+                        ⟧ otherwise ⟦ when op ≡ 3 ∧ hw_s2a4 ≠ 5 ∧ hw_s1a4 ≠ 4 ⟦
+                            // Commuted 3-address LEA: lea rDst, [rS2 + rS1]
+                            pe_set_byte⦅code_buf ⸴ p ⸴ 72 ⊕ (ext_da4 ⊗ 4) ⊕ (ext_s1a4 ⊗ 2) ⊕ ext_s2a4⦆ ·
+                            pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 141⦆ ·
+                            pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 4 ⊕ (hw_da4 ⊗ 8)⦆ ·
+                            pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ (hw_s1a4 ⊗ 8) ⊕ hw_s2a4⦆ ·
+                            p ← p ⊕ 4 ·
+                        ⟧ otherwise ⟦
+                            pe_set_byte⦅code_buf ⸴ p ⸴ 72 ⊕ ext_da4 ⊕ (ext_s1a4 ⊗ 4)⦆ ·
+                            pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 137⦆ ·
+                            pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 192 ⊕ (hw_s1a4 ⊗ 8) ⊕ hw_da4⦆ ·
+                            pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 72 ⊕ ext_da4 ⊕ (ext_s2a4 ⊗ 4)⦆ ·
+                            pe_set_byte⦅code_buf ⸴ p ⊕ 4 ⸴ opc_alu⦆ ·
+                            pe_set_byte⦅code_buf ⸴ p ⊕ 5 ⸴ 192 ⊕ (hw_s2a4 ⊗ 8) ⊕ hw_da4⦆ ·
+                            p ← p ⊕ 6 ·
+                        ⟧ ⟧
                     ⟧ otherwise ⟦
                         p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s1 ⸴ 0⦆ ·
                         p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s2 ⸴ 1⦆ ·
@@ -1160,7 +1216,7 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                 when flg ≡ 8 ⟦
                     int64 r_dm ↦ ir_get_u32⦅ra.vreg_reg ⸴ dst ⊗ 4⦆ ·
                     int64 r_sm ↦ ir_get_u32⦅ra.vreg_reg ⸴ s1 ⊗ 4⦆ ·
-                    when r_dm ≺ 11 ∧ r_sm ≺ 11 ⟦
+                    when r_dm ≺ 12 ∧ r_sm ≺ 12 ⟦
                         int64 hdm ↦ _phys_hw_num⦅r_dm⦆ · int64 edm ↦ _phys_is_ext⦅r_dm⦆ ·
                         int64 hsm ↦ _phys_hw_num⦅r_sm⦆ · int64 esm ↦ _phys_is_ext⦅r_sm⦆ ·
                         when (imm ≡ 3 ∨ imm ≡ 5 ∨ imm ≡ 9) ∧ hsm ≠ 5 ⟦
@@ -1250,7 +1306,7 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
             when flg ≡ 8 ∨ imm ≻ 0 ⟦
                 int64 r_dsh ↦ ir_get_u32⦅ra.vreg_reg ⸴ dst ⊗ 4⦆ ·
                 int64 r_ssh ↦ ir_get_u32⦅ra.vreg_reg ⸴ s1 ⊗ 4⦆ ·
-                when r_dsh ≺ 11 ∧ r_ssh ≺ 11 ⟦
+                when r_dsh ≺ 12 ∧ r_ssh ≺ 12 ⟦
                     int64 hdsh ↦ _phys_hw_num⦅r_dsh⦆ · int64 edsh ↦ _phys_is_ext⦅r_dsh⦆ ·
                     when r_dsh ≠ r_ssh ⟦
                         int64 hssh ↦ _phys_hw_num⦅r_ssh⦆ · int64 essh ↦ _phys_is_ext⦅r_ssh⦆ ·
@@ -1304,7 +1360,7 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                     int64 ui ↦ nx_cb ⊕ 1 ·
                     cycle ui ≺ m.inst_cnt ⟦
                         int64 uop ↦ ir_get_u32⦅m.insts ⸴ ui ⊗ 48⦆ ·
-                        when uop ≠ 0 ⟦
+                        when uop ≠ 0 ∧ uop ≠ 19 ∧ uop ≠ 20 ⟦
                             when ir_get_i32⦅m.insts ⸴ (ui ⊗ 48) ⊕ 12⦆ ≡ dst ∨ ir_get_i32⦅m.insts ⸴ (ui ⊗ 48) ⊕ 16⦆ ≡ dst ⟦ d_used_later ← 1 · break · ⟧
                         ⟧
                         ui ← ui ⊕ 1 ·
@@ -1312,7 +1368,7 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                     when d_used_later ≡ 0 ⟦
                         when flg ≡ 8 ⟦
                             int64 r_scf ↦ ir_get_u32⦅ra.vreg_reg ⸴ s1 ⊗ 4⦆ ·
-                            when r_scf ≺ 11 ⟦
+                            when r_scf ≺ 12 ⟦
                                 int64 hscf ↦ _phys_hw_num⦅r_scf⦆ · int64 escf ↦ _phys_is_ext⦅r_scf⦆ ·
                                 pe_set_byte⦅code_buf ⸴ p ⸴ 72 ⊕ escf⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 129⦆ ·
                                 pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 248 ⊕ hscf⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 3 ⸴ imm⦆ ·
@@ -1355,7 +1411,7 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                 when did_cmp_br ≡ 0 ⟦
                 when flg ≡ 8 ⟦
                     int64 r_sc ↦ ir_get_u32⦅ra.vreg_reg ⸴ s1 ⊗ 4⦆ ·
-                    when r_sc ≺ 11 ⟦
+                    when r_sc ≺ 12 ⟦
                         int64 hsc ↦ _phys_hw_num⦅r_sc⦆ · int64 esc ↦ _phys_is_ext⦅r_sc⦆ ·
                         pe_set_byte⦅code_buf ⸴ p ⸴ 72 ⊕ esc⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 129⦆ ·
                         pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 248 ⊕ hsc⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 3 ⸴ imm⦆ ·
