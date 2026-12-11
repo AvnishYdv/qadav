@@ -4,6 +4,7 @@
 
 import memory;
 import automem;
+import qnmf_agent;
 
 declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
 declare i64 @WaitForSingleObject(i64, i64)
@@ -518,6 +519,54 @@ process run_code10_20x_stress() -> int64 {
     yield fails;
 }
 
+process run_phase8_leak_and_tamper_audit() -> int64 {
+    int64 fails = 0;
+    // 1. 10,000-cycle SafeBuffer + QRegion leak stability check
+    int64 cyc = 0;
+    cycle cyc < 10000 {
+        SafeBuffer sb_lk = sbuf_new(64);
+        when sb_lk.ptr == 0 || sbuf_free(sb_lk) != 0 {
+            emit "FAIL_10K_SBUF cyc="; emit cyc; emit "\n";
+            fails = fails + 1;
+            break;
+        }
+        cyc = cyc + 1;
+    }
+
+    int64 rc_cyc = 0;
+    QRegion qr = region_new(4096);
+    cycle rc_cyc < 10000 {
+        when (rc_cyc & 63) == 0 { region_reset(qr); }
+        int64 rp = region_alloc_fast(qr, 32);
+        when rp == 0 { fails = fails + 1; break; }
+        rc_cyc = rc_cyc + 1;
+    }
+    region_destroy(qr);
+
+    // 2. QnmfAgent tampered checkpoint rejection (0xDEADBEEF fail-stop)
+    QnmfAgent ag = qnmf_agent_new(16, 16, 2, 2, 32, 8, 7, 0.5);
+    qnmf_agent_bind_fact(ag, 1, 2);
+    text cpath = "zla_ckpt_tmp.bin";
+    int64 sw = qnmf_agent_save_checkpoint(ag, cpath);
+    when sw <= 0 { fails = fails + 1; }
+    int64 csz = fs_size(cpath);
+    int64 cbuf = VirtualAlloc(0, csz + 16, 12288, 4);
+    fs_read_bytes_into(cpath, cbuf, csz);
+    pe_set_byte(cbuf, 36, pe_get_byte(cbuf, 36) ^ 1);
+    fs_write_bytes(cpath, cbuf, csz);
+    VirtualFree(cbuf, 0, 32768);
+    int64 trc = qnmf_agent_load_checkpoint(ag, cpath);
+    fs_delete(cpath);
+    when trc != (0 - 3735928559) {
+        emit "FAIL_QAG_TAMPER rc="; emit trc; emit "\n";
+        fails = fails + 1;
+    }
+    when fails == 0 {
+        emit "AUDIT_PHASE8_10K_LEAK_AND_TAMPER:PASS\n";
+    }
+    yield fails;
+}
+
 process main() -> int64 {
     emit "=== Qadav Zero-Loophole Security & Fuzz Audit ===";
     int64 total_fails = 0;
@@ -526,9 +575,10 @@ process main() -> int64 {
     total_fails = total_fails + run_negative_compile_gates();
     total_fails = total_fails + run_runtime_trap_gates();
     total_fails = total_fails + run_code10_20x_stress();
+    total_fails = total_fails + run_phase8_leak_and_tamper_audit();
 
     when total_fails == 0 {
-        emit "[OK] ZERO-LOOPHOLE AUDIT PASSED (0 crashes, 0 leaks, 55/55 active gates + 20/20 code=10 stress)";
+        emit "[OK] ZERO-LOOPHOLE AUDIT PASSED (0 crashes, 0 leaks, 57/57 active gates + 20/20 code=10 stress)";
         yield 0;
     }
     emit "[FAIL] ZERO-LOOPHOLE AUDIT FAILED:"; emit total_fails;

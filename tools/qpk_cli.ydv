@@ -1,8 +1,9 @@
 // tools/qpk_cli.ydv
-// Qadav Offline-First Package Manager (qpk) (M103)
-// Supports: qpk init <name>, qpk lock, qpk verify (FNV-1a 64-bit integrity verification on disk).
+// Qadav Offline-First Package Manager (qpk) (Phase 8)
+// Supports: qpk init <name>, qpk lock, qpk verify (Hardware op=42 NIST FIPS-202 SHA3-256).
 
 declare i64 @GetCommandLineA()
+declare i64 @GetStdHandle(i64)
 declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
 declare i64 @CreateDirectoryA(i64, i64)
 declare i64 @ReadFile(i64, i64, i64, i64, i64)
@@ -10,8 +11,12 @@ declare i64 @WriteFile(i64, i64, i64, i64, i64)
 declare i64 @CloseHandle(i64)
 declare i64 @GetFileSize(i64, i64)
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @keccak_f1600_hw(i64)
 
 process _qpk_cstr_eq⦅int64 a ⸴ text b⦆ → int64 ⟦
     int64 i ↦ 0 ·
@@ -67,7 +72,35 @@ process _qpk_append_i64⦅int64 dst ⸴ int64 pos ⸴ int64 v⦆ → int64 ⟦
     yield p ·
 ⟧
 
-process _qpk_hash_file⦅text path ⸴ int64 h_in⦆ → int64 ⟦
+process _qpk_init_keccak_rc⦅int64 st_buf⦆ → int64 ⟦
+    pe_set_u64⦅st_buf ⸴ 200 ⸴ 1⦆ ·
+    pe_set_u64⦅st_buf ⸴ 208 ⸴ 32898⦆ ·
+    pe_set_u64⦅st_buf ⸴ 216 ⸴ 0 ⊖ 9223372036854742902⦆ ·
+    pe_set_u64⦅st_buf ⸴ 224 ⸴ 0 ⊖ 9223372034707259392⦆ ·
+    pe_set_u64⦅st_buf ⸴ 232 ⸴ 32907⦆ ·
+    pe_set_u64⦅st_buf ⸴ 240 ⸴ 2147483649⦆ ·
+    pe_set_u64⦅st_buf ⸴ 248 ⸴ 0 ⊖ 9223372034707259263⦆ ·
+    pe_set_u64⦅st_buf ⸴ 256 ⸴ 0 ⊖ 9223372036854743031⦆ ·
+    pe_set_u64⦅st_buf ⸴ 264 ⸴ 138⦆ ·
+    pe_set_u64⦅st_buf ⸴ 272 ⸴ 136⦆ ·
+    pe_set_u64⦅st_buf ⸴ 280 ⸴ 2147516425⦆ ·
+    pe_set_u64⦅st_buf ⸴ 288 ⸴ 2147483658⦆ ·
+    pe_set_u64⦅st_buf ⸴ 296 ⸴ 2147516555⦆ ·
+    pe_set_u64⦅st_buf ⸴ 304 ⸴ 0 ⊖ 9223372036854775669⦆ ·
+    pe_set_u64⦅st_buf ⸴ 312 ⸴ 0 ⊖ 9223372036854742903⦆ ·
+    pe_set_u64⦅st_buf ⸴ 320 ⸴ 0 ⊖ 9223372036854743037⦆ ·
+    pe_set_u64⦅st_buf ⸴ 328 ⸴ 0 ⊖ 9223372036854743038⦆ ·
+    pe_set_u64⦅st_buf ⸴ 336 ⸴ 0 ⊖ 9223372036854775680⦆ ·
+    pe_set_u64⦅st_buf ⸴ 344 ⸴ 32778⦆ ·
+    pe_set_u64⦅st_buf ⸴ 352 ⸴ 0 ⊖ 9223372034707292150⦆ ·
+    pe_set_u64⦅st_buf ⸴ 360 ⸴ 0 ⊖ 9223372034707259263⦆ ·
+    pe_set_u64⦅st_buf ⸴ 368 ⸴ 0 ⊖ 9223372036854742912⦆ ·
+    pe_set_u64⦅st_buf ⸴ 376 ⸴ 2147483649⦆ ·
+    pe_set_u64⦅st_buf ⸴ 384 ⸴ 0 ⊖ 9223372034707259384⦆ ·
+    yield 0 ·
+⟧
+
+process _qpk_sha3_absorb_file⦅text path ⸴ int64 st ⸴ int64 pos_in⦆ → int64 ⟦
     int64 gen_rd ↦ 0 ⊖ 2147483648 ·
     int64 hf ↦ CreateFileA⦅path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
     when hf ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
@@ -75,12 +108,52 @@ process _qpk_hash_file⦅text path ⸴ int64 h_in⦆ → int64 ⟦
     int64 buf ↦ VirtualAlloc⦅0 ⸴ sz ⊕ 16 ⸴ 12288 ⸴ 4⦆ ·
     int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
     ReadFile⦅hf ⸴ buf ⸴ sz ⸴ nr ⸴ 0⦆ · CloseHandle⦅hf⦆ ·
-    int64 h ↦ h_in · int64 i ↦ 0 ·
+    int64 pos ↦ pos_in ·
+    int64 i ↦ 0 ·
     cycle i ≺ sz ⟦
-        h ← ((h ^ pe_get_byte⦅buf ⸴ i⦆) ⊗ 1099511628211) & 9223372036854775807 ·
+        int64 b ↦ pe_get_byte⦅buf ⸴ i⦆ ·
+        pe_set_byte⦅st ⸴ pos ⸴ pe_get_byte⦅st ⸴ pos⦆ ^ b⦆ ·
+        pos ← pos ⊕ 1 ·
+        when pos ≡ 136 ⟦
+            keccak_f1600_hw⦅st⦆ ·
+            pos ← 0 ·
+        ⟧
         i ← i ⊕ 1 ·
     ⟧
-    yield h ·
+    VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+    yield pos ·
+⟧
+
+process _qpk_sha3_finish_hex⦅int64 st ⸴ int64 pos ⸴ int64 hex_out⦆ → int64 ⟦
+    pe_set_byte⦅st ⸴ pos ⸴ pe_get_byte⦅st ⸴ pos⦆ ^ 6⦆ ·
+    pe_set_byte⦅st ⸴ 135 ⸴ pe_get_byte⦅st ⸴ 135⦆ ^ 128⦆ ·
+    keccak_f1600_hw⦅st⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 32 ⟦
+        int64 b ↦ pe_get_byte⦅st ⸴ i⦆ ·
+        int64 hi ↦ b >> 4 ·
+        int64 lo ↦ b & 15 ·
+        int64 ch ↦ 48 ⊕ hi · when hi ≽ 10 ⟦ ch ← 87 ⊕ hi · ⟧
+        int64 cl ↦ 48 ⊕ lo · when lo ≽ 10 ⟦ cl ← 87 ⊕ lo · ⟧
+        pe_set_byte⦅hex_out ⸴ i ⊗ 2 ⸴ ch⦆ ·
+        pe_set_byte⦅hex_out ⸴ (i ⊗ 2) ⊕ 1 ⸴ cl⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    pe_set_byte⦅hex_out ⸴ 64 ⸴ 0⦆ ·
+    yield 0 ·
+⟧
+
+process _qpk_compute_lock_hex⦅int64 entry_buf ⸴ int64 hex_out⦆ → int64 ⟦
+    int64 st ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    _qpk_init_keccak_rc⦅st⦆ ·
+    int64 pos ↦ _qpk_sha3_absorb_file⦅"qadav.pkg" ⸴ st ⸴ 0⦆ ·
+    when pos ≺ 0 ⟦ VirtualFree⦅st ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 1 · ⟧
+    pos ← _qpk_sha3_absorb_file⦅entry_buf ⸴ st ⸴ pos⦆ ·
+    when pos ≺ 0 ⟦ VirtualFree⦅st ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 2 · ⟧
+    _qpk_sha3_finish_hex⦅st ⸴ pos ⸴ hex_out⦆ ·
+    VirtualFree⦅st ⸴ 0 ⸴ 32768⦆ ·
+    yield 0 ·
 ⟧
 
 process _qpk_is_safe_path⦅int64 buf ⸴ int64 len⦆ → int64 ⟦
@@ -161,17 +234,19 @@ process main⦅⦆ → int64 ⟦
         int64 ep_ok ↦ _qpk_read_entry_from_pkg⦅entry_buf⦆ ·
         when ep_ok ≡ (0 ⊖ 1) ⟦ emit "[qpk] Missing qadav.pkg\n" · yield 2 · ⟧
         when ep_ok ≡ (0 ⊖ 2) ⟦ emit "[qpk] SECURITY ERROR: Unsafe entry path in qadav.pkg\n" · yield 4 · ⟧
-        int64 h ↦ _qpk_hash_file⦅"qadav.pkg" ⸴ 1469598103934665603⦆ ·
-        when h ≺ 0 ⟦ emit "[qpk] Missing qadav.pkg\n" · yield 2 · ⟧
-        h ← _qpk_hash_file⦅entry_buf ⸴ h⦆ ·
-        when h ≺ 0 ⟦ emit "[qpk] Missing entry source file\n" · yield 2 · ⟧
+        int64 hex_out ↦ VirtualAlloc⦅0 ⸴ 128 ⸴ 12288 ⸴ 4⦆ ·
+        int64 hrc ↦ _qpk_compute_lock_hex⦅entry_buf ⸴ hex_out⦆ ·
+        when hrc ≡ (0 ⊖ 1) ⟦ emit "[qpk] Missing qadav.pkg\n" · yield 2 · ⟧
+        when hrc ≡ (0 ⊖ 2) ⟦ emit "[qpk] Missing entry source file\n" · yield 2 · ⟧
         int64 lck ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
-        int64 lp ↦ _qpk_append_cstr⦅lck ⸴ 0 ⸴ "fnv64="⦆ ·
-        lp ← _qpk_append_i64⦅lck ⸴ lp ⸴ h⦆ ·
+        int64 lp ↦ _qpk_append_cstr⦅lck ⸴ 0 ⸴ "sha3_256="⦆ ·
+        lp ← _qpk_append_cstr⦅lck ⸴ lp ⸴ hex_out⦆ ·
         pe_set_byte⦅lck ⸴ lp ⸴ 10⦆ · lp ← lp ⊕ 1 ·
         int64 hl ↦ CreateFileA⦅"qadav.lock" ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
         WriteFile⦅hl ⸴ lck ⸴ lp ⸴ wr ⸴ 0⦆ · CloseHandle⦅hl⦆ ·
-        emit "[qpk] Wrote qadav.lock (fnv64=" · emit h · emit ")\n" ·
+        emit "[qpk] Wrote qadav.lock (" ·
+        WriteFile⦅GetStdHandle⦅0 ⊖ 11⦆ ⸴ lck ⸴ lp ⊖ 1 ⸴ wr ⸴ 0⦆ ·
+        emit ")\n" ·
         yield 0 ·
     ⟧
     when _qpk_cstr_eq⦅sub ⸴ "verify"⦆ ≡ 1 ⟦
@@ -179,10 +254,10 @@ process main⦅⦆ → int64 ⟦
         int64 ep_ok2 ↦ _qpk_read_entry_from_pkg⦅entry_buf2⦆ ·
         when ep_ok2 ≡ (0 ⊖ 1) ⟦ emit "[qpk] Missing qadav.pkg\n" · yield 2 · ⟧
         when ep_ok2 ≡ (0 ⊖ 2) ⟦ emit "[qpk] SECURITY ERROR: Unsafe entry path in qadav.pkg\n" · yield 4 · ⟧
-        int64 h_cur ↦ _qpk_hash_file⦅"qadav.pkg" ⸴ 1469598103934665603⦆ ·
-        when h_cur ≺ 0 ⟦ emit "[qpk] Missing qadav.pkg\n" · yield 2 · ⟧
-        h_cur ← _qpk_hash_file⦅entry_buf2 ⸴ h_cur⦆ ·
-        when h_cur ≺ 0 ⟦ emit "[qpk] Missing entry source file\n" · yield 2 · ⟧
+        int64 hex_cur ↦ VirtualAlloc⦅0 ⸴ 128 ⸴ 12288 ⸴ 4⦆ ·
+        int64 hrc2 ↦ _qpk_compute_lock_hex⦅entry_buf2 ⸴ hex_cur⦆ ·
+        when hrc2 ≡ (0 ⊖ 1) ⟦ emit "[qpk] Missing qadav.pkg\n" · yield 2 · ⟧
+        when hrc2 ≡ (0 ⊖ 2) ⟦ emit "[qpk] Missing entry source file\n" · yield 2 · ⟧
         int64 gen_rd ↦ 0 ⊖ 2147483648 ·
         int64 hl2 ↦ CreateFileA⦅"qadav.lock" ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
         when hl2 ≡ (0 ⊖ 1) ⟦ emit "[qpk] Missing qadav.lock\n" · yield 2 · ⟧
@@ -190,15 +265,15 @@ process main⦅⦆ → int64 ⟦
         int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
         ReadFile⦅hl2 ⸴ lbuf ⸴ 120 ⸴ nr ⸴ 0⦆ · CloseHandle⦅hl2⦆ ·
         int64 nr_val ↦ pe_get_byte⦅nr ⸴ 0⦆ ⊕ (pe_get_byte⦅nr ⸴ 1⦆ ⊗ 256) ·
-        when nr_val ≺ 7 ∨ pe_get_byte⦅lbuf ⸴ 0⦆ ≠ 102 ∨ pe_get_byte⦅lbuf ⸴ 1⦆ ≠ 110 ∨ pe_get_byte⦅lbuf ⸴ 2⦆ ≠ 118 ∨ pe_get_byte⦅lbuf ⸴ 3⦆ ≠ 54 ∨ pe_get_byte⦅lbuf ⸴ 4⦆ ≠ 52 ∨ pe_get_byte⦅lbuf ⸴ 5⦆ ≠ 61 ⟦
+        when nr_val ≺ 73 ∨ pe_get_byte⦅lbuf ⸴ 0⦆ ≠ 115 ∨ pe_get_byte⦅lbuf ⸴ 1⦆ ≠ 104 ∨ pe_get_byte⦅lbuf ⸴ 2⦆ ≠ 97 ∨ pe_get_byte⦅lbuf ⸴ 3⦆ ≠ 51 ∨ pe_get_byte⦅lbuf ⸴ 4⦆ ≠ 95 ∨ pe_get_byte⦅lbuf ⸴ 5⦆ ≠ 50 ∨ pe_get_byte⦅lbuf ⸴ 6⦆ ≠ 53 ∨ pe_get_byte⦅lbuf ⸴ 7⦆ ≠ 54 ∨ pe_get_byte⦅lbuf ⸴ 8⦆ ≠ 61 ⟦
             emit "[qpk] Malformed qadav.lock\n" · yield 1 ·
         ⟧
-        int64 h_exp ↦ 0 · int64 li ↦ 6 · int64 digits ↦ 0 ·
-        cycle pe_get_byte⦅lbuf ⸴ li⦆ ≽ 48 ∧ pe_get_byte⦅lbuf ⸴ li⦆ ≼ 57 ⟦
-            h_exp ← (h_exp ⊗ 10) ⊕ (pe_get_byte⦅lbuf ⸴ li⦆ ⊖ 48) · digits ← digits ⊕ 1 · li ← li ⊕ 1 ·
+        int64 is_match ↦ 1 · int64 li ↦ 0 ·
+        cycle li ≺ 64 ⟦
+            when pe_get_byte⦅lbuf ⸴ 9 ⊕ li⦆ ≠ pe_get_byte⦅hex_cur ⸴ li⦆ ⟦ is_match ← 0 · break · ⟧
+            li ← li ⊕ 1 ·
         ⟧
-        when digits ≡ 0 ⟦ emit "[qpk] Malformed qadav.lock\n" · yield 1 · ⟧
-        when h_exp ≡ h_cur ⟦ emit "[qpk] LOCK VERIFIED\n" · yield 0 · ⟧
+        when is_match ≡ 1 ⟦ emit "[qpk] LOCK VERIFIED (SHA3-256)\n" · yield 0 · ⟧
         emit "[qpk] LOCK MISMATCH (tampered)\n" ·
         yield 1 ·
     ⟧
