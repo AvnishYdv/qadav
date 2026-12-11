@@ -10,6 +10,8 @@ declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 declare void @pe_set_u32(i64, i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
+declare i64 @fast_get_u64(i64, i64)
+declare void @fast_set_u64(i64, i64, i64)
 declare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64, i64, i64)
 
 process vk_read_u32(int64 buf, int64 byte_off) -> int64 {
@@ -245,4 +247,400 @@ process qadav_vulkan_probe_and_validate(int64 out_name_buf, int64 out_info_buf, 
     VirtualFree(props, 0, 32768);
     when fn_free_lib != 0 { call_ptr(fn_free_lib, h_vk, 0, 0, 0, 0, 0, 0, 0); }
     yield 1;
+}
+
+// Emits a real SPIR-V 1.5 compute shader (LocalSize 256 1 1):
+//   uint idx = gl_GlobalInvocationID.x;
+//   uint v = data[idx];
+//   data[idx] = (v * 1664525u + 1013904223u) ^ (idx * 2654435761u);
+// Returns word count (148 words = 592 bytes).
+process qadav_spirv_emit_lcg_xor_compute(int64 out_buf) -> int64 {
+    // Header (5 words)
+    pe_set_u32(out_buf, 0, 119734787);   // 0x07230203 Magic
+    pe_set_u32(out_buf, 4, 66816);       // 0x00010500 Version 1.5
+    pe_set_u32(out_buf, 8, 917504);      // Generator
+    pe_set_u32(out_buf, 12, 29);         // Bound (max id 28 + 1)
+    pe_set_u32(out_buf, 16, 0);          // Reserved
+
+    int64 p = 20;
+    // OpCapability Shader
+    pe_set_u32(out_buf, p, 131089); pe_set_u32(out_buf, p + 4, 1); p = p + 8;
+    // OpMemoryModel Logical GLSL450
+    pe_set_u32(out_buf, p, 196622); pe_set_u32(out_buf, p + 4, 0); pe_set_u32(out_buf, p + 8, 1); p = p + 12;
+    // OpEntryPoint GLCompute %1 "main" %7
+    pe_set_u32(out_buf, p, 393231); pe_set_u32(out_buf, p + 4, 5); pe_set_u32(out_buf, p + 8, 1);
+    pe_set_u32(out_buf, p + 12, 1852400237); pe_set_u32(out_buf, p + 16, 0); pe_set_u32(out_buf, p + 20, 7); p = p + 24;
+    // OpExecutionMode %1 LocalSize 256 1 1
+    pe_set_u32(out_buf, p, 393232); pe_set_u32(out_buf, p + 4, 1); pe_set_u32(out_buf, p + 8, 17);
+    pe_set_u32(out_buf, p + 12, 256); pe_set_u32(out_buf, p + 16, 1); pe_set_u32(out_buf, p + 20, 1); p = p + 24;
+
+    // OpDecorate %7 BuiltIn GlobalInvocationId (28)
+    pe_set_u32(out_buf, p, 262215); pe_set_u32(out_buf, p + 4, 7); pe_set_u32(out_buf, p + 8, 11); pe_set_u32(out_buf, p + 12, 28); p = p + 16;
+    // OpDecorate %8 ArrayStride 4
+    pe_set_u32(out_buf, p, 262215); pe_set_u32(out_buf, p + 4, 8); pe_set_u32(out_buf, p + 8, 6); pe_set_u32(out_buf, p + 12, 4); p = p + 16;
+    // OpMemberDecorate %9 0 Offset 0
+    pe_set_u32(out_buf, p, 327752); pe_set_u32(out_buf, p + 4, 9); pe_set_u32(out_buf, p + 8, 0); pe_set_u32(out_buf, p + 12, 35); pe_set_u32(out_buf, p + 16, 0); p = p + 20;
+    // OpDecorate %9 BufferBlock (3)
+    pe_set_u32(out_buf, p, 196679); pe_set_u32(out_buf, p + 4, 9); pe_set_u32(out_buf, p + 8, 3); p = p + 12;
+    // OpDecorate %10 DescriptorSet 0
+    pe_set_u32(out_buf, p, 262215); pe_set_u32(out_buf, p + 4, 10); pe_set_u32(out_buf, p + 8, 34); pe_set_u32(out_buf, p + 12, 0); p = p + 16;
+    // OpDecorate %10 Binding 0
+    pe_set_u32(out_buf, p, 262215); pe_set_u32(out_buf, p + 4, 10); pe_set_u32(out_buf, p + 8, 33); pe_set_u32(out_buf, p + 12, 0); p = p + 16;
+
+    // Types & Constants
+    // %2 = OpTypeVoid
+    pe_set_u32(out_buf, p, 131091); pe_set_u32(out_buf, p + 4, 2); p = p + 8;
+    // %3 = OpTypeFunction %2
+    pe_set_u32(out_buf, p, 196641); pe_set_u32(out_buf, p + 4, 3); pe_set_u32(out_buf, p + 8, 2); p = p + 12;
+    // %4 = OpTypeInt 32 0
+    pe_set_u32(out_buf, p, 262165); pe_set_u32(out_buf, p + 4, 4); pe_set_u32(out_buf, p + 8, 32); pe_set_u32(out_buf, p + 12, 0); p = p + 16;
+    // %5 = OpTypeVector %4 3
+    pe_set_u32(out_buf, p, 262167); pe_set_u32(out_buf, p + 4, 5); pe_set_u32(out_buf, p + 8, 4); pe_set_u32(out_buf, p + 12, 3); p = p + 16;
+    // %6 = OpTypePointer Input %5
+    pe_set_u32(out_buf, p, 262176); pe_set_u32(out_buf, p + 4, 6); pe_set_u32(out_buf, p + 8, 1); pe_set_u32(out_buf, p + 12, 5); p = p + 16;
+    // %7 = OpVariable %6 Input
+    pe_set_u32(out_buf, p, 262203); pe_set_u32(out_buf, p + 4, 6); pe_set_u32(out_buf, p + 8, 7); pe_set_u32(out_buf, p + 12, 1); p = p + 16;
+    // %8 = OpTypeRuntimeArray %4
+    pe_set_u32(out_buf, p, 196637); pe_set_u32(out_buf, p + 4, 8); pe_set_u32(out_buf, p + 8, 4); p = p + 12;
+    // %9 = OpTypeStruct %8
+    pe_set_u32(out_buf, p, 196638); pe_set_u32(out_buf, p + 4, 9); pe_set_u32(out_buf, p + 8, 8); p = p + 12;
+    // %11 = OpTypePointer Uniform %9
+    pe_set_u32(out_buf, p, 262176); pe_set_u32(out_buf, p + 4, 11); pe_set_u32(out_buf, p + 8, 2); pe_set_u32(out_buf, p + 12, 9); p = p + 16;
+    // %10 = OpVariable %11 Uniform
+    pe_set_u32(out_buf, p, 262203); pe_set_u32(out_buf, p + 4, 11); pe_set_u32(out_buf, p + 8, 10); pe_set_u32(out_buf, p + 12, 2); p = p + 16;
+    // %14 = OpConstant %4 0
+    pe_set_u32(out_buf, p, 262187); pe_set_u32(out_buf, p + 4, 4); pe_set_u32(out_buf, p + 8, 14); pe_set_u32(out_buf, p + 12, 0); p = p + 16;
+    // %15 = OpConstant %4 1664525
+    pe_set_u32(out_buf, p, 262187); pe_set_u32(out_buf, p + 4, 4); pe_set_u32(out_buf, p + 8, 15); pe_set_u32(out_buf, p + 12, 1664525); p = p + 16;
+    // %16 = OpConstant %4 1013904223
+    pe_set_u32(out_buf, p, 262187); pe_set_u32(out_buf, p + 4, 4); pe_set_u32(out_buf, p + 8, 16); pe_set_u32(out_buf, p + 12, 1013904223); p = p + 16;
+    // %17 = OpConstant %4 2654435761
+    pe_set_u32(out_buf, p, 262187); pe_set_u32(out_buf, p + 4, 4); pe_set_u32(out_buf, p + 8, 17); pe_set_u32(out_buf, p + 12, 2654435761); p = p + 16;
+    // %18 = OpTypePointer Input %4
+    pe_set_u32(out_buf, p, 262176); pe_set_u32(out_buf, p + 4, 18); pe_set_u32(out_buf, p + 8, 1); pe_set_u32(out_buf, p + 12, 4); p = p + 16;
+    // %19 = OpTypePointer Uniform %4
+    pe_set_u32(out_buf, p, 262176); pe_set_u32(out_buf, p + 4, 19); pe_set_u32(out_buf, p + 8, 2); pe_set_u32(out_buf, p + 12, 4); p = p + 16;
+
+    // Function %1
+    pe_set_u32(out_buf, p, 327734); pe_set_u32(out_buf, p + 4, 2); pe_set_u32(out_buf, p + 8, 1); pe_set_u32(out_buf, p + 12, 0); pe_set_u32(out_buf, p + 16, 3); p = p + 20;
+    // %20 = OpLabel
+    pe_set_u32(out_buf, p, 131320); pe_set_u32(out_buf, p + 4, 20); p = p + 8;
+    // %21 = OpAccessChain %18 %7 %14
+    pe_set_u32(out_buf, p, 327745); pe_set_u32(out_buf, p + 4, 18); pe_set_u32(out_buf, p + 8, 21); pe_set_u32(out_buf, p + 12, 7); pe_set_u32(out_buf, p + 16, 14); p = p + 20;
+    // %22 = OpLoad %4 %21
+    pe_set_u32(out_buf, p, 262205); pe_set_u32(out_buf, p + 4, 4); pe_set_u32(out_buf, p + 8, 22); pe_set_u32(out_buf, p + 12, 21); p = p + 16;
+    // %23 = OpAccessChain %19 %10 %14 %22
+    pe_set_u32(out_buf, p, 393281); pe_set_u32(out_buf, p + 4, 19); pe_set_u32(out_buf, p + 8, 23); pe_set_u32(out_buf, p + 12, 10); pe_set_u32(out_buf, p + 16, 14); pe_set_u32(out_buf, p + 20, 22); p = p + 24;
+    // %24 = OpLoad %4 %23
+    pe_set_u32(out_buf, p, 262205); pe_set_u32(out_buf, p + 4, 4); pe_set_u32(out_buf, p + 8, 24); pe_set_u32(out_buf, p + 12, 23); p = p + 16;
+    // %25 = OpIMul %4 %24 %15
+    pe_set_u32(out_buf, p, 327812); pe_set_u32(out_buf, p + 4, 4); pe_set_u32(out_buf, p + 8, 25); pe_set_u32(out_buf, p + 12, 24); pe_set_u32(out_buf, p + 16, 15); p = p + 20;
+    // %26 = OpIAdd %4 %25 %16
+    pe_set_u32(out_buf, p, 327808); pe_set_u32(out_buf, p + 4, 4); pe_set_u32(out_buf, p + 8, 26); pe_set_u32(out_buf, p + 12, 25); pe_set_u32(out_buf, p + 16, 16); p = p + 20;
+    // %27 = OpIMul %4 %22 %17
+    pe_set_u32(out_buf, p, 327812); pe_set_u32(out_buf, p + 4, 4); pe_set_u32(out_buf, p + 8, 27); pe_set_u32(out_buf, p + 12, 22); pe_set_u32(out_buf, p + 16, 17); p = p + 20;
+    // %28 = OpBitwiseXor %4 %26 %27 (opcode 198)
+    pe_set_u32(out_buf, p, 327878); pe_set_u32(out_buf, p + 4, 4); pe_set_u32(out_buf, p + 8, 28); pe_set_u32(out_buf, p + 12, 26); pe_set_u32(out_buf, p + 16, 27); p = p + 20;
+    // OpStore %23 %28
+    pe_set_u32(out_buf, p, 196670); pe_set_u32(out_buf, p + 4, 23); pe_set_u32(out_buf, p + 8, 28); p = p + 12;
+    // OpReturn
+    pe_set_u32(out_buf, p, 65789); p = p + 4;
+    // OpFunctionEnd
+    pe_set_u32(out_buf, p, 65592); p = p + 4;
+
+    yield p / 4;
+}
+
+process _vk_read_u64(int64 buf, int64 off) -> int64 {
+    int64 lo = vk_read_u32(buf, off);
+    int64 hi = vk_read_u32(buf, off + 4);
+    yield lo + (hi * 4294967296);
+}
+
+// Executes real Vulkan 1.3 compute shader dispatch on host GPU for count_u32 elements (multiple of 256).
+// Returns 1 if executed on GPU, 0 if no Vulkan ICD/compute queue is present (caller runs CPU fallback).
+// out_info_buf[0]=api_ver, [8]=workgroups, [16]=gpu_dispatch_ok.
+process qadav_vulkan_compute_dispatch(int64 data_u32_buf, int64 count_u32, int64 out_name_buf, int64 out_info_buf) -> int64 {
+    int64 h_k32 = LoadLibraryA("Kernel32.dll");
+    int64 fn_free_lib = GetProcAddress(h_k32, "FreeLibrary");
+    int64 h_vk = LoadLibraryA("vulkan-1.dll");
+    when h_vk == 0 { yield 0; }
+
+    int64 fn_create_inst = GetProcAddress(h_vk, "vkCreateInstance");
+    int64 fn_destroy_inst = GetProcAddress(h_vk, "vkDestroyInstance");
+    int64 fn_enum_phys = GetProcAddress(h_vk, "vkEnumeratePhysicalDevices");
+    int64 fn_get_props = GetProcAddress(h_vk, "vkGetPhysicalDeviceProperties");
+    int64 fn_get_mem_props = GetProcAddress(h_vk, "vkGetPhysicalDeviceMemoryProperties");
+    int64 fn_create_dev = GetProcAddress(h_vk, "vkCreateDevice");
+    int64 fn_destroy_dev = GetProcAddress(h_vk, "vkDestroyDevice");
+    int64 fn_get_q = GetProcAddress(h_vk, "vkGetDeviceQueue");
+    int64 fn_create_sm = GetProcAddress(h_vk, "vkCreateShaderModule");
+    int64 fn_destroy_sm = GetProcAddress(h_vk, "vkDestroyShaderModule");
+    int64 fn_create_buf = GetProcAddress(h_vk, "vkCreateBuffer");
+    int64 fn_destroy_buf = GetProcAddress(h_vk, "vkDestroyBuffer");
+    int64 fn_get_buf_req = GetProcAddress(h_vk, "vkGetBufferMemoryRequirements");
+    int64 fn_alloc_mem = GetProcAddress(h_vk, "vkAllocateMemory");
+    int64 fn_free_mem = GetProcAddress(h_vk, "vkFreeMemory");
+    int64 fn_bind_buf = GetProcAddress(h_vk, "vkBindBufferMemory");
+    int64 fn_map_mem = GetProcAddress(h_vk, "vkMapMemory");
+    int64 fn_unmap_mem = GetProcAddress(h_vk, "vkUnmapMemory");
+    int64 fn_create_dsl = GetProcAddress(h_vk, "vkCreateDescriptorSetLayout");
+    int64 fn_destroy_dsl = GetProcAddress(h_vk, "vkDestroyDescriptorSetLayout");
+    int64 fn_create_pl = GetProcAddress(h_vk, "vkCreatePipelineLayout");
+    int64 fn_destroy_pl = GetProcAddress(h_vk, "vkDestroyPipelineLayout");
+    int64 fn_create_cp = GetProcAddress(h_vk, "vkCreateComputePipelines");
+    int64 fn_destroy_pipe = GetProcAddress(h_vk, "vkDestroyPipeline");
+    int64 fn_create_dp = GetProcAddress(h_vk, "vkCreateDescriptorPool");
+    int64 fn_destroy_dp = GetProcAddress(h_vk, "vkDestroyDescriptorPool");
+    int64 fn_alloc_ds = GetProcAddress(h_vk, "vkAllocateDescriptorSets");
+    int64 fn_update_ds = GetProcAddress(h_vk, "vkUpdateDescriptorSets");
+    int64 fn_create_cpool = GetProcAddress(h_vk, "vkCreateCommandPool");
+    int64 fn_destroy_cpool = GetProcAddress(h_vk, "vkDestroyCommandPool");
+    int64 fn_alloc_cb = GetProcAddress(h_vk, "vkAllocateCommandBuffers");
+    int64 fn_begin_cb = GetProcAddress(h_vk, "vkBeginCommandBuffer");
+    int64 fn_end_cb = GetProcAddress(h_vk, "vkEndCommandBuffer");
+    int64 fn_cmd_bind_p = GetProcAddress(h_vk, "vkCmdBindPipeline");
+    int64 fn_cmd_bind_ds = GetProcAddress(h_vk, "vkCmdBindDescriptorSets");
+    int64 fn_cmd_disp = GetProcAddress(h_vk, "vkCmdDispatch");
+    int64 fn_q_sub = GetProcAddress(h_vk, "vkQueueSubmit");
+    int64 fn_q_wait = GetProcAddress(h_vk, "vkQueueWaitIdle");
+
+    when fn_create_inst == 0 || fn_create_cp == 0 || fn_cmd_disp == 0 || fn_q_sub == 0 {
+        when fn_free_lib != 0 { call_ptr(fn_free_lib, h_vk, 0, 0, 0, 0, 0, 0, 0); }
+        yield 0;
+    }
+
+    int64 app_info = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u32(app_info, 0, 0);
+    pe_set_u64(app_info, 16, "QadavCompute");
+    pe_set_u32(app_info, 24, 1);
+    pe_set_u32(app_info, 40, 4198400);
+    int64 inst_info = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u32(inst_info, 0, 1);
+    pe_set_u64(inst_info, 24, app_info);
+    int64 p_inst = VirtualAlloc(0, 16, 12288, 4);
+    when call_ptr(fn_create_inst, inst_info, 0, p_inst, 0, 0, 0, 0, 0) != 0 {
+        VirtualFree(app_info, 0, 32768); VirtualFree(inst_info, 0, 32768); VirtualFree(p_inst, 0, 32768);
+        when fn_free_lib != 0 { call_ptr(fn_free_lib, h_vk, 0, 0, 0, 0, 0, 0, 0); }
+        yield 0;
+    }
+    int64 inst = _vk_read_u64(p_inst, 0);
+
+    int64 p_cnt = VirtualAlloc(0, 16, 12288, 4);
+    call_ptr(fn_enum_phys, inst, p_cnt, 0, 0, 0, 0, 0, 0);
+    when vk_read_u32(p_cnt, 0) <= 0 {
+        call_ptr(fn_destroy_inst, inst, 0, 0, 0, 0, 0, 0, 0);
+        when fn_free_lib != 0 { call_ptr(fn_free_lib, h_vk, 0, 0, 0, 0, 0, 0, 0); }
+        yield 0;
+    }
+    int64 devs = VirtualAlloc(0, 128, 12288, 4);
+    pe_set_u32(p_cnt, 0, 1);
+    call_ptr(fn_enum_phys, inst, p_cnt, devs, 0, 0, 0, 0, 0);
+    int64 phys_dev = _vk_read_u64(devs, 0);
+
+    int64 props = VirtualAlloc(0, 1024, 12288, 4);
+    call_ptr(fn_get_props, phys_dev, props, 0, 0, 0, 0, 0, 0);
+    pe_set_u64(out_info_buf, 0, vk_read_u32(props, 0));
+    int64 ni = 0;
+    cycle ni < 255 {
+        int64 ch = pe_get_byte(props, 20 + ni);
+        pe_set_byte(out_name_buf, ni, ch);
+        when ch == 0 { break; }
+        ni = ni + 1;
+    }
+    pe_set_byte(out_name_buf, 255, 0);
+
+    int64 mem_props = VirtualAlloc(0, 1024, 12288, 4);
+    call_ptr(fn_get_mem_props, phys_dev, mem_props, 0, 0, 0, 0, 0, 0);
+
+    // Create Device + Queue
+    int64 prio = VirtualAlloc(0, 16, 12288, 4);
+    pe_set_u32(prio, 0, 1065353216);
+    int64 qinfo = VirtualAlloc(0, 48, 12288, 4);
+    pe_set_u32(qinfo, 0, 2); pe_set_u32(qinfo, 20, 0); pe_set_u32(qinfo, 24, 1); pe_set_u64(qinfo, 32, prio);
+    int64 dinfo = VirtualAlloc(0, 80, 12288, 4);
+    pe_set_u32(dinfo, 0, 3); pe_set_u32(dinfo, 20, 1); pe_set_u64(dinfo, 24, qinfo);
+    int64 p_dev = VirtualAlloc(0, 16, 12288, 4);
+    when call_ptr(fn_create_dev, phys_dev, dinfo, 0, p_dev, 0, 0, 0, 0) != 0 {
+        call_ptr(fn_destroy_inst, inst, 0, 0, 0, 0, 0, 0, 0);
+        when fn_free_lib != 0 { call_ptr(fn_free_lib, h_vk, 0, 0, 0, 0, 0, 0, 0); }
+        yield 0;
+    }
+    int64 ldev = _vk_read_u64(p_dev, 0);
+    int64 p_q = VirtualAlloc(0, 16, 12288, 4);
+    call_ptr(fn_get_q, ldev, 0, 0, p_q, 0, 0, 0, 0);
+    int64 queue = _vk_read_u64(p_q, 0);
+
+    // Emit SPIR-V compute shader & create VkShaderModule
+    int64 spv = VirtualAlloc(0, 2048, 12288, 4);
+    int64 spv_words = qadav_spirv_emit_lcg_xor_compute(spv);
+    int64 sminfo = VirtualAlloc(0, 48, 12288, 4);
+    pe_set_u32(sminfo, 0, 16); pe_set_u64(sminfo, 24, spv_words * 4); pe_set_u64(sminfo, 32, spv);
+    int64 p_sm = VirtualAlloc(0, 16, 12288, 4);
+    call_ptr(fn_create_sm, ldev, sminfo, 0, p_sm, 0, 0, 0, 0);
+    int64 sm = _vk_read_u64(p_sm, 0);
+
+    // Create Storage Buffer & Host-Visible/Coherent Memory
+    int64 byte_sz = count_u32 * 4;
+    int64 binfo = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u32(binfo, 0, 12); pe_set_u64(binfo, 24, byte_sz); pe_set_u32(binfo, 32, 128); pe_set_u32(binfo, 36, 0);
+    int64 p_buf = VirtualAlloc(0, 16, 12288, 4);
+    call_ptr(fn_create_buf, ldev, binfo, 0, p_buf, 0, 0, 0, 0);
+    int64 vk_buf = _vk_read_u64(p_buf, 0);
+
+    int64 mem_req = VirtualAlloc(0, 32, 12288, 4);
+    call_ptr(fn_get_buf_req, ldev, vk_buf, mem_req, 0, 0, 0, 0, 0);
+    int64 alloc_sz = _vk_read_u64(mem_req, 0);
+    int64 type_bits = vk_read_u32(mem_req, 16);
+    int64 mtype_cnt = vk_read_u32(mem_props, 0);
+    int64 mem_idx = 0;
+    int64 mi = 0;
+    cycle mi < mtype_cnt {
+        int64 bit_ok = (type_bits >> mi) & 1;
+        int64 pflags = vk_read_u32(mem_props, 4 + (mi * 8));
+        when bit_ok != 0 && (pflags & 6) == 6 { mem_idx = mi; break; }
+        mi = mi + 1;
+    }
+
+    int64 ainfo = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(ainfo, 0, 5); pe_set_u64(ainfo, 16, alloc_sz); pe_set_u32(ainfo, 24, mem_idx);
+    int64 p_mem = VirtualAlloc(0, 16, 12288, 4);
+    call_ptr(fn_alloc_mem, ldev, ainfo, 0, p_mem, 0, 0, 0, 0);
+    int64 vk_mem = _vk_read_u64(p_mem, 0);
+    call_ptr(fn_bind_buf, ldev, vk_buf, vk_mem, 0, 0, 0, 0, 0);
+
+    // Upload input data via vkMapMemory
+    int64 p_mapped = VirtualAlloc(0, 16, 12288, 4);
+    int64 rc_map = call_ptr(fn_map_mem, ldev, vk_mem, 0, byte_sz, 0, p_mapped, 0, 0);
+    int64 mapped = _vk_read_u64(p_mapped, 0);
+    when rc_map != 0 || mapped == 0 {
+        emit "VK_MAP_ERR="; emit rc_map; emit " MEM_IDX="; emit mem_idx; emit " SZ="; emit alloc_sz; emit "\n";
+        yield 0;
+    }
+    int64 ci = 0;
+    cycle (ci + 8) <= byte_sz {
+        fast_set_u64(mapped, ci, fast_get_u64(data_u32_buf, ci));
+        ci = ci + 8;
+    }
+    cycle ci < byte_sz {
+        pe_set_byte(mapped, ci, pe_get_byte(data_u32_buf, ci));
+        ci = ci + 1;
+    }
+    call_ptr(fn_unmap_mem, ldev, vk_mem, 0, 0, 0, 0, 0, 0);
+
+    // DescriptorSetLayout + PipelineLayout + ComputePipeline
+    int64 dsl_bind = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(dsl_bind, 0, 0); pe_set_u32(dsl_bind, 4, 7); pe_set_u32(dsl_bind, 8, 1); pe_set_u32(dsl_bind, 12, 32);
+    int64 dsl_info = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(dsl_info, 0, 32); pe_set_u32(dsl_info, 20, 1); pe_set_u64(dsl_info, 24, dsl_bind);
+    int64 p_dsl = VirtualAlloc(0, 16, 12288, 4);
+    call_ptr(fn_create_dsl, ldev, dsl_info, 0, p_dsl, 0, 0, 0, 0);
+    int64 dsl = _vk_read_u64(p_dsl, 0);
+
+    int64 pl_info = VirtualAlloc(0, 48, 12288, 4);
+    pe_set_u32(pl_info, 0, 30); pe_set_u32(pl_info, 20, 1); pe_set_u64(pl_info, 24, p_dsl);
+    int64 p_pl = VirtualAlloc(0, 16, 12288, 4);
+    call_ptr(fn_create_pl, ldev, pl_info, 0, p_pl, 0, 0, 0, 0);
+    int64 pl = _vk_read_u64(p_pl, 0);
+
+    int64 cp_info = VirtualAlloc(0, 128, 12288, 4);
+    pe_set_u32(cp_info, 0, 29);
+    // stage (VkPipelineShaderStageCreateInfo at +24): sType=18 (+24), stage=16 (+44), module (+48), pName (+56)
+    pe_set_u32(cp_info, 24, 18); pe_set_u32(cp_info, 44, 32); pe_set_u64(cp_info, 48, sm); pe_set_u64(cp_info, 56, "main");
+    pe_set_u64(cp_info, 72, pl); pe_set_u32(cp_info, 88, 0 - 1);
+    int64 p_pipe = VirtualAlloc(0, 16, 12288, 4);
+    int64 rc_cp = call_ptr(fn_create_cp, ldev, 0, 1, cp_info, 0, p_pipe, 0, 0);
+    int64 pipe = _vk_read_u64(p_pipe, 0);
+
+    // DescriptorPool + DescriptorSet
+    int64 dp_sz = VirtualAlloc(0, 16, 12288, 4);
+    pe_set_u32(dp_sz, 0, 7); pe_set_u32(dp_sz, 4, 1);
+    int64 dp_info = VirtualAlloc(0, 48, 12288, 4);
+    pe_set_u32(dp_info, 0, 33); pe_set_u32(dp_info, 20, 1); pe_set_u32(dp_info, 24, 1); pe_set_u64(dp_info, 32, dp_sz);
+    int64 p_dp = VirtualAlloc(0, 16, 12288, 4);
+    call_ptr(fn_create_dp, ldev, dp_info, 0, p_dp, 0, 0, 0, 0);
+    int64 dp = _vk_read_u64(p_dp, 0);
+
+    int64 ds_ainfo = VirtualAlloc(0, 48, 12288, 4);
+    pe_set_u32(ds_ainfo, 0, 34); pe_set_u64(ds_ainfo, 16, dp); pe_set_u32(ds_ainfo, 24, 1); pe_set_u64(ds_ainfo, 32, p_dsl);
+    int64 p_ds = VirtualAlloc(0, 16, 12288, 4);
+    call_ptr(fn_alloc_ds, ldev, ds_ainfo, p_ds, 0, 0, 0, 0, 0);
+    int64 ds = _vk_read_u64(p_ds, 0);
+
+    int64 dbi = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u64(dbi, 0, vk_buf); pe_set_u64(dbi, 8, 0); pe_set_u64(dbi, 16, byte_sz);
+    int64 wds = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u32(wds, 0, 35); pe_set_u64(wds, 16, ds); pe_set_u32(wds, 32, 1); pe_set_u32(wds, 36, 7); pe_set_u64(wds, 48, dbi);
+    call_ptr(fn_update_ds, ldev, 1, wds, 0, 0, 0, 0, 0);
+
+    // CommandPool + CommandBuffer + Dispatch
+    int64 cpool_info = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(cpool_info, 0, 39); pe_set_u32(cpool_info, 20, 0);
+    int64 p_cpool = VirtualAlloc(0, 16, 12288, 4);
+    call_ptr(fn_create_cpool, ldev, cpool_info, 0, p_cpool, 0, 0, 0, 0);
+    int64 cpool = _vk_read_u64(p_cpool, 0);
+
+    int64 cb_ainfo = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(cb_ainfo, 0, 40); pe_set_u64(cb_ainfo, 16, cpool); pe_set_u32(cb_ainfo, 24, 0); pe_set_u32(cb_ainfo, 28, 1);
+    int64 p_cb = VirtualAlloc(0, 16, 12288, 4);
+    call_ptr(fn_alloc_cb, ldev, cb_ainfo, p_cb, 0, 0, 0, 0, 0);
+    int64 cb = _vk_read_u64(p_cb, 0);
+
+    int64 cbbi = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(cbbi, 0, 42); pe_set_u32(cbbi, 16, 1);
+    int64 rc_beg = call_ptr(fn_begin_cb, cb, cbbi, 0, 0, 0, 0, 0, 0);
+    call_ptr(fn_cmd_bind_p, cb, 1, pipe, 0, 0, 0, 0, 0);
+    call_ptr(fn_cmd_bind_ds, cb, 1, pl, 0, 1, p_ds, 0, 0);
+    int64 wg = (count_u32 + 255) / 256;
+    call_ptr(fn_cmd_disp, cb, wg, 1, 1, 0, 0, 0, 0);
+    int64 rc_end = call_ptr(fn_end_cb, cb, 0, 0, 0, 0, 0, 0, 0);
+
+    int64 sub_info = VirtualAlloc(0, 80, 12288, 4);
+    pe_set_u32(sub_info, 0, 4); pe_set_u32(sub_info, 40, 1); pe_set_u64(sub_info, 48, p_cb);
+    int64 rc_sub = call_ptr(fn_q_sub, queue, 1, sub_info, 0, 0, 0, 0, 0);
+    int64 rc_wait = call_ptr(fn_q_wait, queue, 0, 0, 0, 0, 0, 0, 0);
+
+    // Read back GPU results into data_u32_buf
+    call_ptr(fn_map_mem, ldev, vk_mem, 0, byte_sz, 0, p_mapped, 0, 0);
+    mapped = _vk_read_u64(p_mapped, 0);
+    ci = 0;
+    cycle (ci + 8) <= byte_sz {
+        fast_set_u64(data_u32_buf, ci, fast_get_u64(mapped, ci));
+        ci = ci + 8;
+    }
+    cycle ci < byte_sz {
+        pe_set_byte(data_u32_buf, ci, pe_get_byte(mapped, ci));
+        ci = ci + 1;
+    }
+    call_ptr(fn_unmap_mem, ldev, vk_mem, 0, 0, 0, 0, 0, 0);
+
+    int64 disp_ok = 0;
+    when rc_cp == 0 && rc_sub == 0 && rc_wait == 0 { disp_ok = 1; }
+    pe_set_u64(out_info_buf, 8, wg);
+    pe_set_u64(out_info_buf, 16, disp_ok);
+
+    // Cleanup Vulkan objects & host allocations
+    call_ptr(fn_destroy_cpool, ldev, cpool, 0, 0, 0, 0, 0, 0);
+    call_ptr(fn_destroy_dp, ldev, dp, 0, 0, 0, 0, 0, 0);
+    call_ptr(fn_destroy_pipe, ldev, pipe, 0, 0, 0, 0, 0, 0);
+    call_ptr(fn_destroy_pl, ldev, pl, 0, 0, 0, 0, 0, 0);
+    call_ptr(fn_destroy_dsl, ldev, dsl, 0, 0, 0, 0, 0, 0);
+    call_ptr(fn_destroy_buf, ldev, vk_buf, 0, 0, 0, 0, 0, 0);
+    call_ptr(fn_free_mem, ldev, vk_mem, 0, 0, 0, 0, 0, 0);
+    call_ptr(fn_destroy_sm, ldev, sm, 0, 0, 0, 0, 0, 0);
+    call_ptr(fn_destroy_dev, ldev, 0, 0, 0, 0, 0, 0, 0);
+    call_ptr(fn_destroy_inst, inst, 0, 0, 0, 0, 0, 0, 0);
+
+    VirtualFree(app_info, 0, 32768); VirtualFree(inst_info, 0, 32768); VirtualFree(p_inst, 0, 32768);
+    VirtualFree(p_cnt, 0, 32768); VirtualFree(devs, 0, 32768); VirtualFree(props, 0, 32768); VirtualFree(mem_props, 0, 32768);
+    VirtualFree(prio, 0, 32768); VirtualFree(qinfo, 0, 32768); VirtualFree(dinfo, 0, 32768); VirtualFree(p_dev, 0, 32768); VirtualFree(p_q, 0, 32768);
+    VirtualFree(spv, 0, 32768); VirtualFree(sminfo, 0, 32768); VirtualFree(p_sm, 0, 32768);
+    VirtualFree(binfo, 0, 32768); VirtualFree(p_buf, 0, 32768); VirtualFree(mem_req, 0, 32768); VirtualFree(ainfo, 0, 32768); VirtualFree(p_mem, 0, 32768); VirtualFree(p_mapped, 0, 32768);
+    VirtualFree(dsl_bind, 0, 32768); VirtualFree(dsl_info, 0, 32768); VirtualFree(p_dsl, 0, 32768); VirtualFree(pl_info, 0, 32768); VirtualFree(p_pl, 0, 32768);
+    VirtualFree(cp_info, 0, 32768); VirtualFree(p_pipe, 0, 32768); VirtualFree(dp_sz, 0, 32768); VirtualFree(dp_info, 0, 32768); VirtualFree(p_dp, 0, 32768);
+    VirtualFree(ds_ainfo, 0, 32768); VirtualFree(p_ds, 0, 32768); VirtualFree(dbi, 0, 32768); VirtualFree(wds, 0, 32768);
+    VirtualFree(cpool_info, 0, 32768); VirtualFree(p_cpool, 0, 32768); VirtualFree(cb_ainfo, 0, 32768); VirtualFree(p_cb, 0, 32768);
+    VirtualFree(cbbi, 0, 32768); VirtualFree(sub_info, 0, 32768);
+    when fn_free_lib != 0 { call_ptr(fn_free_lib, h_vk, 0, 0, 0, 0, 0, 0, 0); }
+    yield disp_ok;
 }

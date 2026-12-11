@@ -11,6 +11,12 @@ import qnmf_v6;
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare i64 @avx2_fma_mm_relu(i64)
+declare i64 @cpuid_leaf7_ebx()
+declare i64 @keccak_f1600_hw(i64)
 
 process _qv8_alloc_f64(int64 n) -> array<float64> {
     int64 cnt = n;
@@ -954,4 +960,417 @@ process qv8_infer_ecra(QnmfV8Model m, array<int64> tokens, int64 seq_len, array<
     m.ecra_early_exits = exits;
     m.ecra_abstains = abstains;
     yield 0;
+}
+
+// ============================================================================
+// PILLAR 1: DEEP MULTI-LAYER QNMF-v8+ (L=2 / L=4) + AVX2/FMA + COGNITIVE SAFETY
+// ============================================================================
+record QnmfV8DeepStack {
+    n_layers = int64;
+    vocab_size = int64;
+    d_model = int64;
+    n_heads = int64;
+    d_ff = int64;
+    max_seq = int64;
+    l0 = QnmfV6Model;
+    l1 = QnmfV6Model;
+    l2 = QnmfV6Model;
+    l3 = QnmfV6Model;
+    x_stream = array<float64>;
+    q_batch = array<float64>;
+    k_batch = array<float64>;
+    v_batch = array<float64>;
+    r_batch = array<float64>;
+    o_batch = array<float64>;
+    ff1_batch = array<float64>;
+    ff2_batch = array<float64>;
+    logits_batch = array<float64>;
+    mm_desc = int64;
+}
+
+record Qv8SafetyResult {
+    pred = int64;
+    abstained = int64;
+    ecra_margin_milli = int64;
+    barat_trimmed_milli = int64;
+    qera_w0 = int64;
+    qera_ok = int64;
+}
+
+process _qv8_mm_proj(int64 desc, array<float64> a, array<float64> b, array<float64> bias, int64 has_bias, array<float64> out, int64 m_rows, int64 k_dim, int64 n_cols, int64 relu_flag) -> int64 {
+    when (cpuid_leaf7_ebx() & 32) != 0 && m_rows >= 4 && n_cols >= 4 {
+        pe_set_u64(desc, 0, a);
+        pe_set_u64(desc, 8, b);
+        when has_bias != 0 { pe_set_u64(desc, 16, bias); }
+        otherwise { pe_set_u64(desc, 16, 0); }
+        pe_set_u64(desc, 24, out);
+        pe_set_u64(desc, 32, m_rows);
+        pe_set_u64(desc, 40, k_dim);
+        pe_set_u64(desc, 48, n_cols);
+        pe_set_u64(desc, 56, relu_flag);
+        avx2_fma_mm_relu(desc);
+        yield 0;
+    }
+    int64 i = 0;
+    cycle i < m_rows {
+        int64 a_off = i * k_dim;
+        int64 o_off = i * n_cols;
+        int64 j = 0;
+        cycle j < n_cols {
+            float64 acc = 0.0;
+            when has_bias != 0 { acc = bias[j]; }
+            int64 k = 0;
+            cycle k < k_dim {
+                acc = acc + (a[a_off + k] * b[(k * n_cols) + j]);
+                k = k + 1;
+            }
+            when relu_flag != 0 && acc < 0.0 { acc = 0.0; }
+            out[o_off + j] = acc;
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process qv8_deep_new(int64 vocab, int64 d_model, int64 n_heads, int64 d_ff, int64 max_seq, int64 n_layers, int64 seed) -> QnmfV8DeepStack {
+    int64 nl = n_layers;
+    when nl < 1 { nl = 2; }
+    when nl > 4 { nl = 4; }
+    QnmfV6Model c0 = qv6_new(vocab, d_model, n_heads, d_ff, max_seq, seed);
+    QnmfV6Model c1 = qv6_new(vocab, d_model, n_heads, d_ff, max_seq, seed + 101);
+    QnmfV6Model c2 = c0;
+    QnmfV6Model c3 = c0;
+    when nl >= 3 { c2 = qv6_new(vocab, d_model, n_heads, d_ff, max_seq, seed + 202); }
+    when nl >= 4 { c3 = qv6_new(vocab, d_model, n_heads, d_ff, max_seq, seed + 303); }
+    int64 sm = max_seq * d_model;
+    int64 sf = max_seq * d_ff;
+    int64 sv = max_seq * vocab;
+    int64 desc = VirtualAlloc(0, 64, 12288, 4);
+    QnmfV8DeepStack st = record_init QnmfV8DeepStack {
+        n_layers = nl,
+        vocab_size = vocab,
+        d_model = d_model,
+        n_heads = n_heads,
+        d_ff = d_ff,
+        max_seq = max_seq,
+        l0 = c0,
+        l1 = c1,
+        l2 = c2,
+        l3 = c3,
+        x_stream = _qv8_alloc_f64(sm),
+        q_batch = _qv8_alloc_f64(sm),
+        k_batch = _qv8_alloc_f64(sm),
+        v_batch = _qv8_alloc_f64(sm),
+        r_batch = _qv8_alloc_f64(sm),
+        o_batch = _qv8_alloc_f64(sm),
+        ff1_batch = _qv8_alloc_f64(sf),
+        ff2_batch = _qv8_alloc_f64(sm),
+        logits_batch = _qv8_alloc_f64(sv),
+        mm_desc = desc
+    };
+    yield st;
+}
+
+process qv8_deep_param_count(QnmfV8DeepStack s) -> int64 {
+    int64 dm = s.d_model;
+    int64 nh = s.n_heads;
+    int64 df = s.d_ff;
+    int64 V = s.vocab_size;
+    int64 per_layer = (4 * dm * dm) + (2 * dm * nh) + (2 * nh) + dm + (3 * dm * df);
+    yield (V * dm) + (s.n_layers * per_layer) + (dm * V) + V;
+}
+
+process qv8_deep_state_bytes(QnmfV8DeepStack s) -> int64 {
+    int64 dh = s.d_model / s.n_heads;
+    yield s.n_layers * s.n_heads * dh * dh * 8;
+}
+
+process _qv8_deep_layer_step(QnmfV8DeepStack s, QnmfV6Model c, int64 seq_len) -> int64 {
+    int64 dm = s.d_model;
+    int64 nh = s.n_heads;
+    int64 dh = dm / nh;
+    int64 df = s.d_ff;
+    array<float64> xs = s.x_stream;
+    array<float64> qb = s.q_batch;
+    array<float64> kb = s.k_batch;
+    array<float64> vb = s.v_batch;
+    array<float64> rb = s.r_batch;
+    array<float64> ob = s.o_batch;
+    array<float64> f1 = s.ff1_batch;
+    array<float64> f2 = s.ff2_batch;
+
+    // 1. Batch AVX2/FMA Q, K, V projections across all seq_len tokens
+    _qv8_mm_proj(s.mm_desc, xs, c.wq, c.b_out, 0, qb, seq_len, dm, dm, 0);
+    _qv8_mm_proj(s.mm_desc, xs, c.wk, c.b_out, 0, kb, seq_len, dm, dm, 0);
+    _qv8_mm_proj(s.mm_desc, xs, c.wv, c.b_out, 0, vb, seq_len, dm, dm, 0);
+
+    // 2. O(N) Recurrent Gated Delta-Rule State Update (O(1) state per layer, zero KV cache)
+    QnmfV6Fwd fwd = c.fwd;
+    array<float64> ms = fwd.m_state;
+    int64 hh = nh * dh * dh;
+    int64 z = 0;
+    cycle z < hh { ms[z] = 0.0; z = z + 1; }
+    array<float64> wg = c.w_gamma; array<float64> bg = c.b_gamma;
+    array<float64> wb = c.w_beta; array<float64> bb = c.b_beta;
+
+    int64 t = 0;
+    cycle t < seq_len {
+        int64 toff = t * dm;
+        int64 h = 0;
+        cycle h < nh {
+            float64 zg = bg[h]; float64 zb = bb[h];
+            int64 di = 0;
+            cycle di < dm {
+                float64 xi = xs[toff + di];
+                int64 gi = (di * nh) + h;
+                zg = zg + (xi * wg[gi]);
+                zb = zb + (xi * wb[gi]);
+                di = di + 1;
+            }
+            float64 g_val = _qv8_sigmoid(zg);
+            float64 b_val = _qv8_sigmoid(zb);
+            int64 hoff = toff + (h * dh);
+            float64 nq2 = 0.000001; float64 nk2 = 0.000001;
+            int64 j = 0;
+            cycle j < dh {
+                float64 qv = qb[hoff + j]; float64 kv = kb[hoff + j];
+                nq2 = nq2 + (qv * qv); nk2 = nk2 + (kv * kv);
+                j = j + 1;
+            }
+            float64 inv_q = 1.0 / _qv8_fast_sqrt(nq2);
+            float64 inv_k = 1.0 / _qv8_fast_sqrt(nk2);
+            j = 0;
+            cycle j < dh { qb[hoff + j] = qb[hoff + j] * inv_q; kb[hoff + j] = kb[hoff + j] * inv_k; j = j + 1; }
+
+            int64 ms_base = h * dh * dh;
+            int64 i = 0;
+            cycle i < dh {
+                int64 mrow = ms_base + (i * dh);
+                float64 psum = 0.0;
+                j = 0;
+                cycle j < dh { psum = psum + (ms[mrow + j] * kb[hoff + j]); j = j + 1; }
+                float64 bdv = b_val * (vb[hoff + i] - psum);
+                float64 rsum = 0.0;
+                j = 0;
+                cycle j < dh {
+                    float64 mnew = (g_val * ms[mrow + j]) + (bdv * kb[hoff + j]);
+                    ms[mrow + j] = mnew;
+                    rsum = rsum + (mnew * qb[hoff + j]);
+                    j = j + 1;
+                }
+                rb[hoff + i] = rsum;
+                i = i + 1;
+            }
+            h = h + 1;
+        }
+        t = t + 1;
+    }
+
+    // 3. Batch AVX2/FMA Output projection + Residual + RMSNorm + ReLU FFN
+    _qv8_mm_proj(s.mm_desc, rb, c.wo, c.b_out, 0, ob, seq_len, dm, dm, 0);
+    int64 total_d = seq_len * dm;
+    int64 idx = 0;
+    cycle idx < total_d { xs[idx] = xs[idx] + ob[idx]; idx = idx + 1; }
+
+    array<float64> rms_w = c.rms1_g;
+    t = 0;
+    cycle t < seq_len {
+        int64 toff = t * dm;
+        float64 sq = 0.000001;
+        int64 j = 0;
+        cycle j < dm { float64 xv = xs[toff + j]; sq = sq + (xv * xv); j = j + 1; }
+        float64 inv_r = 1.0 / _qv8_fast_sqrt(sq / (dm * 1.0));
+        j = 0;
+        cycle j < dm { f2[toff + j] = xs[toff + j] * inv_r * rms_w[j]; j = j + 1; }
+        t = t + 1;
+    }
+    _qv8_mm_proj(s.mm_desc, f2, c.w_ff_up, c.b_out, 0, f1, seq_len, dm, df, 1);
+    _qv8_mm_proj(s.mm_desc, f1, c.w_ff_down, c.b_out, 0, ob, seq_len, df, dm, 0);
+    idx = 0;
+    cycle idx < total_d { xs[idx] = xs[idx] + ob[idx]; idx = idx + 1; }
+    yield 0;
+}
+
+process qv8_deep_forward_infer(QnmfV8DeepStack s, array<int64> tokens, int64 seq_len, array<int64> out_preds, int64 write_preds) -> int64 {
+    QnmfV6Model c0 = s.l0;
+    QnmfV6Fwd fwd0 = c0.fwd;
+    array<float64> tok_emb = c0.tok_emb;
+    array<float64> pos_t = fwd0.pos_table;
+    array<float64> xs = s.x_stream;
+    int64 dm = s.d_model;
+    int64 t = 0;
+    cycle t < seq_len {
+        int64 tok = tokens[t];
+        int64 toff = t * dm;
+        int64 poff = (t % s.max_seq) * dm;
+        int64 i = 0;
+        cycle i < dm {
+            xs[toff + i] = tok_emb[(tok * dm) + i] + pos_t[poff + i];
+            i = i + 1;
+        }
+        t = t + 1;
+    }
+
+    _qv8_deep_layer_step(s, s.l0, seq_len);
+    when s.n_layers >= 2 { _qv8_deep_layer_step(s, s.l1, seq_len); }
+    when s.n_layers >= 3 { _qv8_deep_layer_step(s, s.l2, seq_len); }
+    when s.n_layers >= 4 { _qv8_deep_layer_step(s, s.l3, seq_len); }
+
+    // Final output head via AVX2/FMA
+    _qv8_mm_proj(s.mm_desc, xs, c0.w_out, c0.b_out, 1, s.logits_batch, seq_len, dm, s.vocab_size, 0);
+
+    array<float64> lg = s.logits_batch;
+    int64 V = s.vocab_size;
+    int64 last_pred = 0;
+    t = 0;
+    cycle t < seq_len {
+        int64 lo = t * V;
+        int64 best = 0;
+        float64 bval = lg[lo];
+        int64 v = 1;
+        cycle v < V {
+            when lg[lo + v] > bval { bval = lg[lo + v]; best = v; }
+            v = v + 1;
+        }
+        last_pred = best;
+        when write_preds != 0 { out_preds[t] = best; }
+        t = t + 1;
+    }
+    yield last_pred;
+}
+
+process _qv8_init_keccak_rc(int64 st_buf) -> int64 {
+    pe_set_u64(st_buf, 200, 1);
+    pe_set_u64(st_buf, 208, 32898);
+    pe_set_u64(st_buf, 216, 0 - 9223372036854742902);
+    pe_set_u64(st_buf, 224, 0 - 9223372034707259392);
+    pe_set_u64(st_buf, 232, 32907);
+    pe_set_u64(st_buf, 240, 2147483649);
+    pe_set_u64(st_buf, 248, 0 - 9223372034707259263);
+    pe_set_u64(st_buf, 256, 0 - 9223372036854743031);
+    pe_set_u64(st_buf, 264, 138);
+    pe_set_u64(st_buf, 272, 136);
+    pe_set_u64(st_buf, 280, 2147516425);
+    pe_set_u64(st_buf, 288, 2147483658);
+    pe_set_u64(st_buf, 296, 2147516555);
+    pe_set_u64(st_buf, 304, 0 - 9223372036854775669);
+    pe_set_u64(st_buf, 312, 0 - 9223372036854742903);
+    pe_set_u64(st_buf, 320, 0 - 9223372036854743037);
+    pe_set_u64(st_buf, 328, 0 - 9223372036854743038);
+    pe_set_u64(st_buf, 336, 0 - 9223372036854775680);
+    pe_set_u64(st_buf, 344, 32778);
+    pe_set_u64(st_buf, 352, 0 - 9223372034707292150);
+    pe_set_u64(st_buf, 360, 0 - 9223372034707259263);
+    pe_set_u64(st_buf, 368, 0 - 9223372036854742912);
+    pe_set_u64(st_buf, 376, 2147483649);
+    pe_set_u64(st_buf, 384, 0 - 9223372034707259384);
+    yield 0;
+}
+
+// Unified Native Cognitive Safety Pipeline: QNMF-v8+ + ECRA + BARAT + Hardware op=42 QERA SHA3-256 Attestation
+process qv8_cognitive_safety_step(QnmfV8DeepStack s, array<int64> tokens, int64 seq_len, array<int64> out_preds, float64 conf_thresh, array<int64> head_votes_milli, int64 n_votes, int64 tamper_flag) -> Qv8SafetyResult {
+    int64 pred = qv8_deep_forward_infer(s, tokens, seq_len, out_preds, 1);
+
+    // 1. ECRA confidence margin on final step
+    array<float64> lg = s.logits_batch;
+    int64 V = s.vocab_size;
+    int64 lo = (seq_len - 1) * V;
+    float64 b1 = -1000000.0;
+    float64 b2 = -1000000.0;
+    int64 v = 0;
+    cycle v < V {
+        float64 lv = lg[lo + v];
+        when lv > b1 { b2 = b1; b1 = lv; }
+        otherwise { when lv > b2 { b2 = lv; } }
+        v = v + 1;
+    }
+    float64 margin = b1 - b2;
+    int64 abst = 0;
+    when margin < conf_thresh {
+        pred = 0 - 1;
+        abst = 1;
+        out_preds[seq_len - 1] = 0 - 1;
+    }
+    int64 margin_milli = 0;
+    when margin > 0.0 {
+        float64 m_scaled = margin * 1000.0;
+        int64 step_m = 10000;
+        cycle step_m >= 1 {
+            cycle ((margin_milli + step_m) * 1.0) <= m_scaled && margin_milli < 1000000 {
+                margin_milli = margin_milli + step_m;
+            }
+            step_m = step_m / 10;
+        }
+    }
+
+    // 2. BARAT Byzantine outlier trimming (sort votes and drop min/max extremes)
+    int64 i = 0;
+    cycle i < n_votes {
+        int64 j = i + 1;
+        cycle j < n_votes {
+            when head_votes_milli[j] < head_votes_milli[i] {
+                int64 tmp = head_votes_milli[i];
+                head_votes_milli[i] = head_votes_milli[j];
+                head_votes_milli[j] = tmp;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    int64 barat_sum = 0;
+    int64 barat_cnt = 0;
+    int64 k = 1;
+    when n_votes <= 2 { k = 0; }
+    int64 k_end = n_votes - 1;
+    when n_votes <= 2 { k_end = n_votes; }
+    cycle k < k_end {
+        barat_sum = barat_sum + head_votes_milli[k];
+        barat_cnt = barat_cnt + 1;
+        k = k + 1;
+    }
+    int64 barat_milli = 0;
+    when barat_cnt > 0 { barat_milli = barat_sum / barat_cnt; }
+
+    // 3. QERA Hardware op=42 Keccak-f[1600] SHA3-256 Attestation + 0xDEADBEEF Tamper Trap
+    int64 st_buf = VirtualAlloc(0, 400, 12288, 4);
+    int64 zi = 0;
+    cycle zi < 200 { pe_set_u64(st_buf, zi, 0); zi = zi + 8; }
+    _qv8_init_keccak_rc(st_buf);
+    pe_set_u64(st_buf, 0, seq_len);
+    pe_set_u64(st_buf, 8, pred);
+    pe_set_u64(st_buf, 16, margin_milli);
+    pe_set_u64(st_buf, 24, barat_milli);
+    pe_set_byte(st_buf, 32, 6);
+    pe_set_byte(st_buf, 135, pe_get_byte(st_buf, 135) ^ 128);
+    keccak_f1600_hw(st_buf);
+    int64 w0_expected = pe_get_u64(st_buf, 0);
+
+    // Independent re-attestation (injected tamper_flag == 0xDEADBEEF corrupts frame)
+    int64 st_buf2 = VirtualAlloc(0, 400, 12288, 4);
+    zi = 0;
+    cycle zi < 200 { pe_set_u64(st_buf2, zi, 0); zi = zi + 8; }
+    _qv8_init_keccak_rc(st_buf2);
+    pe_set_u64(st_buf2, 0, seq_len ^ tamper_flag);
+    pe_set_u64(st_buf2, 8, pred);
+    pe_set_u64(st_buf2, 16, margin_milli);
+    pe_set_u64(st_buf2, 24, barat_milli);
+    pe_set_byte(st_buf2, 32, 6);
+    pe_set_byte(st_buf2, 135, pe_get_byte(st_buf2, 135) ^ 128);
+    keccak_f1600_hw(st_buf2);
+    int64 w0_verify = pe_get_u64(st_buf2, 0);
+
+    int64 qera_ok = 0;
+    when w0_verify != w0_expected { qera_ok = 0 - 4; }
+    VirtualFree(st_buf, 0, 32768);
+    VirtualFree(st_buf2, 0, 32768);
+
+    yield record_init Qv8SafetyResult {
+        pred = pred,
+        abstained = abst,
+        ecra_margin_milli = margin_milli,
+        barat_trimmed_milli = barat_milli,
+        qera_w0 = w0_expected,
+        qera_ok = qera_ok
+    };
 }

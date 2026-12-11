@@ -849,22 +849,53 @@ process ir_opt_loop_sroa⦅IRModule m⦆ → int64 ⟦
                     cycle pre_jmp ≽ 0 ∧ ir_get_u32⦅m.insts ⸴ pre_jmp ⊗ 48⦆ ≡ 0 ⟦ pre_jmp ← pre_jmp ⊖ 1 · ⟧
                     int64 exit_i ↦ bi ⊕ 1 ·
                     cycle exit_i ≺ m.inst_cnt ∧ ir_get_u32⦅m.insts ⸴ exit_i ⊗ 48⦆ ≡ 0 ⟦ exit_i ← exit_i ⊕ 1 · ⟧
-                    when b_body ≡ b_latch ∧ b_body ≻ b_hdr ∧ pre_jmp ≽ 0 ∧ ir_get_u32⦅m.insts ⸴ pre_jmp ⊗ 48⦆ ≡ 19 ∧ ir_get_u64⦅m.insts ⸴ (pre_jmp ⊗ 48) ⊕ 24⦆ ≡ b_hdr ∧ exit_i ≺ m.inst_cnt ∧ ir_get_i32⦅m.insts ⸴ (exit_i ⊗ 48) ⊕ 20⦆ ≡ b_exit ⟦
+                    when b_body ≼ b_latch ∧ b_body ≻ b_hdr ∧ b_exit ≠ b_hdr ∧ pre_jmp ≽ 0 ∧ ir_get_u32⦅m.insts ⸴ pre_jmp ⊗ 48⦆ ≡ 19 ∧ ir_get_u64⦅m.insts ⸴ (pre_jmp ⊗ 48) ⊕ 24⦆ ≡ b_hdr ∧ exit_i ≺ m.inst_cnt ∧ ir_get_i32⦅m.insts ⸴ (exit_i ⊗ 48) ⊕ 20⦆ ≡ b_exit ⟦
                         int64 pre_blk ↦ ir_get_i32⦅m.insts ⸴ (pre_jmp ⊗ 48) ⊕ 20⦆ ·
                         int64 body_ok ↦ 1 ·
+                        int64 n_calls ↦ 0 ·
                         int64 cand_base ↦ 0 ⊖ 1 ·
                         int64 si ↦ hdr_e ⊕ 1 ·
                         cycle si ≺ bi ⟦
                             int64 soff ↦ si ⊗ 48 ·
                             int64 sop ↦ ir_get_u32⦅m.insts ⸴ soff⦆ ·
                             when sop ≠ 0 ⟦
-                                when ir_get_i32⦅m.insts ⸴ soff ⊕ 20⦆ ≠ b_body ∨ (sop ≽ 18 ∧ sop ≼ 21) ∨ sop ≡ 31 ∨ sop ≡ 33 ∨ sop ≡ 41 ∨ sop ≡ 42 ⟦
+                                int64 sblk ↦ ir_get_i32⦅m.insts ⸴ soff ⊕ 20⦆ ·
+                                when sblk ≺ b_body ∨ sblk ≻ b_latch ∨ sop ≡ 21 ∨ sop ≡ 31 ∨ sop ≡ 33 ∨ sop ≡ 41 ∨ sop ≡ 42 ⟦
                                     body_ok ← 0 · break ·
+                                ⟧
+                                when sop ≡ 19 ⟦
+                                    int64 jt ↦ ir_get_u64⦅m.insts ⸴ soff ⊕ 24⦆ ·
+                                    when (jt ≺ b_hdr ∨ jt ≻ b_latch) ∧ jt ≠ b_exit ⟦ body_ok ← 0 · break · ⟧
+                                ⟧
+                                when sop ≡ 20 ⟦
+                                    int64 bt ↦ ir_get_i32⦅m.insts ⸴ soff ⊕ 16⦆ ·
+                                    int64 bf ↦ ir_get_u64⦅m.insts ⸴ soff ⊕ 24⦆ ·
+                                    when ((bt ≺ b_hdr ∨ bt ≻ b_latch) ∧ bt ≠ b_exit) ∨ ((bf ≺ b_hdr ∨ bf ≻ b_latch) ∧ bf ≠ b_exit) ⟦ body_ok ← 0 · break · ⟧
+                                ⟧
+                                when sop ≡ 18 ∧ ir_get_u32⦅m.insts ⸴ soff ⊕ 32⦆ ≠ 1 ⟦
+                                    n_calls ← n_calls ⊕ 1 ·
+                                    when n_calls ≻ 4 ⟦ body_ok ← 0 · break · ⟧
                                 ⟧
                                 when sop ≡ 3 ∧ ir_get_u32⦅m.insts ⸴ soff ⊕ 32⦆ ≡ 8 ∧ cand_base ≺ 0 ⟦
                                     int64 cb_s1 ↦ ir_get_i32⦅m.insts ⸴ soff ⊕ 12⦆ ·
                                     int64 cb_imm ↦ ir_get_u64⦅m.insts ⸴ soff ⊕ 24⦆ ·
                                     when cb_s1 ≽ 0 ∧ (cb_imm ≡ 8 ∨ cb_imm ≡ 16 ∨ cb_imm ≡ 24) ⟦
+                                        int64 cb_chase ↦ 0 ·
+                                        cycle cb_chase ≺ 8 ⟦
+                                            int64 ch_found ↦ 0 ·
+                                            int64 ci_c ↦ si ⊖ 1 ·
+                                            cycle ci_c ≽ hdr_s ⟦
+                                                int64 coff ↦ ci_c ⊗ 48 ·
+                                                when ir_get_u32⦅m.insts ⸴ coff⦆ ≡ 2 ∧ ir_get_i32⦅m.insts ⸴ coff ⊕ 8⦆ ≡ cb_s1 ⟦
+                                                    cb_s1 ← ir_get_i32⦅m.insts ⸴ coff ⊕ 12⦆ ·
+                                                    ch_found ← 1 ·
+                                                    break ·
+                                                ⟧
+                                                ci_c ← ci_c ⊖ 1 ·
+                                            ⟧
+                                            when ch_found ≡ 0 ⟦ break · ⟧
+                                            cb_chase ← cb_chase ⊕ 1 ·
+                                        ⟧
                                         int64 cb_inv ↦ 1 ·
                                         int64 ci2 ↦ hdr_s ·
                                         cycle ci2 ≺ bi ⟦
@@ -897,11 +928,40 @@ process ir_opt_loop_sroa⦅IRModule m⦆ → int64 ⟦
                                     when p_v ≡ cand_base ⟦ match_off ← 0 · ⟧
                                     otherwise ⟦
                                         int64 ki ↦ si ⊖ 1 ·
+                                        int64 cur_pv ↦ p_v ·
+                                        int64 pv_chase ↦ 0 ·
                                         cycle ki ≽ 0 ⟦
                                             int64 koff ↦ ki ⊗ 48 ·
-                                            when ir_get_u32⦅m.insts ⸴ koff⦆ ≡ 3 ∧ ir_get_u32⦅m.insts ⸴ koff ⊕ 32⦆ ≡ 8 ∧ ir_get_i32⦅m.insts ⸴ koff ⊕ 8⦆ ≡ p_v ∧ ir_get_i32⦅m.insts ⸴ koff ⊕ 12⦆ ≡ cand_base ⟦
-                                                match_off ← ir_get_u64⦅m.insts ⸴ koff ⊕ 24⦆ ·
-                                                break ·
+                                            int64 kop ↦ ir_get_u32⦅m.insts ⸴ koff⦆ ·
+                                            when kop ≡ 2 ∧ ir_get_i32⦅m.insts ⸴ koff ⊕ 8⦆ ≡ cur_pv ∧ pv_chase ≺ 8 ⟦
+                                                cur_pv ← ir_get_i32⦅m.insts ⸴ koff ⊕ 12⦆ ·
+                                                pv_chase ← pv_chase ⊕ 1 ·
+                                                when cur_pv ≡ cand_base ⟦ match_off ← 0 · break · ⟧
+                                            ⟧
+                                            when kop ≡ 3 ∧ ir_get_u32⦅m.insts ⸴ koff ⊕ 32⦆ ≡ 8 ∧ ir_get_i32⦅m.insts ⸴ koff ⊕ 8⦆ ≡ cur_pv ⟦
+                                                int64 k_s1 ↦ ir_get_i32⦅m.insts ⸴ koff ⊕ 12⦆ ·
+                                                int64 k_imm ↦ ir_get_u64⦅m.insts ⸴ koff ⊕ 24⦆ ·
+                                                when k_s1 ≡ cand_base ⟦
+                                                    match_off ← k_imm ·
+                                                    break ·
+                                                ⟧
+                                                // Chase k_s1 through MOVs back to cand_base
+                                                int64 ks_i ↦ ki ⊖ 1 ·
+                                                int64 ks_v ↦ k_s1 ·
+                                                int64 ks_c ↦ 0 ·
+                                                cycle ks_i ≽ hdr_s ∧ ks_c ≺ 8 ⟦
+                                                    int64 ksoff ↦ ks_i ⊗ 48 ·
+                                                    when ir_get_u32⦅m.insts ⸴ ksoff⦆ ≡ 2 ∧ ir_get_i32⦅m.insts ⸴ ksoff ⊕ 8⦆ ≡ ks_v ⟦
+                                                        ks_v ← ir_get_i32⦅m.insts ⸴ ksoff ⊕ 12⦆ ·
+                                                        ks_c ← ks_c ⊕ 1 ·
+                                                        when ks_v ≡ cand_base ⟦ break · ⟧
+                                                    ⟧
+                                                    ks_i ← ks_i ⊖ 1 ·
+                                                ⟧
+                                                when ks_v ≡ cand_base ⟦
+                                                    match_off ← k_imm ·
+                                                    break ·
+                                                ⟧
                                             ⟧
                                             ki ← ki ⊖ 1 ·
                                         ⟧
@@ -986,11 +1046,33 @@ process ir_opt_loop_sroa⦅IRModule m⦆ → int64 ⟦
                                             when pv3 ≡ cand_base ⟦ moff3 ← 0 · ⟧
                                             otherwise ⟦
                                                 int64 ki3 ↦ si ⊖ 1 ·
+                                                int64 cur_pv3 ↦ pv3 ·
+                                                int64 pv3_chase ↦ 0 ·
                                                 cycle ki3 ≽ 0 ⟦
                                                     int64 koff3 ↦ ki3 ⊗ 48 ·
-                                                    when ir_get_u32⦅m.insts ⸴ koff3⦆ ≡ 3 ∧ ir_get_u32⦅m.insts ⸴ koff3 ⊕ 32⦆ ≡ 8 ∧ ir_get_i32⦅m.insts ⸴ koff3 ⊕ 8⦆ ≡ pv3 ∧ ir_get_i32⦅m.insts ⸴ koff3 ⊕ 12⦆ ≡ cand_base ⟦
-                                                        moff3 ← ir_get_u64⦅m.insts ⸴ koff3 ⊕ 24⦆ ·
-                                                        break ·
+                                                    int64 kop3 ↦ ir_get_u32⦅m.insts ⸴ koff3⦆ ·
+                                                    when kop3 ≡ 2 ∧ ir_get_i32⦅m.insts ⸴ koff3 ⊕ 8⦆ ≡ cur_pv3 ∧ pv3_chase ≺ 8 ⟦
+                                                        cur_pv3 ← ir_get_i32⦅m.insts ⸴ koff3 ⊕ 12⦆ ·
+                                                        pv3_chase ← pv3_chase ⊕ 1 ·
+                                                        when cur_pv3 ≡ cand_base ⟦ moff3 ← 0 · break · ⟧
+                                                    ⟧
+                                                    when kop3 ≡ 3 ∧ ir_get_u32⦅m.insts ⸴ koff3 ⊕ 32⦆ ≡ 8 ∧ ir_get_i32⦅m.insts ⸴ koff3 ⊕ 8⦆ ≡ cur_pv3 ⟦
+                                                        int64 k3_s1 ↦ ir_get_i32⦅m.insts ⸴ koff3 ⊕ 12⦆ ·
+                                                        int64 k3_imm ↦ ir_get_u64⦅m.insts ⸴ koff3 ⊕ 24⦆ ·
+                                                        when k3_s1 ≡ cand_base ⟦ moff3 ← k3_imm · break · ⟧
+                                                        int64 ks3_i ↦ ki3 ⊖ 1 ·
+                                                        int64 ks3_v ↦ k3_s1 ·
+                                                        int64 ks3_c ↦ 0 ·
+                                                        cycle ks3_i ≽ hdr_e_new ∧ ks3_c ≺ 8 ⟦
+                                                            int64 ksoff3 ↦ ks3_i ⊗ 48 ·
+                                                            when ir_get_u32⦅m.insts ⸴ ksoff3⦆ ≡ 2 ∧ ir_get_i32⦅m.insts ⸴ ksoff3 ⊕ 8⦆ ≡ ks3_v ⟦
+                                                                ks3_v ← ir_get_i32⦅m.insts ⸴ ksoff3 ⊕ 12⦆ ·
+                                                                ks3_c ← ks3_c ⊕ 1 ·
+                                                                when ks3_v ≡ cand_base ⟦ break · ⟧
+                                                            ⟧
+                                                            ks3_i ← ks3_i ⊖ 1 ·
+                                                        ⟧
+                                                        when ks3_v ≡ cand_base ⟦ moff3 ← k3_imm · break · ⟧
                                                     ⟧
                                                     ki3 ← ki3 ⊖ 1 ·
                                                 ⟧
@@ -1001,12 +1083,13 @@ process ir_opt_loop_sroa⦅IRModule m⦆ → int64 ⟦
                                                     when ir_get_u64⦅f_off ⸴ fi2 ⊗ 8⦆ ≡ moff3 ⟦
                                                         int64 vr_m ↦ ir_get_u32⦅f_reg ⸴ fi2 ⊗ 4⦆ ·
                                                         int64 ft_m ↦ ir_get_u32⦅f_ty ⸴ fi2 ⊗ 4⦆ ·
+                                                        int64 sblk3 ↦ ir_get_i32⦅m.insts ⸴ soff3 ⊕ 20⦆ ·
                                                         when sop3 ≡ 15 ⟦
                                                             int64 ld_dst ↦ ir_get_i32⦅m.insts ⸴ soff3 ⊕ 8⦆ ·
-                                                            _ir_set_inst⦅m ⸴ si ⸴ 2 ⸴ ft_m ⸴ ld_dst ⸴ vr_m ⸴ 0 ⊖ 1 ⸴ b_body ⸴ 0 ⸴ 0⦆ ·
+                                                            _ir_set_inst⦅m ⸴ si ⸴ 2 ⸴ ft_m ⸴ ld_dst ⸴ vr_m ⸴ 0 ⊖ 1 ⸴ sblk3 ⸴ 0 ⸴ 0⦆ ·
                                                         ⟧ otherwise ⟦
                                                             int64 st_val ↦ ir_get_i32⦅m.insts ⸴ soff3 ⊕ 16⦆ ·
-                                                            _ir_set_inst⦅m ⸴ si ⸴ 2 ⸴ ft_m ⸴ vr_m ⸴ st_val ⸴ 0 ⊖ 1 ⸴ b_body ⸴ 0 ⸴ 0⦆ ·
+                                                            _ir_set_inst⦅m ⸴ si ⸴ 2 ⸴ ft_m ⸴ vr_m ⸴ st_val ⸴ 0 ⊖ 1 ⸴ sblk3 ⸴ 0 ⸴ 0⦆ ·
                                                         ⟧
                                                         changes ← changes ⊕ 1 ·
                                                         break ·
@@ -1016,6 +1099,64 @@ process ir_opt_loop_sroa⦅IRModule m⦆ → int64 ⟦
                                             ⟧
                                         ⟧
                                         si ← si ⊕ 1 ·
+                                    ⟧
+                                    // Spill dirty SROA fields before and reload after any rare CALL inside multi-block loops
+                                    when n_calls ≻ 0 ⟦
+                                        int64 ci_c ↦ bi_new ⊖ 1 ·
+                                        cycle ci_c ≻ hdr_e_new ⟦
+                                            int64 coff_c ↦ ci_c ⊗ 48 ·
+                                            when ir_get_u32⦅m.insts ⸴ coff_c⦆ ≡ 18 ∧ ir_get_u32⦅m.insts ⸴ coff_c ⊕ 32⦆ ≠ 1 ⟦
+                                                int64 cblk ↦ ir_get_i32⦅m.insts ⸴ coff_c ⊕ 20⦆ ·
+                                                int64 arg_s ↦ ci_c ·
+                                                cycle arg_s ≻ (hdr_e_new ⊕ 1) ∧ ir_get_u32⦅m.insts ⸴ (arg_s ⊖ 1) ⊗ 48⦆ ≡ 18 ∧ ir_get_u32⦅m.insts ⸴ ((arg_s ⊖ 1) ⊗ 48) ⊕ 32⦆ ≡ 1 ∧ ir_get_i32⦅m.insts ⸴ ((arg_s ⊖ 1) ⊗ 48) ⊕ 20⦆ ≡ cblk ⟦
+                                                    arg_s ← arg_s ⊖ 1 ·
+                                                ⟧
+                                                when _ir_shift_insts⦅m ⸴ ci_c ⊕ 1 ⸴ need_pre⦆ ≡ 0 ⟦
+                                                    int64 rw ↦ ci_c ⊕ 1 ·
+                                                    fi2 ← 0 ·
+                                                    cycle fi2 ≺ n_f ⟦
+                                                        int64 fo3 ↦ ir_get_u64⦅f_off ⸴ fi2 ⊗ 8⦆ ·
+                                                        int64 ft3 ↦ ir_get_u32⦅f_ty ⸴ fi2 ⊗ 4⦆ ·
+                                                        int64 vr3 ↦ ir_get_u32⦅f_reg ⸴ fi2 ⊗ 4⦆ ·
+                                                        int64 p_rl ↦ cand_base ·
+                                                        when fo3 ≠ 0 ⟦
+                                                            p_rl ← m.vreg_cnt · m.vreg_cnt ← m.vreg_cnt ⊕ 1 ·
+                                                            ir_set_vreg_ty⦅m ⸴ p_rl ⸴ 3⦆ ·
+                                                            _ir_set_inst⦅m ⸴ rw ⸴ 3 ⸴ 3 ⸴ p_rl ⸴ cand_base ⸴ 0 ⊖ 1 ⸴ cblk ⸴ fo3 ⸴ 8⦆ ·
+                                                            rw ← rw ⊕ 1 ·
+                                                        ⟧
+                                                        _ir_set_inst⦅m ⸴ rw ⸴ 15 ⸴ ft3 ⸴ vr3 ⸴ p_rl ⸴ 0 ⊖ 1 ⸴ cblk ⸴ 0 ⸴ 0⦆ ·
+                                                        rw ← rw ⊕ 1 ·
+                                                        fi2 ← fi2 ⊕ 1 ·
+                                                    ⟧
+                                                    bi_new ← bi_new ⊕ need_pre ·
+                                                ⟧
+                                                when _ir_shift_insts⦅m ⸴ arg_s ⸴ need_ex⦆ ≡ 0 ⟦
+                                                    int64 sw ↦ arg_s ·
+                                                    fi2 ← 0 ·
+                                                    cycle fi2 ≺ n_f ⟦
+                                                        when ir_get_u32⦅f_wr ⸴ fi2 ⊗ 4⦆ ≡ 1 ⟦
+                                                            int64 fo4 ↦ ir_get_u64⦅f_off ⸴ fi2 ⊗ 8⦆ ·
+                                                            int64 ft4 ↦ ir_get_u32⦅f_ty ⸴ fi2 ⊗ 4⦆ ·
+                                                            int64 vr4 ↦ ir_get_u32⦅f_reg ⸴ fi2 ⊗ 4⦆ ·
+                                                            int64 p_sp ↦ cand_base ·
+                                                            when fo4 ≠ 0 ⟦
+                                                                p_sp ← m.vreg_cnt · m.vreg_cnt ← m.vreg_cnt ⊕ 1 ·
+                                                                ir_set_vreg_ty⦅m ⸴ p_sp ⸴ 3⦆ ·
+                                                                _ir_set_inst⦅m ⸴ sw ⸴ 3 ⸴ 3 ⸴ p_sp ⸴ cand_base ⸴ 0 ⊖ 1 ⸴ cblk ⸴ fo4 ⸴ 8⦆ ·
+                                                                sw ← sw ⊕ 1 ·
+                                                            ⟧
+                                                            _ir_set_inst⦅m ⸴ sw ⸴ 16 ⸴ ft4 ⸴ 0 ⊖ 1 ⸴ p_sp ⸴ vr4 ⸴ cblk ⸴ 0 ⸴ 0⦆ ·
+                                                            sw ← sw ⊕ 1 ·
+                                                        ⟧
+                                                        fi2 ← fi2 ⊕ 1 ·
+                                                    ⟧
+                                                    bi_new ← bi_new ⊕ need_ex ·
+                                                ⟧
+                                                ci_c ← arg_s ·
+                                            ⟧
+                                            ci_c ← ci_c ⊖ 1 ·
+                                        ⟧
                                     ⟧
                                     bi ← bi_new ⊕ need_ex ·
                                 ⟧
@@ -1535,12 +1676,19 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
 
                 // ConstFold + Algebraic Identities + Power-of-2 Strength Reduction (non-F64)
                 when op ≽ 3 ∧ op ≼ 14 ∧ dst ≽ 0 ∧ s1 ≽ 0 ∧ ty ≠ 2 ∧ ir_get_u32⦅m.vreg_tys ⸴ s1 ⊗ 4⦆ ≠ 2 ⟦
+                    int64 cflg_cf ↦ ir_get_u32⦅m.insts ⸴ off ⊕ 32⦆ ·
                     int64 ic1 ↦ ir_get_u32⦅is_const ⸴ s1 ⊗ 4⦆ ·
                     int64 ic2 ↦ 0 ·
-                    when s2 ≽ 0 ⟦ ic2 ← ir_get_u32⦅is_const ⸴ s2 ⊗ 4⦆ · ⟧
-                    when ic1 ≡ 1 ∧ ic2 ≡ 1 ∧ s2 ≽ 0 ⟦
+                    when cflg_cf ≡ 8 ⟦
+                        ic2 ← 1 ·
+                    ⟧ otherwise ⟦
+                        when s2 ≽ 0 ⟦ ic2 ← ir_get_u32⦅is_const ⸴ s2 ⊗ 4⦆ · ⟧
+                    ⟧
+                    when ic1 ≡ 1 ∧ ic2 ≡ 1 ∧ (s2 ≽ 0 ∨ cflg_cf ≡ 8) ⟦
                         int64 v1 ↦ ir_get_u64⦅const_val ⸴ s1 ⊗ 8⦆ ·
-                        int64 v2 ↦ ir_get_u64⦅const_val ⸴ s2 ⊗ 8⦆ ·
+                        int64 v2 ↦ 0 ·
+                        when cflg_cf ≡ 8 ⟦ v2 ← ir_get_u64⦅m.insts ⸴ off ⊕ 24⦆ · ⟧
+                        otherwise ⟦ v2 ← ir_get_u64⦅const_val ⸴ s2 ⊗ 8⦆ · ⟧
                         int64 folded ↦ 0 ·
                         int64 can_fold ↦ 1 ·
                         when op ≡ 3 ⟦ folded ← v1 ⊕ v2 · ⟧
@@ -1561,6 +1709,8 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                         when op ≡ 14 ⟦ when v1 ≡ v2 ⟦ folded ← 1 · ⟧ otherwise ⟦ folded ← 0 · ⟧ ⟧
                         when can_fold ≡ 1 ⟦
                             pe_set_u32⦅m.insts ⸴ off ⸴ 1⦆ ·
+                            pe_set_u32⦅m.insts ⸴ off ⊕ 12 ⸴ 0 ⊖ 1⦆ ·
+                            pe_set_u32⦅m.insts ⸴ off ⊕ 32 ⸴ 0⦆ ·
                             pe_set_u64⦅m.insts ⸴ off ⊕ 24 ⸴ folded⦆ ·
                             pe_set_u32⦅is_const ⸴ dst ⊗ 4 ⸴ 1⦆ ·
                             pe_set_u64⦅const_val ⸴ dst ⊗ 8 ⸴ folded⦆ ·
@@ -1572,7 +1722,8 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                         int64 did_alg ↦ 0 ·
                         int64 rv1 ↦ ir_get_u64⦅const_val ⸴ s1 ⊗ 8⦆ ·
                         int64 rv2 ↦ 0 ·
-                        when s2 ≽ 0 ⟦ rv2 ← ir_get_u64⦅const_val ⸴ s2 ⊗ 8⦆ · ⟧
+                        when cflg_cf ≡ 8 ⟦ rv2 ← ir_get_u64⦅m.insts ⸴ off ⊕ 24⦆ · ⟧
+                        otherwise ⟦ when s2 ≽ 0 ⟦ rv2 ← ir_get_u64⦅const_val ⸴ s2 ⊗ 8⦆ · ⟧ ⟧
                         // Algebraic identities: +0, -0, *1, *0, /1, &0, |0, ^0, x-x, x^x
                         when (op ≡ 3 ∨ op ≡ 9 ∨ op ≡ 10) ∧ ic2 ≡ 1 ∧ rv2 ≡ 0 ⟦
                             pe_set_u32⦅m.insts ⸴ off ⸴ 2⦆ · pe_set_u32⦅m.insts ⸴ off ⊕ 12 ⸴ s1⦆ ·
