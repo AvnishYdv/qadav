@@ -27,6 +27,8 @@ declare i64 @WSACleanup()
 declare i64 @LoadLibraryA(i64)
 declare i64 @GetProcAddress(i64, i64)
 declare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @AcquireCredentialsHandleA(i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @FreeCredentialsHandle(i64)
 
 process _http_enable_nodelay⦅int64 sock⦆ → int64 ⟦
     int64 h ↦ LoadLibraryA⦅"ws2_32.dll"⦆ ·
@@ -547,23 +549,16 @@ process http_serve_keepalive_conn(int64 csock, int64 handler_fn, int64 max_reqs)
 
 // Windows Schannel TLS (Secur32.dll) live credential-handle probe for HTTPS/TLS 1.2+1.3
 process http_schannel_tls_probe() -> int64 {
-    int64 h_sec = LoadLibraryA("Secur32.dll");
-    when h_sec == 0 { yield 0; }
-    int64 fn_acq = GetProcAddress(h_sec, "AcquireCredentialsHandleA");
-    int64 fn_free = GetProcAddress(h_sec, "FreeCredentialsHandle");
-    int64 fn_init = GetProcAddress(h_sec, "InitializeSecurityContextA");
-    int64 fn_acc = GetProcAddress(h_sec, "AcceptSecurityContext");
-    when fn_acq == 0 || fn_free == 0 || fn_init == 0 || fn_acc == 0 { yield 0; }
     // SCHANNEL_CRED (v4 = 4 at +0, grbitEnabledProtocols = 0x00000A80 (TLS 1.2) at +56)
     int64 scred = VirtualAlloc(0, 128, 12288, 4);
     pe_set_u32(scred, 0, 4);
     pe_set_u32(scred, 56, 2688);
     int64 cred_h = VirtualAlloc(0, 32, 12288, 4);
     int64 ts = VirtualAlloc(0, 16, 12288, 4);
-    // SECPKG_CRED_OUTBOUND = 2
-    int64 rc = call_ptr(fn_acq, 0, "Microsoft Unified Security Protocol Provider", 2, 0, scred, 0, 0, cred_h);
+    // SECPKG_CRED_OUTBOUND = 2 (9 arguments including ptsExpiry)
+    int64 rc = AcquireCredentialsHandleA(0, "Microsoft Unified Security Protocol Provider", 2, 0, scred, 0, 0, cred_h, ts);
     when rc == 0 {
-        call_ptr(fn_free, cred_h, 0, 0, 0, 0, 0, 0, 0);
+        FreeCredentialsHandle(cred_h);
     }
     VirtualFree(scred, 0, 32768);
     VirtualFree(cred_h, 0, 32768);

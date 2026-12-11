@@ -6,6 +6,9 @@
 
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @CreateThread(i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @CloseHandle(i64)
 declare i64 @pe_get_u64(i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
 declare i64 @fast_get_u64(i64, i64)
@@ -77,6 +80,280 @@ process _radix_ensure_scratch(RadixScratch rs, int64 n) -> int64 {
     array<int64> nb = sort_alloc_i64(n);
     rs.buf = nb;
     rs.cap = n;
+    yield 0;
+}
+
+// Cache-Resident In-Place 8-bit MSB American-Flag Radix Sort (0 full-array copy passes, 2 KB L1 buckets)
+process _af_ins_sort(int64 a_dp, int64 lo, int64 hi) -> int64 {
+    int64 i = lo + 1;
+    cycle i < hi {
+        int64 key = fast_get_u64(a_dp, i << 3);
+        int64 j = i - 1;
+        cycle j >= lo {
+            int64 vj = fast_get_u64(a_dp, j << 3);
+            when vj <= key { break; }
+            fast_set_u64(a_dp, (j + 1) << 3, vj);
+            j = j - 1;
+        }
+        fast_set_u64(a_dp, (j + 1) << 3, key);
+        i = i + 1;
+    }
+    yield 0;
+}
+
+// stk_buf must have 8 * 4096 = 32768 bytes (2048B starts + 2048B ends per byte level 0..7)
+process _af_msb_sort(int64 a_dp, int64 lo_in, int64 hi_in, int64 bp_in, int64 stk_buf) -> int64 {
+    int64 lo = lo_in;
+    int64 hi = hi_in;
+    int64 bp = bp_in;
+    cycle bp >= 0 {
+        int64 blen = hi - lo;
+        when blen <= 24 {
+            _af_ins_sort(a_dp, lo, hi);
+            yield 0;
+        }
+        int64 sh = bp << 3;
+        int64 lvl_off = stk_buf + (bp << 12);
+        int64 starts = lvl_off;
+        int64 ends = lvl_off + 2048;
+        int64 j = 0;
+        cycle j < 256 {
+            fast_set_u64(starts, j << 3, 0);
+            j = j + 1;
+        }
+        int64 ap = a_dp + (lo << 3);
+        int64 aend = a_dp + (hi << 3);
+        int64 v0 = fast_get_u64(ap, 0);
+        int64 b0 = (v0 >> sh) & 255;
+        when bp == 7 {
+            b0 = b0 ^ 128;
+            cycle ap < aend {
+                int64 v = fast_get_u64(ap, 0);
+                int64 bk = (((v >> 56) & 255) ^ 128) << 3;
+                fast_set_u64(starts, bk, fast_get_u64(starts, bk) + 1);
+                ap = ap + 8;
+            }
+        } otherwise {
+            cycle ap < aend {
+                int64 v2 = fast_get_u64(ap, 0);
+                int64 bk2 = ((v2 >> sh) & 255) << 3;
+                fast_set_u64(starts, bk2, fast_get_u64(starts, bk2) + 1);
+                ap = ap + 8;
+            }
+        }
+        when fast_get_u64(starts, b0 << 3) == blen {
+            bp = bp - 1;
+        } otherwise {
+            int64 acc = lo;
+            j = 0;
+            cycle j < 256 {
+                int64 c = fast_get_u64(starts, j << 3);
+                fast_set_u64(starts, j << 3, acc);
+                acc = acc + c;
+                fast_set_u64(ends, j << 3, acc);
+                j = j + 1;
+            }
+            // In-place American-Flag permutation
+            int64 cur_bk = 0;
+            when bp == 7 {
+                cycle cur_bk < 256 {
+                    int64 e_bk = fast_get_u64(ends, cur_bk << 3);
+                    int64 s_bk = fast_get_u64(starts, cur_bk << 3);
+                    cycle s_bk < e_bk {
+                        int64 val = fast_get_u64(a_dp, s_bk << 3);
+                        int64 dbk = ((val >> 56) & 255) ^ 128;
+                        when dbk == cur_bk {
+                            s_bk = s_bk + 1;
+                        } otherwise {
+                            cycle dbk != cur_bk {
+                                int64 dpos = fast_get_u64(starts, dbk << 3);
+                                fast_set_u64(starts, dbk << 3, dpos + 1);
+                                int64 tmp = fast_get_u64(a_dp, dpos << 3);
+                                fast_set_u64(a_dp, dpos << 3, val);
+                                val = tmp;
+                                dbk = ((val >> 56) & 255) ^ 128;
+                            }
+                            fast_set_u64(a_dp, s_bk << 3, val);
+                            s_bk = s_bk + 1;
+                        }
+                    }
+                    fast_set_u64(starts, cur_bk << 3, s_bk);
+                    cur_bk = cur_bk + 1;
+                }
+            } otherwise {
+                cycle cur_bk < 256 {
+                    int64 e_bk2 = fast_get_u64(ends, cur_bk << 3);
+                    int64 s_bk2 = fast_get_u64(starts, cur_bk << 3);
+                    cycle s_bk2 < e_bk2 {
+                        int64 val2 = fast_get_u64(a_dp, s_bk2 << 3);
+                        int64 dbk2 = (val2 >> sh) & 255;
+                        when dbk2 == cur_bk {
+                            s_bk2 = s_bk2 + 1;
+                        } otherwise {
+                            cycle dbk2 != cur_bk {
+                                int64 dpos2 = fast_get_u64(starts, dbk2 << 3);
+                                fast_set_u64(starts, dbk2 << 3, dpos2 + 1);
+                                int64 tmp2 = fast_get_u64(a_dp, dpos2 << 3);
+                                fast_set_u64(a_dp, dpos2 << 3, val2);
+                                val2 = tmp2;
+                                dbk2 = (val2 >> sh) & 255;
+                            }
+                            fast_set_u64(a_dp, s_bk2 << 3, val2);
+                            s_bk2 = s_bk2 + 1;
+                        }
+                    }
+                    fast_set_u64(starts, cur_bk << 3, s_bk2);
+                    cur_bk = cur_bk + 1;
+                }
+            }
+            when bp == 0 { yield 0; }
+            int64 prev_e = lo;
+            j = 0;
+            cycle j < 256 {
+                int64 next_e = fast_get_u64(ends, j << 3);
+                when (next_e - prev_e) > 1 {
+                    _af_msb_sort(a_dp, prev_e, next_e, bp - 1, stk_buf);
+                }
+                prev_e = next_e;
+                j = j + 1;
+            }
+            yield 0;
+        }
+    }
+    yield 0;
+}
+
+process _par_af_worker(int64 arg) -> int64 {
+    int64 a_dp = fast_get_u64(arg, 0);
+    int64 ends = fast_get_u64(arg, 8);
+    int64 lo_base = fast_get_u64(arg, 16);
+    int64 bp = fast_get_u64(arg, 24);
+    int64 tid = fast_get_u64(arg, 32);
+    int64 stk = VirtualAlloc(0, 32768, 12288, 4);
+    int64 bk = tid;
+    cycle bk < 256 {
+        int64 b_lo = lo_base;
+        when bk > 0 { b_lo = fast_get_u64(ends, (bk - 1) << 3); }
+        int64 b_hi = fast_get_u64(ends, bk << 3);
+        when (b_hi - b_lo) > 1 {
+            _af_msb_sort(a_dp, b_lo, b_hi, bp - 1, stk);
+        }
+        bk = bk + 4;
+    }
+    VirtualFree(stk, 0, 32768);
+    yield 0;
+}
+
+process par_sort_i64(array<int64> a, int64 n) -> int64 {
+    when _sort_is_null(a) != 0 || n <= 1 { yield 0; }
+    int64 alen = arr_len(a);
+    int64 len = n;
+    when len > alen { len = alen; }
+    when len <= 1 { yield 0; }
+    int64 a_dp = pe_get_u64(a, 0);
+    int64 stk = VirtualAlloc(0, 32768, 12288, 4);
+    when len < 65536 {
+        _af_msb_sort(a_dp, 0, len, 7, stk);
+        VirtualFree(stk, 0, 32768);
+        yield 0;
+    }
+    int64 bp = 7;
+    int64 done_top = 0;
+    cycle bp >= 0 && done_top == 0 {
+        int64 sh = bp << 3;
+        int64 starts = stk + (bp << 12);
+        int64 ends = starts + 2048;
+        int64 j = 0;
+        cycle j < 256 { fast_set_u64(starts, j << 3, 0); j = j + 1; }
+        int64 ap = a_dp;
+        int64 aend = a_dp + (len << 3);
+        int64 b0 = (fast_get_u64(ap, 0) >> sh) & 255;
+        when bp == 7 {
+            b0 = b0 ^ 128;
+            cycle ap < aend {
+                int64 bk = (((fast_get_u64(ap, 0) >> 56) & 255) ^ 128) << 3;
+                fast_set_u64(starts, bk, fast_get_u64(starts, bk) + 1);
+                ap = ap + 8;
+            }
+        } otherwise {
+            cycle ap < aend {
+                int64 bk2 = ((fast_get_u64(ap, 0) >> sh) & 255) << 3;
+                fast_set_u64(starts, bk2, fast_get_u64(starts, bk2) + 1);
+                ap = ap + 8;
+            }
+        }
+        when fast_get_u64(starts, b0 << 3) == len {
+            bp = bp - 1;
+        } otherwise {
+            int64 acc = 0;
+            j = 0;
+            cycle j < 256 {
+                int64 c = fast_get_u64(starts, j << 3);
+                fast_set_u64(starts, j << 3, acc);
+                acc = acc + c;
+                fast_set_u64(ends, j << 3, acc);
+                j = j + 1;
+            }
+            int64 cur_bk = 0;
+            cycle cur_bk < 256 {
+                int64 e_bk = fast_get_u64(ends, cur_bk << 3);
+                int64 s_bk = fast_get_u64(starts, cur_bk << 3);
+                cycle s_bk < e_bk {
+                    int64 val = fast_get_u64(a_dp, s_bk << 3);
+                    int64 dbk = (val >> sh) & 255;
+                    when bp == 7 { dbk = dbk ^ 128; }
+                    when dbk == cur_bk {
+                        s_bk = s_bk + 1;
+                    } otherwise {
+                        cycle dbk != cur_bk {
+                            int64 dpos = fast_get_u64(starts, dbk << 3);
+                            fast_set_u64(starts, dbk << 3, dpos + 1);
+                            int64 tmp = fast_get_u64(a_dp, dpos << 3);
+                            fast_set_u64(a_dp, dpos << 3, val);
+                            val = tmp;
+                            dbk = (val >> sh) & 255;
+                            when bp == 7 { dbk = dbk ^ 128; }
+                        }
+                        fast_set_u64(a_dp, s_bk << 3, val);
+                        s_bk = s_bk + 1;
+                    }
+                }
+                cur_bk = cur_bk + 1;
+            }
+            when bp > 0 {
+                int64 args = VirtualAlloc(0, 256, 12288, 4);
+                int64 ths = VirtualAlloc(0, 32, 12288, 4);
+                int64 wfn = fn_addr(_par_af_worker);
+                int64 wt = 1;
+                cycle wt < 4 {
+                    int64 ab = args + (wt * 48);
+                    fast_set_u64(ab, 0, a_dp);
+                    fast_set_u64(ab, 8, ends);
+                    fast_set_u64(ab, 16, 0);
+                    fast_set_u64(ab, 24, bp);
+                    fast_set_u64(ab, 32, wt);
+                    fast_set_u64(ths, wt << 3, CreateThread(0, 0, wfn, ab, 0, 0));
+                    wt = wt + 1;
+                }
+                fast_set_u64(args, 0, a_dp);
+                fast_set_u64(args, 8, ends);
+                fast_set_u64(args, 16, 0);
+                fast_set_u64(args, 24, bp);
+                fast_set_u64(args, 32, 0);
+                _par_af_worker(args);
+                wt = 1;
+                cycle wt < 4 {
+                    int64 h = fast_get_u64(ths, wt << 3);
+                    when h != 0 { WaitForSingleObject(h, 30000); CloseHandle(h); }
+                    wt = wt + 1;
+                }
+                VirtualFree(ths, 0, 32768);
+                VirtualFree(args, 0, 32768);
+            }
+            done_top = 1;
+        }
+    }
+    VirtualFree(stk, 0, 32768);
     yield 0;
 }
 
@@ -193,16 +470,16 @@ process radix_sort_i64_with_scratch(array<int64> a, int64 n, RadixScratch rs) ->
     yield 0;
 }
 
-// Standard entry point: allocates scratch buffer once, sorts in-place, frees scratch.
+// Standard entry point: In-place 8-bit MSB American-Flag Radix Sort (0 full-array copies, 2 KB L1 buckets)
 process radix_sort_i64(array<int64> a, int64 n) -> int64 {
     when _sort_is_null(a) != 0 || n <= 1 { yield 0; }
     int64 alen = arr_len(a);
     int64 len = n;
     when len > alen { len = alen; }
     when len <= 1 { yield 0; }
-    RadixScratch rs = radix_scratch_new(len);
-    radix_sort_i64_with_scratch(a, len, rs);
-    radix_scratch_free(rs);
+    int64 stk = VirtualAlloc(0, 32768, 12288, 4);
+    _af_msb_sort(pe_get_u64(a, 0), 0, len, 7, stk);
+    VirtualFree(stk, 0, 32768);
     yield 0;
 }
 

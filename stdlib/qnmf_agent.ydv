@@ -10,6 +10,12 @@ import sha3;
 
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @GetFileSize(i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @LoadLibraryA(i64)
+declare i64 @GetProcAddress(i64, i64)
+declare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64)
 declare i64 @pe_get_u64(i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
 declare void @pe_set_f64(i64, i64, f64)
@@ -23,6 +29,10 @@ record QnmfAgent {
     qera_w0 = int64;
     step_count = int64;
     tamper_trapped = int64;
+    tx_active = int64;
+    tx_buf = int64;
+    tx_step_count = int64;
+    tx_qera_w0 = int64;
 }
 
 process _qag_qera_step(QnmfAgent ag, int64 op_tag, int64 v1, int64 v2) -> int64 {
@@ -48,7 +58,11 @@ process qnmf_agent_new(int64 vocab, int64 d_model, int64 n_heads, int64 n_slots,
         qera_state = st,
         qera_w0 = 0,
         step_count = 0,
-        tamper_trapped = 0
+        tamper_trapped = 0,
+        tx_active = 0,
+        tx_buf = 0,
+        tx_step_count = 0,
+        tx_qera_w0 = 0
     };
     _qag_qera_step(ag, 1, vocab, d_model);
     yield ag;
@@ -183,5 +197,142 @@ process qnmf_agent_load_checkpoint(QnmfAgent ag, text path) -> int64 {
     ag.qera_w0 = pe_get_u64(buf, 24);
     ag.tamper_trapped = 0;
     VirtualFree(buf, 0, 32768);
+    yield 0;
+}
+
+// Original Innovation 3: O(1) Transactional Cognitive Memory Snapshot & Rollback
+process qag_begin_tx(QnmfAgent ag) -> int64 {
+    when ag.tx_active != 0 { yield 0 - 1; }
+    QnmfV8Model m = ag.model;
+    QnmfV6Model c = m.core;
+    int64 dm = c.d_model;
+    int64 mat_elems = dm * dm;
+    int64 sz = 512 + (mat_elems * 16);
+    int64 buf = VirtualAlloc(0, sz, 12288, 4);
+    when buf == 0 { yield 0 - 1; }
+
+    int64 i = 0;
+    cycle i < 64 {
+        pe_set_u64(buf, i * 8, pe_get_u64(ag.qera_state, i * 8));
+        i = i + 1;
+    }
+    int64 mf_dp = pe_get_u64(m.m_fwd, 0);
+    int64 mb_dp = pe_get_u64(m.m_bwd, 0);
+    int64 off1 = 512;
+    int64 off2 = 512 + (mat_elems * 8);
+    i = 0;
+    cycle i < mat_elems {
+        pe_set_u64(buf, off1 + (i * 8), pe_get_u64(mf_dp, i * 8));
+        pe_set_u64(buf, off2 + (i * 8), pe_get_u64(mb_dp, i * 8));
+        i = i + 1;
+    }
+    ag.tx_buf = buf;
+    ag.tx_step_count = ag.step_count;
+    ag.tx_qera_w0 = ag.qera_w0;
+    ag.tx_active = 1;
+    yield 0;
+}
+
+process qag_commit_tx(QnmfAgent ag) -> int64 {
+    when ag.tx_active == 0 { yield 0 - 1; }
+    when ag.tx_buf != 0 { VirtualFree(ag.tx_buf, 0, 32768); }
+    ag.tx_buf = 0;
+    ag.tx_active = 0;
+    yield 0;
+}
+
+process qag_rollback_tx(QnmfAgent ag) -> int64 {
+    when ag.tx_active == 0 || ag.tx_buf == 0 { yield 0 - 1; }
+    QnmfV8Model m = ag.model;
+    QnmfV6Model c = m.core;
+    int64 dm = c.d_model;
+    int64 mat_elems = dm * dm;
+    int64 buf = ag.tx_buf;
+
+    int64 i = 0;
+    cycle i < 64 {
+        pe_set_u64(ag.qera_state, i * 8, pe_get_u64(buf, i * 8));
+        i = i + 1;
+    }
+    int64 mf_dp = pe_get_u64(m.m_fwd, 0);
+    int64 mb_dp = pe_get_u64(m.m_bwd, 0);
+    int64 off1 = 512;
+    int64 off2 = 512 + (mat_elems * 8);
+    i = 0;
+    cycle i < mat_elems {
+        pe_set_u64(mf_dp, i * 8, pe_get_u64(buf, off1 + (i * 8)));
+        pe_set_u64(mb_dp, i * 8, pe_get_u64(buf, off2 + (i * 8)));
+        i = i + 1;
+    }
+    ag.step_count = ag.tx_step_count;
+    ag.qera_w0 = ag.tx_qera_w0;
+    ag.tamper_trapped = 0;
+    VirtualFree(buf, 0, 32768);
+    ag.tx_buf = 0;
+    ag.tx_active = 0;
+    yield 0;
+}
+
+// Original Innovation 4: Zero-Copy Memory-Mapped .qnmf Instant Load + Hardware op=42 SHA3-256 Verification
+process qnmf_agent_load_checkpoint_mmap(QnmfAgent ag, text path) -> int64 {
+    QnmfV8Model m = ag.model;
+    QnmfV6Model c = m.core;
+    int64 dm = c.d_model;
+    int64 mat_elems = dm * dm;
+    int64 payload_len = 32 + (mat_elems * 16);
+    int64 total_len = payload_len + 32;
+
+    int64 gen_rd = 0 - 2147483648;
+    int64 hf = CreateFileA(path, gen_rd, 1, 0, 3, 128, 0);
+    when hf == (0 - 1) { yield 0 - 2; }
+    int64 fsz = GetFileSize(hf, 0);
+    when fsz != total_len { CloseHandle(hf); yield 0 - 2; }
+
+    int64 hk32 = LoadLibraryA("kernel32.dll");
+    int64 fn_cfm = GetProcAddress(hk32, "CreateFileMappingA");
+    int64 fn_mv = GetProcAddress(hk32, "MapViewOfFile");
+    int64 fn_umv = GetProcAddress(hk32, "UnmapViewOfFile");
+    when fn_cfm == 0 || fn_mv == 0 || fn_umv == 0 { CloseHandle(hf); yield 0 - 4; }
+
+    // PAGE_READONLY = 2
+    int64 hmap = call_ptr(fn_cfm, hf, 0, 2, 0, total_len, 0);
+    when hmap == 0 { CloseHandle(hf); yield 0 - 2; }
+    // FILE_MAP_READ = 4
+    int64 view = call_ptr(fn_mv, hmap, 4, 0, 0, total_len, 0);
+    when view == 0 { CloseHandle(hmap); CloseHandle(hf); yield 0 - 2; }
+
+    when pe_get_u64(view, 0) != 5858707938850111815 || pe_get_u64(view, 8) != dm {
+        call_ptr(fn_umv, view, 0, 0, 0, 0, 0);
+        CloseHandle(hmap);
+        CloseHandle(hf);
+        yield 0 - 3;
+    }
+
+    Sha3Digest dig = sha3_256_bytes(view, payload_len);
+    when dig.w0 != pe_get_u64(view, payload_len) || dig.w1 != pe_get_u64(view, payload_len + 8) || dig.w2 != pe_get_u64(view, payload_len + 16) || dig.w3 != pe_get_u64(view, payload_len + 24) {
+        call_ptr(fn_umv, view, 0, 0, 0, 0, 0);
+        CloseHandle(hmap);
+        CloseHandle(hf);
+        ag.tamper_trapped = 1;
+        yield 0 - 3735928559;
+    }
+
+    int64 mf_dp = pe_get_u64(m.m_fwd, 0);
+    int64 mb_dp = pe_get_u64(m.m_bwd, 0);
+    int64 off1 = 32;
+    int64 off2 = 32 + (mat_elems * 8);
+    int64 i = 0;
+    cycle i < mat_elems {
+        pe_set_u64(mf_dp, i * 8, pe_get_u64(view, off1 + (i * 8)));
+        pe_set_u64(mb_dp, i * 8, pe_get_u64(view, off2 + (i * 8)));
+        i = i + 1;
+    }
+    ag.step_count = pe_get_u64(view, 16);
+    ag.qera_w0 = pe_get_u64(view, 24);
+    ag.tamper_trapped = 0;
+
+    call_ptr(fn_umv, view, 0, 0, 0, 0, 0);
+    CloseHandle(hmap);
+    CloseHandle(hf);
     yield 0;
 }

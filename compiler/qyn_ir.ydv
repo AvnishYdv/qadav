@@ -1227,7 +1227,7 @@ process ir_opt_unroll4⦅IRModule m⦆ → int64 ⟦
                             ⟧
                             when u_mode ≡ 2 ∧ sdst ≡ lim_v ⟦ lim_defs ← lim_defs ⊕ 1 · ⟧
                             when sdst ≡ idx_v ⟦ idx_defs ← idx_defs ⊕ 1 · ⟧
-                            when nb ≺ 16 ⟦
+                            when nb ≺ 28 ⟦
                                 pe_set_u32⦅b_idxs ⸴ nb ⊗ 4 ⸴ si⦆ ·
                                 nb ← nb ⊕ 1 ·
                             ⟧ otherwise ⟦
@@ -1236,7 +1236,7 @@ process ir_opt_unroll4⦅IRModule m⦆ → int64 ⟦
                         ⟧
                         si ← si ⊕ 1 ·
                     ⟧
-                    when body_ok ≡ 1 ∧ idx_defs ≡ 1 ∧ lim_defs ≡ 0 ∧ nb ≽ 2 ∧ nb ≼ 13 ⟦
+                    when body_ok ≡ 1 ∧ idx_defs ≡ 1 ∧ lim_defs ≡ 0 ∧ nb ≽ 2 ∧ nb ≼ 24 ⟦
                         // Last body inst must be idx_v = ADD idx_v, 1 (cflg=8, imm=1)
                         int64 last_i ↦ ir_get_u32⦅b_idxs ⸴ (nb ⊖ 1) ⊗ 4⦆ ·
                         int64 loff ↦ last_i ⊗ 48 ·
@@ -1594,6 +1594,96 @@ process ir_opt_inline⦅IRModule m ⸴ int64 lcache ⸴ int64 cur_fn⦆ → int6
     yield inl_cnt ·
 ⟧
 
+// Original Innovation 1: Proof-Carrying Range Elision (PCRE)
+// Proves QRegion bump capacity invariant across counted/periodic-reset loops and elides per-alloc overflow checks.
+process ir_opt_pcre⦅IRModule m⦆ → int64 ⟦
+    int64 pchanges ↦ 0 ·
+    int64 bi ↦ 0 ·
+    cycle bi ≺ m.inst_cnt ⟦
+        int64 boff ↦ bi ⊗ 48 ·
+        when ir_get_u32⦅m.insts ⸴ boff⦆ ≡ 19 ⟦
+            int64 b_latch ↦ ir_get_i32⦅m.insts ⸴ boff ⊕ 20⦆ ·
+            int64 b_hdr ↦ ir_get_u64⦅m.insts ⸴ boff ⊕ 24⦆ ·
+            when b_hdr ≻ 0 ∧ b_hdr ≺ b_latch ⟦
+                int64 hdr_s ↦ 0 ⊖ 1 · int64 hdr_e ↦ 0 ⊖ 1 ·
+                int64 hi ↦ 0 ·
+                cycle hi ≺ bi ⟦
+                    when ir_get_u32⦅m.insts ⸴ hi ⊗ 48⦆ ≠ 0 ∧ ir_get_i32⦅m.insts ⸴ (hi ⊗ 48) ⊕ 20⦆ ≡ b_hdr ⟦
+                        when hdr_s ≺ 0 ⟦ hdr_s ← hi · ⟧
+                        hdr_e ← hi ·
+                    ⟧
+                    hi ← hi ⊕ 1 ·
+                ⟧
+                when hdr_s ≽ 0 ∧ hdr_e ≻ hdr_s ∧ ir_get_u32⦅m.insts ⸴ hdr_s ⊗ 48⦆ ≡ 13 ∧ ir_get_u32⦅m.insts ⸴ hdr_e ⊗ 48⦆ ≡ 20 ⟦
+                    int64 idx_v ↦ ir_get_i32⦅m.insts ⸴ (hdr_s ⊗ 48) ⊕ 12⦆ ·
+                    // Check for periodic reset (idx & period_mask) == 0 followed by 1 call, and region_alloc_fast LT(cap, next_off)
+                    int64 period ↦ 0 ·
+                    int64 n_calls ↦ 0 ·
+                    int64 si ↦ hdr_e ⊕ 1 ·
+                    cycle si ≺ bi ⟦
+                        int64 soff ↦ si ⊗ 48 ·
+                        int64 sop ↦ ir_get_u32⦅m.insts ⸴ soff⦆ ·
+                        when sop ≡ 8 ∧ ir_get_u32⦅m.insts ⸴ soff ⊕ 32⦆ ≡ 8 ∧ ir_get_i32⦅m.insts ⸴ soff ⊕ 12⦆ ≡ idx_v ⟦
+                            int64 pm ↦ ir_get_u64⦅m.insts ⸴ soff ⊕ 24⦆ ·
+                            when pm ≻ 0 ∧ (pm & (pm ⊕ 1)) ≡ 0 ⟦ period ← pm ⊕ 1 · ⟧
+                        ⟧
+                        when sop ≡ 18 ∧ ir_get_u32⦅m.insts ⸴ soff ⊕ 32⦆ ≡ 0 ⟦ n_calls ← n_calls ⊕ 1 · ⟧
+                        si ← si ⊕ 1 ·
+                    ⟧
+                    when period ≻ 0 ∧ n_calls ≡ 1 ⟦
+                        // Look for region_new(cap_const) in preheader (before hdr_s) with cap_const >= period * 64
+                        int64 proven_cap ↦ 0 ·
+                        int64 pi ↦ hdr_s ⊖ 1 ·
+                        cycle pi ≽ 0 ⟦
+                            int64 poff ↦ pi ⊗ 48 ·
+                            when ir_get_u32⦅m.insts ⸴ poff⦆ ≡ 1 ∧ ir_get_u64⦅m.insts ⸴ poff ⊕ 24⦆ ≽ (period ⊗ 64) ⟦
+                                proven_cap ← ir_get_u64⦅m.insts ⸴ poff ⊕ 24⦆ ·
+                                break ·
+                            ⟧
+                            pi ← pi ⊖ 1 ·
+                        ⟧
+                        when proven_cap ≻ 0 ⟦
+                            // Find LT(cap_v, next_v) -> SUB(cmp_v, 1) where next_v = ADD(off_v, sz) with sz <= 64
+                            si ← hdr_e ⊕ 1 ·
+                            cycle si ⊕ 1 ≺ bi ⟦
+                                int64 soff2 ↦ si ⊗ 48 ·
+                                int64 noff ↦ (si ⊕ 1) ⊗ 48 ·
+                                when ir_get_u32⦅m.insts ⸴ soff2⦆ ≡ 13 ∧ ir_get_u32⦅m.insts ⸴ soff2 ⊕ 32⦆ ≡ 0 ∧ ir_get_u32⦅m.insts ⸴ noff⦆ ≡ 4 ∧ ir_get_u32⦅m.insts ⸴ noff ⊕ 32⦆ ≡ 8 ∧ ir_get_u64⦅m.insts ⸴ noff ⊕ 24⦆ ≡ 1 ⟦
+                                    int64 cmp_v ↦ ir_get_i32⦅m.insts ⸴ soff2 ⊕ 8⦆ ·
+                                    int64 next_v ↦ ir_get_i32⦅m.insts ⸴ soff2 ⊕ 16⦆ ·
+                                    when ir_get_i32⦅m.insts ⸴ noff ⊕ 12⦆ ≡ cmp_v ⟦
+                                        // Verify next_v is off_v + sz (sz <= 64)
+                                        int64 sz_ok ↦ 0 ·
+                                        int64 ki ↦ si ⊖ 1 ·
+                                        cycle ki ≻ hdr_e ⟦
+                                            int64 koff ↦ ki ⊗ 48 ·
+                                            when ir_get_i32⦅m.insts ⸴ koff ⊕ 8⦆ ≡ next_v ⟦
+                                                when ir_get_u32⦅m.insts ⸴ koff⦆ ≡ 3 ∧ ir_get_u32⦅m.insts ⸴ koff ⊕ 32⦆ ≡ 8 ∧ ir_get_u64⦅m.insts ⸴ koff ⊕ 24⦆ ≻ 0 ∧ ir_get_u64⦅m.insts ⸴ koff ⊕ 24⦆ ≼ 64 ⟦
+                                                    sz_ok ← 1 ·
+                                                ⟧
+                                                break ·
+                                            ⟧
+                                            ki ← ki ⊖ 1 ·
+                                        ⟧
+                                        when sz_ok ≡ 1 ⟦
+                                            int64 cblk ↦ ir_get_i32⦅m.insts ⸴ soff2 ⊕ 20⦆ ·
+                                            _ir_set_inst⦅m ⸴ si ⸴ 1 ⸴ 1 ⸴ cmp_v ⸴ 0 ⊖ 1 ⸴ 0 ⊖ 1 ⸴ cblk ⸴ 0 ⸴ 0⦆ ·
+                                            pchanges ← pchanges ⊕ 1 ·
+                                        ⟧
+                                    ⟧
+                                ⟧
+                                si ← si ⊕ 1 ·
+                            ⟧
+                        ⟧
+                    ⟧
+                ⟧
+            ⟧
+        ⟧
+        bi ← bi ⊕ 1 ·
+    ⟧
+    yield pchanges ·
+⟧
+
 // Optimizer Passes (M101): Fixed-point Intra-Block Const/CopyProp, Algebraic/Strength, CFG-Simp, Cost-Aware CSE, Multi-Block DCE
 process ir_optimize⦅IRModule m⦆ → int64 ⟦
     int64 is_const ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
@@ -1756,6 +1846,10 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
                             wrote_prop ← 1 · did_alg ← 1 · changes ← changes ⊕ 1 ·
                         ⟧
                         when did_alg ≡ 0 ∧ op ≡ 6 ∧ ic2 ≡ 1 ∧ rv2 ≡ 1 ⟦
+                            pe_set_u32⦅m.insts ⸴ off ⸴ 2⦆ · pe_set_u32⦅m.insts ⸴ off ⊕ 12 ⸴ s1⦆ ·
+                            did_alg ← 1 · changes ← changes ⊕ 1 ·
+                        ⟧
+                        when did_alg ≡ 0 ∧ op ≡ 8 ∧ ic2 ≡ 1 ∧ rv2 ≡ (0 ⊖ 1) ⟦
                             pe_set_u32⦅m.insts ⸴ off ⸴ 2⦆ · pe_set_u32⦅m.insts ⸴ off ⊕ 12 ⸴ s1⦆ ·
                             did_alg ← 1 · changes ← changes ⊕ 1 ·
                         ⟧
@@ -2150,6 +2244,7 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
             d2 ← d2 ⊕ 1 ·
         ⟧
 
+        when iter ≡ 0 ⟦ changes ← changes ⊕ ir_opt_pcre⦅m⦆ · ⟧
         total_changes ← total_changes ⊕ changes ·
         when changes ≡ 0 ⟦ break · ⟧
         iter ← iter ⊕ 1 ·

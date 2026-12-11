@@ -1240,6 +1240,82 @@ process qv8_deep_forward_infer(QnmfV8DeepStack s, array<int64> tokens, int64 seq
     yield last_pred;
 }
 
+// Original Innovation 2: ECRA-Guided Speculative Early-Exit Deep QNMF-v8+ (L=4 -> 2-layer fast exit when margin >= conf_thresh)
+process qv8_deep_forward_ecra_early_exit(QnmfV8DeepStack s, array<int64> tokens, int64 seq_len, array<int64> out_preds, float64 conf_thresh, float64 ood_floor, array<int64> stats_out) -> int64 {
+    QnmfV6Model c0 = s.l0;
+    QnmfV6Fwd fwd0 = c0.fwd;
+    array<float64> tok_emb = c0.tok_emb;
+    array<float64> pos_t = fwd0.pos_table;
+    array<float64> xs = s.x_stream;
+    int64 dm = s.d_model;
+    int64 t = 0;
+    cycle t < seq_len {
+        int64 tok = tokens[t];
+        int64 toff = t * dm;
+        int64 poff = (t % s.max_seq) * dm;
+        int64 i = 0;
+        cycle i < dm {
+            xs[toff + i] = tok_emb[(tok * dm) + i] + pos_t[poff + i];
+            i = i + 1;
+        }
+        t = t + 1;
+    }
+
+    _qv8_deep_layer_step(s, s.l0, seq_len);
+    when s.n_layers >= 2 { _qv8_deep_layer_step(s, s.l1, seq_len); }
+
+    // Evaluate Layer-2 ECRA confidence margin on tail step before running Layers 3-4
+    _qv8_mm_proj(s.mm_desc, xs, c0.w_out, c0.b_out, 1, s.logits_batch, seq_len, dm, s.vocab_size, 0);
+    array<float64> lg = s.logits_batch;
+    int64 V = s.vocab_size;
+    int64 tail_lo = (seq_len - 1) * V;
+    float64 tb1 = -1000000.0;
+    float64 tb2 = -1000000.0;
+    int64 tv = 0;
+    cycle tv < V {
+        float64 tlv = lg[tail_lo + tv];
+        when tlv > tb1 { tb2 = tb1; tb1 = tlv; }
+        otherwise { when tlv > tb2 { tb2 = tlv; } }
+        tv = tv + 1;
+    }
+    float64 mid_margin = tb1 - tb2;
+    int64 did_early = 0;
+    when s.n_layers >= 3 && mid_margin >= conf_thresh {
+        did_early = 1;
+        stats_out[0] = stats_out[0] + 1;
+    } otherwise {
+        when s.n_layers >= 3 { _qv8_deep_layer_step(s, s.l2, seq_len); }
+        when s.n_layers >= 4 { _qv8_deep_layer_step(s, s.l3, seq_len); }
+        when s.n_layers >= 3 {
+            _qv8_mm_proj(s.mm_desc, xs, c0.w_out, c0.b_out, 1, s.logits_batch, seq_len, dm, s.vocab_size, 0);
+        }
+    }
+
+    int64 last_pred = 0;
+    t = 0;
+    cycle t < seq_len {
+        int64 lo = t * V;
+        int64 best = 0;
+        float64 b1 = -1000000.0;
+        float64 b2 = -1000000.0;
+        int64 v = 0;
+        cycle v < V {
+            float64 lv = lg[lo + v];
+            when lv > b1 { b2 = b1; b1 = lv; best = v; }
+            otherwise { when lv > b2 { b2 = lv; } }
+            v = v + 1;
+        }
+        when (b1 - b2) < ood_floor {
+            best = 0 - 1;
+            stats_out[1] = stats_out[1] + 1;
+        }
+        last_pred = best;
+        out_preds[t] = best;
+        t = t + 1;
+    }
+    yield last_pred;
+}
+
 process _qv8_init_keccak_rc(int64 st_buf) -> int64 {
     pe_set_u64(st_buf, 200, 1);
     pe_set_u64(st_buf, 208, 32898);
