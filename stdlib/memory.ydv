@@ -116,12 +116,20 @@ process region_alloc_fast⦅QRegion r ⸴ int64 size_bytes⦆ → int64 ⟦
     yield (base ⊕ off) & mask ·
 ⟧
 
+// Branchless single-block leaf reset (eligible for ir_opt_leaf_save + inline + SROA)
 process region_reset⦅QRegion r⦆ → int64 ⟦
-    when r.is_freed ≠ 0 ∨ r.base_ptr ≼ 0 ∨ r.capacity ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
-    r.offset ← 0 ·
-    r.alloc_count ← 0 ·
-    r.reset_count ← r.reset_count ⊕ 1 ·
-    yield 0 ·
+    int64 is_f ↦ fast_get_u64⦅r ⸴ 48⦆ ·
+    int64 b_ptr ↦ fast_get_u64⦅r ⸴ 0⦆ ·
+    int64 cap ↦ fast_get_u64⦅r ⸴ 8⦆ ·
+    int64 off ↦ fast_get_u64⦅r ⸴ 16⦆ ·
+    int64 ac ↦ fast_get_u64⦅r ⸴ 32⦆ ·
+    int64 rc ↦ fast_get_u64⦅r ⸴ 40⦆ ·
+    int64 bad ↦ (is_f ≠ 0) | (b_ptr ≼ 0) | (cap ≼ 0) ·
+    int64 keep_m ↦ 0 ⊖ bad ·
+    fast_set_u64⦅r ⸴ 16 ⸴ off & keep_m⦆ ·
+    fast_set_u64⦅r ⸴ 32 ⸴ ac & keep_m⦆ ·
+    fast_set_u64⦅r ⸴ 40 ⸴ rc ⊕ (1 ⊖ bad)⦆ ·
+    yield 0 ⊖ bad ·
 ⟧
 
 process region_destroy⦅QRegion r⦆ → int64 ⟦
@@ -686,5 +694,87 @@ process mem_write_u64_at⦅MemTracker t ⸴ ProvPtr p ⸴ int64 off ⸴ int64 va
     int64 rc ↦ _prov_validate_at⦅t ⸴ p ⸴ off ⸴ 8⦆ ·
     when rc ≠ 0 ⟦ yield rc · ⟧
     pe_set_u64⦅p.addr ⸴ off ⸴ val⦆ ·
+    yield 0 ·
+⟧
+
+// ----------------------------------------------------------------------------
+// QSlab: Compact 16-Byte-Aligned Small-Object Slab Sub-Allocator (Phase 10)
+// Single VirtualAlloc backing, O(1) free-list recycling, O(1) bulk reset,
+// double-free & UAF generation-tag guard, zero OS syscalls on alloc/free reuse.
+// ----------------------------------------------------------------------------
+record QSlab ⟦
+    base_ptr    ↦ int64 ·
+    slot_sz     ↦ int64 ·
+    total_slots ↦ int64 ·
+    bump_idx    ↦ int64 ·
+    free_head   ↦ int64 ·
+    live_count  ↦ int64 ·
+    gen         ↦ int64 ·
+    is_freed    ↦ int64 ·
+⟧
+
+process slab_new⦅int64 obj_size ⸴ int64 max_objs⦆ → QSlab ⟦
+    when obj_size ≼ 0 ∨ max_objs ≼ 0 ∨ max_objs ≻ 16777216 ⟦
+        yield record_init QSlab ⟦ base_ptr ↦ 0 ⸴ slot_sz ↦ 0 ⸴ total_slots ↦ 0 ⸴ bump_idx ↦ 0 ⸴ free_head ↦ 0 ⊖ 1 ⸴ live_count ↦ 0 ⸴ gen ↦ 0 ⸴ is_freed ↦ 0 ⊖ 1 ⟧ ·
+    ⟧
+    int64 ssz ↦ (obj_size ⊕ 15) & (0 ⊖ 16) ·
+    when ssz ≺ 16 ⟦ ssz ← 16 · ⟧
+    int64 bytes ↦ ssz ⊗ max_objs ·
+    int64 p ↦ VirtualAlloc⦅0 ⸴ bytes ⸴ 12288 ⸴ 4⦆ ·
+    when p ≡ 0 ⟦
+        yield record_init QSlab ⟦ base_ptr ↦ 0 ⸴ slot_sz ↦ 0 ⸴ total_slots ↦ 0 ⸴ bump_idx ↦ 0 ⸴ free_head ↦ 0 ⊖ 1 ⸴ live_count ↦ 0 ⸴ gen ↦ 0 ⸴ is_freed ↦ 0 ⊖ 1 ⟧ ·
+    ⟧
+    yield record_init QSlab ⟦ base_ptr ↦ p ⸴ slot_sz ↦ ssz ⸴ total_slots ↦ max_objs ⸴ bump_idx ↦ 0 ⸴ free_head ↦ 0 ⊖ 1 ⸴ live_count ↦ 0 ⸴ gen ↦ 1 ⸴ is_freed ↦ 0 ⟧ ·
+⟧
+
+process slab_alloc⦅QSlab s⦆ → int64 ⟦
+    when s.is_freed ≠ 0 ∨ s.base_ptr ≼ 0 ⟦ yield 0 · ⟧
+    int64 fh ↦ s.free_head ·
+    when fh ≽ 0 ⟦
+        int64 ptr ↦ s.base_ptr ⊕ (fh ⊗ s.slot_sz) ·
+        int64 nxt ↦ fast_get_u64⦅ptr ⸴ 0⦆ ·
+        fast_set_u64⦅ptr ⸴ 8 ⸴ 0⦆ ·
+        s.free_head ← nxt ·
+        s.live_count ← s.live_count ⊕ 1 ·
+        yield ptr ·
+    ⟧
+    int64 bi ↦ s.bump_idx ·
+    when bi ≽ s.total_slots ⟦ yield 0 · ⟧
+    s.bump_idx ← bi ⊕ 1 ·
+    s.live_count ← s.live_count ⊕ 1 ·
+    yield s.base_ptr ⊕ (bi ⊗ s.slot_sz) ·
+⟧
+
+process slab_free⦅QSlab s ⸴ int64 ptr⦆ → int64 ⟦
+    when s.is_freed ≠ 0 ∨ s.base_ptr ≼ 0 ∨ ptr ≺ s.base_ptr ⟦ yield 0 ⊖ 1 · ⟧
+    int64 off ↦ ptr ⊖ s.base_ptr ·
+    int64 idx ↦ off ⊘ s.slot_sz ·
+    when (idx ⊗ s.slot_sz) ≠ off ∨ idx ≽ s.bump_idx ⟦ yield 0 ⊖ 1 · ⟧
+    int64 tag ↦ 1364413506 ^ s.gen ·
+    when fast_get_u64⦅ptr ⸴ 8⦆ ≡ tag ⟦ yield 0 ⊖ 2 · ⟧
+    fast_set_u64⦅ptr ⸴ 0 ⸴ s.free_head⦆ ·
+    fast_set_u64⦅ptr ⸴ 8 ⸴ tag⦆ ·
+    s.free_head ← idx ·
+    s.live_count ← s.live_count ⊖ 1 ·
+    yield 0 ·
+⟧
+
+process slab_reset⦅QSlab s⦆ → int64 ⟦
+    when s.is_freed ≠ 0 ∨ s.base_ptr ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    s.bump_idx ← 0 ·
+    s.free_head ← 0 ⊖ 1 ·
+    s.live_count ← 0 ·
+    s.gen ← s.gen ⊕ 1 ·
+    yield 0 ·
+⟧
+
+process slab_destroy⦅QSlab s⦆ → int64 ⟦
+    when s.is_freed ≡ 1 ⟦ yield 0 ⊖ 2 · ⟧
+    when s.is_freed ≠ 0 ∨ s.base_ptr ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    VirtualFree⦅s.base_ptr ⸴ 0 ⸴ 32768⦆ ·
+    s.base_ptr ← 0 ·
+    s.total_slots ← 0 ·
+    s.live_count ← 0 ·
+    s.is_freed ← 1 ·
     yield 0 ·
 ⟧

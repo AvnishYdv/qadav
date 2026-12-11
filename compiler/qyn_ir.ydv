@@ -969,7 +969,7 @@ process ir_opt_loop_sroa⦅IRModule m⦆ → int64 ⟦
                                     when match_off ≽ 0 ⟦
                                         int64 fi ↦ 0 · int64 fidx ↦ 0 ⊖ 1 ·
                                         cycle fi ≺ n_f ⟦ when ir_get_u64⦅f_off ⸴ fi ⊗ 8⦆ ≡ match_off ⟦ fidx ← fi · break · ⟧ fi ← fi ⊕ 1 · ⟧
-                                        when fidx ≺ 0 ∧ n_f ≺ 4 ⟦
+                                        when fidx ≺ 0 ∧ n_f ≺ 8 ⟦
                                             fidx ← n_f · n_f ← n_f ⊕ 1 ·
                                             pe_set_u64⦅f_off ⸴ fidx ⊗ 8 ⸴ match_off⦆ ·
                                             pe_set_u32⦅f_wr ⸴ fidx ⊗ 4 ⸴ 0⦆ ·
@@ -1278,17 +1278,30 @@ process ir_opt_unroll4⦅IRModule m⦆ → int64 ⟦
                                                     split_acc ← 1 · acc_pos ← ai_s · acc_use_pos ← ai_s · acc_v ← adst · break ·
                                                 ⟧
                                                 when u_pos_cand ≽ 0 ∧ u_pos_cand ≺ ai_s ⟦
-                                                    int64 uidx ↦ ir_get_u32⦅b_idxs ⸴ u_pos_cand ⊗ 4⦆ ·
-                                                    int64 uoff ↦ uidx ⊗ 48 ·
-                                                    when ir_get_u32⦅m.insts ⸴ uoff⦆ ≡ 3 ∧ ir_get_u32⦅m.insts ⸴ uoff ⊕ 4⦆ ≡ 1 ∧ ir_get_u32⦅m.insts ⸴ uoff ⊕ 32⦆ ≡ 0 ⟦
-                                                        int64 udst ↦ ir_get_i32⦅m.insts ⸴ uoff ⊕ 8⦆ ·
-                                                        int64 us1 ↦ ir_get_i32⦅m.insts ⸴ uoff ⊕ 12⦆ ·
-                                                        int64 us2 ↦ ir_get_i32⦅m.insts ⸴ uoff ⊕ 16⦆ ·
-                                                        when udst ≽ 0 ∧ udst ≠ adst ∧ udst ≠ idx_v ∧ us1 ≽ 0 ∧ us2 ≽ 0 ∧ us1 ≠ us2 ∧ (us1 ≡ adst ∨ us2 ≡ adst) ⟦
-                                                            when (aop ≡ 3 ∧ (as1 ≡ udst ∨ as2 ≡ udst)) ∨ (aop ≡ 4 ∧ as1 ≡ udst) ⟦
-                                                                split_acc ← 1 · acc_pos ← ai_s · acc_use_pos ← u_pos_cand · acc_v ← adst · break ·
+                                                    // Walk up to 4-hop associative ADD/SUB chain from u_pos_cand (which uses adst) to ai_s (which defines adst)
+                                                    int64 chain_v ↦ adst ·
+                                                    int64 chain_ok ↦ 1 ·
+                                                    int64 ci_s ↦ u_pos_cand ·
+                                                    int64 hops ↦ 0 ·
+                                                    cycle ci_s ≺ ai_s ∧ hops ≺ 4 ⟦
+                                                        int64 cu_off ↦ ir_get_u32⦅b_idxs ⸴ ci_s ⊗ 4⦆ ⊗ 48 ·
+                                                        int64 cu_op ↦ ir_get_u32⦅m.insts ⸴ cu_off⦆ ·
+                                                        int64 cu_ty ↦ ir_get_u32⦅m.insts ⸴ cu_off ⊕ 4⦆ ·
+                                                        int64 cu_dst ↦ ir_get_i32⦅m.insts ⸴ cu_off ⊕ 8⦆ ·
+                                                        int64 cu_s1 ↦ ir_get_i32⦅m.insts ⸴ cu_off ⊕ 12⦆ ·
+                                                        int64 cu_s2 ↦ ir_get_i32⦅m.insts ⸴ cu_off ⊕ 16⦆ ·
+                                                        when cu_s1 ≡ chain_v ∨ cu_s2 ≡ chain_v ⟦
+                                                            when (cu_op ≡ 3 ∨ (cu_op ≡ 4 ∧ cu_s1 ≡ chain_v)) ∧ cu_ty ≡ 1 ∧ cu_dst ≽ 0 ∧ cu_dst ≠ adst ∧ cu_dst ≠ idx_v ⟦
+                                                                chain_v ← cu_dst ·
+                                                                hops ← hops ⊕ 1 ·
+                                                            ⟧ otherwise ⟦
+                                                                chain_ok ← 0 · break ·
                                                             ⟧
                                                         ⟧
+                                                        ci_s ← ci_s ⊕ 1 ·
+                                                    ⟧
+                                                    when chain_ok ≡ 1 ∧ ((aop ≡ 3 ∧ (as1 ≡ chain_v ∨ as2 ≡ chain_v)) ∨ (aop ≡ 4 ∧ as1 ≡ chain_v)) ⟦
+                                                        split_acc ← 1 · acc_pos ← ai_s · acc_use_pos ← u_pos_cand · acc_v ← adst · break ·
                                                     ⟧
                                                 ⟧
                                             ⟧
@@ -1459,7 +1472,7 @@ process ir_opt_unroll4⦅IRModule m⦆ → int64 ⟦
 // Small Leaf-Function Inliner (inlines single-block pure leaf functions <= 48 insts)
 process ir_opt_leaf_save⦅IRModule m ⸴ int64 lcache ⸴ int64 fn_id⦆ → int64 ⟦
     when lcache ≡ 0 ∨ fn_id ≺ 0 ∨ fn_id ≽ 2048 ⟦ yield 0 · ⟧
-    when m.inst_cnt ≺ 2 ∨ m.inst_cnt ≻ 48 ∨ m.block_cnt ≠ 1 ∨ m.vreg_cnt ≼ 0 ⟦ yield 0 · ⟧
+    when m.inst_cnt ≺ 2 ∨ m.inst_cnt ≻ 64 ∨ m.block_cnt ≠ 1 ∨ m.vreg_cnt ≼ 0 ⟦ yield 0 · ⟧
     int64 i ↦ 0 ·
     cycle i ≺ m.inst_cnt ⟦
         int64 off ↦ i ⊗ 48 ·
