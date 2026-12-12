@@ -71,6 +71,29 @@ process main() -> int64 {
     errs = errs + _chk(semver_parse("-1.0.0", 6).valid == 0, "reject negative");
     errs = errs + _chk(semver_matches(v120, "^bad", 4) == -1, "reject bad constraint");
 
-    when errs == 0 { emit "SEMVER_ALL_PASS=33/33\n"; yield 0; }
+    // SemVer 2.0.0 §2 leading-zero rejection
+    errs = errs + _chk(semver_parse("01.2.3", 6).valid == 0, "reject leading zero major");
+    errs = errs + _chk(semver_parse("1.02.3", 6).valid == 0, "reject leading zero minor");
+    errs = errs + _chk(semver_parse("1.2.03", 6).valid == 0, "reject leading zero patch");
+    errs = errs + _chk(semver_parse("1.0.0-01", 8).valid == 0, "reject leading zero pre numeric");
+
+    // SemVer 2.0.0 §10 build metadata parsed & ignored in precedence
+    SemVer b1 = semver_parse("1.0.0+build.1", _slen("1.0.0+build.1"));
+    SemVer b2 = semver_parse("1.0.0+build.2", _slen("1.0.0+build.2"));
+    SemVer pb1 = semver_parse("1.2.0-alpha.1+exp.sha", _slen("1.2.0-alpha.1+exp.sha"));
+    errs = errs + _chk(b1.valid == 1 && b2.valid == 1 && semver_cmp(b1, b2) == 0, "build metadata ignored");
+    errs = errs + _chk(semver_cmp(b1, v100) == 0, "build metadata == release");
+    errs = errs + _chk(pb1.valid == 1 && semver_cmp(pb1, pre1) == 0, "prerelease + build metadata");
+    errs = errs + _chk(semver_parse("1.0.0+", 6).valid == 0, "reject empty build metadata");
+    errs = errs + _chk(semver_parse("1.0.0+bad..meta", 15).valid == 0, "reject double dot build metadata");
+
+    // SemVer 2.0.0 §11.4 numeric vs alphanumeric prerelease ordering
+    SemVer np2 = semver_parse("1.0.0-2", 7);
+    SemVer np10 = semver_parse("1.0.0-10", 8);
+    SemVer ap1 = semver_parse("1.0.0-alpha", 11);
+    errs = errs + _chk(semver_cmp(np2, np10) < 0, "1.0.0-2 < 1.0.0-10 numeric");
+    errs = errs + _chk(semver_cmp(np10, ap1) < 0, "1.0.0-10 < 1.0.0-alpha");
+
+    when errs == 0 { emit "SEMVER_ALL_PASS=44/44\n"; yield 0; }
     yield errs;
 }

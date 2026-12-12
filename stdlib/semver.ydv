@@ -31,8 +31,9 @@ process semver_invalid() -> SemVer {
 process semver_parse(int64 ptr, int64 len) -> SemVer {
     when ptr == 0 || len <= 0 { yield semver_invalid(); }
     int64 i = 0;
-    // Parse major
+    // Parse major (SemVer 2.0.0 §2: reject leading zeros like 01)
     when i >= len || _sv_is_digit(pe_get_byte(ptr, i)) == 0 { yield semver_invalid(); }
+    int64 maj_first = pe_get_byte(ptr, i);
     int64 maj = 0;
     int64 d0 = 0;
     cycle i < len && _sv_is_digit(pe_get_byte(ptr, i)) == 1 {
@@ -41,11 +42,13 @@ process semver_parse(int64 ptr, int64 len) -> SemVer {
         i = i + 1;
         when d0 > 9 { yield semver_invalid(); }
     }
+    when maj_first == 48 && d0 > 1 { yield semver_invalid(); }
     when i >= len || pe_get_byte(ptr, i) != 46 { yield semver_invalid(); }
     i = i + 1;
 
-    // Parse minor
+    // Parse minor (reject leading zeros)
     when i >= len || _sv_is_digit(pe_get_byte(ptr, i)) == 0 { yield semver_invalid(); }
+    int64 min_first = pe_get_byte(ptr, i);
     int64 min = 0;
     int64 d1 = 0;
     cycle i < len && _sv_is_digit(pe_get_byte(ptr, i)) == 1 {
@@ -54,11 +57,13 @@ process semver_parse(int64 ptr, int64 len) -> SemVer {
         i = i + 1;
         when d1 > 9 { yield semver_invalid(); }
     }
+    when min_first == 48 && d1 > 1 { yield semver_invalid(); }
     when i >= len || pe_get_byte(ptr, i) != 46 { yield semver_invalid(); }
     i = i + 1;
 
-    // Parse patch
+    // Parse patch (reject leading zeros)
     when i >= len || _sv_is_digit(pe_get_byte(ptr, i)) == 0 { yield semver_invalid(); }
+    int64 pat_first = pe_get_byte(ptr, i);
     int64 pat = 0;
     int64 d2 = 0;
     cycle i < len && _sv_is_digit(pe_get_byte(ptr, i)) == 1 {
@@ -67,33 +72,43 @@ process semver_parse(int64 ptr, int64 len) -> SemVer {
         i = i + 1;
         when d2 > 9 { yield semver_invalid(); }
     }
+    when pat_first == 48 && d2 > 1 { yield semver_invalid(); }
 
     int64 has_pre = 0;
     int64 pre_hash = 0;
     int64 pre_num = 0;
-    when i < len {
-        when pe_get_byte(ptr, i) != 45 { yield semver_invalid(); }
+    // Optional -prerelease (ends at '+' build metadata or end-of-string)
+    when i < len && pe_get_byte(ptr, i) == 45 {
         i = i + 1;
-        when i >= len { yield semver_invalid(); }
+        when i >= len || pe_get_byte(ptr, i) == 43 { yield semver_invalid(); }
         has_pre = 1;
-        int64 h = 2166136261;
         int64 seen_alpha = 0;
         int64 alpha_cnt = 0;
         int64 cur_num = 0;
+        int64 cur_digits = 0;
+        int64 cur_first = 0;
+        int64 cur_has_alpha = 0;
         int64 last_dot = 1;
-        cycle i < len {
+        cycle i < len && pe_get_byte(ptr, i) != 43 {
             int64 ch = pe_get_byte(ptr, i);
             when _sv_is_ident_char(ch) == 0 { yield semver_invalid(); }
             when ch == 46 {
                 when last_dot == 1 { yield semver_invalid(); }
+                when cur_has_alpha == 0 && cur_first == 48 && cur_digits > 1 { yield semver_invalid(); }
                 last_dot = 1;
                 cur_num = 0;
+                cur_digits = 0;
+                cur_first = 0;
+                cur_has_alpha = 0;
             } otherwise {
+                when last_dot == 1 { cur_first = ch; }
                 last_dot = 0;
                 when _sv_is_digit(ch) == 1 {
-                    cur_num = (cur_num * 10) + (ch - 48);
+                    when cur_digits < 15 { cur_num = (cur_num * 10) + (ch - 48); }
+                    cur_digits = cur_digits + 1;
                 } otherwise {
                     seen_alpha = 1;
+                    cur_has_alpha = 1;
                     // Fixed 6-slot base-128 lexicographical encoding (order-preserving across lengths)
                     when alpha_cnt < 6 {
                         pre_hash = (pre_hash * 128) + ch;
@@ -102,10 +117,10 @@ process semver_parse(int64 ptr, int64 len) -> SemVer {
                     cur_num = 0;
                 }
             }
-            h = ((h ^ ch) * 16777619) & 9223372036854775807;
             i = i + 1;
         }
         when last_dot == 1 { yield semver_invalid(); }
+        when cur_has_alpha == 0 && cur_first == 48 && cur_digits > 1 { yield semver_invalid(); }
         when seen_alpha == 0 {
             pre_hash = 0;
         } otherwise {
@@ -115,6 +130,25 @@ process semver_parse(int64 ptr, int64 len) -> SemVer {
             }
         }
         pre_num = cur_num;
+    }
+    // Optional +buildmetadata (SemVer 2.0.0 §10: validated, ignored for precedence)
+    when i < len {
+        when pe_get_byte(ptr, i) != 43 { yield semver_invalid(); }
+        i = i + 1;
+        when i >= len { yield semver_invalid(); }
+        int64 b_last_dot = 1;
+        cycle i < len {
+            int64 bc = pe_get_byte(ptr, i);
+            when _sv_is_ident_char(bc) == 0 { yield semver_invalid(); }
+            when bc == 46 {
+                when b_last_dot == 1 { yield semver_invalid(); }
+                b_last_dot = 1;
+            } otherwise {
+                b_last_dot = 0;
+            }
+            i = i + 1;
+        }
+        when b_last_dot == 1 { yield semver_invalid(); }
     }
     yield record_init SemVer {
         major = maj,
