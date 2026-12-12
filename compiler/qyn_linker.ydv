@@ -37,6 +37,29 @@ process _lnk_align_up⦅int64 v ⸴ int64 a⦆ → int64 ⟦
     yield ((v ⊕ a ⊖ 1) ⊘ a) ⊗ a ·
 ⟧
 
+process _lnk_sym_name⦅int64 obuf ⸴ int64 soff ⸴ int64 str_off ⸴ int64 tmp16⦆ → int64 ⟦
+    int64 first4 ↦ ir_get_u32⦅obuf ⸴ soff⦆ ·
+    when first4 ≡ 0 ⟦
+        yield obuf ⊕ str_off ⊕ ir_get_u32⦅obuf ⸴ soff ⊕ 4⦆ ·
+    ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        int64 c ↦ pe_get_byte⦅obuf ⸴ soff ⊕ i⦆ ·
+        pe_set_byte⦅tmp16 ⸴ i ⸴ c⦆ ·
+        when c ≡ 0 ⟦ break · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    pe_set_byte⦅tmp16 ⸴ i ⸴ 0⦆ ·
+    yield tmp16 ·
+⟧
+
+process _lnk_is_sec_sym⦅int64 nptr⦆ → int64 ⟦
+    when _lnk_cstr_eq⦅nptr ⸴ ".text"⦆ ≡ 1 ∨ _lnk_cstr_eq⦅nptr ⸴ ".data"⦆ ≡ 1 ∨ _lnk_cstr_eq⦅nptr ⸴ ".rdata"⦆ ≡ 1 ∨ _lnk_cstr_eq⦅nptr ⸴ ".bss"⦆ ≡ 1 ⟦
+        yield 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
 // Emit multi-section AMD64 COFF .obj (.text, .data, .rdata)
 // sec_desc (48B): +0=text_buf, +8=text_len, +16=data_buf, +24=data_len, +32=rdata_buf, +40=rdata_len
 // syms (32B each): +0=name_ptr(8), +8=val(4), +12=sec(4: 0=ext, 1=.text, 2=.data, 3=.rdata)
@@ -163,8 +186,12 @@ process _coff_link_objects_impl⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out
     int64 g_syms ↦ VirtualAlloc⦅0 ⸴ 12288 ⸴ 12288 ⸴ 4⦆ ·
     int64 g_cnt ↦ 0 ·
     int64 obj_bufs ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
-    // Per-obj bases: 32B each (+0=text_base, +4=data_base, +8=rdata_base, +12=text_rel_off, +16=text_rel_cnt)
-    int64 obj_meta ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
+    // Per-obj bases (48B each): +0=text_base, +4=data_base, +8=rdata_base, +12=text_rel_off, +16=text_rel_cnt, +20=data_rel_off, +24=data_rel_cnt, +28=rdata_rel_off, +32=rdata_rel_cnt
+    int64 obj_meta ↦ VirtualAlloc⦅0 ⸴ 6144 ⸴ 12288 ⸴ 4⦆ ·
+    int64 tmp_sym16 ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    int64 sec_kinds ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    int64 sec_bases ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
 
     int64 oi ↦ 0 ·
     int64 gen_rd ↦ 0 ⊖ 2147483648 ·
@@ -174,7 +201,6 @@ process _coff_link_objects_impl⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out
         int64 fsz ↦ GetFileSize⦅h ⸴ 0⦆ ·
         when fsz ≺ 60 ∨ fsz ≻ 2097152 ⟦ CloseHandle⦅h⦆ · yield 0 ⊖ 1 · ⟧
         int64 obuf ↦ VirtualAlloc⦅0 ⸴ fsz ⊕ 16 ⸴ 12288 ⸴ 4⦆ ·
-        int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
         ReadFile⦅h ⸴ obuf ⸴ fsz ⸴ nr ⸴ 0⦆ ·
         CloseHandle⦅h⦆ ·
 
@@ -184,7 +210,7 @@ process _coff_link_objects_impl⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out
         when 20 ⊕ (nsec ⊗ 40) ≻ fsz ⟦ yield 0 ⊖ 1 · ⟧
 
         pe_set_u64⦅obj_bufs ⸴ oi ⊗ 8 ⸴ obuf⦆ ·
-        int64 om ↦ oi ⊗ 32 ·
+        int64 om ↦ oi ⊗ 48 ·
         int64 tb ↦ text_cur ·
         int64 db ↦ data_cur ·
         int64 rb ↦ rdata_cur ·
@@ -193,8 +219,6 @@ process _coff_link_objects_impl⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out
         pe_set_u32⦅obj_meta ⸴ om ⊕ 8 ⸴ rb⦆ ·
 
         // Parse section headers: sec 1..nsec
-        int64 sec_kinds ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
-        int64 sec_bases ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
         int64 sc ↦ 0 ·
         cycle sc ≺ nsec ⟦
             int64 sh ↦ 20 ⊕ (sc ⊗ 40) ·
@@ -220,12 +244,16 @@ process _coff_link_objects_impl⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out
             when ch1 ≡ 100 ⟦
                 pe_set_u32⦅sec_kinds ⸴ (sc ⊕ 1) ⊗ 4 ⸴ 2⦆ ·
                 pe_set_u32⦅sec_bases ⸴ (sc ⊕ 1) ⊗ 4 ⸴ data_cur⦆ ·
+                pe_set_u32⦅obj_meta ⸴ om ⊕ 20 ⸴ srel⦆ ·
+                pe_set_u32⦅obj_meta ⸴ om ⊕ 24 ⸴ srelc⦆ ·
                 _lnk_memcpy⦅merged_data ⊕ data_cur ⸴ obuf ⊕ sraw ⸴ ssz⦆ ·
                 data_cur ← data_cur ⊕ ssz ·
             ⟧
             when ch1 ≡ 114 ⟦
                 pe_set_u32⦅sec_kinds ⸴ (sc ⊕ 1) ⊗ 4 ⸴ 3⦆ ·
                 pe_set_u32⦅sec_bases ⸴ (sc ⊕ 1) ⊗ 4 ⸴ rdata_cur⦆ ·
+                pe_set_u32⦅obj_meta ⸴ om ⊕ 28 ⸴ srel⦆ ·
+                pe_set_u32⦅obj_meta ⸴ om ⊕ 32 ⸴ srelc⦆ ·
                 _lnk_memcpy⦅merged_rdata ⊕ rdata_cur ⸴ obuf ⊕ sraw ⸴ ssz⦆ ·
                 rdata_cur ← rdata_cur ⊕ ssz ·
             ⟧
@@ -242,21 +270,30 @@ process _coff_link_objects_impl⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out
             when soff ⊕ 18 ≻ fsz ⟦ yield 0 ⊖ 1 · ⟧
             int64 ssec ↦ _lnk_get_u16⦅obuf ⸴ soff ⊕ 12⦆ ·
             when ssec ≽ 1 ∧ ssec ≼ nsec ⟦
-                int64 name_off ↦ ir_get_u32⦅obuf ⸴ soff ⊕ 4⦆ ·
-                int64 nptr ↦ obuf ⊕ str_off ⊕ name_off ·
-                int64 sval ↦ ir_get_u32⦅obuf ⸴ soff ⊕ 8⦆ ·
-                int64 gi ↦ 0 ·
-                cycle gi ≺ g_cnt ⟦
-                    when _lnk_cstr_eq⦅ir_get_u64⦅g_syms ⸴ gi ⊗ 24⦆ ⸴ nptr⦆ ≡ 1 ⟦ yield 0 ⊖ 2 · ⟧
-                    gi ← gi ⊕ 1 ·
+                int64 nptr ↦ _lnk_sym_name⦅obuf ⸴ soff ⸴ str_off ⸴ tmp_sym16⦆ ·
+                when _lnk_is_sec_sym⦅nptr⦆ ≡ 0 ⟦
+                    int64 sval ↦ ir_get_u32⦅obuf ⸴ soff ⊕ 8⦆ ·
+                    int64 gi ↦ 0 ·
+                    cycle gi ≺ g_cnt ⟦
+                        when _lnk_cstr_eq⦅ir_get_u64⦅g_syms ⸴ gi ⊗ 24⦆ ⸴ nptr⦆ ≡ 1 ⟦ yield 0 ⊖ 2 · ⟧
+                        gi ← gi ⊕ 1 ·
+                    ⟧
+                    int64 skind ↦ ir_get_u32⦅sec_kinds ⸴ ssec ⊗ 4⦆ ·
+                    int64 sbase ↦ ir_get_u32⦅sec_bases ⸴ ssec ⊗ 4⦆ ·
+                    int64 goff ↦ g_cnt ⊗ 24 ·
+                    int64 ncopy ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
+                    int64 ni ↦ 0 ·
+                    cycle ni ≺ 255 ⟦
+                        int64 nc ↦ pe_get_byte⦅nptr ⸴ ni⦆ ·
+                        pe_set_byte⦅ncopy ⸴ ni ⸴ nc⦆ ·
+                        when nc ≡ 0 ⟦ break · ⟧
+                        ni ← ni ⊕ 1 ·
+                    ⟧
+                    pe_set_u64⦅g_syms ⸴ goff ⸴ ncopy⦆ ·
+                    pe_set_u32⦅g_syms ⸴ goff ⊕ 8 ⸴ skind⦆ ·
+                    pe_set_u32⦅g_syms ⸴ goff ⊕ 12 ⸴ sbase ⊕ sval⦆ ·
+                    g_cnt ← g_cnt ⊕ 1 ·
                 ⟧
-                int64 skind ↦ ir_get_u32⦅sec_kinds ⸴ ssec ⊗ 4⦆ ·
-                int64 sbase ↦ ir_get_u32⦅sec_bases ⸴ ssec ⊗ 4⦆ ·
-                int64 goff ↦ g_cnt ⊗ 24 ·
-                pe_set_u64⦅g_syms ⸴ goff ⸴ nptr⦆ ·
-                pe_set_u32⦅g_syms ⸴ goff ⊕ 8 ⸴ skind⦆ ·
-                pe_set_u32⦅g_syms ⸴ goff ⊕ 12 ⸴ sbase ⊕ sval⦆ ·
-                g_cnt ← g_cnt ⊕ 1 ·
             ⟧
             si ← si ⊕ 1 ·
         ⟧
@@ -304,30 +341,51 @@ process _coff_link_objects_impl⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out
         gi2 ← gi2 ⊕ 1 ·
     ⟧
 
-    // Pass 2: Resolve all relocations (REL32=4, ADDR32NB=3, ADDR64=1)
+    // Pass 2: Resolve all relocations (REL32=4, ADDR32NB=3, ADDR64=1) across .text, .data, .rdata
     int64 oj ↦ 0 ·
     cycle oj ≺ n_objs ⟦
         int64 obuf2 ↦ ir_get_u64⦅obj_bufs ⸴ oj ⊗ 8⦆ ·
-        int64 om2 ↦ oj ⊗ 32 ·
-        int64 base2 ↦ ir_get_u32⦅obj_meta ⸴ om2⦆ ·
-        int64 rel_off ↦ ir_get_u32⦅obj_meta ⸴ om2 ⊕ 12⦆ ·
-        int64 rel_cnt ↦ ir_get_u32⦅obj_meta ⸴ om2 ⊕ 16⦆ ·
+        int64 om2 ↦ oj ⊗ 48 ·
+        int64 base_t2 ↦ ir_get_u32⦅obj_meta ⸴ om2⦆ ·
+        int64 base_d2 ↦ ir_get_u32⦅obj_meta ⸴ om2 ⊕ 4⦆ ·
+        int64 base_r2 ↦ ir_get_u32⦅obj_meta ⸴ om2 ⊕ 8⦆ ·
         int64 sym_off2 ↦ ir_get_u32⦅obuf2 ⸴ 8⦆ ·
         int64 sym_cnt2 ↦ ir_get_u32⦅obuf2 ⸴ 12⦆ ·
         int64 str_off2 ↦ sym_off2 ⊕ (sym_cnt2 ⊗ 18) ·
 
-        int64 ri ↦ 0 ·
-        cycle ri ≺ rel_cnt ⟦
-            int64 roff ↦ rel_off ⊕ (ri ⊗ 10) ·
-            int64 vaddr ↦ ir_get_u32⦅obuf2 ⸴ roff⦆ ·
-            int64 sym_idx ↦ ir_get_u32⦅obuf2 ⸴ roff ⊕ 4⦆ ·
-            int64 rtype ↦ _lnk_get_u16⦅obuf2 ⸴ roff ⊕ 8⦆ ·
-            when rtype ≠ 4 ∧ rtype ≠ 3 ∧ rtype ≠ 1 ⟦ yield 0 ⊖ 4 · ⟧
-            when sym_idx ≽ sym_cnt2 ⟦ yield 0 ⊖ 1 · ⟧
+        int64 pass_sec ↦ 0 ·
+        cycle pass_sec ≺ 3 ⟦
+            int64 rel_off ↦ ir_get_u32⦅obj_meta ⸴ om2 ⊕ 12⦆ ·
+            int64 rel_cnt ↦ ir_get_u32⦅obj_meta ⸴ om2 ⊕ 16⦆ ·
+            int64 sec_buf_p ↦ merged_text ·
+            int64 sec_base_p ↦ base_t2 ·
+            int64 sec_rva_p ↦ 4096 ·
+            int64 sec_lim_p ↦ text_cur ·
+            when pass_sec ≡ 1 ⟦
+                rel_off ← ir_get_u32⦅obj_meta ⸴ om2 ⊕ 20⦆ ·
+                rel_cnt ← ir_get_u32⦅obj_meta ⸴ om2 ⊕ 24⦆ ·
+                sec_buf_p ← merged_data · sec_base_p ← base_d2 · sec_rva_p ← data_rva · sec_lim_p ← data_cur ·
+            ⟧
+            when pass_sec ≡ 2 ⟦
+                rel_off ← ir_get_u32⦅obj_meta ⸴ om2 ⊕ 28⦆ ·
+                rel_cnt ← ir_get_u32⦅obj_meta ⸴ om2 ⊕ 32⦆ ·
+                sec_buf_p ← merged_rdata · sec_base_p ← base_r2 · sec_rva_p ← rdata_rva · sec_lim_p ← rdata_cur ·
+            ⟧
+            int64 ri ↦ 0 ·
+            cycle ri ≺ rel_cnt ⟦
+                int64 roff ↦ rel_off ⊕ (ri ⊗ 10) ·
+                int64 vaddr ↦ ir_get_u32⦅obuf2 ⸴ roff⦆ ·
+                int64 sym_idx ↦ ir_get_u32⦅obuf2 ⸴ roff ⊕ 4⦆ ·
+                int64 rtype ↦ _lnk_get_u16⦅obuf2 ⸴ roff ⊕ 8⦆ ·
+                when rtype ≠ 4 ∧ rtype ≠ 3 ∧ rtype ≠ 1 ⟦ yield 0 ⊖ 4 · ⟧
+                when sym_idx ≽ sym_cnt2 ⟦ yield 0 ⊖ 1 · ⟧
 
-            int64 s_ent ↦ sym_off2 ⊕ (sym_idx ⊗ 18) ·
-            int64 s_nptr ↦ obuf2 ⊕ str_off2 ⊕ ir_get_u32⦅obuf2 ⸴ s_ent ⊕ 4⦆ ·
-            int64 target_rva ↦ 0 ⊖ 1 ·
+                int64 s_ent ↦ sym_off2 ⊕ (sym_idx ⊗ 18) ·
+                int64 s_nptr ↦ _lnk_sym_name⦅obuf2 ⸴ s_ent ⸴ str_off2 ⸴ tmp_sym16⦆ ·
+                int64 target_rva ↦ 0 ⊖ 1 ·
+                when _lnk_cstr_eq⦅s_nptr ⸴ ".text"⦆ ≡ 1 ⟦ target_rva ← 4096 ⊕ base_t2 · ⟧
+                when _lnk_cstr_eq⦅s_nptr ⸴ ".data"⦆ ≡ 1 ⟦ target_rva ← data_rva ⊕ base_d2 · ⟧
+                when _lnk_cstr_eq⦅s_nptr ⸴ ".rdata"⦆ ≡ 1 ⟦ target_rva ← rdata_rva ⊕ base_r2 · ⟧
             when _lnk_cstr_eq⦅s_nptr ⸴ "ExitProcess"⦆ ≡ 1 ⟦ target_rva ← exit_iat_rva · ⟧
             when _lnk_cstr_eq⦅s_nptr ⸴ "GetStdHandle"⦆ ≡ 1 ⟦ target_rva ← exit_iat_rva ⊕ 8 · ⟧
             when _lnk_cstr_eq⦅s_nptr ⸴ "WriteFile"⦆ ≡ 1 ⟦ target_rva ← exit_iat_rva ⊕ 16 · ⟧
@@ -382,20 +440,22 @@ process _coff_link_objects_impl⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out
                 ⟧
             ⟧
             when target_rva ≺ 0 ⟦ yield 0 ⊖ 3 · ⟧
-            int64 patch_off ↦ base2 ⊕ vaddr ·
-            when patch_off ⊕ 4 ≻ text_cur ⟦ yield 0 ⊖ 1 · ⟧
+            int64 patch_off ↦ sec_base_p ⊕ vaddr ·
+            when patch_off ⊕ 4 ≻ sec_lim_p ⟦ yield 0 ⊖ 1 · ⟧
             when rtype ≡ 4 ⟦
-                int64 site_next_rva ↦ 4096 ⊕ patch_off ⊕ 4 ·
-                pe_set_u32⦅merged_text ⸴ patch_off ⸴ target_rva ⊖ site_next_rva⦆ ·
+                int64 site_next_rva ↦ sec_rva_p ⊕ patch_off ⊕ 4 ·
+                pe_set_u32⦅sec_buf_p ⸴ patch_off ⸴ target_rva ⊖ site_next_rva⦆ ·
             ⟧
             when rtype ≡ 3 ⟦
-                pe_set_u32⦅merged_text ⸴ patch_off ⸴ target_rva⦆ ·
+                pe_set_u32⦅sec_buf_p ⸴ patch_off ⸴ target_rva⦆ ·
             ⟧
             when rtype ≡ 1 ⟦
-                when patch_off ⊕ 8 ≻ text_cur ⟦ yield 0 ⊖ 1 · ⟧
-                pe_set_u64⦅merged_text ⸴ patch_off ⸴ 5368709120 ⊕ target_rva⦆ ·
+                when patch_off ⊕ 8 ≻ sec_lim_p ⟦ yield 0 ⊖ 1 · ⟧
+                pe_set_u64⦅sec_buf_p ⸴ patch_off ⸴ 5368709120 ⊕ target_rva⦆ ·
             ⟧
             ri ← ri ⊕ 1 ·
+        ⟧
+        pass_sec ← pass_sec ⊕ 1 ·
         ⟧
         oj ← oj ⊕ 1 ·
     ⟧
@@ -413,7 +473,31 @@ process _coff_link_objects_impl⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out
             pe_set_u64⦅sec_ex ⸴ 48 ⸴ exp_cnt⦆ ·
         ⟧
     ⟧
-    yield pe_write_exe_ex⦅merged_text ⸴ text_cur ⸴ entry_rva ⸴ sec_ex ⸴ out_exe_ptr⦆ ·
+    int64 wrc ↦ pe_write_exe_ex⦅merged_text ⸴ text_cur ⸴ entry_rva ⸴ sec_ex ⸴ out_exe_ptr⦆ ·
+    int64 fi ↦ 0 ·
+    cycle fi ≺ n_objs ⟦
+        int64 obf ↦ ir_get_u64⦅obj_bufs ⸴ fi ⊗ 8⦆ ·
+        when obf ≠ 0 ⟦ VirtualFree⦅obf ⸴ 0 ⸴ 32768⦆ · ⟧
+        fi ← fi ⊕ 1 ·
+    ⟧
+    int64 fgi ↦ 0 ·
+    cycle fgi ≺ g_cnt ⟦
+        int64 gn ↦ ir_get_u64⦅g_syms ⸴ fgi ⊗ 24⦆ ·
+        when gn ≠ 0 ⟦ VirtualFree⦅gn ⸴ 0 ⸴ 32768⦆ · ⟧
+        fgi ← fgi ⊕ 1 ·
+    ⟧
+    VirtualFree⦅sec_kinds ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅sec_bases ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅tmp_sym16 ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅obj_meta ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅obj_bufs ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅g_syms ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅merged_rdata ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅merged_data ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅merged_text ⸴ 0 ⸴ 32768⦆ ·
+    when sec_ex ≠ 0 ⟦ VirtualFree⦅sec_ex ⸴ 0 ⸴ 32768⦆ · ⟧
+    yield wrc ·
 ⟧
 
 process coff_link_objects_raw⦅int64 paths_buf ⸴ int64 n_objs ⸴ int64 out_exe_ptr⦆ → int64 ⟦

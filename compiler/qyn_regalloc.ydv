@@ -917,6 +917,7 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
 
     int64 tot_alloca ↦ 0 ·
     int64 max_call_args ↦ 0 ·
+    int64 f64_param_mask ↦ 0 ·
     int64 ai_s ↦ 0 ·
     cycle ai_s ≺ m.inst_cnt ⟦
         int64 ai_op ↦ ir_get_u32⦅m.insts ⸴ ai_s ⊗ 48⦆ ·
@@ -928,6 +929,13 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
             when ai_flg ≡ 0 ∨ ai_flg ≡ 3 ∨ ai_flg ≡ 4 ⟦
                 int64 ai_na ↦ ir_get_i32⦅m.insts ⸴ (ai_s ⊗ 48) ⊕ 16⦆ ·
                 when ai_na ≻ max_call_args ⟦ max_call_args ← ai_na · ⟧
+            ⟧
+            when ai_flg ≡ 2 ⟦
+                int64 ai_pi ↦ ir_get_u64⦅m.insts ⸴ (ai_s ⊗ 48) ⊕ 24⦆ ·
+                int64 ai_pty ↦ ir_get_u32⦅m.insts ⸴ (ai_s ⊗ 48) ⊕ 4⦆ ·
+                when ai_pi ≽ 0 ∧ ai_pi ≺ 4 ∧ ai_pty ≡ 2 ⟦
+                    f64_param_mask ← f64_param_mask | (1 << ai_pi) ·
+                ⟧
             ⟧
         ⟧
         ai_s ← ai_s ⊕ 1 ·
@@ -965,9 +973,23 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
     pe_set_byte⦅code_buf ⸴ p ⊕ 9 ⸴ 65⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 10 ⸴ 87⦆ ·
     pe_set_byte⦅code_buf ⸴ p ⊕ 11 ⸴ 85⦆ ·
     pe_set_byte⦅code_buf ⸴ p ⊕ 12 ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 13 ⸴ 137⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 14 ⸴ 229⦆ ·
-    pe_set_byte⦅code_buf ⸴ p ⊕ 15 ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 16 ⸴ 129⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 17 ⸴ 236⦆ ·
-    pe_set_u32⦅code_buf ⸴ p ⊕ 18 ⸴ frame_sz⦆ ·
-    p ← p ⊕ 22 ·
+    p ← p ⊕ 15 ·
+    when frame_sz ≻ 4096 ⟦
+        // Inline __chkstk stack-probe loop: mov rax, rsp; sub rsp, frame_sz; probe every 4096 B
+        pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 137⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 224⦆ ·
+        pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 4 ⸴ 129⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 5 ⸴ 236⦆ ·
+        pe_set_u32⦅code_buf ⸴ p ⊕ 6 ⸴ frame_sz⦆ ·
+        pe_set_byte⦅code_buf ⸴ p ⊕ 10 ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 11 ⸴ 45⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 12 ⸴ 4096⦆ ·
+        pe_set_byte⦅code_buf ⸴ p ⊕ 16 ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 17 ⸴ 57⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 18 ⸴ 224⦆ ·
+        pe_set_byte⦅code_buf ⸴ p ⊕ 19 ⸴ 118⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 20 ⸴ 4⦆ ·
+        pe_set_byte⦅code_buf ⸴ p ⊕ 21 ⸴ 133⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 22 ⸴ 0⦆ ·
+        pe_set_byte⦅code_buf ⸴ p ⊕ 23 ⸴ 235⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 24 ⸴ 241⦆ ·
+        p ← p ⊕ 25 ·
+    ⟧ otherwise ⟦
+        pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 129⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 236⦆ ·
+        pe_set_u32⦅code_buf ⸴ p ⊕ 3 ⸴ frame_sz⦆ ·
+        p ← p ⊕ 7 ·
+    ⟧
     when has_xmm_nv ≡ 1 ⟦
         int64 xsk ↦ 0 ·
         cycle xsk ≺ 8 ⟦
@@ -995,6 +1017,19 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
     pe_set_byte⦅code_buf ⸴ p ⊕ 8 ⸴ 76⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 9 ⸴ 137⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 10 ⸴ 69⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 11 ⸴ 232⦆ ·
     pe_set_byte⦅code_buf ⸴ p ⊕ 12 ⸴ 76⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 13 ⸴ 137⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 14 ⸴ 77⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 15 ⸴ 224⦆ ·
     p ← p ⊕ 16 ·
+    // Save incoming XMM0..XMM3 for any float64 parameters (Win64 C/DLL ABI parity)
+    when (f64_param_mask & 1) ≠ 0 ⟦
+        pe_set_byte⦅code_buf ⸴ p ⸴ 242⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 17⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 69⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 4 ⸴ 248⦆ · p ← p ⊕ 5 ·
+    ⟧
+    when (f64_param_mask & 2) ≠ 0 ⟦
+        pe_set_byte⦅code_buf ⸴ p ⸴ 242⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 17⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 77⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 4 ⸴ 240⦆ · p ← p ⊕ 5 ·
+    ⟧
+    when (f64_param_mask & 4) ≠ 0 ⟦
+        pe_set_byte⦅code_buf ⸴ p ⸴ 242⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 17⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 85⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 4 ⸴ 232⦆ · p ← p ⊕ 5 ·
+    ⟧
+    when (f64_param_mask & 8) ≠ 0 ⟦
+        pe_set_byte⦅code_buf ⸴ p ⸴ 242⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 17⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 93⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 4 ⸴ 224⦆ · p ← p ⊕ 5 ·
+    ⟧
 
     int64 cur_blk ↦ 0 ⊖ 1 ·
     int64 i ↦ 0 ·

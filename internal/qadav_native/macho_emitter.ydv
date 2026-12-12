@@ -82,19 +82,117 @@ process macho_emit_lc_main⦅int64 buf ⸴ int64 off ⸴ int64 entry_off⦆ → 
     yield 24 ·
 ⟧
 
+process _macho_set_be32⦅int64 buf ⸴ int64 off ⸴ int64 v⦆ → int64 ⟦
+    pe_set_byte⦅buf ⸴ off ⸴ (v >> 24) & 255⦆ ·
+    pe_set_byte⦅buf ⸴ off ⊕ 1 ⸴ (v >> 16) & 255⦆ ·
+    pe_set_byte⦅buf ⸴ off ⊕ 2 ⸴ (v >> 8) & 255⦆ ·
+    pe_set_byte⦅buf ⸴ off ⊕ 3 ⸴ v & 255⦆ ·
+    yield 0 ·
+⟧
+
+process macho_emit_linkedit⦅int64 buf ⸴ int64 off ⸴ int64 foff ⸴ int64 fsz⦆ → int64 ⟦
+    // LC_SEGMENT_64 (72B) "__LINKEDIT" at vmaddr 0x100001000
+    _macho_set_u32⦅buf ⸴ off ⸴ 25⦆ ·
+    _macho_set_u32⦅buf ⸴ off ⊕ 4 ⸴ 72⦆ ·
+    pe_set_byte⦅buf ⸴ off ⊕ 8 ⸴ 95⦆ · pe_set_byte⦅buf ⸴ off ⊕ 9 ⸴ 95⦆ ·
+    pe_set_byte⦅buf ⸴ off ⊕ 10 ⸴ 76⦆ · pe_set_byte⦅buf ⸴ off ⊕ 11 ⸴ 73⦆ ·
+    pe_set_byte⦅buf ⸴ off ⊕ 12 ⸴ 78⦆ · pe_set_byte⦅buf ⸴ off ⊕ 13 ⸴ 75⦆ ·
+    pe_set_byte⦅buf ⸴ off ⊕ 14 ⸴ 69⦆ · pe_set_byte⦅buf ⸴ off ⊕ 15 ⸴ 68⦆ ·
+    pe_set_byte⦅buf ⸴ off ⊕ 16 ⸴ 73⦆ · pe_set_byte⦅buf ⸴ off ⊕ 17 ⸴ 84⦆ ·
+    pe_set_u64⦅buf ⸴ off ⊕ 24 ⸴ 4294971392⦆ · // 0x100001000
+    pe_set_u64⦅buf ⸴ off ⊕ 32 ⸴ 4096⦆ ·
+    pe_set_u64⦅buf ⸴ off ⊕ 40 ⸴ foff⦆ ·
+    pe_set_u64⦅buf ⸴ off ⊕ 48 ⸴ fsz⦆ ·
+    _macho_set_u32⦅buf ⸴ off ⊕ 56 ⸴ 1⦆ ·      // maxprot r--
+    _macho_set_u32⦅buf ⸴ off ⊕ 60 ⸴ 1⦆ ·      // initprot r--
+    yield 72 ·
+⟧
+
+process macho_emit_dylinker⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    // LC_LOAD_DYLINKER (14), cmdsize=32, str_off=12, "/usr/lib/dyld"
+    _macho_set_u32⦅buf ⸴ off ⸴ 14⦆ ·
+    _macho_set_u32⦅buf ⸴ off ⊕ 4 ⸴ 32⦆ ·
+    _macho_set_u32⦅buf ⸴ off ⊕ 8 ⸴ 12⦆ ·
+    text dyld_p ↦ "/usr/lib/dyld" ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 13 ⟦
+        pe_set_byte⦅buf ⸴ off ⊕ 12 ⊕ i ⸴ pe_get_byte⦅dyld_p ⸴ i⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 32 ·
+⟧
+
+process macho_emit_libsystem⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    // LC_LOAD_DYLIB (12), cmdsize=56, str_off=24, "/usr/lib/libSystem.B.dylib"
+    _macho_set_u32⦅buf ⸴ off ⸴ 12⦆ ·
+    _macho_set_u32⦅buf ⸴ off ⊕ 4 ⸴ 56⦆ ·
+    _macho_set_u32⦅buf ⸴ off ⊕ 8 ⸴ 24⦆ ·
+    _macho_set_u32⦅buf ⸴ off ⊕ 12 ⸴ 2⦆ ·
+    _macho_set_u32⦅buf ⸴ off ⊕ 16 ⸴ 86900736⦆ · // 1326.0.0
+    _macho_set_u32⦅buf ⸴ off ⊕ 20 ⸴ 65536⦆ ·    // 1.0.0
+    text lib_p ↦ "/usr/lib/libSystem.B.dylib" ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 26 ⟦
+        pe_set_byte⦅buf ⸴ off ⊕ 24 ⊕ i ⸴ pe_get_byte⦅lib_p ⸴ i⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 56 ·
+⟧
+
+process macho_emit_lc_code_sig⦅int64 buf ⸴ int64 off ⸴ int64 dataoff ⸴ int64 datasize⦆ → int64 ⟦
+    // LC_CODE_SIGNATURE (29), cmdsize=16
+    _macho_set_u32⦅buf ⸴ off ⸴ 29⦆ ·
+    _macho_set_u32⦅buf ⸴ off ⊕ 4 ⸴ 16⦆ ·
+    _macho_set_u32⦅buf ⸴ off ⊕ 8 ⸴ dataoff⦆ ·
+    _macho_set_u32⦅buf ⸴ off ⊕ 12 ⸴ datasize⦆ ·
+    yield 16 ·
+⟧
+
 process macho_write_exe⦅int64 code_buf ⸴ int64 code_len ⸴ text out_path⦆ → int64 ⟦
-    int64 tot_sz ↦ 4096 ·
+    int64 cs_len ↦ 128 ·
+    int64 tot_sz ↦ 4096 ⊕ cs_len ·
     int64 buf ↦ VirtualAlloc⦅0 ⸴ tot_sz ⸴ 12288 ⸴ 4⦆ ·
     when buf ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
-    // header(32) + __PAGEZERO(72) + __TEXT(152) + LC_MAIN(24) => sizeofcmds = 248, code_off = 512
-    macho_emit_header⦅buf ⸴ 16777223 ⸴ 2 ⸴ 3 ⸴ 248⦆ ·
-    macho_emit_pagezero⦅buf ⸴ 32⦆ ·
-    macho_emit_text_seg_with_sec⦅buf ⸴ 104 ⸴ 512 ⸴ code_len⦆ ·
-    macho_emit_lc_main⦅buf ⸴ 256 ⸴ 512⦆ ·
+    // header(32) + __PAGEZERO(72) + __TEXT(152) + __LINKEDIT(72) + LC_LOAD_DYLINKER(32) + LC_LOAD_DYLIB(56) + LC_MAIN(24) + LC_CODE_SIGNATURE(16) => sizeofcmds = 424, ncmds = 7, code_off = 512
+    macho_emit_header⦅buf ⸴ 16777223 ⸴ 2 ⸴ 7 ⸴ 424⦆ ·
+    int64 p ↦ 32 ·
+    p ← p ⊕ macho_emit_pagezero⦅buf ⸴ p⦆ ·
+    p ← p ⊕ macho_emit_text_seg_with_sec⦅buf ⸴ p ⸴ 512 ⸴ code_len⦆ ·
+    p ← p ⊕ macho_emit_linkedit⦅buf ⸴ p ⸴ 4096 ⸴ cs_len⦆ ·
+    p ← p ⊕ macho_emit_dylinker⦅buf ⸴ p⦆ ·
+    p ← p ⊕ macho_emit_libsystem⦅buf ⸴ p⦆ ·
+    p ← p ⊕ macho_emit_lc_main⦅buf ⸴ p ⸴ 512⦆ ·
+    p ← p ⊕ macho_emit_lc_code_sig⦅buf ⸴ p ⸴ 4096 ⸴ cs_len⦆ ·
     int64 i ↦ 0 ·
     cycle i ≺ code_len ∧ i ≺ 3584 ⟦
         pe_set_byte⦅buf ⸴ 512 ⊕ i ⸴ pe_get_byte⦅code_buf ⸴ i⦆⦆ ·
         i ← i ⊕ 1 ·
+    ⟧
+    // Ad-hoc CS_SuperBlob (0xFADE0CC0) + CS_CodeDirectory (0xFADE0C02, CS_ADHOC=0x2) at offset 4096
+    int64 cs ↦ 4096 ·
+    _macho_set_be32⦅buf ⸴ cs ⸴ 4208856256⦆ ·     // 0xFADE0CC0
+    _macho_set_be32⦅buf ⸴ cs ⊕ 4 ⸴ cs_len⦆ ·      // length
+    _macho_set_be32⦅buf ⸴ cs ⊕ 8 ⸴ 1⦆ ·           // count = 1
+    _macho_set_be32⦅buf ⸴ cs ⊕ 12 ⸴ 0⦆ ·          // type = CSSLOT_CODEDIRECTORY
+    _macho_set_be32⦅buf ⸴ cs ⊕ 16 ⸴ 20⦆ ·         // offset = 20
+    int64 cd ↦ cs ⊕ 20 ·
+    _macho_set_be32⦅buf ⸴ cd ⸴ 4208856066⦆ ·     // 0xFADE0C02
+    _macho_set_be32⦅buf ⸴ cd ⊕ 4 ⸴ 108⦆ ·         // cd length
+    _macho_set_be32⦅buf ⸴ cd ⊕ 8 ⸴ 131072⦆ ·      // version 0x20000
+    _macho_set_be32⦅buf ⸴ cd ⊕ 12 ⸴ 2⦆ ·          // flags = CS_ADHOC
+    _macho_set_be32⦅buf ⸴ cd ⊕ 16 ⸴ 64⦆ ·         // hashOffset
+    _macho_set_be32⦅buf ⸴ cd ⊕ 20 ⸴ 52⦆ ·         // identOffset
+    _macho_set_be32⦅buf ⸴ cd ⊕ 24 ⸴ 0⦆ ·          // nSpecialSlots
+    _macho_set_be32⦅buf ⸴ cd ⊕ 28 ⸴ 1⦆ ·          // nCodeSlots = 1
+    _macho_set_be32⦅buf ⸴ cd ⊕ 32 ⸴ 4096⦆ ·       // codeLimit
+    pe_set_byte⦅buf ⸴ cd ⊕ 36 ⸴ 32⦆ ·             // hashSize = 32 (SHA-256)
+    pe_set_byte⦅buf ⸴ cd ⊕ 37 ⸴ 2⦆ ·              // hashType = 2 (SHA-256)
+    pe_set_byte⦅buf ⸴ cd ⊕ 39 ⸴ 12⦆ ·             // pageSize = 2^12 (4096)
+    text ident_s ↦ "qadav_mac" ·
+    int64 ii ↦ 0 ·
+    cycle ii ≺ 9 ⟦
+        pe_set_byte⦅buf ⸴ cd ⊕ 52 ⊕ ii ⸴ pe_get_byte⦅ident_s ⸴ ii⦆⦆ ·
+        ii ← ii ⊕ 1 ·
     ⟧
     int64 h ↦ CreateFileA⦅out_path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ (0 ⊖ 1) ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 2 · ⟧
