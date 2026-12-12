@@ -1,0 +1,76 @@
+// tests/test_semver.ydv
+import semver;
+
+process _slen(text s) -> int64 {
+    int64 n = 0;
+    cycle pe_get_byte(s, n) != 0 { n = n + 1; }
+    yield n;
+}
+
+process _chk(int64 cond, text msg) -> int64 {
+    when cond == 0 { emit "FAIL: "; emit msg; emit "\n"; yield 1; }
+    yield 0;
+}
+
+process main() -> int64 {
+    int64 errs = 0;
+    SemVer v100 = semver_parse("1.0.0", 5);
+    SemVer v120 = semver_parse("1.2.0", 5);
+    SemVer v120_b = semver_parse("1.2.0", 5);
+    SemVer v123 = semver_parse("1.2.3", 5);
+    SemVer v200 = semver_parse("2.0.0", 5);
+    SemVer v023 = semver_parse("0.2.3", 5);
+    SemVer v030 = semver_parse("0.3.0", 5);
+    SemVer v003 = semver_parse("0.0.3", 5);
+    SemVer v004 = semver_parse("0.0.4", 5);
+    SemVer pre1 = semver_parse("1.2.0-alpha.1", _slen("1.2.0-alpha.1"));
+    SemVer pre2 = semver_parse("1.2.0-alpha.2", _slen("1.2.0-alpha.2"));
+    SemVer pre3 = semver_parse("1.2.0-beta.1", _slen("1.2.0-beta.1"));
+
+    errs = errs + _chk(v100.valid == 1 && v100.major == 1 && v100.minor == 0 && v100.patch == 0, "parse 1.0.0");
+    errs = errs + _chk(semver_cmp(v100, v120) < 0, "1.0.0 < 1.2.0");
+    errs = errs + _chk(semver_cmp(v123, v120) > 0, "1.2.3 > 1.2.0");
+    errs = errs + _chk(semver_cmp(v120, v120_b) == 0, "1.2.0 == 1.2.0");
+    errs = errs + _chk(semver_cmp(pre1, v120) < 0, "1.2.0-alpha.1 < 1.2.0");
+    errs = errs + _chk(semver_cmp(pre1, pre2) < 0, "alpha.1 < alpha.2");
+    errs = errs + _chk(semver_cmp(pre2, pre3) < 0, "alpha.2 < beta.1");
+
+    // Caret ^1.2.0
+    errs = errs + _chk(semver_matches(v120, "^1.2.0", 6) == 1, "^1.2.0 matches 1.2.0");
+    errs = errs + _chk(semver_matches(v123, "^1.2.0", 6) == 1, "^1.2.0 matches 1.2.3");
+    errs = errs + _chk(semver_matches(v100, "^1.2.0", 6) == 0, "^1.2.0 rejects 1.0.0");
+    errs = errs + _chk(semver_matches(v200, "^1.2.0", 6) == 0, "^1.2.0 rejects 2.0.0");
+    errs = errs + _chk(semver_matches(pre1, "^1.2.0", 6) == 0, "^1.2.0 rejects 1.2.0-alpha.1");
+
+    // Caret 0.x rules
+    errs = errs + _chk(semver_matches(v023, "^0.2.3", 6) == 1, "^0.2.3 matches 0.2.3");
+    errs = errs + _chk(semver_matches(v030, "^0.2.3", 6) == 0, "^0.2.3 rejects 0.3.0");
+    errs = errs + _chk(semver_matches(v003, "^0.0.3", 6) == 1, "^0.0.3 matches 0.0.3");
+    errs = errs + _chk(semver_matches(v004, "^0.0.3", 6) == 0, "^0.0.3 rejects 0.0.4");
+
+    // Tilde ~1.2.0
+    errs = errs + _chk(semver_matches(v123, "~1.2.0", 6) == 1, "~1.2.0 matches 1.2.3");
+    errs = errs + _chk(semver_matches(semver_parse("1.3.0", 5), "~1.2.0", 6) == 0, "~1.2.0 rejects 1.3.0");
+
+    // Comparators & exact & wildcard
+    errs = errs + _chk(semver_matches(v123, "=1.2.3", 6) == 1, "=1.2.3 matches 1.2.3");
+    errs = errs + _chk(semver_matches(v120, "=1.2.3", 6) == 0, "=1.2.3 rejects 1.2.0");
+    errs = errs + _chk(semver_matches(v123, "1.2.3", 5) == 1, "1.2.3 matches 1.2.3");
+    errs = errs + _chk(semver_matches(v123, ">=1.2.0", 7) == 1, ">=1.2.0 matches 1.2.3");
+    errs = errs + _chk(semver_matches(v120, ">1.2.0", 6) == 0, ">1.2.0 rejects 1.2.0");
+    errs = errs + _chk(semver_matches(v123, "<=1.2.3", 7) == 1, "<=1.2.3 matches 1.2.3");
+    errs = errs + _chk(semver_matches(v123, "<1.2.3", 6) == 0, "<1.2.3 rejects 1.2.3");
+    errs = errs + _chk(semver_matches(v200, "*", 1) == 1, "* matches 2.0.0");
+    errs = errs + _chk(semver_matches(pre1, "*", 1) == 0, "* rejects prerelease");
+
+    // Invalid versions & constraints
+    errs = errs + _chk(semver_parse("", 0).valid == 0, "reject empty");
+    errs = errs + _chk(semver_parse("1.2", 3).valid == 0, "reject 1.2");
+    errs = errs + _chk(semver_parse("a.b.c", 5).valid == 0, "reject a.b.c");
+    errs = errs + _chk(semver_parse("1.2.3-", 6).valid == 0, "reject trailing dash");
+    errs = errs + _chk(semver_parse("-1.0.0", 6).valid == 0, "reject negative");
+    errs = errs + _chk(semver_matches(v120, "^bad", 4) == -1, "reject bad constraint");
+
+    when errs == 0 { emit "SEMVER_ALL_PASS=33/33\n"; yield 0; }
+    yield errs;
+}

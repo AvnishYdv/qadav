@@ -1,0 +1,229 @@
+// stdlib/semver.ydv
+// Pure-Qadav Semantic Versioning 2.0.0 Parser, Comparator & Range Matcher
+// Zero external dependencies. Supports major.minor.patch[-prerelease], =, ^, ~, >=, >, <=, <, *.
+
+declare i64 @pe_get_byte(i64, i64)
+
+record SemVer ⟦
+    major ↦ int64 ·
+    minor ↦ int64 ·
+    patch ↦ int64 ·
+    has_pre ↦ int64 ·
+    pre_hash ↦ int64 ·
+    pre_num ↦ int64 ·
+    valid ↦ int64 ·
+⟧
+
+process _sv_is_digit(int64 c) -> int64 {
+    when c >= 48 && c <= 57 { yield 1; }
+    yield 0;
+}
+
+process _sv_is_ident_char(int64 c) -> int64 {
+    when (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 46 { yield 1; }
+    yield 0;
+}
+
+process semver_invalid() -> SemVer {
+    yield record_init SemVer { major = 0, minor = 0, patch = 0, has_pre = 0, pre_hash = 0, pre_num = 0, valid = 0 };
+}
+
+process semver_parse(int64 ptr, int64 len) -> SemVer {
+    when ptr == 0 || len <= 0 { yield semver_invalid(); }
+    int64 i = 0;
+    // Parse major
+    when i >= len || _sv_is_digit(pe_get_byte(ptr, i)) == 0 { yield semver_invalid(); }
+    int64 maj = 0;
+    int64 d0 = 0;
+    cycle i < len && _sv_is_digit(pe_get_byte(ptr, i)) == 1 {
+        maj = (maj * 10) + (pe_get_byte(ptr, i) - 48);
+        d0 = d0 + 1;
+        i = i + 1;
+        when d0 > 9 { yield semver_invalid(); }
+    }
+    when i >= len || pe_get_byte(ptr, i) != 46 { yield semver_invalid(); }
+    i = i + 1;
+
+    // Parse minor
+    when i >= len || _sv_is_digit(pe_get_byte(ptr, i)) == 0 { yield semver_invalid(); }
+    int64 min = 0;
+    int64 d1 = 0;
+    cycle i < len && _sv_is_digit(pe_get_byte(ptr, i)) == 1 {
+        min = (min * 10) + (pe_get_byte(ptr, i) - 48);
+        d1 = d1 + 1;
+        i = i + 1;
+        when d1 > 9 { yield semver_invalid(); }
+    }
+    when i >= len || pe_get_byte(ptr, i) != 46 { yield semver_invalid(); }
+    i = i + 1;
+
+    // Parse patch
+    when i >= len || _sv_is_digit(pe_get_byte(ptr, i)) == 0 { yield semver_invalid(); }
+    int64 pat = 0;
+    int64 d2 = 0;
+    cycle i < len && _sv_is_digit(pe_get_byte(ptr, i)) == 1 {
+        pat = (pat * 10) + (pe_get_byte(ptr, i) - 48);
+        d2 = d2 + 1;
+        i = i + 1;
+        when d2 > 9 { yield semver_invalid(); }
+    }
+
+    int64 has_pre = 0;
+    int64 pre_hash = 0;
+    int64 pre_num = 0;
+    when i < len {
+        when pe_get_byte(ptr, i) != 45 { yield semver_invalid(); }
+        i = i + 1;
+        when i >= len { yield semver_invalid(); }
+        has_pre = 1;
+        int64 h = 2166136261;
+        int64 seen_alpha = 0;
+        int64 alpha_cnt = 0;
+        int64 cur_num = 0;
+        int64 last_dot = 1;
+        cycle i < len {
+            int64 ch = pe_get_byte(ptr, i);
+            when _sv_is_ident_char(ch) == 0 { yield semver_invalid(); }
+            when ch == 46 {
+                when last_dot == 1 { yield semver_invalid(); }
+                last_dot = 1;
+                cur_num = 0;
+            } otherwise {
+                last_dot = 0;
+                when _sv_is_digit(ch) == 1 {
+                    cur_num = (cur_num * 10) + (ch - 48);
+                } otherwise {
+                    seen_alpha = 1;
+                    // Fixed 6-slot base-128 lexicographical encoding (order-preserving across lengths)
+                    when alpha_cnt < 6 {
+                        pre_hash = (pre_hash * 128) + ch;
+                        alpha_cnt = alpha_cnt + 1;
+                    }
+                    cur_num = 0;
+                }
+            }
+            h = ((h ^ ch) * 16777619) & 9223372036854775807;
+            i = i + 1;
+        }
+        when last_dot == 1 { yield semver_invalid(); }
+        when seen_alpha == 0 {
+            pre_hash = 0;
+        } otherwise {
+            cycle alpha_cnt < 6 {
+                pre_hash = pre_hash * 128;
+                alpha_cnt = alpha_cnt + 1;
+            }
+        }
+        pre_num = cur_num;
+    }
+    yield record_init SemVer {
+        major = maj,
+        minor = min,
+        patch = pat,
+        has_pre = has_pre,
+        pre_hash = pre_hash,
+        pre_num = pre_num,
+        valid = 1
+    };
+}
+
+process semver_cmp(SemVer a, SemVer b) -> int64 {
+    when a.major < b.major { yield -1; }
+    when a.major > b.major { yield 1; }
+    when a.minor < b.minor { yield -1; }
+    when a.minor > b.minor { yield 1; }
+    when a.patch < b.patch { yield -1; }
+    when a.patch > b.patch { yield 1; }
+    // SemVer 2.0.0: release (has_pre == 0) has higher precedence than prerelease (has_pre == 1)
+    when a.has_pre == 0 && b.has_pre == 1 { yield 1; }
+    when a.has_pre == 1 && b.has_pre == 0 { yield -1; }
+    when a.has_pre == 1 && b.has_pre == 1 {
+        when a.pre_hash < b.pre_hash { yield -1; }
+        when a.pre_hash > b.pre_hash { yield 1; }
+        when a.pre_num < b.pre_num { yield -1; }
+        when a.pre_num > b.pre_num { yield 1; }
+    }
+    yield 0;
+}
+
+// Returns 1 if matches, 0 if does not match, -1 if constraint string is malformed
+process semver_matches(SemVer v, int64 req_ptr, int64 req_len) -> int64 {
+    when v.valid == 0 || req_ptr == 0 || req_len <= 0 { yield -1; }
+    // Wildcard "*"
+    when req_len == 1 && pe_get_byte(req_ptr, 0) == 42 {
+        when v.has_pre == 1 { yield 0; }
+        yield 1;
+    }
+    int64 b0 = pe_get_byte(req_ptr, 0);
+    int64 b1 = 0;
+    when req_len > 1 { b1 = pe_get_byte(req_ptr, 1); }
+
+    // Caret ^X.Y.Z
+    when b0 == 94 {
+        SemVer base = semver_parse(req_ptr + 1, req_len - 1);
+        when base.valid == 0 { yield -1; }
+        when semver_cmp(v, base) < 0 { yield 0; }
+        when v.has_pre == 1 && base.has_pre == 0 { yield 0; }
+        SemVer upper = record_init SemVer { major = base.major + 1, minor = 0, patch = 0, has_pre = 0, pre_hash = 0, pre_num = 0, valid = 1 };
+        when base.major == 0 {
+            when base.minor > 0 {
+                upper = record_init SemVer { major = 0, minor = base.minor + 1, patch = 0, has_pre = 0, pre_hash = 0, pre_num = 0, valid = 1 };
+            } otherwise {
+                upper = record_init SemVer { major = 0, minor = 0, patch = base.patch + 1, has_pre = 0, pre_hash = 0, pre_num = 0, valid = 1 };
+            }
+        }
+        when semver_cmp(v, upper) < 0 { yield 1; }
+        yield 0;
+    }
+
+    // Tilde ~X.Y.Z
+    when b0 == 126 {
+        SemVer base2 = semver_parse(req_ptr + 1, req_len - 1);
+        when base2.valid == 0 { yield -1; }
+        when semver_cmp(v, base2) < 0 { yield 0; }
+        when v.has_pre == 1 && base2.has_pre == 0 { yield 0; }
+        SemVer upper2 = record_init SemVer { major = base2.major, minor = base2.minor + 1, patch = 0, has_pre = 0, pre_hash = 0, pre_num = 0, valid = 1 };
+        when semver_cmp(v, upper2) < 0 { yield 1; }
+        yield 0;
+    }
+
+    // >=X.Y.Z or <=X.Y.Z
+    when b0 == 62 && b1 == 61 {
+        SemVer gte = semver_parse(req_ptr + 2, req_len - 2);
+        when gte.valid == 0 { yield -1; }
+        when semver_cmp(v, gte) >= 0 { yield 1; }
+        yield 0;
+    }
+    when b0 == 60 && b1 == 61 {
+        SemVer lte = semver_parse(req_ptr + 2, req_len - 2);
+        when lte.valid == 0 { yield -1; }
+        when semver_cmp(v, lte) <= 0 { yield 1; }
+        yield 0;
+    }
+
+    // >X.Y.Z or <X.Y.Z or =X.Y.Z
+    when b0 == 62 {
+        SemVer gt = semver_parse(req_ptr + 1, req_len - 1);
+        when gt.valid == 0 { yield -1; }
+        when semver_cmp(v, gt) > 0 { yield 1; }
+        yield 0;
+    }
+    when b0 == 60 {
+        SemVer lt = semver_parse(req_ptr + 1, req_len - 1);
+        when lt.valid == 0 { yield -1; }
+        when semver_cmp(v, lt) < 0 { yield 1; }
+        yield 0;
+    }
+    when b0 == 61 {
+        SemVer eq = semver_parse(req_ptr + 1, req_len - 1);
+        when eq.valid == 0 { yield -1; }
+        when semver_cmp(v, eq) == 0 { yield 1; }
+        yield 0;
+    }
+
+    // Exact X.Y.Z
+    SemVer ex = semver_parse(req_ptr, req_len);
+    when ex.valid == 0 { yield -1; }
+    when semver_cmp(v, ex) == 0 { yield 1; }
+    yield 0;
+}
