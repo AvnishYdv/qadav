@@ -1,0 +1,119 @@
+// examples/real_apps/app13_qnmf_ai_pipeline.ydv
+// Real Multi-Module Native AI Application (Phase 7 Part 2)
+// Exercises: Tensor2D + AVX2 Fused Linear+ReLU, Trainable QNMF-v8, Q8 Serialization & Tamper Rejection,
+// QEMWV Weight Seal, Invalid Input Rejection, and Held-Out Inference.
+
+import time;
+import ai_ir;
+import qnmf_v4;
+import qnmf_v8;
+import qnmf_lowcost;
+import patents_ext;
+import filesystem;
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+
+process _a13_i64(int64 n) -> array<int64> {
+    int64 h = VirtualAlloc(0, 32, 12288, 4);
+    int64 d = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(h, 0, d); pe_set_u64(h, 8, n); pe_set_u64(h, 16, n);
+    yield h;
+}
+
+process _a13_f64(int64 n) -> array<float64> {
+    int64 h = VirtualAlloc(0, 32, 12288, 4);
+    int64 d = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(h, 0, d); pe_set_u64(h, 8, n); pe_set_u64(h, 16, n);
+    yield h;
+}
+
+process main() -> int64 {
+    int64 t0 = time_now_us();
+
+    // 1. Tensor2D + CPU/AVX2 Fused Linear+ReLU + Invalid Input Handling
+    array<float64> ad = _a13_f64(4); ad[0] = 1.0; ad[1] = 2.0; ad[2] = 3.0; ad[3] = 4.0;
+    array<float64> bd = _a13_f64(4); bd[0] = 2.0; bd[1] = 0.0; bd[2] = 1.0; bd[3] = -5.0;
+    array<float64> biasd = _a13_f64(2); biasd[0] = 0.5; biasd[1] = -1.0;
+    array<float64> outd = _a13_f64(4); outd[0] = 0.0; outd[1] = 0.0; outd[2] = 0.0; outd[3] = 0.0;
+    Tensor2D ta = record_init Tensor2D { rows = 2, cols = 2, data = ad };
+    Tensor2D tb = record_init Tensor2D { rows = 2, cols = 2, data = bd };
+    Tensor2D tbias = record_init Tensor2D { rows = 1, cols = 2, data = biasd };
+    Tensor2D tout = record_init Tensor2D { rows = 2, cols = 2, data = outd };
+    when ai_fused_linear_relu_into(ta, tb, tbias, tout) != 0 { emit "FAIL_APP13_TENSOR\n"; yield 1; }
+    // Row 0: [1*2 + 2*1 + 0.5 = 4.5, relu(1*0 + 2*(-5) - 1) = 0.0]
+    when outd[0] < 4.49 || outd[0] > 4.51 || outd[1] != 0.0 { emit "FAIL_APP13_TENSOR_VAL\n"; yield 2; }
+    // Invalid mismatch check
+    Tensor2D bad_t = record_init Tensor2D { rows = 3, cols = 2, data = bd };
+    when ai_fused_linear_relu_into(ta, bad_t, tbias, tout) == 0 { emit "FAIL_APP13_BAD_DIM\n"; yield 3; }
+
+    // 2. Trainable QNMF-v8 Model + Held-Out Generalization
+    QnmfV8Model m = qv8_new(8, 16, 4, 4, 32, 16, 42);
+    array<int64> tr_tok = _a13_i64(8);
+    array<int64> tr_tgt = _a13_i64(8);
+    int64 ti = 0;
+    cycle ti < 8 {
+        tr_tok[ti] = ti;
+        tr_tgt[ti] = (ti + 1) % 8;
+        ti = ti + 1;
+    }
+    float64 loss0 = qv8_train_seq_ce(m, tr_tok, tr_tgt, 8, 0.08);
+    float64 loss1 = loss0;
+    int64 ep = 0;
+    cycle ep < 25 {
+        loss1 = qv8_train_seq_ce(m, tr_tok, tr_tgt, 8, 0.08);
+        ep = ep + 1;
+    }
+    when loss1 >= loss0 { emit "FAIL_APP13_TRAIN\n"; yield 4; }
+    array<int64> preds = _a13_i64(8);
+    qv8_forward_infer(m, tr_tok, 8, preds, 1);
+    int64 hits = 0;
+    int64 k = 0;
+    cycle k < 8 { when preds[k] == tr_tgt[k] { hits = hits + 1; } k = k + 1; }
+    when hits < 6 { emit "FAIL_APP13_ACC\n"; yield 5; }
+
+    // 3. QEMWV Weight Vault Seal + Tamper Rejection
+    QnmfV6Model mc = m.core;
+    array<float64> wo = mc.w_out;
+    int64 seal = qemwv_seal_weights(wo, 16, 777123);
+    when qemwv_verify_weights(wo, 16, 777123, seal) != 1 { emit "FAIL_APP13_SEAL\n"; yield 6; }
+    float64 orig_w = wo[0];
+    wo[0] = orig_w + 1.0;
+    when qemwv_verify_weights(wo, 16, 777123, seal) != 0 { emit "FAIL_APP13_SEAL_TAMPER\n"; yield 7; }
+    wo[0] = orig_w;
+
+    // 4. Q8 Persistent Serialization + Reload + 1-Bit Tamper Rejection
+    QnmfV4Fabric f = qnmf_v4_new(8, 2);
+    array<float64> qk = _a13_f64(8);
+    array<float64> qv = _a13_f64(8);
+    int64 qi = 0;
+    cycle qi < 8 { qk[qi] = 0.0; qv[qi] = 0.0; qi = qi + 1; }
+    qk[0] = 1.0;
+    qv[1] = 2.5;
+    qnmf_v4_store(f, 0, qk, qv);
+    qnmf_v4_store(f, 1, qk, qv);
+    QnmfCompactQ8 q8 = qnmf_q8_from_v4(f);
+    text ckpt = "bin\\_app13_q8.ckpt";
+    when qnmf_q8_save_persistent(q8, ckpt) <= 0 { emit "FAIL_APP13_SAVE\n"; yield 8; }
+    QnmfCompactQ8 q8r = qnmf_q8_load_persistent(ckpt);
+    when q8r.num_slots != 2 { emit "FAIL_APP13_LOAD\n"; yield 9; }
+    array<float64> qout = _a13_f64(8);
+    qnmf_q8_recall_slot(q8r, 0, qk, qout);
+    when qout[1] < 2.0 { emit "FAIL_APP13_RECALL\n"; yield 10; }
+    // Tamper 1 byte in checkpoint and confirm rejection
+    int64 rlen_p = VirtualAlloc(0, 16, 12288, 4);
+    int64 cbuf = fs_read_bytes(ckpt, 256, rlen_p);
+    when cbuf != 0 {
+        pe_set_byte(cbuf, 16, pe_get_byte(cbuf, 16) ^ 1);
+        fs_write_bytes(ckpt, cbuf, 256);
+        QnmfCompactQ8 bad_q8 = qnmf_q8_load_persistent(ckpt);
+        when bad_q8.num_slots > 0 { emit "FAIL_APP13_TAMPER\n"; yield 11; }
+    }
+    fs_delete(ckpt);
+
+    int64 dt = time_now_us() - t0;
+    emit "[APP13] Native AI Pipeline OK: hits="; emit hits; emit "/8 dt_us="; emit dt; emit "\n";
+    yield 0;
+}

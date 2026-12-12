@@ -145,7 +145,7 @@ process chan_create⦅int64 capacity⦆ → int64 ⟦
     // Bound capacity to prevent int64 byte-size overflow (64 + cap * 16) and OOM
     when cap ≻ 67108864 ⟦ yield 0 · ⟧
     int64 bytes ↦ 64 ⊕ (cap ⊗ 16) ·
-    int64 ch ↦ qadav_alloc⦅bytes⦆ ·
+    int64 ch ↦ VirtualAlloc⦅0 ⸴ bytes ⸴ 12288 ⸴ 4⦆ ·
     when ch ≡ 0 ⟦ yield 0 · ⟧
     pe_set_u64⦅ch ⸴ 0 ⸴ cap⦆ ·
     pe_set_u64⦅ch ⸴ 8 ⸴ 0⦆ ·
@@ -164,7 +164,7 @@ process chan_create⦅int64 capacity⦆ → int64 ⟦
 
 process chan_destroy⦅int64 ch⦆ → int64 ⟦
     when ch ≡ 0 ⟦ yield 0 · ⟧
-    when atomic_add64⦅ch ⊕ 40 ⸴ 0⦆ ≠ 1128812878 ⟦ yield 0 ⊖ 1 · ⟧
+    when atomic_cas64⦅ch ⊕ 40 ⸴ 1128812878 ⸴ 0⦆ ≠ 1128812878 ⟦ yield 0 ⊖ 1 · ⟧
     atomic_cas64⦅ch ⊕ 24 ⸴ 0 ⸴ 1⦆ ·
     int64 wait_spins ↦ 0 ·
     cycle wait_spins ≺ 1000000 ⟦
@@ -172,7 +172,6 @@ process chan_destroy⦅int64 ch⦆ → int64 ⟦
         cpu_pause⦅⦆ ·
         wait_spins ← wait_spins ⊕ 1 ·
     ⟧
-    pe_set_u64⦅ch ⸴ 40 ⸴ 0⦆ ·
     int64 ok ↦ VirtualFree⦅ch ⸴ 0 ⸴ 32768⦆ ·
     yield ok ·
 ⟧
@@ -185,7 +184,7 @@ process chan_close⦅int64 ch⦆ → int64 ⟦
 
 process chan_send⦅int64 ch ⸴ int64 val⦆ → int64 ⟦
     when ch ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
-    when atomic_add64⦅ch ⊕ 40 ⸴ 0⦆ ≠ 1128812878 ⟦ yield 0 ⊖ 1 · ⟧
+    when atomic_cas64⦅ch ⊕ 40 ⸴ 1128812878 ⸴ 0⦆ ≠ 1128812878 ⟦ yield 0 ⊖ 1 · ⟧
     atomic_add64⦅ch ⊕ 32 ⸴ 1⦆ ·
     int64 cap ↦ atomic_add64⦅ch ⸴ 0⦆ ·
     when cap ≼ 0 ⟦ atomic_add64⦅ch ⊕ 32 ⸴ 0 ⊖ 1⦆ · yield 0 ⊖ 1 · ⟧
@@ -246,7 +245,7 @@ process spin_unlock⦅int64 lock_ptr⦆ → int64 ⟦
 process chan_recv⦅int64 ch ⸴ int64 out_val_ptr⦆ → int64 ⟦
     when ch ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when out_val_ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
-    when atomic_add64⦅ch ⊕ 40 ⸴ 0⦆ ≠ 1128812878 ⟦ yield 0 ⊖ 1 · ⟧
+    when atomic_cas64⦅ch ⊕ 40 ⸴ 1128812878 ⸴ 0⦆ ≠ 1128812878 ⟦ yield 0 ⊖ 1 · ⟧
     atomic_add64⦅ch ⊕ 32 ⸴ 1⦆ ·
     int64 cap ↦ atomic_add64⦅ch ⸴ 0⦆ ·
     when cap ≼ 0 ⟦ atomic_add64⦅ch ⊕ 32 ⸴ 0 ⊖ 1⦆ · yield 0 ⊖ 1 · ⟧

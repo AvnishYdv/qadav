@@ -1,0 +1,225 @@
+// tests/test_p9_breakthrough.ydv
+// Phase 9 Breakthrough Research Experiments (Multi-Seed, Controlled Baseline, Failure-Mode Analysis)
+// Tests SGR-SM (Surprise-Gated Rank-Adaptive Spectral Memory) and AMDER (Adaptive Multi-Depth Equilibrium Refinement)
+
+import time;
+import qnmf_p9_research;
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _p9t_i64(int64 n) -> array<int64> {
+    int64 h = VirtualAlloc(0, 32, 12288, 4);
+    int64 d = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(h, 0, d); pe_set_u64(h, 8, n); pe_set_u64(h, 16, n);
+    yield h;
+}
+
+process _p9t_cos(array<float64> a, array<float64> b, int64 d) -> float64 {
+    float64 dot = 0.0; float64 na = 0.00000001; float64 nb = 0.00000001;
+    int64 i = 0;
+    cycle i < d {
+        dot = dot + (a[i] * b[i]);
+        na = na + (a[i] * a[i]);
+        nb = nb + (b[i] * b[i]);
+        i = i + 1;
+    }
+    yield dot / (_p9_sqrt(na) * _p9_sqrt(nb));
+}
+
+process _p9t_gen_vec(array<float64> v, int64 d, int64 seed) -> int64 {
+    int64 s = seed;
+    int64 i = 0;
+    cycle i < d {
+        s = ((s * 1103515245) + 12345) & 2147483647;
+        v[i] = (((s - 1073741824) * 1.0) / 1073741824.0);
+        i = i + 1;
+    }
+    yield s;
+}
+
+process _run_sgr_ablation(int64 dim, int64 n_seeds, float64 tau, float64 lam, array<int64> out_stats) -> int64 {
+    int64 ret_a_ok = 0;
+    int64 ret_b_ok = 0;
+    int64 acq_c_ok = 0;
+    int64 tot_writes = 0;
+    int64 tot_skips = 0;
+    int64 total_pairs = n_seeds * 4;
+
+    array<float64> k = _p9_alloc_f64(dim);
+    array<float64> v = _p9_alloc_f64(dim);
+    array<float64> qout = _p9_alloc_f64(dim);
+
+    int64 s = 0;
+    cycle s < n_seeds {
+        int64 base_seed = 100 + (s * 97);
+        SgrSmMemory m = sgr_new(dim, tau, lam, 0.90);
+
+        // Task A (4 items, trained 3 passes to test redundant-write skipping)
+        int64 p = 0;
+        cycle p < 3 {
+            int64 i = 0;
+            cycle i < 4 {
+                _p9t_gen_vec(k, dim, base_seed + (i * 13));
+                _p9t_gen_vec(v, dim, base_seed + 500 + (i * 17));
+                sgr_step(m, k, v);
+                i = i + 1;
+            }
+            p = p + 1;
+        }
+        // Task B (16 new distractor items, 1 pass — heavy interference stress)
+        int64 i = 0;
+        cycle i < 16 {
+            _p9t_gen_vec(k, dim, base_seed + 1000 + (i * 19));
+            _p9t_gen_vec(v, dim, base_seed + 1500 + (i * 23));
+            sgr_step(m, k, v);
+            i = i + 1;
+        }
+        // Task C (4 new items, 1 pass)
+        i = 0;
+        cycle i < 4 {
+            _p9t_gen_vec(k, dim, base_seed + 2000 + (i * 29));
+            _p9t_gen_vec(v, dim, base_seed + 2500 + (i * 31));
+            sgr_step(m, k, v);
+            i = i + 1;
+        }
+
+        // Evaluate Task A, B, C retention WITHOUT oracle task ID
+        i = 0;
+        cycle i < 4 {
+            _p9t_gen_vec(k, dim, base_seed + (i * 13));
+            _p9t_gen_vec(v, dim, base_seed + 500 + (i * 17));
+            sgr_recall(m, k, qout);
+            when _p9t_cos(qout, v, dim) >= 0.70 { ret_a_ok = ret_a_ok + 1; }
+
+            _p9t_gen_vec(k, dim, base_seed + 1000 + (i * 19));
+            _p9t_gen_vec(v, dim, base_seed + 1500 + (i * 23));
+            sgr_recall(m, k, qout);
+            when _p9t_cos(qout, v, dim) >= 0.70 { ret_b_ok = ret_b_ok + 1; }
+
+            _p9t_gen_vec(k, dim, base_seed + 2000 + (i * 29));
+            _p9t_gen_vec(v, dim, base_seed + 2500 + (i * 31));
+            sgr_recall(m, k, qout);
+            when _p9t_cos(qout, v, dim) >= 0.70 { acq_c_ok = acq_c_ok + 1; }
+            i = i + 1;
+        }
+        tot_writes = tot_writes + m.writes;
+        tot_skips = tot_skips + m.skips;
+        sgr_free(m);
+        s = s + 1;
+    }
+    _p9_free_arr(k);
+    _p9_free_arr(v);
+    _p9_free_arr(qout);
+    out_stats[0] = (ret_a_ok * 100) / total_pairs;
+    out_stats[1] = (ret_b_ok * 100) / total_pairs;
+    out_stats[2] = (acq_c_ok * 100) / total_pairs;
+    out_stats[3] = (tot_skips * 100) / (tot_writes + tot_skips);
+    yield 0;
+}
+
+process main() -> int64 {
+    int64 t0 = time_now_us();
+    array<int64> st = _p9t_i64(4);
+
+    // 1. SGR-SM vs Dense Un-Gated Baseline (dim=32, 5 seeds, 12 items = 3 tasks x 4 items, no oracle task-ID)
+    int64 tb0 = time_now_us();
+    _run_sgr_ablation(32, 5, 0.0, 0.0, st);
+    int64 base_us = time_now_us() - tb0;
+    emit "SGR_BASELINE_D32_5SEEDS: RET_A="; emit st[0]; emit "% RET_B="; emit st[1];
+    emit "% ACQ_C="; emit st[2]; emit "% SKIP="; emit st[3]; emit "% US="; emit base_us; emit "\n";
+
+    int64 ts0 = time_now_us();
+    _run_sgr_ablation(32, 5, 0.35, 1.50, st);
+    int64 sgr_us = time_now_us() - ts0;
+    emit "SGR_SM_D32_5SEEDS:       RET_A="; emit st[0]; emit "% RET_B="; emit st[1];
+    emit "% ACQ_C="; emit st[2]; emit "% SKIP="; emit st[3]; emit "% US="; emit sgr_us; emit "\n";
+
+    // 2. Honest Failure Mode: Over-Capacity Saturation (K = 16 items in dim = 8 matrix)
+    SgrSmMemory m_sat = sgr_new(8, 0.15, 0.50, 0.90);
+    array<float64> ks = _p9_alloc_f64(8);
+    array<float64> vs = _p9_alloc_f64(8);
+    array<float64> qo = _p9_alloc_f64(8);
+    int64 i = 0;
+    cycle i < 16 {
+        _p9t_gen_vec(ks, 8, 500 + (i * 11));
+        _p9t_gen_vec(vs, 8, 900 + (i * 13));
+        sgr_step(m_sat, ks, vs);
+        i = i + 1;
+    }
+    int64 sat_hits = 0;
+    i = 0;
+    cycle i < 16 {
+        _p9t_gen_vec(ks, 8, 500 + (i * 11));
+        _p9t_gen_vec(vs, 8, 900 + (i * 13));
+        sgr_recall(m_sat, ks, qo);
+        when _p9t_cos(qo, vs, 8) >= 0.70 { sat_hits = sat_hits + 1; }
+        i = i + 1;
+    }
+    sgr_free(m_sat);
+    _p9_free_arr(ks); _p9_free_arr(vs); _p9_free_arr(qo);
+    emit "SGR_OVERCAPACITY_FAIL_MODE (K=16, D=8): RECALL="; emit sat_hits; emit "/16\n";
+
+    // 3. AMDER Adaptive Multi-Depth Equilibrium Refinement (5 seeds)
+    int64 easy_tot_d = 0;
+    int64 hard_tot_d = 0;
+    int64 easy_ok = 0;
+    int64 ood_unc = 0;
+    array<float64> ax = _p9_alloc_f64(8);
+    array<float64> logits = _p9_alloc_f64(4);
+    array<int64> astats = _p9t_i64(2);
+
+    int64 sd = 0;
+    cycle sd < 5 {
+        AmderNet net = amder_new(8, 4, 4, 0.45, 0.80, 42 + (sd * 17));
+        // Train 20 epochs on 4 class prototypes
+        int64 ep = 0;
+        cycle ep < 20 {
+            int64 c = 0;
+            cycle c < 4 {
+                int64 j = 0;
+                cycle j < 8 { ax[j] = 0.0; j = j + 1; }
+                ax[c * 2] = 1.5;
+                ax[(c * 2) + 1] = 1.5;
+                amder_train_step(net, ax, c, 0.12);
+                c = c + 1;
+            }
+            ep = ep + 1;
+        }
+        // Test Easy (clean prototype) vs Hard (ambiguous blend of cls 0 & cls 1) vs OOD (zero)
+        int64 c = 0;
+        cycle c < 4 {
+            int64 j = 0;
+            cycle j < 8 { ax[j] = 0.0; j = j + 1; }
+            ax[c * 2] = 1.5; ax[(c * 2) + 1] = 1.5;
+            int64 pred = amder_forward(net, ax, logits, astats);
+            when pred == c { easy_ok = easy_ok + 1; }
+            easy_tot_d = easy_tot_d + astats[0];
+            c = c + 1;
+        }
+        // Hard ambiguous sample (blend between class 0 and class 1)
+        int64 j = 0;
+        cycle j < 8 { ax[j] = 0.0; j = j + 1; }
+        ax[0] = 0.75; ax[1] = 0.75; ax[2] = 0.72; ax[3] = 0.72;
+        amder_forward(net, ax, logits, astats);
+        hard_tot_d = hard_tot_d + astats[0];
+
+        // OOD zero input -> should fail to meet margin (astats[1] == 0)
+        j = 0;
+        cycle j < 8 { ax[j] = 0.0; j = j + 1; }
+        amder_forward(net, ax, logits, astats);
+        when astats[1] == 0 { ood_unc = ood_unc + 1; }
+
+        amder_free(net);
+        sd = sd + 1;
+    }
+    _p9_free_arr(ax); _p9_free_arr(logits);
+    emit "AMDER_5SEEDS: EASY_ACC="; emit easy_ok; emit "/20";
+    emit " EASY_AVG_DEPTH_X10="; emit ((easy_tot_d * 10) / 20);
+    emit " HARD_AVG_DEPTH_X10="; emit ((hard_tot_d * 10) / 5);
+    emit " OOD_UNCERTAIN="; emit ood_unc; emit "/5\n";
+
+    emit "P9_TOTAL_US="; emit (time_now_us() - t0); emit "\n";
+    yield 0;
+}
