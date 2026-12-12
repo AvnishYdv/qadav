@@ -1,0 +1,405 @@
+// stdlib/qnmf_p9_research.ydv
+// Phase 9 Original Computational Research Prototypes (Pure Qadav)
+// 1. SGR-SM: Surprise-Gated Rank-Adaptive Spectral Memory (O(1) sequence memory, sparse write, EWC-free interference bound)
+// 2. AMDER: Adaptive Multi-Depth Equilibrium Refinement (state-drift + calibrated-margin dynamic depth)
+
+import nn_native;
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _p9_alloc_f64(int64 n) -> array<float64> {
+    int64 cnt = n;
+    when cnt <= 0 { cnt = 1; }
+    int64 h = VirtualAlloc(0, 32, 12288, 4);
+    int64 d = VirtualAlloc(0, (cnt + 1) * 8, 12288, 4);
+    when h == 0 || d == 0 {
+        when h != 0 { VirtualFree(h, 0, 32768); }
+        when d != 0 { VirtualFree(d, 0, 32768); }
+        array<float64> emp = [];
+        yield emp;
+    }
+    pe_set_u64(h, 0, d);
+    pe_set_u64(h, 8, cnt);
+    pe_set_u64(h, 16, cnt);
+    yield h;
+}
+
+process _p9_free_arr(array<float64> a) -> int64 {
+    int64 d = pe_get_u64(a, 0);
+    when d != 0 { VirtualFree(d, 0, 32768); }
+    VirtualFree(a, 0, 32768);
+    yield 0;
+}
+
+process _p9_sqrt(float64 x) -> float64 {
+    when x <= 0.0 { yield 0.0; }
+    float64 g = x;
+    when g < 1.0 { g = 1.0; }
+    int64 it = 0;
+    cycle it < 10 {
+        g = 0.5 * (g + (x / g));
+        it = it + 1;
+    }
+    yield g;
+}
+
+process _p9_silu(float64 x) -> float64 {
+    float64 ax = x;
+    when ax < 0.0 { ax = -ax; }
+    float64 sig = 0.5 + ((0.5 * x) / (1.0 + ax));
+    yield x * sig;
+}
+
+process _p9_dsilu(float64 x) -> float64 {
+    float64 ax = x;
+    when ax < 0.0 { ax = -ax; }
+    float64 denom = 1.0 + ax;
+    float64 sig = 0.5 + ((0.5 * x) / denom);
+    float64 dsig = 0.5 / (denom * denom);
+    yield sig + (x * dsig);
+}
+
+// ============================================================================
+// 1. SGR-SM: Surprise-Gated Rank-Adaptive Spectral Memory
+// ============================================================================
+record SgrSmMemory {
+    dim        = int64;
+    tau_surp   = float64;
+    lambda_ewc = float64;
+    lr         = float64;
+    writes     = int64;
+    skips      = int64;
+    mat        = array<float64>;
+    usage      = array<float64>;
+    k_norm     = array<float64>;
+    pred_buf   = array<float64>;
+}
+
+process sgr_new(int64 dim, float64 tau_surp, float64 lambda_ewc, float64 lr) -> SgrSmMemory {
+    int64 d = dim;
+    when d <= 0 { d = 16; }
+    array<float64> mat = _p9_alloc_f64(d * d);
+    array<float64> usage = _p9_alloc_f64(d * d);
+    array<float64> kn = _p9_alloc_f64(d);
+    array<float64> pb = _p9_alloc_f64(d);
+    yield record_init SgrSmMemory {
+        dim = d, tau_surp = tau_surp, lambda_ewc = lambda_ewc, lr = lr,
+        writes = 0, skips = 0, mat = mat, usage = usage, k_norm = kn, pred_buf = pb
+    };
+}
+
+process sgr_free(SgrSmMemory m) -> int64 {
+    _p9_free_arr(m.mat);
+    _p9_free_arr(m.usage);
+    _p9_free_arr(m.k_norm);
+    _p9_free_arr(m.pred_buf);
+    yield 0;
+}
+
+process sgr_step(SgrSmMemory m, array<float64> k_in, array<float64> v_in) -> int64 {
+    int64 d = m.dim;
+    when d <= 0 { yield -1; }
+    array<float64> mat = m.mat;
+    array<float64> usage = m.usage;
+    array<float64> kn = m.k_norm;
+    array<float64> pb = m.pred_buf;
+
+    // 1. Normalize key k_in -> k_norm
+    float64 k2 = 0.00000001;
+    int64 j = 0;
+    cycle j < d {
+        float64 kv = k_in[j];
+        k2 = k2 + (kv * kv);
+        j = j + 1;
+    }
+    float64 inv_k = 1.0 / _p9_sqrt(k2);
+    j = 0;
+    cycle j < d {
+        kn[j] = k_in[j] * inv_k;
+        j = j + 1;
+    }
+
+    // 2. Readout p = M * k_norm and compute surprise energy s = ||v - p||^2 / (||v||^2 + eps)
+    float64 err2 = 0.0;
+    float64 v2 = 0.00000001;
+    int64 i = 0;
+    cycle i < d {
+        float64 acc = 0.0;
+        int64 roff = i * d;
+        j = 0;
+        cycle j < d {
+            acc = acc + (mat[roff + j] * kn[j]);
+            j = j + 1;
+        }
+        pb[i] = acc;
+        float64 vi = v_in[i];
+        float64 ei = vi - acc;
+        err2 = err2 + (ei * ei);
+        v2 = v2 + (vi * vi);
+        i = i + 1;
+    }
+    float64 surprise = err2 / v2;
+
+    // 3. Information-sensitive sparse gate: skip redundant write if surprise < tau_surp
+    when surprise < m.tau_surp {
+        m.skips = m.skips + 1;
+        yield 0;
+    }
+
+    // 4. Energy-normalized plasticity with usage-protected consolidation
+    float64 gate = surprise / (1.0 + surprise);
+    float64 eta = m.lr * gate;
+    float64 lam = m.lambda_ewc;
+    i = 0;
+    cycle i < d {
+        float64 ei = v_in[i] - pb[i];
+        int64 roff = i * d;
+        j = 0;
+        cycle j < d {
+            float64 kj = kn[j];
+            float64 u = usage[roff + j];
+            float64 prot = 1.0 / (1.0 + (lam * u));
+            mat[roff + j] = mat[roff + j] + (eta * prot * ei * kj);
+            usage[roff + j] = u + (kj * kj);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    m.writes = m.writes + 1;
+    yield 1;
+}
+
+process sgr_recall(SgrSmMemory m, array<float64> q_in, array<float64> out_v) -> int64 {
+    int64 d = m.dim;
+    when d <= 0 { yield -1; }
+    array<float64> mat = m.mat;
+    array<float64> kn = m.k_norm;
+    float64 q2 = 0.00000001;
+    int64 j = 0;
+    cycle j < d {
+        float64 qv = q_in[j];
+        q2 = q2 + (qv * qv);
+        j = j + 1;
+    }
+    float64 inv_q = 1.0 / _p9_sqrt(q2);
+    j = 0;
+    cycle j < d {
+        kn[j] = q_in[j] * inv_q;
+        j = j + 1;
+    }
+    int64 i = 0;
+    cycle i < d {
+        float64 acc = 0.0;
+        int64 roff = i * d;
+        j = 0;
+        cycle j < d {
+            acc = acc + (mat[roff + j] * kn[j]);
+            j = j + 1;
+        }
+        out_v[i] = acc;
+        i = i + 1;
+    }
+    yield 0;
+}
+
+// ============================================================================
+// 2. AMDER: Adaptive Multi-Depth Equilibrium Refinement
+// ============================================================================
+record AmderNet {
+    dim        = int64;
+    out_dim    = int64;
+    max_depth  = int64;
+    eps_eq     = float64;
+    min_margin = float64;
+    w1         = array<float64>;
+    w2         = array<float64>;
+    w_out      = array<float64>;
+    h_cur      = array<float64>;
+    h_prev     = array<float64>;
+    z_hid      = array<float64>;
+    a_hid      = array<float64>;
+    delta_h    = array<float64>;
+}
+
+process _p9_init_rng(array<float64> arr, int64 n, int64 seed, float64 scale) -> int64 {
+    int64 s = seed;
+    int64 i = 0;
+    cycle i < n {
+        s = ((s * 1103515245) + 12345) & 2147483647;
+        arr[i] = (((s - 1073741824) * 1.0) / 1073741824.0) * scale;
+        i = i + 1;
+    }
+    yield s;
+}
+
+process amder_new(int64 dim, int64 out_dim, int64 max_depth, float64 eps_eq, float64 min_margin, int64 seed) -> AmderNet {
+    int64 d = dim;
+    int64 od = out_dim;
+    int64 kd = max_depth;
+    when d <= 0 { d = 16; }
+    when od < 2 { od = 4; }
+    when kd <= 0 { kd = 4; }
+    array<float64> w1 = _p9_alloc_f64(d * d);
+    array<float64> w2 = _p9_alloc_f64(d * d);
+    array<float64> wo = _p9_alloc_f64(od * d);
+    int64 r = _p9_init_rng(w1, d * d, seed, 0.25);
+    r = _p9_init_rng(w2, d * d, r, 0.25);
+    r = _p9_init_rng(wo, od * d, r, 0.35);
+    yield record_init AmderNet {
+        dim = d, out_dim = od, max_depth = kd, eps_eq = eps_eq, min_margin = min_margin,
+        w1 = w1, w2 = w2, w_out = wo,
+        h_cur = _p9_alloc_f64(d), h_prev = _p9_alloc_f64(d),
+        z_hid = _p9_alloc_f64(d), a_hid = _p9_alloc_f64(d), delta_h = _p9_alloc_f64(d)
+    };
+}
+
+process amder_free(AmderNet net) -> int64 {
+    _p9_free_arr(net.w1);
+    _p9_free_arr(net.w2);
+    _p9_free_arr(net.w_out);
+    _p9_free_arr(net.h_cur);
+    _p9_free_arr(net.h_prev);
+    _p9_free_arr(net.z_hid);
+    _p9_free_arr(net.a_hid);
+    _p9_free_arr(net.delta_h);
+    yield 0;
+}
+
+process amder_forward(AmderNet net, array<float64> x, array<float64> logits_out, array<int64> stats_out) -> int64 {
+    int64 d = net.dim;
+    int64 od = net.out_dim;
+    array<float64> hc = net.h_cur;
+    array<float64> hp = net.h_prev;
+    array<float64> zh = net.z_hid;
+    array<float64> ah = net.a_hid;
+    array<float64> dh = net.delta_h;
+    array<float64> w1 = net.w1;
+    array<float64> w2 = net.w2;
+    array<float64> wo = net.w_out;
+
+    int64 i = 0;
+    cycle i < d { hc[i] = x[i]; i = i + 1; }
+
+    int64 best_cls = 0;
+    int64 depth_used = 0;
+    int64 converged = 0;
+    int64 k = 0;
+    cycle k < net.max_depth {
+        i = 0;
+        cycle i < d { hp[i] = hc[i]; i = i + 1; }
+
+        // zh = W1 * hp; ah = silu(zh)
+        i = 0;
+        cycle i < d {
+            float64 acc1 = 0.0;
+            int64 ro1 = i * d;
+            int64 j = 0;
+            cycle j < d { acc1 = acc1 + (w1[ro1 + j] * hp[j]); j = j + 1; }
+            zh[i] = acc1;
+            ah[i] = _p9_silu(acc1);
+            i = i + 1;
+        }
+        // dh = W2 * ah, then RMS-normalized residual step hc = hp + 0.5 * norm(dh)
+        float64 sq = 0.000001;
+        i = 0;
+        cycle i < d {
+            float64 acc2 = 0.0;
+            int64 ro2 = i * d;
+            int64 j = 0;
+            cycle j < d { acc2 = acc2 + (w2[ro2 + j] * ah[j]); j = j + 1; }
+            dh[i] = acc2;
+            sq = sq + (acc2 * acc2);
+            i = i + 1;
+        }
+        float64 inv_rms = 1.0 / _p9_sqrt(sq / (d * 1.0));
+        float64 diff2 = 0.0;
+        float64 cur2 = 0.00000001;
+        i = 0;
+        cycle i < d {
+            float64 step_v = 0.35 * dh[i] * inv_rms;
+            float64 nv = hp[i] + step_v;
+            hc[i] = nv;
+            diff2 = diff2 + (step_v * step_v);
+            cur2 = cur2 + (nv * nv);
+            i = i + 1;
+        }
+        float64 drift = _p9_sqrt(diff2 / cur2);
+
+        // Compute logits = W_out * hc and margin = top1 - top2
+        float64 top1 = -1000000000.0;
+        float64 top2 = -1000000000.0;
+        int64 c = 0;
+        cycle c < od {
+            float64 lacc = 0.0;
+            int64 roc = c * d;
+            i = 0;
+            cycle i < d { lacc = lacc + (wo[roc + i] * hc[i]); i = i + 1; }
+            logits_out[c] = lacc;
+            when lacc > top1 {
+                top2 = top1;
+                top1 = lacc;
+                best_cls = c;
+            } otherwise {
+                when lacc > top2 { top2 = lacc; }
+            }
+            c = c + 1;
+        }
+        float64 margin = top1 - top2;
+        depth_used = k + 1;
+        when drift < net.eps_eq && margin >= net.min_margin {
+            converged = 1;
+            break;
+        }
+        k = k + 1;
+    }
+    stats_out[0] = depth_used;
+    stats_out[1] = converged;
+    yield best_cls;
+}
+
+process amder_train_step(AmderNet net, array<float64> x, int64 target_cls, float64 lr) -> float64 {
+    int64 d = net.dim;
+    int64 od = net.out_dim;
+    array<float64> logits = _p9_alloc_f64(od);
+    int64 st_mem = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u64(st_mem, 0, st_mem + 32);
+    pe_set_u64(st_mem, 8, 2);
+    pe_set_u64(st_mem, 16, 2);
+    array<int64> st = st_mem;
+    int64 _p = amder_forward(net, x, logits, st);
+    VirtualFree(st_mem, 0, 32768);
+
+    // Cross-entropy / softmax gradient on W_out * hc
+    float64 ml = logits[0];
+    int64 c = 1;
+    cycle c < od { when logits[c] > ml { ml = logits[c]; } c = c + 1; }
+    float64 se = 0.0;
+    c = 0;
+    cycle c < od {
+        logits[c] = nn_exp_f64(logits[c] - ml);
+        se = se + logits[c];
+        c = c + 1;
+    }
+    float64 loss = 0.0 - nn_ln_f64((logits[target_cls] / se) + 0.000000001);
+
+    array<float64> hc = net.h_cur;
+    array<float64> wo = net.w_out;
+    c = 0;
+    cycle c < od {
+        float64 prob = logits[c] / se;
+        float64 dz = prob;
+        when c == target_cls { dz = dz - 1.0; }
+        int64 roc = c * d;
+        int64 i = 0;
+        cycle i < d {
+            wo[roc + i] = wo[roc + i] - (lr * dz * hc[i]);
+            i = i + 1;
+        }
+        c = c + 1;
+    }
+    _p9_free_arr(logits);
+    yield loss;
+}
