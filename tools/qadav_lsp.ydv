@@ -1,6 +1,8 @@
 // tools/qadav_lsp.ydv
-// Qadav Native Language Server Protocol (LSP) Server (M103)
-// Real JSON-RPC 2.0 Content-Length Framing, Compiler Diagnostics (--check), Symbols, Hover, Definition & Completion.
+// Qadav Native Language Server Protocol (LSP) Server — Mission 1 Complete
+// JSON-RPC 2.0 Content-Length framing, multi-doc workspace (open/change/close), qyn_native.exe --check diagnostics,
+// lexer-aware symbol/scope scanning (skips //, /* */, "..."), documentSymbol, hover, definition,
+// rename (local + multi-file), references (local + multi-file), formatting, codeAction, completion & error handling.
 
 declare i64 @GetStdHandle(i64)
 declare i64 @ReadFile(i64, i64, i64, i64, i64)
@@ -16,407 +18,1147 @@ declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 declare void @pe_set_u32(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
 
-process _lsp_cstr_len⦅int64 p⦆ → int64 ⟦
-    int64 n ↦ 0 ·
-    cycle pe_get_byte⦅p ⸴ n⦆ ≠ 0 ⟦ n ← n ⊕ 1 · ⟧
-    yield n ·
-⟧
+process _lsp_cstr_len(int64 p) -> int64 {
+    int64 n = 0;
+    cycle pe_get_byte(p, n) != 0 { n = n + 1; }
+    yield n;
+}
 
-process _lsp_append_bytes⦅int64 dst ⸴ int64 pos ⸴ int64 src ⸴ int64 len⦆ → int64 ⟦
-    int64 i ↦ 0 ·
-    cycle i ≺ len ⟦
-        pe_set_byte⦅dst ⸴ pos ⊕ i ⸴ pe_get_byte⦅src ⸴ i⦆⦆ ·
-        i ← i ⊕ 1 ·
-    ⟧
-    yield pos ⊕ len ·
-⟧
+process _lsp_append_bytes(int64 dst, int64 pos, int64 src, int64 len) -> int64 {
+    int64 i = 0;
+    cycle i < len { pe_set_byte(dst, pos + i, pe_get_byte(src, i)); i = i + 1; }
+    yield pos + len;
+}
 
-process _lsp_append_cstr⦅int64 dst ⸴ int64 pos ⸴ text s⦆ → int64 ⟦
-    yield _lsp_append_bytes⦅dst ⸴ pos ⸴ s ⸴ _lsp_cstr_len⦅s⦆⦆ ·
-⟧
+process _lsp_append_cstr(int64 dst, int64 pos, text s) -> int64 {
+    yield _lsp_append_bytes(dst, pos, s, _lsp_cstr_len(s));
+}
 
-process _lsp_append_i64⦅int64 dst ⸴ int64 pos ⸴ int64 v⦆ → int64 ⟦
-    when v ≡ 0 ⟦ pe_set_byte⦅dst ⸴ pos ⸴ 48⦆ · yield pos ⊕ 1 · ⟧
-    int64 n ↦ v · int64 p ↦ pos ·
-    when n ≺ 0 ⟦ pe_set_byte⦅dst ⸴ p ⸴ 45⦆ · p ← p ⊕ 1 · n ← 0 ⊖ n · ⟧
-    int64 tmp ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
-    int64 dc ↦ 0 ·
-    cycle n ≻ 0 ⟦
-        int64 q ↦ n ⊘ 10 ·
-        pe_set_byte⦅tmp ⸴ dc ⸴ 48 ⊕ (n ⊖ (q ⊗ 10))⦆ ·
-        dc ← dc ⊕ 1 · n ← q ·
-    ⟧
-    int64 k ↦ dc ⊖ 1 ·
-    cycle k ≽ 0 ⟦ pe_set_byte⦅dst ⸴ p ⸴ pe_get_byte⦅tmp ⸴ k⦆⦆ · p ← p ⊕ 1 · k ← k ⊖ 1 · ⟧
-    VirtualFree⦅tmp ⸴ 0 ⸴ 32768⦆ ·
-    yield p ·
-⟧
+process _lsp_append_json_str(int64 dst, int64 pos, int64 src, int64 len) -> int64 {
+    int64 p = pos;
+    int64 i = 0;
+    cycle i < len {
+        int64 c = pe_get_byte(src, i);
+        when c == 34 || c == 92 {
+            pe_set_byte(dst, p, 92); pe_set_byte(dst, p + 1, c); p = p + 2;
+        } otherwise { when c == 10 {
+            pe_set_byte(dst, p, 92); pe_set_byte(dst, p + 1, 110); p = p + 2;
+        } otherwise { when c == 13 {
+            pe_set_byte(dst, p, 92); pe_set_byte(dst, p + 1, 114); p = p + 2;
+        } otherwise { when c == 9 {
+            pe_set_byte(dst, p, 92); pe_set_byte(dst, p + 1, 116); p = p + 2;
+        } otherwise {
+            pe_set_byte(dst, p, c); p = p + 1;
+        } } } }
+        i = i + 1;
+    }
+    yield p;
+}
 
-process _lsp_find_sub⦅int64 hay ⸴ int64 hlen ⸴ text needle⦆ → int64 ⟦
-    int64 nlen ↦ _lsp_cstr_len⦅needle⦆ ·
-    when nlen ≼ 0 ∨ hlen ≺ nlen ⟦ yield 0 ⊖ 1 · ⟧
-    int64 i ↦ 0 ·
-    cycle i ≼ hlen ⊖ nlen ⟦
-        int64 ok ↦ 1 · int64 j ↦ 0 ·
-        cycle j ≺ nlen ⟦
-            when pe_get_byte⦅hay ⸴ i ⊕ j⦆ ≠ pe_get_byte⦅needle ⸴ j⦆ ⟦ ok ← 0 · break · ⟧
-            j ← j ⊕ 1 ·
-        ⟧
-        when ok ≡ 1 ⟦ yield i · ⟧
-        i ← i ⊕ 1 ·
-    ⟧
-    yield 0 ⊖ 1 ·
-⟧
+process _lsp_append_i64(int64 dst, int64 pos, int64 v) -> int64 {
+    when v == 0 { pe_set_byte(dst, pos, 48); yield pos + 1; }
+    int64 n = v; int64 p = pos;
+    when n < 0 { pe_set_byte(dst, p, 45); p = p + 1; n = 0 - n; }
+    int64 tmp = VirtualAlloc(0, 32, 12288, 4);
+    int64 dc = 0;
+    cycle n > 0 {
+        int64 q = n / 10;
+        pe_set_byte(tmp, dc, 48 + (n - (q * 10)));
+        dc = dc + 1; n = q;
+    }
+    int64 k = dc - 1;
+    cycle k >= 0 { pe_set_byte(dst, p, pe_get_byte(tmp, k)); p = p + 1; k = k - 1; }
+    VirtualFree(tmp, 0, 32768);
+    yield p;
+}
 
-process _lsp_send_frame⦅int64 h_out ⸴ int64 body ⸴ int64 blen⦆ → int64 ⟦
-    int64 hdr ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
-    int64 p ↦ 0 ·
-    p ← _lsp_append_cstr⦅hdr ⸴ p ⸴ "Content-Length: "⦆ ·
-    p ← _lsp_append_i64⦅hdr ⸴ p ⸴ blen⦆ ·
-    pe_set_byte⦅hdr ⸴ p ⸴ 13⦆ · pe_set_byte⦅hdr ⸴ p ⊕ 1 ⸴ 10⦆ ·
-    pe_set_byte⦅hdr ⸴ p ⊕ 2 ⸴ 13⦆ · pe_set_byte⦅hdr ⸴ p ⊕ 3 ⸴ 10⦆ ·
-    p ← p ⊕ 4 ·
-    int64 wr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
-    WriteFile⦅h_out ⸴ hdr ⸴ p ⸴ wr ⸴ 0⦆ ·
-    WriteFile⦅h_out ⸴ body ⸴ blen ⸴ wr ⸴ 0⦆ ·
-    VirtualFree⦅hdr ⸴ 0 ⸴ 32768⦆ ·
-    VirtualFree⦅wr ⸴ 0 ⸴ 32768⦆ ·
-    yield 0 ·
-⟧
+process _lsp_mem_eq(int64 a, int64 alen, int64 b, int64 blen) -> int64 {
+    when alen != blen { yield 0; }
+    int64 i = 0;
+    cycle i < alen { when pe_get_byte(a, i) != pe_get_byte(b, i) { yield 0; } i = i + 1; }
+    yield 1;
+}
 
-// Extract JSON integer field "id":123 (returns -1 if missing)
-process _lsp_json_id⦅int64 buf ⸴ int64 len⦆ → int64 ⟦
-    int64 pos ↦ _lsp_find_sub⦅buf ⸴ len ⸴ "\"id\":"⦆ ·
-    when pos ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
-    int64 i ↦ pos ⊕ 5 ·
-    cycle i ≺ len ∧ pe_get_byte⦅buf ⸴ i⦆ ≡ 32 ⟦ i ← i ⊕ 1 · ⟧
-    int64 v ↦ 0 · int64 d ↦ 0 ·
-    cycle i ≺ len ∧ pe_get_byte⦅buf ⸴ i⦆ ≽ 48 ∧ pe_get_byte⦅buf ⸴ i⦆ ≼ 57 ⟦
-        v ← (v ⊗ 10) ⊕ (pe_get_byte⦅buf ⸴ i⦆ ⊖ 48) · d ← d ⊕ 1 · i ← i ⊕ 1 ·
-    ⟧
-    when d ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
-    yield v ·
-⟧
+process _lsp_cstr_eq(int64 a, text b) -> int64 {
+    int64 al = _lsp_cstr_len(a);
+    int64 bl = _lsp_cstr_len(b);
+    yield _lsp_mem_eq(a, al, b, bl);
+}
 
-// Extract JSON string value for a key into out_buf, returns length or -1
-process _lsp_json_str⦅int64 buf ⸴ int64 len ⸴ text key_pat ⸴ int64 out_buf ⸴ int64 max_out⦆ → int64 ⟦
-    int64 pos ↦ _lsp_find_sub⦅buf ⸴ len ⸴ key_pat⦆ ·
-    when pos ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
-    int64 i ↦ pos ⊕ _lsp_cstr_len⦅key_pat⦆ ·
-    cycle i ≺ len ∧ pe_get_byte⦅buf ⸴ i⦆ ≠ 34 ⟦ i ← i ⊕ 1 · ⟧
-    when i ≽ len ⟦ yield 0 ⊖ 1 · ⟧
-    i ← i ⊕ 1 ·
-    int64 oi ↦ 0 ·
-    cycle i ≺ len ∧ oi ≺ max_out ⊖ 1 ⟦
-        int64 c ↦ pe_get_byte⦅buf ⸴ i⦆ ·
-        when c ≡ 34 ⟦ pe_set_byte⦅out_buf ⸴ oi ⸴ 0⦆ · yield oi · ⟧
-        when c ≡ 92 ∧ (i ⊕ 1) ≺ len ⟦
-            int64 nx ↦ pe_get_byte⦅buf ⸴ i ⊕ 1⦆ ·
-            when nx ≡ 110 ⟦ pe_set_byte⦅out_buf ⸴ oi ⸴ 10⦆ · oi ← oi ⊕ 1 · i ← i ⊕ 2 · ⟧
-            otherwise ⟦ when nx ≡ 114 ⟦ pe_set_byte⦅out_buf ⸴ oi ⸴ 13⦆ · oi ← oi ⊕ 1 · i ← i ⊕ 2 · ⟧
-            otherwise ⟦ when nx ≡ 116 ⟦ pe_set_byte⦅out_buf ⸴ oi ⸴ 9⦆ · oi ← oi ⊕ 1 · i ← i ⊕ 2 · ⟧
-            otherwise ⟦ pe_set_byte⦅out_buf ⸴ oi ⸴ nx⦆ · oi ← oi ⊕ 1 · i ← i ⊕ 2 · ⟧ ⟧ ⟧
-        ⟧ otherwise ⟦
-            pe_set_byte⦅out_buf ⸴ oi ⸴ c⦆ · oi ← oi ⊕ 1 · i ← i ⊕ 1 ·
-        ⟧
-    ⟧
-    pe_set_byte⦅out_buf ⸴ oi ⸴ 0⦆ ·
-    yield oi ·
-⟧
+process _lsp_find_sub(int64 hay, int64 hlen, text needle) -> int64 {
+    int64 nlen = _lsp_cstr_len(needle);
+    when nlen <= 0 || hlen < nlen { yield -1; }
+    int64 i = 0;
+    cycle i <= hlen - nlen {
+        int64 ok = 1; int64 j = 0;
+        cycle j < nlen {
+            when pe_get_byte(hay, i + j) != pe_get_byte(needle, j) { ok = 0; break; }
+            j = j + 1;
+        }
+        when ok == 1 { yield i; }
+        i = i + 1;
+    }
+    yield -1;
+}
 
-// Scan synced .ydv source for process/record/variant declarations into sym_buf (up to 64 syms, 128B each: +0=line, +8=kind, +16=name[64])
-process _lsp_index_symbols⦅int64 doc ⸴ int64 dlen ⸴ int64 sym_buf⦆ → int64 ⟦
-    int64 cnt ↦ 0 · int64 line ↦ 0 · int64 i ↦ 0 ·
-    cycle i ≺ dlen ∧ cnt ≺ 64 ⟦
-        int64 c ↦ pe_get_byte⦅doc ⸴ i⦆ ·
-        when c ≡ 10 ⟦ line ← line ⊕ 1 · i ← i ⊕ 1 · ⟧
-        otherwise ⟦
-            int64 matched ↦ 0 ·
-            int64 kind ↦ 0 · int64 kw_len ↦ 0 ·
-            when i ⊕ 8 ≺ dlen ∧ pe_get_byte⦅doc ⸴ i⦆ ≡ 112 ∧ pe_get_byte⦅doc ⸴ i ⊕ 1⦆ ≡ 114 ∧ pe_get_byte⦅doc ⸴ i ⊕ 2⦆ ≡ 111 ∧ pe_get_byte⦅doc ⸴ i ⊕ 3⦆ ≡ 99 ∧ pe_get_byte⦅doc ⸴ i ⊕ 4⦆ ≡ 101 ∧ pe_get_byte⦅doc ⸴ i ⊕ 5⦆ ≡ 115 ∧ pe_get_byte⦅doc ⸴ i ⊕ 6⦆ ≡ 115 ∧ pe_get_byte⦅doc ⸴ i ⊕ 7⦆ ≡ 32 ⟦
-                matched ← 1 · kind ← 12 · kw_len ← 8 ·
-            ⟧
-            when matched ≡ 0 ∧ i ⊕ 7 ≺ dlen ∧ pe_get_byte⦅doc ⸴ i⦆ ≡ 114 ∧ pe_get_byte⦅doc ⸴ i ⊕ 1⦆ ≡ 101 ∧ pe_get_byte⦅doc ⸴ i ⊕ 2⦆ ≡ 99 ∧ pe_get_byte⦅doc ⸴ i ⊕ 3⦆ ≡ 111 ∧ pe_get_byte⦅doc ⸴ i ⊕ 4⦆ ≡ 114 ∧ pe_get_byte⦅doc ⸴ i ⊕ 5⦆ ≡ 100 ∧ pe_get_byte⦅doc ⸴ i ⊕ 6⦆ ≡ 32 ⟦
-                matched ← 1 · kind ← 23 · kw_len ← 7 ·
-            ⟧
-            when matched ≡ 0 ∧ i ⊕ 8 ≺ dlen ∧ pe_get_byte⦅doc ⸴ i⦆ ≡ 118 ∧ pe_get_byte⦅doc ⸴ i ⊕ 1⦆ ≡ 97 ∧ pe_get_byte⦅doc ⸴ i ⊕ 2⦆ ≡ 114 ∧ pe_get_byte⦅doc ⸴ i ⊕ 3⦆ ≡ 105 ∧ pe_get_byte⦅doc ⸴ i ⊕ 4⦆ ≡ 97 ∧ pe_get_byte⦅doc ⸴ i ⊕ 5⦆ ≡ 110 ∧ pe_get_byte⦅doc ⸴ i ⊕ 6⦆ ≡ 116 ∧ pe_get_byte⦅doc ⸴ i ⊕ 7⦆ ≡ 32 ⟦
-                matched ← 1 · kind ← 22 · kw_len ← 8 ·
-            ⟧
-            when matched ≡ 1 ⟦
-                int64 j ↦ i ⊕ kw_len ·
-                cycle j ≺ dlen ∧ pe_get_byte⦅doc ⸴ j⦆ ≡ 32 ⟦ j ← j ⊕ 1 · ⟧
-                int64 soff ↦ cnt ⊗ 128 ·
-                pe_set_u64⦅sym_buf ⸴ soff ⸴ line⦆ ·
-                pe_set_u64⦅sym_buf ⸴ soff ⊕ 8 ⸴ kind⦆ ·
-                int64 ni ↦ 0 ·
-                cycle j ≺ dlen ∧ ni ≺ 60 ⟦
-                    int64 ch ↦ pe_get_byte⦅doc ⸴ j⦆ ·
-                    when (ch ≽ 97 ∧ ch ≼ 122) ∨ (ch ≽ 65 ∧ ch ≼ 90) ∨ (ch ≽ 48 ∧ ch ≼ 57) ∨ ch ≡ 95 ⟦
-                        pe_set_byte⦅sym_buf ⸴ soff ⊕ 16 ⊕ ni ⸴ ch⦆ · ni ← ni ⊕ 1 · j ← j ⊕ 1 ·
-                    ⟧ otherwise ⟦ break · ⟧
-                ⟧
-                pe_set_byte⦅sym_buf ⸴ soff ⊕ 16 ⊕ ni ⸴ 0⦆ ·
-                when ni ≻ 0 ⟦ cnt ← cnt ⊕ 1 · ⟧
-                i ← j ·
-            ⟧ otherwise ⟦ i ← i ⊕ 1 · ⟧
-        ⟧
-    ⟧
-    yield cnt ·
-⟧
+process _lsp_send_frame(int64 h_out, int64 body, int64 blen) -> int64 {
+    int64 hdr = VirtualAlloc(0, 64, 12288, 4);
+    int64 p = _lsp_append_cstr(hdr, 0, "Content-Length: ");
+    p = _lsp_append_i64(hdr, p, blen);
+    pe_set_byte(hdr, p, 13); pe_set_byte(hdr, p + 1, 10);
+    pe_set_byte(hdr, p + 2, 13); pe_set_byte(hdr, p + 3, 10);
+    p = p + 4;
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    WriteFile(h_out, hdr, p, wr, 0);
+    WriteFile(h_out, body, blen, wr, 0);
+    VirtualFree(hdr, 0, 32768);
+    VirtualFree(wr, 0, 32768);
+    yield 0;
+}
 
-// Run qyn_native.exe --check on synced document; returns 0=ok, >0=compiler exit code, -1=compiler not found
-process _lsp_run_compiler_check⦅int64 doc ⸴ int64 dlen ⸴ int64 err_buf ⸴ int64 line_out⦆ → int64 ⟦
-    pe_set_byte⦅err_buf ⸴ 0 ⸴ 0⦆ ·
-    pe_set_u64⦅line_out ⸴ 0 ⸴ 0⦆ ·
-    int64 h ↦ CreateFileA⦅"_qadav_lsp_chk.ydv" ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
-    when h ≡ (0 ⊖ 1) ⟦
-        _lsp_append_cstr⦅err_buf ⸴ 0 ⸴ "Failed to write temporary check file"⦆ ·
-        pe_set_byte⦅err_buf ⸴ 36 ⸴ 0⦆ ·
-        yield 0 ⊖ 1 ·
-    ⟧
-    int64 wr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
-    WriteFile⦅h ⸴ doc ⸴ dlen ⸴ wr ⸴ 0⦆ ·
-    VirtualFree⦅wr ⸴ 0 ⸴ 32768⦆ ·
-    CloseHandle⦅h⦆ ·
+process _lsp_json_int_after(int64 buf, int64 len, text key_pat, int64 start_pos) -> int64 {
+    when start_pos < 0 || start_pos >= len { yield -1; }
+    int64 rel = _lsp_find_sub(buf + start_pos, len - start_pos, key_pat);
+    when rel < 0 { yield -1; }
+    int64 i = start_pos + rel + _lsp_cstr_len(key_pat);
+    cycle i < len && (pe_get_byte(buf, i) == 32 || pe_get_byte(buf, i) == 9) { i = i + 1; }
+    int64 v = 0; int64 d = 0;
+    cycle i < len && pe_get_byte(buf, i) >= 48 && pe_get_byte(buf, i) <= 57 {
+        v = (v * 10) + (pe_get_byte(buf, i) - 48); d = d + 1; i = i + 1;
+    }
+    when d == 0 { yield -1; }
+    yield v;
+}
 
-    int64 sa ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
-    pe_set_u32⦅sa ⸴ 0 ⸴ 24⦆ ·
-    pe_set_u64⦅sa ⸴ 8 ⸴ 0⦆ ·
-    pe_set_u32⦅sa ⸴ 16 ⸴ 1⦆ ·
-    int64 h_err ↦ CreateFileA⦅"_qadav_lsp_err.txt" ⸴ 1073741824 ⸴ 3 ⸴ sa ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+process _lsp_json_id(int64 buf, int64 len) -> int64 {
+    yield _lsp_json_int_after(buf, len, "\"id\":", 0);
+}
 
-    int64 si ↦ VirtualAlloc⦅0 ⸴ 128 ⸴ 12288 ⸴ 4⦆ ·
-    int64 pi ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
-    pe_set_u32⦅si ⸴ 0 ⸴ 104⦆ ·
-    int64 inh ↦ 0 ·
-    when h_err ≠ (0 ⊖ 1) ⟦
-        pe_set_u32⦅si ⸴ 60 ⸴ 256⦆ ·
-        pe_set_u64⦅si ⸴ 88 ⸴ h_err⦆ ·
-        pe_set_u64⦅si ⸴ 96 ⸴ h_err⦆ ·
-        inh ← 1 ·
-    ⟧
+process _lsp_json_str(int64 buf, int64 len, text key_pat, int64 out_buf, int64 max_out) -> int64 {
+    int64 pos = _lsp_find_sub(buf, len, key_pat);
+    when pos < 0 { pe_set_byte(out_buf, 0, 0); yield -1; }
+    int64 i = pos + _lsp_cstr_len(key_pat);
+    cycle i < len && (pe_get_byte(buf, i) == 32 || pe_get_byte(buf, i) == 9) { i = i + 1; }
+    when i >= len || pe_get_byte(buf, i) != 34 { pe_set_byte(out_buf, 0, 0); yield -1; }
+    i = i + 1;
+    int64 oi = 0;
+    cycle i < len && oi < max_out - 1 {
+        int64 c = pe_get_byte(buf, i);
+        when c == 34 { pe_set_byte(out_buf, oi, 0); yield oi; }
+        when c == 92 && (i + 1) < len {
+            int64 nx = pe_get_byte(buf, i + 1);
+            when nx == 110 { pe_set_byte(out_buf, oi, 10); oi = oi + 1; i = i + 2; }
+            otherwise { when nx == 114 { pe_set_byte(out_buf, oi, 13); oi = oi + 1; i = i + 2; }
+            otherwise { when nx == 116 { pe_set_byte(out_buf, oi, 9); oi = oi + 1; i = i + 2; }
+            otherwise { pe_set_byte(out_buf, oi, nx); oi = oi + 1; i = i + 2; } } }
+        } otherwise {
+            pe_set_byte(out_buf, oi, c); oi = oi + 1; i = i + 1;
+        }
+    }
+    pe_set_byte(out_buf, 0, 0);
+    yield -1;
+}
 
-    int64 cl ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
-    int64 cp ↦ _lsp_append_cstr⦅cl ⸴ 0 ⸴ "bin\\qyn_native.exe --check _qadav_lsp_chk.ydv"⦆ ·
-    pe_set_byte⦅cl ⸴ cp ⸴ 0⦆ ·
-    int64 ok ↦ CreateProcessA⦅0 ⸴ cl ⸴ 0 ⸴ 0 ⸴ inh ⸴ 134217728 ⸴ 0 ⸴ 0 ⸴ si ⸴ pi⦆ ·
-    when ok ≡ 0 ⟦
-        cp ← _lsp_append_cstr⦅cl ⸴ 0 ⸴ "qyn_native.exe --check _qadav_lsp_chk.ydv"⦆ ·
-        pe_set_byte⦅cl ⸴ cp ⸴ 0⦆ ·
-        ok ← CreateProcessA⦅0 ⸴ cl ⸴ 0 ⸴ 0 ⸴ inh ⸴ 134217728 ⸴ 0 ⸴ 0 ⸴ si ⸴ pi⦆ ·
-    ⟧
-    when h_err ≠ (0 ⊖ 1) ⟦ CloseHandle⦅h_err⦆ · ⟧
+process _lsp_is_id_start(int64 c) -> int64 {
+    when (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 { yield 1; }
+    yield 0;
+}
 
-    int64 rc ↦ 0 ⊖ 1 ·
-    when ok ≠ 0 ⟦
-        int64 hproc ↦ pe_get_byte⦅pi ⸴ 0⦆ ⊕ (pe_get_byte⦅pi ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 3⦆ ⊗ 16777216) ⊕ ((pe_get_byte⦅pi ⸴ 4⦆ ⊕ (pe_get_byte⦅pi ⸴ 5⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 6⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 7⦆ ⊗ 16777216)) ⊗ 4294967296) ·
-        int64 hthr ↦ pe_get_byte⦅pi ⸴ 8⦆ ⊕ (pe_get_byte⦅pi ⸴ 9⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 10⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 11⦆ ⊗ 16777216) ⊕ ((pe_get_byte⦅pi ⸴ 12⦆ ⊕ (pe_get_byte⦅pi ⸴ 13⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 14⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 15⦆ ⊗ 16777216)) ⊗ 4294967296) ·
-        WaitForSingleObject⦅hproc ⸴ 5000⦆ ·
-        int64 ec ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
-        GetExitCodeProcess⦅hproc ⸴ ec⦆ ·
-        rc ← pe_get_byte⦅ec ⸴ 0⦆ ⊕ (pe_get_byte⦅ec ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅ec ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅ec ⸴ 3⦆ ⊗ 16777216) ·
-        CloseHandle⦅hproc⦆ ·
-        CloseHandle⦅hthr⦆ ·
-    ⟧ otherwise ⟦
-        int64 ep ↦ _lsp_append_cstr⦅err_buf ⸴ 0 ⸴ "Compiler not found (qyn_native.exe)"⦆ ·
-        pe_set_byte⦅err_buf ⸴ ep ⸴ 0⦆ ·
-    ⟧
+process _lsp_is_id_char(int64 c) -> int64 {
+    when (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 { yield 1; }
+    yield 0;
+}
 
-    when rc ≻ 0 ⟦
-        int64 gen_rd ↦ 0 ⊖ 2147483648 ·
-        int64 hr ↦ CreateFileA⦅"_qadav_lsp_err.txt" ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
-        when hr ≠ (0 ⊖ 1) ⟦
-            int64 nr2 ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
-            int64 rbuf ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
-            pe_set_u32⦅nr2 ⸴ 0 ⸴ 0⦆ ·
-            ReadFile⦅hr ⸴ rbuf ⸴ 500 ⸴ nr2 ⸴ 0⦆ ·
-            CloseHandle⦅hr⦆ ·
-            int64 rlen ↦ pe_get_byte⦅nr2 ⸴ 0⦆ ⊕ (pe_get_byte⦅nr2 ⸴ 1⦆ ⊗ 256) ·
-            int64 lp ↦ _lsp_find_sub⦅rbuf ⸴ rlen ⸴ "line "⦆ ·
-            when lp ≽ 0 ⟦
-                int64 li ↦ lp ⊕ 5 · int64 lnum ↦ 0 ·
-                cycle li ≺ rlen ∧ pe_get_byte⦅rbuf ⸴ li⦆ ≽ 48 ∧ pe_get_byte⦅rbuf ⸴ li⦆ ≼ 57 ⟦
-                    lnum ← (lnum ⊗ 10) ⊕ (pe_get_byte⦅rbuf ⸴ li⦆ ⊖ 48) · li ← li ⊕ 1 ·
-                ⟧
-                when lnum ≻ 0 ⟦ pe_set_u64⦅line_out ⸴ 0 ⸴ lnum ⊖ 1⦆ · ⟧
-            ⟧
-            int64 ei ↦ 0 · int64 eo ↦ 0 ·
-            cycle ei ≺ rlen ∧ eo ≺ 480 ⟦
-                int64 ch ↦ pe_get_byte⦅rbuf ⸴ ei⦆ ·
-                when ch ≡ 34 ⟦ ch ← 39 · ⟧
-                when ch ≡ 92 ⟦ ch ← 47 · ⟧
-                when ch ≺ 32 ∨ ch ≡ 96 ⟦ ch ← 32 · ⟧
-                pe_set_byte⦅err_buf ⸴ eo ⸴ ch⦆ ·
-                eo ← eo ⊕ 1 · ei ← ei ⊕ 1 ·
-            ⟧
-            cycle eo ≻ 0 ∧ pe_get_byte⦅err_buf ⸴ eo ⊖ 1⦆ ≡ 32 ⟦ eo ← eo ⊖ 1 · ⟧
-            pe_set_byte⦅err_buf ⸴ eo ⸴ 0⦆ ·
-        ⟧
-        when _lsp_cstr_len⦅err_buf⦆ ≡ 0 ⟦
-            int64 ep2 ↦ _lsp_append_cstr⦅err_buf ⸴ 0 ⸴ "Qadav compiler check failed"⦆ ·
-            pe_set_byte⦅err_buf ⸴ ep2 ⸴ 0⦆ ·
-        ⟧
-    ⟧
-    DeleteFileA⦅"_qadav_lsp_chk.ydv"⦆ ·
-    DeleteFileA⦅"_qadav_lsp_err.txt"⦆ ·
-    VirtualFree⦅sa ⸴ 0 ⸴ 32768⦆ ·
-    VirtualFree⦅si ⸴ 0 ⸴ 32768⦆ ·
-    VirtualFree⦅pi ⸴ 0 ⸴ 32768⦆ ·
-    VirtualFree⦅cl ⸴ 0 ⸴ 32768⦆ ·
-    yield rc ·
-⟧
+process _lsp_valid_ident(int64 buf, int64 len) -> int64 {
+    when len <= 0 || len > 60 { yield 0; }
+    when _lsp_is_id_start(pe_get_byte(buf, 0)) == 0 { yield 0; }
+    int64 i = 1;
+    cycle i < len { when _lsp_is_id_char(pe_get_byte(buf, i)) == 0 { yield 0; } i = i + 1; }
+    yield 1;
+}
 
-process main⦅⦆ → int64 ⟦
-    int64 h_in ↦ GetStdHandle⦅0 ⊖ 10⦆ ·
-    int64 h_out ↦ GetStdHandle⦅0 ⊖ 11⦆ ·
-    int64 raw ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
-    int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
-    int64 doc ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
-    int64 uri ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
-    int64 sym_buf ↦ VirtualAlloc⦅0 ⸴ 8192 ⸴ 12288 ⸴ 4⦆ ·
-    int64 out ↦ VirtualAlloc⦅0 ⸴ 16384 ⸴ 12288 ⸴ 4⦆ ·
-    int64 ch_b ↦ VirtualAlloc⦅0 ⸴ 8 ⸴ 12288 ⸴ 4⦆ ·
-    int64 err_buf ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
-    int64 line_out ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
-    int64 dlen ↦ 0 · int64 sym_cnt ↦ 0 · int64 raw_len ↦ 0 ·
+process _lsp_is_keyword(int64 buf, int64 len) -> int64 {
+    when len < 2 || len > 10 { yield 0; }
+    when _lsp_mem_eq(buf, len, "process", 7) == 1 || _lsp_mem_eq(buf, len, "record", 6) == 1 || _lsp_mem_eq(buf, len, "variant", 7) == 1 { yield 1; }
+    when _lsp_mem_eq(buf, len, "when", 4) == 1 || _lsp_mem_eq(buf, len, "otherwise", 9) == 1 || _lsp_mem_eq(buf, len, "cycle", 5) == 1 { yield 1; }
+    when _lsp_mem_eq(buf, len, "yield", 5) == 1 || _lsp_mem_eq(buf, len, "int64", 5) == 1 || _lsp_mem_eq(buf, len, "float64", 7) == 1 { yield 1; }
+    when _lsp_mem_eq(buf, len, "text", 4) == 1 || _lsp_mem_eq(buf, len, "array", 5) == 1 || _lsp_mem_eq(buf, len, "import", 6) == 1 { yield 1; }
+    when _lsp_mem_eq(buf, len, "declare", 7) == 1 || _lsp_mem_eq(buf, len, "break", 5) == 1 || _lsp_mem_eq(buf, len, "continue", 8) == 1 { yield 1; }
+    when _lsp_mem_eq(buf, len, "match", 5) == 1 || _lsp_mem_eq(buf, len, "for", 3) == 1 || _lsp_mem_eq(buf, len, "in", 2) == 1 { yield 1; }
+    yield 0;
+}
 
-    cycle 1 ≡ 1 ⟦
-        // Read header until \r\n\r\n
-        raw_len ← 0 ·
-        int64 got_hdr ↦ 0 ·
-        cycle raw_len ≺ 4096 ⟦
-            pe_set_u32⦅nr ⸴ 0 ⸴ 0⦆ ·
-            int64 ok1 ↦ ReadFile⦅h_in ⸴ ch_b ⸴ 1 ⸴ nr ⸴ 0⦆ ·
-            when ok1 ≡ 0 ∨ pe_get_byte⦅nr ⸴ 0⦆ ≡ 0 ⟦ break · ⟧
-            pe_set_byte⦅raw ⸴ raw_len ⸴ pe_get_byte⦅ch_b ⸴ 0⦆⦆ ·
-            raw_len ← raw_len ⊕ 1 ·
-            when raw_len ≽ 4 ∧ pe_get_byte⦅raw ⸴ raw_len ⊖ 4⦆ ≡ 13 ∧ pe_get_byte⦅raw ⸴ raw_len ⊖ 3⦆ ≡ 10 ∧ pe_get_byte⦅raw ⸴ raw_len ⊖ 2⦆ ≡ 13 ∧ pe_get_byte⦅raw ⸴ raw_len ⊖ 1⦆ ≡ 10 ⟦
-                got_hdr ← 1 · break ·
-            ⟧
-        ⟧
-        when got_hdr ≡ 0 ⟦ break · ⟧
-        int64 cl_pos ↦ _lsp_find_sub⦅raw ⸴ raw_len ⸴ "Content-Length:"⦆ ·
-        when cl_pos ≺ 0 ⟦ break · ⟧
-        int64 ci ↦ cl_pos ⊕ 15 ·
-        cycle ci ≺ raw_len ∧ pe_get_byte⦅raw ⸴ ci⦆ ≡ 32 ⟦ ci ← ci ⊕ 1 · ⟧
-        int64 clen ↦ 0 ·
-        cycle ci ≺ raw_len ∧ pe_get_byte⦅raw ⸴ ci⦆ ≽ 48 ∧ pe_get_byte⦅raw ⸴ ci⦆ ≼ 57 ⟦
-            clen ← (clen ⊗ 10) ⊕ (pe_get_byte⦅raw ⸴ ci⦆ ⊖ 48) · ci ← ci ⊕ 1 ·
-        ⟧
-        when clen ≼ 0 ∨ clen ≻ 60000 ⟦ break · ⟧
-        int64 read_tot ↦ 0 ·
-        cycle read_tot ≺ clen ⟦
-            pe_set_u32⦅nr ⸴ 0 ⸴ 0⦆ ·
-            int64 ok2 ↦ ReadFile⦅h_in ⸴ raw ⊕ read_tot ⸴ clen ⊖ read_tot ⸴ nr ⸴ 0⦆ ·
-            int64 got ↦ pe_get_byte⦅nr ⸴ 0⦆ ⊕ (pe_get_byte⦅nr ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅nr ⸴ 2⦆ ⊗ 65536) ·
-            when ok2 ≡ 0 ∨ got ≡ 0 ⟦ break · ⟧
-            read_tot ← read_tot ⊕ got ·
-        ⟧
-        int64 req_id ↦ _lsp_json_id⦅raw ⸴ read_tot⦆ ·
-        int64 op ↦ 0 ·
+// Validate basic JSON object shape: first non-space byte is '{', balanced quotes & braces
+process _lsp_json_sanity(int64 buf, int64 len) -> int64 {
+    when len <= 0 { yield 0; }
+    int64 i = 0;
+    cycle i < len && (pe_get_byte(buf, i) == 32 || pe_get_byte(buf, i) == 9 || pe_get_byte(buf, i) == 10 || pe_get_byte(buf, i) == 13) { i = i + 1; }
+    when i >= len || pe_get_byte(buf, i) != 123 { yield 0; }
+    int64 depth = 0; int64 in_str = 0;
+    cycle i < len {
+        int64 c = pe_get_byte(buf, i);
+        when in_str == 1 {
+            when c == 92 && (i + 1) < len { i = i + 2; }
+            otherwise { when c == 34 { in_str = 0; } i = i + 1; }
+        } otherwise {
+            when c == 34 { in_str = 1; }
+            when c == 123 { depth = depth + 1; }
+            when c == 125 { depth = depth - 1; when depth < 0 { yield 0; } }
+            i = i + 1;
+        }
+    }
+    when in_str != 0 || depth != 0 { yield 0; }
+    yield 1;
+}
 
-        when _lsp_find_sub⦅raw ⸴ read_tot ⸴ "\"initialize\""⦆ ≽ 0 ⟦
-            op ← _lsp_append_cstr⦅out ⸴ 0 ⸴ "{\"jsonrpc\":\"2.0\",\"id\":"⦆ ·
-            op ← _lsp_append_i64⦅out ⸴ op ⸴ req_id⦆ ·
-            op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}}}}"⦆ ·
-            _lsp_send_frame⦅h_out ⸴ out ⸴ op⦆ ·
-        ⟧ otherwise ⟦ when _lsp_find_sub⦅raw ⸴ read_tot ⸴ "\"textDocument/didOpen\""⦆ ≽ 0 ∨ _lsp_find_sub⦅raw ⸴ read_tot ⸴ "\"textDocument/didChange\""⦆ ≽ 0 ⟦
-            _lsp_json_str⦅raw ⸴ read_tot ⸴ "\"uri\":" ⸴ uri ⸴ 1000⦆ ·
-            int64 dl ↦ _lsp_json_str⦅raw ⸴ read_tot ⸴ "\"text\":" ⸴ doc ⸴ 60000⦆ ·
-            when dl ≽ 0 ⟦
-                dlen ← dl ·
-                sym_cnt ← _lsp_index_symbols⦅doc ⸴ dlen ⸴ sym_buf⦆ ·
-                int64 chk_rc ↦ _lsp_run_compiler_check⦅doc ⸴ dlen ⸴ err_buf ⸴ line_out⦆ ·
-                op ← _lsp_append_cstr⦅out ⸴ 0 ⸴ "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\""⦆ ·
-                op ← _lsp_append_bytes⦅out ⸴ op ⸴ uri ⸴ _lsp_cstr_len⦅uri⦆⦆ ·
-                when chk_rc ≡ 0 ⟦
-                    op ← _lsp_append_cstr⦅out ⸴ op ⸴ "\",\"diagnostics\":[]}}"⦆ ·
-                ⟧ otherwise ⟦
-                    int64 dline ↦ pe_get_byte⦅line_out ⸴ 0⦆ ⊕ (pe_get_byte⦅line_out ⸴ 1⦆ ⊗ 256) ·
-                    op ← _lsp_append_cstr⦅out ⸴ op ⸴ "\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":"⦆ ·
-                    op ← _lsp_append_i64⦅out ⸴ op ⸴ dline⦆ ·
-                    op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"character\":0},\"end\":{\"line\":"⦆ ·
-                    op ← _lsp_append_i64⦅out ⸴ op ⸴ dline⦆ ·
-                    op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"character\":1}},\"severity\":1,\"source\":\"qyn_native\",\"message\":\"Qadav compiler check failed: "⦆ ·
-                    op ← _lsp_append_bytes⦅out ⸴ op ⸴ err_buf ⸴ _lsp_cstr_len⦅err_buf⦆⦆ ·
-                    op ← _lsp_append_cstr⦅out ⸴ op ⸴ " (code="⦆ ·
-                    op ← _lsp_append_i64⦅out ⸴ op ⸴ chk_rc⦆ ·
-                    op ← _lsp_append_cstr⦅out ⸴ op ⸴ ")\"}]}}"⦆ ·
-                ⟧
-                _lsp_send_frame⦅h_out ⸴ out ⸴ op⦆ ·
-            ⟧
-        ⟧ otherwise ⟦ when _lsp_find_sub⦅raw ⸴ read_tot ⸴ "\"textDocument/documentSymbol\""⦆ ≽ 0 ⟦
-            op ← _lsp_append_cstr⦅out ⸴ 0 ⸴ "{\"jsonrpc\":\"2.0\",\"id\":"⦆ ·
-            op ← _lsp_append_i64⦅out ⸴ op ⸴ req_id⦆ ·
-            op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"result\":["⦆ ·
-            int64 si2 ↦ 0 ·
-            cycle si2 ≺ sym_cnt ⟦
-                when si2 ≻ 0 ⟦ pe_set_byte⦅out ⸴ op ⸴ 44⦆ · op ← op ⊕ 1 · ⟧
-                int64 soff2 ↦ si2 ⊗ 128 ·
-                int64 sln ↦ pe_get_byte⦅sym_buf ⸴ soff2⦆ ⊕ (pe_get_byte⦅sym_buf ⸴ soff2 ⊕ 1⦆ ⊗ 256) ·
-                int64 skd ↦ pe_get_byte⦅sym_buf ⸴ soff2 ⊕ 8⦆ ·
-                op ← _lsp_append_cstr⦅out ⸴ op ⸴ "{\"name\":\""⦆ ·
-                op ← _lsp_append_bytes⦅out ⸴ op ⸴ sym_buf ⊕ soff2 ⊕ 16 ⸴ _lsp_cstr_len⦅sym_buf ⊕ soff2 ⊕ 16⦆⦆ ·
-                op ← _lsp_append_cstr⦅out ⸴ op ⸴ "\",\"kind\":"⦆ ·
-                op ← _lsp_append_i64⦅out ⸴ op ⸴ skd⦆ ·
-                op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"location\":{\"uri\":\""⦆ ·
-                op ← _lsp_append_bytes⦅out ⸴ op ⸴ uri ⸴ _lsp_cstr_len⦅uri⦆⦆ ·
-                op ← _lsp_append_cstr⦅out ⸴ op ⸴ "\",\"range\":{\"start\":{\"line\":"⦆ ·
-                op ← _lsp_append_i64⦅out ⸴ op ⸴ sln⦆ ·
-                op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"character\":0},\"end\":{\"line\":"⦆ ·
-                op ← _lsp_append_i64⦅out ⸴ op ⸴ sln⦆ ·
-                op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"character\":1}}}}"⦆ ·
-                si2 ← si2 ⊕ 1 ·
-            ⟧
-            op ← _lsp_append_cstr⦅out ⸴ op ⸴ "]}"⦆ ·
-            _lsp_send_frame⦅h_out ⸴ out ⸴ op⦆ ·
-        ⟧ otherwise ⟦ when _lsp_find_sub⦅raw ⸴ read_tot ⸴ "\"textDocument/completion\""⦆ ≽ 0 ⟦
-            op ← _lsp_append_cstr⦅out ⸴ 0 ⸴ "{\"jsonrpc\":\"2.0\",\"id\":"⦆ ·
-            op ← _lsp_append_i64⦅out ⸴ op ⸴ req_id⦆ ·
-            op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"result\":[{\"label\":\"process\",\"kind\":14},{\"label\":\"record\",\"kind\":14},{\"label\":\"variant\",\"kind\":14},{\"label\":\"int64\",\"kind\":25},{\"label\":\"float64\",\"kind\":25}"⦆ ·
-            int64 ci2 ↦ 0 ·
-            cycle ci2 ≺ sym_cnt ⟦
-                int64 coff2 ↦ ci2 ⊗ 128 ·
-                op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",{\"label\":\""⦆ ·
-                op ← _lsp_append_bytes⦅out ⸴ op ⸴ sym_buf ⊕ coff2 ⊕ 16 ⸴ _lsp_cstr_len⦅sym_buf ⊕ coff2 ⊕ 16⦆⦆ ·
-                op ← _lsp_append_cstr⦅out ⸴ op ⸴ "\",\"kind\":3}"⦆ ·
-                ci2 ← ci2 ⊕ 1 ·
-            ⟧
-            op ← _lsp_append_cstr⦅out ⸴ op ⸴ "]}"⦆ ·
-            _lsp_send_frame⦅h_out ⸴ out ⸴ op⦆ ·
-        ⟧ otherwise ⟦ when _lsp_find_sub⦅raw ⸴ read_tot ⸴ "\"textDocument/hover\""⦆ ≽ 0 ⟦
-            op ← _lsp_append_cstr⦅out ⸴ 0 ⸴ "{\"jsonrpc\":\"2.0\",\"id\":"⦆ ·
-            op ← _lsp_append_i64⦅out ⸴ op ⸴ req_id⦆ ·
-            op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"Qadav LSP: "⦆ ·
-            op ← _lsp_append_i64⦅out ⸴ op ⸴ sym_cnt⦆ ·
-            op ← _lsp_append_cstr⦅out ⸴ op ⸴ " indexed symbols\"}}}"⦆ ·
-            _lsp_send_frame⦅h_out ⸴ out ⸴ op⦆ ·
-        ⟧ otherwise ⟦ when _lsp_find_sub⦅raw ⸴ read_tot ⸴ "\"textDocument/definition\""⦆ ≽ 0 ⟦
-            op ← _lsp_append_cstr⦅out ⸴ 0 ⸴ "{\"jsonrpc\":\"2.0\",\"id\":"⦆ ·
-            op ← _lsp_append_i64⦅out ⸴ op ⸴ req_id⦆ ·
-            when sym_cnt ≻ 0 ⟦
-                int64 dln ↦ pe_get_byte⦅sym_buf ⸴ 0⦆ ⊕ (pe_get_byte⦅sym_buf ⸴ 1⦆ ⊗ 256) ·
-                op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"result\":{\"uri\":\""⦆ ·
-                op ← _lsp_append_bytes⦅out ⸴ op ⸴ uri ⸴ _lsp_cstr_len⦅uri⦆⦆ ·
-                op ← _lsp_append_cstr⦅out ⸴ op ⸴ "\",\"range\":{\"start\":{\"line\":"⦆ ·
-                op ← _lsp_append_i64⦅out ⸴ op ⸴ dln⦆ ·
-                op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"character\":0},\"end\":{\"line\":"⦆ ·
-                op ← _lsp_append_i64⦅out ⸴ op ⸴ dln⦆ ·
-                op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"character\":1}}}}"⦆ ·
-            ⟧ otherwise ⟦
-                op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"result\":null}"⦆ ·
-            ⟧
-            _lsp_send_frame⦅h_out ⸴ out ⸴ op⦆ ·
-        ⟧ otherwise ⟦ when _lsp_find_sub⦅raw ⸴ read_tot ⸴ "\"shutdown\""⦆ ≽ 0 ⟦
-            op ← _lsp_append_cstr⦅out ⸴ 0 ⸴ "{\"jsonrpc\":\"2.0\",\"id\":"⦆ ·
-            op ← _lsp_append_i64⦅out ⸴ op ⸴ req_id⦆ ·
-            op ← _lsp_append_cstr⦅out ⸴ op ⸴ ",\"result\":null}"⦆ ·
-            _lsp_send_frame⦅h_out ⸴ out ⸴ op⦆ ·
-        ⟧ otherwise ⟦ when _lsp_find_sub⦅raw ⸴ read_tot ⸴ "\"exit\""⦆ ≽ 0 ⟦
-            break ·
-        ⟧ ⟧ ⟧ ⟧ ⟧ ⟧ ⟧ ⟧
-    ⟧
-    yield 0 ·
-⟧
+// Lexer-aware identifier finder: skips // line comments, /* */ block comments, "..." strings, and UTF-8 non-ident codepoints.
+// sym_buf per-doc slot (up to 64 syms * 128B: +0=line, +8=kind, +16=name[64])
+process _lsp_index_symbols(int64 doc, int64 dlen, int64 sym_buf) -> int64 {
+    int64 cnt = 0; int64 line = 0; int64 i = 0;
+    cycle i < dlen && cnt < 64 {
+        int64 c = pe_get_byte(doc, i);
+        when c == 10 { line = line + 1; i = i + 1; }
+        otherwise { when c == 47 && (i + 1) < dlen && pe_get_byte(doc, i + 1) == 47 {
+            cycle i < dlen && pe_get_byte(doc, i) != 10 { i = i + 1; }
+        } otherwise { when c == 47 && (i + 1) < dlen && pe_get_byte(doc, i + 1) == 42 {
+            i = i + 2;
+            cycle (i + 1) < dlen {
+                when pe_get_byte(doc, i) == 10 { line = line + 1; }
+                when pe_get_byte(doc, i) == 42 && pe_get_byte(doc, i + 1) == 47 { i = i + 2; break; }
+                i = i + 1;
+            }
+        } otherwise { when c == 34 {
+            i = i + 1;
+            cycle i < dlen {
+                int64 sc = pe_get_byte(doc, i);
+                when sc == 92 && (i + 1) < dlen { i = i + 2; }
+                otherwise { when sc == 34 { i = i + 1; break; } when sc == 10 { line = line + 1; } i = i + 1; }
+            }
+        } otherwise {
+            int64 matched = 0; int64 kind = 0; int64 kw_len = 0;
+            when (i == 0 || _lsp_is_id_char(pe_get_byte(doc, i - 1)) == 0) {
+                when i + 8 < dlen && _lsp_mem_eq(doc + i, 8, "process ", 8) == 1 { matched = 1; kind = 12; kw_len = 8; }
+                when matched == 0 && i + 7 < dlen && _lsp_mem_eq(doc + i, 7, "record ", 7) == 1 { matched = 1; kind = 23; kw_len = 7; }
+                when matched == 0 && i + 8 < dlen && _lsp_mem_eq(doc + i, 8, "variant ", 8) == 1 { matched = 1; kind = 22; kw_len = 8; }
+            }
+            when matched == 1 {
+                int64 j = i + kw_len;
+                cycle j < dlen && pe_get_byte(doc, j) == 32 { j = j + 1; }
+                int64 soff = cnt * 128;
+                pe_set_u64(sym_buf, soff, line);
+                pe_set_u64(sym_buf, soff + 8, kind);
+                int64 ni = 0;
+                cycle j < dlen && ni < 60 && _lsp_is_id_char(pe_get_byte(doc, j)) == 1 {
+                    pe_set_byte(sym_buf, soff + 16 + ni, pe_get_byte(doc, j));
+                    ni = ni + 1; j = j + 1;
+                }
+                pe_set_byte(sym_buf, soff + 16 + ni, 0);
+                when ni > 0 { cnt = cnt + 1; }
+                i = j;
+            } otherwise { i = i + 1; }
+        } } } }
+    }
+    yield cnt;
+}
+
+// Convert 0-based (line, char) to byte offset in doc, or -1
+process _lsp_pos_to_offset(int64 doc, int64 dlen, int64 tline, int64 tcol) -> int64 {
+    int64 ln = 0; int64 i = 0;
+    cycle i < dlen && ln < tline {
+        when pe_get_byte(doc, i) == 10 { ln = ln + 1; }
+        i = i + 1;
+    }
+    when ln != tline { yield -1; }
+    int64 col = 0;
+    cycle i < dlen && pe_get_byte(doc, i) != 10 && col < tcol { col = col + 1; i = i + 1; }
+    when col != tcol { yield -1; }
+    yield i;
+}
+
+// Extract identifier strictly outside comments/strings at (line, col). Returns length or -1.
+process _lsp_ident_at_pos(int64 doc, int64 dlen, int64 tline, int64 tcol, int64 out_sym) -> int64 {
+    int64 target = _lsp_pos_to_offset(doc, dlen, tline, tcol);
+    when target < 0 { pe_set_byte(out_sym, 0, 0); yield -1; }
+    int64 i = 0;
+    cycle i < dlen {
+        int64 c = pe_get_byte(doc, i);
+        when c == 47 && (i + 1) < dlen && pe_get_byte(doc, i + 1) == 47 {
+            cycle i < dlen && pe_get_byte(doc, i) != 10 { i = i + 1; }
+        } otherwise { when c == 47 && (i + 1) < dlen && pe_get_byte(doc, i + 1) == 42 {
+            i = i + 2;
+            cycle (i + 1) < dlen {
+                when pe_get_byte(doc, i) == 42 && pe_get_byte(doc, i + 1) == 47 { i = i + 2; break; }
+                i = i + 1;
+            }
+        } otherwise { when c == 34 {
+            i = i + 1;
+            cycle i < dlen {
+                int64 sc = pe_get_byte(doc, i);
+                when sc == 92 && (i + 1) < dlen { i = i + 2; }
+                otherwise { when sc == 34 { i = i + 1; break; } i = i + 1; }
+            }
+        } otherwise { when _lsp_is_id_start(c) == 1 {
+            int64 st = i;
+            cycle i < dlen && _lsp_is_id_char(pe_get_byte(doc, i)) == 1 { i = i + 1; }
+            when target >= st && target < i {
+                int64 len = i - st;
+                when len > 60 { pe_set_byte(out_sym, 0, 0); yield -1; }
+                _lsp_append_bytes(out_sym, 0, doc + st, len);
+                pe_set_byte(out_sym, len, 0);
+                yield len;
+            }
+        } otherwise { i = i + 1; } } } }
+        when i > target { break; }
+    }
+    pe_set_byte(out_sym, 0, 0);
+    yield -1;
+}
+
+// Find enclosing top-level process [start_off, end_off] around byte offset target. Returns 1 if found, 0 if top-level.
+process _lsp_find_proc_span(int64 doc, int64 dlen, int64 target, int64 out_span) -> int64 {
+    int64 i = 0;
+    cycle i < dlen {
+        int64 c = pe_get_byte(doc, i);
+        when c == 47 && (i + 1) < dlen && pe_get_byte(doc, i + 1) == 47 {
+            cycle i < dlen && pe_get_byte(doc, i) != 10 { i = i + 1; }
+        } otherwise { when c == 34 {
+            i = i + 1;
+            cycle i < dlen {
+                when pe_get_byte(doc, i) == 92 && (i + 1) < dlen { i = i + 2; }
+                otherwise { when pe_get_byte(doc, i) == 34 { i = i + 1; break; } i = i + 1; }
+            }
+        } otherwise {
+            when (i == 0 || _lsp_is_id_char(pe_get_byte(doc, i - 1)) == 0) && i + 8 < dlen && _lsp_mem_eq(doc + i, 8, "process ", 8) == 1 {
+                int64 pstart = i;
+                int64 depth = 0; int64 opened = 0;
+                int64 j = i;
+                cycle j < dlen {
+                    int64 jc = pe_get_byte(doc, j);
+                    when jc == 47 && (j + 1) < dlen && pe_get_byte(doc, j + 1) == 47 {
+                        cycle j < dlen && pe_get_byte(doc, j) != 10 { j = j + 1; }
+                    } otherwise { when jc == 34 {
+                        j = j + 1;
+                        cycle j < dlen {
+                            when pe_get_byte(doc, j) == 92 && (j + 1) < dlen { j = j + 2; }
+                            otherwise { when pe_get_byte(doc, j) == 34 { j = j + 1; break; } j = j + 1; }
+                        }
+                    } otherwise {
+                        when jc == 123 { depth = depth + 1; opened = 1; }
+                        when jc == 125 {
+                            depth = depth - 1;
+                            when opened == 1 && depth == 0 { j = j + 1; break; }
+                        }
+                        j = j + 1;
+                    } }
+                }
+                when target >= pstart && target < j {
+                    pe_set_u64(out_span, 0, pstart);
+                    pe_set_u64(out_span, 8, j);
+                    yield 1;
+                }
+                i = j;
+            } otherwise { i = i + 1; }
+        } }
+    }
+    pe_set_u64(out_span, 0, 0);
+    pe_set_u64(out_span, 8, dlen);
+    yield 0;
+}
+
+// Collect lexer-aware symbol occurrences in [range_start..range_end) within doc.
+// Writes up to max_hits records of 16B (+0=line, +8=col) into hits_buf; returns hit count.
+process _lsp_collect_sym_hits(int64 doc, int64 dlen, int64 sym, int64 slen, int64 rstart, int64 rend, int64 hits_buf, int64 max_hits) -> int64 {
+    int64 ln = 0; int64 col = 0; int64 i = 0; int64 hcnt = 0;
+    cycle i < dlen && i < rend && hcnt < max_hits {
+        int64 c = pe_get_byte(doc, i);
+        when c == 10 { ln = ln + 1; col = 0; i = i + 1; }
+        otherwise { when c == 47 && (i + 1) < dlen && pe_get_byte(doc, i + 1) == 47 {
+            cycle i < dlen && pe_get_byte(doc, i) != 10 { i = i + 1; col = col + 1; }
+        } otherwise { when c == 47 && (i + 1) < dlen && pe_get_byte(doc, i + 1) == 42 {
+            i = i + 2; col = col + 2;
+            cycle (i + 1) < dlen {
+                when pe_get_byte(doc, i) == 10 { ln = ln + 1; col = 0; i = i + 1; }
+                otherwise {
+                    when pe_get_byte(doc, i) == 42 && pe_get_byte(doc, i + 1) == 47 { i = i + 2; col = col + 2; break; }
+                    i = i + 1; col = col + 1;
+                }
+            }
+        } otherwise { when c == 34 {
+            i = i + 1; col = col + 1;
+            cycle i < dlen {
+                int64 sc = pe_get_byte(doc, i);
+                when sc == 92 && (i + 1) < dlen { i = i + 2; col = col + 2; }
+                otherwise {
+                    when sc == 34 { i = i + 1; col = col + 1; break; }
+                    when sc == 10 { ln = ln + 1; col = 0; } otherwise { col = col + 1; }
+                    i = i + 1;
+                }
+            }
+        } otherwise { when _lsp_is_id_start(c) == 1 {
+            int64 st = i; int64 scol = col;
+            cycle i < dlen && _lsp_is_id_char(pe_get_byte(doc, i)) == 1 { i = i + 1; col = col + 1; }
+            when st >= rstart && i <= rend && _lsp_mem_eq(doc + st, i - st, sym, slen) == 1 {
+                pe_set_u64(hits_buf, hcnt * 16, ln);
+                pe_set_u64(hits_buf, (hcnt * 16) + 8, scol);
+                hcnt = hcnt + 1;
+            }
+        } otherwise { i = i + 1; col = col + 1; } } } } }
+    }
+    yield hcnt;
+}
+
+// Canonical deterministic Qadav formatter (preserves comments & string literals verbatim, normalizes 4-space brace indent)
+process _lsp_format_doc(int64 doc, int64 dlen, int64 fbuf, int64 max_f, int64 end_line_out) -> int64 {
+    int64 fp = 0; int64 i = 0; int64 depth = 0; int64 blank_streak = 0; int64 lines = 0;
+    cycle i < dlen && fp < max_f - 64 {
+        int64 ls = i;
+        cycle i < dlen && pe_get_byte(doc, i) != 10 { i = i + 1; }
+        int64 le = i;
+        when i < dlen { i = i + 1; }
+        lines = lines + 1;
+        // Trim leading & trailing spaces/tabs/CR
+        cycle ls < le && (pe_get_byte(doc, ls) == 32 || pe_get_byte(doc, ls) == 9) { ls = ls + 1; }
+        cycle le > ls && (pe_get_byte(doc, le - 1) == 32 || pe_get_byte(doc, le - 1) == 9 || pe_get_byte(doc, le - 1) == 13) { le = le - 1; }
+        when ls == le {
+            when blank_streak == 0 && fp > 0 { pe_set_byte(fbuf, fp, 10); fp = fp + 1; blank_streak = 1; }
+        } otherwise {
+            blank_streak = 0;
+            // Count leading closing braces on this line
+            int64 lead_close = 0;
+            int64 lc_i = ls;
+            cycle lc_i < le && pe_get_byte(doc, lc_i) == 125 { lead_close = lead_close + 1; lc_i = lc_i + 1; }
+            int64 indent_lvl = depth - lead_close;
+            when indent_lvl < 0 { indent_lvl = 0; }
+            int64 sp = 0;
+            int64 spaces = indent_lvl * 4;
+            cycle sp < spaces && fp < max_f - 16 { pe_set_byte(fbuf, fp, 32); fp = fp + 1; sp = sp + 1; }
+            // Copy line verbatim (preserving comments & strings) and track brace delta outside comments/strings
+            int64 in_s = 0;
+            int64 p = ls;
+            int64 in_line_cmt = 0;
+            cycle p < le && fp < max_f - 16 {
+                int64 ch = pe_get_byte(doc, p);
+                pe_set_byte(fbuf, fp, ch); fp = fp + 1;
+                when in_line_cmt == 0 {
+                    when in_s == 1 {
+                        when ch == 92 && (p + 1) < le {
+                            pe_set_byte(fbuf, fp, pe_get_byte(doc, p + 1)); fp = fp + 1; p = p + 1;
+                        } otherwise { when ch == 34 { in_s = 0; } }
+                    } otherwise {
+                        when ch == 34 { in_s = 1; }
+                        otherwise { when ch == 47 && (p + 1) < le && pe_get_byte(doc, p + 1) == 47 { in_line_cmt = 1; }
+                        otherwise {
+                            when ch == 123 { depth = depth + 1; }
+                            when ch == 125 && depth > 0 { depth = depth - 1; }
+                        } }
+                    }
+                }
+                p = p + 1;
+            }
+            pe_set_byte(fbuf, fp, 10); fp = fp + 1;
+        }
+    }
+    pe_set_byte(fbuf, fp, 0);
+    pe_set_u64(end_line_out, 0, lines + 1);
+    yield fp;
+}
+
+// Run qyn_native.exe --check on synced document
+process _lsp_run_compiler_check(int64 doc, int64 dlen, int64 err_buf, int64 line_out) -> int64 {
+    pe_set_byte(err_buf, 0, 0);
+    pe_set_u64(line_out, 0, 0);
+    int64 h = CreateFileA("_qadav_lsp_chk.ydv", 1073741824, 0, 0, 2, 128, 0);
+    when h == (0 - 1) {
+        _lsp_append_cstr(err_buf, 0, "Failed to write temporary check file");
+        pe_set_byte(err_buf, 36, 0);
+        yield -1;
+    }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    WriteFile(h, doc, dlen, wr, 0);
+    VirtualFree(wr, 0, 32768);
+    CloseHandle(h);
+
+    int64 sa = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(sa, 0, 24); pe_set_u64(sa, 8, 0); pe_set_u32(sa, 16, 1);
+    int64 h_err = CreateFileA("_qadav_lsp_err.txt", 1073741824, 3, sa, 2, 128, 0);
+
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 inh = 0;
+    when h_err != (0 - 1) {
+        pe_set_u32(si, 60, 256); pe_set_u64(si, 88, h_err); pe_set_u64(si, 96, h_err);
+        inh = 1;
+    }
+
+    int64 cl = VirtualAlloc(0, 256, 12288, 4);
+    int64 cp = _lsp_append_cstr(cl, 0, "bin\\qyn_native.exe --check -I stdlib -I internal\\qadav_native _qadav_lsp_chk.ydv");
+    pe_set_byte(cl, cp, 0);
+    int64 ok = CreateProcessA(0, cl, 0, 0, inh, 134217728, 0, 0, si, pi);
+    when ok == 0 {
+        cp = _lsp_append_cstr(cl, 0, "qyn_native.exe --check -I stdlib -I internal\\qadav_native _qadav_lsp_chk.ydv");
+        pe_set_byte(cl, cp, 0);
+        ok = CreateProcessA(0, cl, 0, 0, inh, 134217728, 0, 0, si, pi);
+    }
+    when h_err != (0 - 1) { CloseHandle(h_err); }
+
+    int64 rc = -1;
+    when ok != 0 {
+        int64 hproc = pe_get_u64(pi, 0);
+        int64 hthr = pe_get_u64(pi, 8);
+        WaitForSingleObject(hproc, 5000);
+        int64 ec = VirtualAlloc(0, 16, 12288, 4);
+        GetExitCodeProcess(hproc, ec);
+        rc = pe_get_byte(ec, 0) + (pe_get_byte(ec, 1) * 256) + (pe_get_byte(ec, 2) * 65536) + (pe_get_byte(ec, 3) * 16777216);
+        VirtualFree(ec, 0, 32768);
+        CloseHandle(hproc); CloseHandle(hthr);
+    } otherwise {
+        int64 ep = _lsp_append_cstr(err_buf, 0, "Compiler not found (qyn_native.exe)");
+        pe_set_byte(err_buf, ep, 0);
+    }
+
+    when rc > 0 {
+        int64 gen_rd = 0 - 2147483648;
+        int64 hr = CreateFileA("_qadav_lsp_err.txt", gen_rd, 1, 0, 3, 128, 0);
+        when hr != (0 - 1) {
+            int64 nr2 = VirtualAlloc(0, 16, 12288, 4);
+            int64 rbuf = VirtualAlloc(0, 512, 12288, 4);
+            pe_set_u32(nr2, 0, 0);
+            ReadFile(hr, rbuf, 500, nr2, 0);
+            CloseHandle(hr);
+            int64 rlen = pe_get_byte(nr2, 0) + (pe_get_byte(nr2, 1) * 256);
+            int64 lp = _lsp_find_sub(rbuf, rlen, "line ");
+            when lp >= 0 {
+                int64 li = lp + 5; int64 lnum = 0;
+                cycle li < rlen && pe_get_byte(rbuf, li) >= 48 && pe_get_byte(rbuf, li) <= 57 {
+                    lnum = (lnum * 10) + (pe_get_byte(rbuf, li) - 48); li = li + 1;
+                }
+                when lnum > 0 { pe_set_u64(line_out, 0, lnum - 1); }
+            }
+            int64 ei = 0; int64 eo = 0;
+            cycle ei < rlen && eo < 480 {
+                int64 ch = pe_get_byte(rbuf, ei);
+                when ch == 34 { ch = 39; }
+                when ch == 92 { ch = 47; }
+                when ch < 32 || ch == 96 { ch = 32; }
+                pe_set_byte(err_buf, eo, ch); eo = eo + 1; ei = ei + 1;
+            }
+            cycle eo > 0 && pe_get_byte(err_buf, eo - 1) == 32 { eo = eo - 1; }
+            pe_set_byte(err_buf, eo, 0);
+            VirtualFree(nr2, 0, 32768); VirtualFree(rbuf, 0, 32768);
+        }
+        when _lsp_cstr_len(err_buf) == 0 {
+            int64 ep2 = _lsp_append_cstr(err_buf, 0, "Qadav compiler check failed");
+            pe_set_byte(err_buf, ep2, 0);
+        }
+    }
+    DeleteFileA("_qadav_lsp_chk.ydv");
+    DeleteFileA("_qadav_lsp_err.txt");
+    VirtualFree(sa, 0, 32768); VirtualFree(si, 0, 32768);
+    VirtualFree(pi, 0, 32768); VirtualFree(cl, 0, 32768);
+    yield rc;
+}
+
+// Workspace slot manager (16 open documents)
+process _lsp_ws_find(int64 ws_uris, int64 ws_active, int64 q_uri) -> int64 {
+    int64 qlen = _lsp_cstr_len(q_uri);
+    int64 i = 0;
+    cycle i < 16 {
+        when pe_get_u64(ws_active, i * 8) == 1 {
+            int64 u = ws_uris + (i * 512);
+            when _lsp_mem_eq(u, _lsp_cstr_len(u), q_uri, qlen) == 1 { yield i; }
+        }
+        i = i + 1;
+    }
+    yield -1;
+}
+
+process _lsp_ws_open_or_find(int64 ws_uris, int64 ws_active, int64 q_uri) -> int64 {
+    int64 idx = _lsp_ws_find(ws_uris, ws_active, q_uri);
+    when idx >= 0 { yield idx; }
+    int64 i = 0;
+    cycle i < 16 {
+        when pe_get_u64(ws_active, i * 8) == 0 {
+            pe_set_u64(ws_active, i * 8, 1);
+            int64 u = ws_uris + (i * 512);
+            int64 qlen = _lsp_cstr_len(q_uri);
+            _lsp_append_bytes(u, 0, q_uri, qlen);
+            pe_set_byte(u, qlen, 0);
+            yield i;
+        }
+        i = i + 1;
+    }
+    yield 0;
+}
+
+// Check if sym exists in any open workspace document's top-level symbol table; outputs slot_out[0]=doc_idx, slot_out[8]=line
+process _lsp_find_top_symbol(int64 ws_active, int64 ws_syms, int64 ws_scnt, int64 sym, int64 slen, int64 out_loc) -> int64 {
+    int64 di = 0;
+    cycle di < 16 {
+        when pe_get_u64(ws_active, di * 8) == 1 {
+            int64 sc = pe_get_u64(ws_scnt, di * 8);
+            int64 sbase = ws_syms + (di * 8192);
+            int64 si = 0;
+            cycle si < sc {
+                int64 sn = sbase + (si * 128) + 16;
+                when _lsp_mem_eq(sn, _lsp_cstr_len(sn), sym, slen) == 1 {
+                    pe_set_u64(out_loc, 0, di);
+                    pe_set_u64(out_loc, 8, pe_get_u64(sbase, si * 128));
+                    pe_set_u64(out_loc, 16, pe_get_u64(sbase, (si * 128) + 8));
+                    yield 1;
+                }
+                si = si + 1;
+            }
+        }
+        di = di + 1;
+    }
+    yield 0;
+}
+
+process _lsp_send_error(int64 h_out, int64 out, int64 req_id, int64 code, text msg) -> int64 {
+    int64 op = _lsp_append_cstr(out, 0, "{\"jsonrpc\":\"2.0\",\"id\":");
+    when req_id < 0 { op = _lsp_append_cstr(out, op, "null"); }
+    otherwise { op = _lsp_append_i64(out, op, req_id); }
+    op = _lsp_append_cstr(out, op, ",\"error\":{\"code\":");
+    op = _lsp_append_i64(out, op, code);
+    op = _lsp_append_cstr(out, op, ",\"message\":\"");
+    op = _lsp_append_cstr(out, op, msg);
+    op = _lsp_append_cstr(out, op, "\"}}");
+    _lsp_send_frame(h_out, out, op);
+    yield 0;
+}
+
+process main() -> int64 {
+    int64 h_in = GetStdHandle(0 - 10);
+    int64 h_out = GetStdHandle(0 - 11);
+    int64 raw = VirtualAlloc(0, 65536, 12288, 4);
+    int64 nr = VirtualAlloc(0, 16, 12288, 4);
+    int64 uri = VirtualAlloc(0, 1024, 12288, 4);
+    int64 out = VirtualAlloc(0, 65536, 12288, 4);
+    int64 ch_b = VirtualAlloc(0, 8, 12288, 4);
+    int64 err_buf = VirtualAlloc(0, 1024, 12288, 4);
+    int64 line_out = VirtualAlloc(0, 16, 12288, 4);
+    int64 tmp_sym = VirtualAlloc(0, 128, 12288, 4);
+    int64 new_sym = VirtualAlloc(0, 128, 12288, 4);
+    int64 loc_buf = VirtualAlloc(0, 32, 12288, 4);
+    int64 span_buf = VirtualAlloc(0, 32, 12288, 4);
+    int64 hits_buf = VirtualAlloc(0, 4096, 12288, 4);
+    int64 fmt_buf = VirtualAlloc(0, 65536, 12288, 4);
+    int64 end_line_b = VirtualAlloc(0, 16, 12288, 4);
+
+    // 16-slot multi-file workspace
+    int64 ws_active = VirtualAlloc(0, 128, 12288, 4);
+    int64 ws_uris = VirtualAlloc(0, 8192, 12288, 4);
+    int64 ws_docs = VirtualAlloc(0, 1048576, 12288, 4); // 16 * 65536
+    int64 ws_lens = VirtualAlloc(0, 128, 12288, 4);
+    int64 ws_syms = VirtualAlloc(0, 131072, 12288, 4);  // 16 * 8192
+    int64 ws_scnt = VirtualAlloc(0, 128, 12288, 4);
+    int64 ws_dcodes = VirtualAlloc(0, 128, 12288, 4);
+    int64 ws_dlines = VirtualAlloc(0, 128, 12288, 4);
+    int64 ws_dmsgs = VirtualAlloc(0, 8192, 12288, 4);  // 16 * 512
+    int64 raw_len = 0;
+
+    cycle 1 == 1 {
+        raw_len = 0;
+        int64 got_hdr = 0;
+        cycle raw_len < 4096 {
+            pe_set_u32(nr, 0, 0);
+            int64 ok1 = ReadFile(h_in, ch_b, 1, nr, 0);
+            when ok1 == 0 || pe_get_byte(nr, 0) == 0 { break; }
+            pe_set_byte(raw, raw_len, pe_get_byte(ch_b, 0));
+            raw_len = raw_len + 1;
+            when raw_len >= 4 && pe_get_byte(raw, raw_len - 4) == 13 && pe_get_byte(raw, raw_len - 3) == 10 && pe_get_byte(raw, raw_len - 2) == 13 && pe_get_byte(raw, raw_len - 1) == 10 {
+                got_hdr = 1; break;
+            }
+        }
+        when got_hdr == 0 { break; }
+        int64 cl_pos = _lsp_find_sub(raw, raw_len, "Content-Length:");
+        when cl_pos < 0 { break; }
+        int64 ci = cl_pos + 15;
+        cycle ci < raw_len && pe_get_byte(raw, ci) == 32 { ci = ci + 1; }
+        int64 clen = 0;
+        cycle ci < raw_len && pe_get_byte(raw, ci) >= 48 && pe_get_byte(raw, ci) <= 57 {
+            clen = (clen * 10) + (pe_get_byte(raw, ci) - 48); ci = ci + 1;
+        }
+        when clen <= 0 || clen > 60000 { break; }
+        int64 read_tot = 0;
+        cycle read_tot < clen {
+            pe_set_u32(nr, 0, 0);
+            int64 ok2 = ReadFile(h_in, raw + read_tot, clen - read_tot, nr, 0);
+            int64 got = pe_get_byte(nr, 0) + (pe_get_byte(nr, 1) * 256) + (pe_get_byte(nr, 2) * 65536);
+            when ok2 == 0 || got == 0 { break; }
+            read_tot = read_tot + got;
+        }
+        int64 req_id = _lsp_json_id(raw, read_tot);
+        int64 op = 0;
+
+        int64 handled = 0;
+
+        when _lsp_json_sanity(raw, read_tot) == 0 {
+            _lsp_send_error(h_out, out, req_id, -32700, "Parse error: malformed JSON");
+            handled = 1;
+        }
+        when handled == 0 && _lsp_find_sub(raw, read_tot, "\"initialize\"") >= 0 {
+            op = _lsp_append_cstr(out, 0, "{\"jsonrpc\":\"2.0\",\"id\":");
+            op = _lsp_append_i64(out, op, req_id);
+            op = _lsp_append_cstr(out, op, ",\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,\"referencesProvider\":true,\"renameProvider\":true,\"documentFormattingProvider\":true,\"codeActionProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]}}}}");
+            _lsp_send_frame(h_out, out, op);
+            handled = 1;
+        }
+        when handled == 0 && (_lsp_find_sub(raw, read_tot, "\"textDocument/didOpen\"") >= 0 || _lsp_find_sub(raw, read_tot, "\"textDocument/didChange\"") >= 0) {
+            _lsp_json_str(raw, read_tot, "\"uri\":", uri, 500);
+            int64 slot = _lsp_ws_open_or_find(ws_uris, ws_active, uri);
+            int64 sdoc = ws_docs + (slot * 65536);
+            int64 ssym = ws_syms + (slot * 8192);
+            int64 dl = _lsp_json_str(raw, read_tot, "\"text\":", sdoc, 60000);
+            when dl >= 0 {
+                pe_set_u64(ws_lens, slot * 8, dl);
+                int64 sc = _lsp_index_symbols(sdoc, dl, ssym);
+                pe_set_u64(ws_scnt, slot * 8, sc);
+                int64 chk_rc = _lsp_run_compiler_check(sdoc, dl, err_buf, line_out);
+                int64 dline = pe_get_u64(line_out, 0);
+                pe_set_u64(ws_dcodes, slot * 8, chk_rc);
+                pe_set_u64(ws_dlines, slot * 8, dline);
+                int64 elen = _lsp_cstr_len(err_buf);
+                when elen > 480 { elen = 480; }
+                _lsp_append_bytes(ws_dmsgs + (slot * 512), 0, err_buf, elen);
+                pe_set_byte(ws_dmsgs + (slot * 512), elen, 0);
+
+                op = _lsp_append_cstr(out, 0, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"");
+                op = _lsp_append_bytes(out, op, uri, _lsp_cstr_len(uri));
+                when chk_rc == 0 {
+                    op = _lsp_append_cstr(out, op, "\",\"diagnostics\":[]}}");
+                } otherwise {
+                    op = _lsp_append_cstr(out, op, "\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":");
+                    op = _lsp_append_i64(out, op, dline);
+                    op = _lsp_append_cstr(out, op, ",\"character\":0},\"end\":{\"line\":");
+                    op = _lsp_append_i64(out, op, dline);
+                    op = _lsp_append_cstr(out, op, ",\"character\":1}},\"severity\":1,\"source\":\"qyn_native\",\"message\":\"Qadav compiler check failed: ");
+                    op = _lsp_append_bytes(out, op, err_buf, _lsp_cstr_len(err_buf));
+                    op = _lsp_append_cstr(out, op, " (code=");
+                    op = _lsp_append_i64(out, op, chk_rc);
+                    op = _lsp_append_cstr(out, op, ")\"}]}}");
+                }
+                _lsp_send_frame(h_out, out, op);
+            }
+            handled = 1;
+        }
+        when handled == 0 && _lsp_find_sub(raw, read_tot, "\"textDocument/didClose\"") >= 0 {
+            _lsp_json_str(raw, read_tot, "\"uri\":", uri, 500);
+            int64 cslot = _lsp_ws_find(ws_uris, ws_active, uri);
+            when cslot >= 0 {
+                pe_set_u64(ws_active, cslot * 8, 0);
+                pe_set_u64(ws_lens, cslot * 8, 0);
+                pe_set_u64(ws_scnt, cslot * 8, 0);
+                pe_set_u64(ws_dcodes, cslot * 8, 0);
+            }
+            handled = 1;
+        }
+        when handled == 0 && _lsp_find_sub(raw, read_tot, "\"textDocument/documentSymbol\"") >= 0 {
+            _lsp_json_str(raw, read_tot, "\"uri\":", uri, 500);
+            int64 dslot = _lsp_ws_find(ws_uris, ws_active, uri);
+            when dslot < 0 { dslot = 0; }
+            int64 sc2 = pe_get_u64(ws_scnt, dslot * 8);
+            int64 sb2 = ws_syms + (dslot * 8192);
+            op = _lsp_append_cstr(out, 0, "{\"jsonrpc\":\"2.0\",\"id\":");
+            op = _lsp_append_i64(out, op, req_id);
+            op = _lsp_append_cstr(out, op, ",\"result\":[");
+            int64 si2 = 0;
+            cycle si2 < sc2 {
+                when si2 > 0 { pe_set_byte(out, op, 44); op = op + 1; }
+                int64 soff2 = si2 * 128;
+                int64 sln = pe_get_u64(sb2, soff2);
+                int64 skd = pe_get_u64(sb2, soff2 + 8);
+                op = _lsp_append_cstr(out, op, "{\"name\":\"");
+                op = _lsp_append_bytes(out, op, sb2 + soff2 + 16, _lsp_cstr_len(sb2 + soff2 + 16));
+                op = _lsp_append_cstr(out, op, "\",\"kind\":");
+                op = _lsp_append_i64(out, op, skd);
+                op = _lsp_append_cstr(out, op, ",\"location\":{\"uri\":\"");
+                op = _lsp_append_bytes(out, op, uri, _lsp_cstr_len(uri));
+                op = _lsp_append_cstr(out, op, "\",\"range\":{\"start\":{\"line\":");
+                op = _lsp_append_i64(out, op, sln);
+                op = _lsp_append_cstr(out, op, ",\"character\":0},\"end\":{\"line\":");
+                op = _lsp_append_i64(out, op, sln);
+                op = _lsp_append_cstr(out, op, ",\"character\":1}}}}");
+                si2 = si2 + 1;
+            }
+            op = _lsp_append_cstr(out, op, "]}");
+            _lsp_send_frame(h_out, out, op);
+            handled = 1;
+        }
+        when handled == 0 && _lsp_find_sub(raw, read_tot, "\"textDocument/completion\"") >= 0 {
+            _lsp_json_str(raw, read_tot, "\"uri\":", uri, 500);
+            int64 kslot = _lsp_ws_find(ws_uris, ws_active, uri);
+            when kslot < 0 { kslot = 0; }
+            int64 sc3 = pe_get_u64(ws_scnt, kslot * 8);
+            int64 sb3 = ws_syms + (kslot * 8192);
+            op = _lsp_append_cstr(out, 0, "{\"jsonrpc\":\"2.0\",\"id\":");
+            op = _lsp_append_i64(out, op, req_id);
+            op = _lsp_append_cstr(out, op, ",\"result\":[{\"label\":\"process\",\"kind\":14},{\"label\":\"record\",\"kind\":14},{\"label\":\"variant\",\"kind\":14},{\"label\":\"int64\",\"kind\":25},{\"label\":\"float64\",\"kind\":25}");
+            int64 ci2 = 0;
+            cycle ci2 < sc3 {
+                int64 coff2 = ci2 * 128;
+                op = _lsp_append_cstr(out, op, ",{\"label\":\"");
+                op = _lsp_append_bytes(out, op, sb3 + coff2 + 16, _lsp_cstr_len(sb3 + coff2 + 16));
+                op = _lsp_append_cstr(out, op, "\",\"kind\":3}");
+                ci2 = ci2 + 1;
+            }
+            op = _lsp_append_cstr(out, op, "]}");
+            _lsp_send_frame(h_out, out, op);
+            handled = 1;
+        }
+        when handled == 0 && _lsp_find_sub(raw, read_tot, "\"textDocument/hover\"") >= 0 {
+            _lsp_json_str(raw, read_tot, "\"uri\":", uri, 500);
+            int64 hslot = _lsp_ws_find(ws_uris, ws_active, uri);
+            int64 ppos = _lsp_find_sub(raw, read_tot, "\"position\"");
+            int64 pln = _lsp_json_int_after(raw, read_tot, "\"line\":", ppos);
+            int64 pch = _lsp_json_int_after(raw, read_tot, "\"character\":", ppos);
+            int64 syl = -1;
+            when hslot >= 0 && pln >= 0 && pch >= 0 {
+                syl = _lsp_ident_at_pos(ws_docs + (hslot * 65536), pe_get_u64(ws_lens, hslot * 8), pln, pch, tmp_sym);
+            }
+            op = _lsp_append_cstr(out, 0, "{\"jsonrpc\":\"2.0\",\"id\":");
+            op = _lsp_append_i64(out, op, req_id);
+            op = _lsp_append_cstr(out, op, ",\"result\":{\"contents\":{\"kind\":\"markdown\",\"value\":\"");
+            when syl > 0 && _lsp_find_top_symbol(ws_active, ws_syms, ws_scnt, tmp_sym, syl, loc_buf) == 1 {
+                op = _lsp_append_bytes(out, op, tmp_sym, syl);
+                op = _lsp_append_cstr(out, op, " (Qadav symbol kind=");
+                op = _lsp_append_i64(out, op, pe_get_u64(loc_buf, 16));
+                op = _lsp_append_cstr(out, op, " declared at line ");
+                op = _lsp_append_i64(out, op, pe_get_u64(loc_buf, 8) + 1);
+                op = _lsp_append_cstr(out, op, ")");
+            } otherwise { when syl > 0 {
+                op = _lsp_append_bytes(out, op, tmp_sym, syl);
+                op = _lsp_append_cstr(out, op, " (Qadav identifier)");
+            } otherwise {
+                int64 hsc = 0; when hslot >= 0 { hsc = pe_get_u64(ws_scnt, hslot * 8); }
+                op = _lsp_append_cstr(out, op, "Qadav LSP: ");
+                op = _lsp_append_i64(out, op, hsc);
+                op = _lsp_append_cstr(out, op, " indexed symbols");
+            } }
+            op = _lsp_append_cstr(out, op, "\"}}}");
+            _lsp_send_frame(h_out, out, op);
+            handled = 1;
+        }
+        when handled == 0 && _lsp_find_sub(raw, read_tot, "\"textDocument/definition\"") >= 0 {
+            _lsp_json_str(raw, read_tot, "\"uri\":", uri, 500);
+            int64 fslot = _lsp_ws_find(ws_uris, ws_active, uri);
+            int64 ppos2 = _lsp_find_sub(raw, read_tot, "\"position\"");
+            int64 pln2 = _lsp_json_int_after(raw, read_tot, "\"line\":", ppos2);
+            int64 pch2 = _lsp_json_int_after(raw, read_tot, "\"character\":", ppos2);
+            int64 syl2 = -1;
+            when fslot >= 0 && pln2 >= 0 && pch2 >= 0 {
+                syl2 = _lsp_ident_at_pos(ws_docs + (fslot * 65536), pe_get_u64(ws_lens, fslot * 8), pln2, pch2, tmp_sym);
+            }
+            op = _lsp_append_cstr(out, 0, "{\"jsonrpc\":\"2.0\",\"id\":");
+            op = _lsp_append_i64(out, op, req_id);
+            when syl2 > 0 && _lsp_find_top_symbol(ws_active, ws_syms, ws_scnt, tmp_sym, syl2, loc_buf) == 1 {
+                int64 td = pe_get_u64(loc_buf, 0);
+                int64 dln = pe_get_u64(loc_buf, 8);
+                int64 turi = ws_uris + (td * 512);
+                op = _lsp_append_cstr(out, op, ",\"result\":{\"uri\":\"");
+                op = _lsp_append_bytes(out, op, turi, _lsp_cstr_len(turi));
+                op = _lsp_append_cstr(out, op, "\",\"range\":{\"start\":{\"line\":");
+                op = _lsp_append_i64(out, op, dln);
+                op = _lsp_append_cstr(out, op, ",\"character\":0},\"end\":{\"line\":");
+                op = _lsp_append_i64(out, op, dln);
+                op = _lsp_append_cstr(out, op, ",\"character\":1}}}}");
+            } otherwise {
+                op = _lsp_append_cstr(out, op, ",\"result\":null}");
+            }
+            _lsp_send_frame(h_out, out, op);
+            handled = 1;
+        }
+        when handled == 0 && _lsp_find_sub(raw, read_tot, "\"textDocument/references\"") >= 0 {
+            _lsp_json_str(raw, read_tot, "\"uri\":", uri, 500);
+            int64 rslot = _lsp_ws_find(ws_uris, ws_active, uri);
+            when rslot < 0 {
+                _lsp_send_error(h_out, out, req_id, -32602, "Document not open");
+            } otherwise {
+                int64 ppos3 = _lsp_find_sub(raw, read_tot, "\"position\"");
+                int64 pln3 = _lsp_json_int_after(raw, read_tot, "\"line\":", ppos3);
+                int64 pch3 = _lsp_json_int_after(raw, read_tot, "\"character\":", ppos3);
+                int64 rdoc = ws_docs + (rslot * 65536);
+                int64 rlen = pe_get_u64(ws_lens, rslot * 8);
+                int64 syl3 = _lsp_ident_at_pos(rdoc, rlen, pln3, pch3, tmp_sym);
+                when syl3 <= 0 || _lsp_is_keyword(tmp_sym, syl3) == 1 {
+                    op = _lsp_append_cstr(out, 0, "{\"jsonrpc\":\"2.0\",\"id\":");
+                    op = _lsp_append_i64(out, op, req_id);
+                    op = _lsp_append_cstr(out, op, ",\"result\":[]}");
+                    _lsp_send_frame(h_out, out, op);
+                } otherwise {
+                    int64 is_global = _lsp_find_top_symbol(ws_active, ws_syms, ws_scnt, tmp_sym, syl3, loc_buf);
+                    op = _lsp_append_cstr(out, 0, "{\"jsonrpc\":\"2.0\",\"id\":");
+                    op = _lsp_append_i64(out, op, req_id);
+                    op = _lsp_append_cstr(out, op, ",\"result\":[");
+                    int64 first_out = 1;
+                    when is_global == 1 {
+                        int64 wd = 0;
+                        cycle wd < 16 {
+                            when pe_get_u64(ws_active, wd * 8) == 1 {
+                                int64 wlen = pe_get_u64(ws_lens, wd * 8);
+                                int64 hc = _lsp_collect_sym_hits(ws_docs + (wd * 65536), wlen, tmp_sym, syl3, 0, wlen, hits_buf, 250);
+                                int64 wuri = ws_uris + (wd * 512);
+                                int64 wul = _lsp_cstr_len(wuri);
+                                int64 hi = 0;
+                                cycle hi < hc {
+                                    when first_out == 0 { pe_set_byte(out, op, 44); op = op + 1; }
+                                    first_out = 0;
+                                    int64 hl = pe_get_u64(hits_buf, hi * 16);
+                                    int64 hcol = pe_get_u64(hits_buf, (hi * 16) + 8);
+                                    op = _lsp_append_cstr(out, op, "{\"uri\":\"");
+                                    op = _lsp_append_bytes(out, op, wuri, wul);
+                                    op = _lsp_append_cstr(out, op, "\",\"range\":{\"start\":{\"line\":");
+                                    op = _lsp_append_i64(out, op, hl);
+                                    op = _lsp_append_cstr(out, op, ",\"character\":");
+                                    op = _lsp_append_i64(out, op, hcol);
+                                    op = _lsp_append_cstr(out, op, "},\"end\":{\"line\":");
+                                    op = _lsp_append_i64(out, op, hl);
+                                    op = _lsp_append_cstr(out, op, ",\"character\":");
+                                    op = _lsp_append_i64(out, op, hcol + syl3);
+                                    op = _lsp_append_cstr(out, op, "}}}");
+                                    hi = hi + 1;
+                                }
+                            }
+                            wd = wd + 1;
+                        }
+                    } otherwise {
+                        int64 toff = _lsp_pos_to_offset(rdoc, rlen, pln3, pch3);
+                        _lsp_find_proc_span(rdoc, rlen, toff, span_buf);
+                        int64 hc2 = _lsp_collect_sym_hits(rdoc, rlen, tmp_sym, syl3, pe_get_u64(span_buf, 0), pe_get_u64(span_buf, 8), hits_buf, 250);
+                        int64 ulen = _lsp_cstr_len(uri);
+                        int64 hi2 = 0;
+                        cycle hi2 < hc2 {
+                            when first_out == 0 { pe_set_byte(out, op, 44); op = op + 1; }
+                            first_out = 0;
+                            int64 hl2 = pe_get_u64(hits_buf, hi2 * 16);
+                            int64 hcol2 = pe_get_u64(hits_buf, (hi2 * 16) + 8);
+                            op = _lsp_append_cstr(out, op, "{\"uri\":\"");
+                            op = _lsp_append_bytes(out, op, uri, ulen);
+                            op = _lsp_append_cstr(out, op, "\",\"range\":{\"start\":{\"line\":");
+                            op = _lsp_append_i64(out, op, hl2);
+                            op = _lsp_append_cstr(out, op, ",\"character\":");
+                            op = _lsp_append_i64(out, op, hcol2);
+                            op = _lsp_append_cstr(out, op, "},\"end\":{\"line\":");
+                            op = _lsp_append_i64(out, op, hl2);
+                            op = _lsp_append_cstr(out, op, ",\"character\":");
+                            op = _lsp_append_i64(out, op, hcol2 + syl3);
+                            op = _lsp_append_cstr(out, op, "}}}");
+                            hi2 = hi2 + 1;
+                        }
+                    }
+                    op = _lsp_append_cstr(out, op, "]}");
+                    _lsp_send_frame(h_out, out, op);
+                }
+            }
+            handled = 1;
+        }
+        when handled == 0 && _lsp_find_sub(raw, read_tot, "\"textDocument/rename\"") >= 0 {
+            _lsp_json_str(raw, read_tot, "\"uri\":", uri, 500);
+            int64 nslot = _lsp_ws_find(ws_uris, ws_active, uri);
+            int64 nlen = _lsp_json_str(raw, read_tot, "\"newName\":", new_sym, 120);
+            when nslot < 0 {
+                _lsp_send_error(h_out, out, req_id, -32602, "Document not open");
+            } otherwise { when nlen <= 0 || _lsp_valid_ident(new_sym, nlen) == 0 || _lsp_is_keyword(new_sym, nlen) == 1 {
+                _lsp_send_error(h_out, out, req_id, -32602, "Invalid newName identifier");
+            } otherwise {
+                int64 ppos4 = _lsp_find_sub(raw, read_tot, "\"position\"");
+                int64 pln4 = _lsp_json_int_after(raw, read_tot, "\"line\":", ppos4);
+                int64 pch4 = _lsp_json_int_after(raw, read_tot, "\"character\":", ppos4);
+                int64 ndoc = ws_docs + (nslot * 65536);
+                int64 ndlen = pe_get_u64(ws_lens, nslot * 8);
+                int64 syl4 = _lsp_ident_at_pos(ndoc, ndlen, pln4, pch4, tmp_sym);
+                when syl4 <= 0 || _lsp_is_keyword(tmp_sym, syl4) == 1 {
+                    _lsp_send_error(h_out, out, req_id, -32602, "No renameable symbol at position");
+                } otherwise {
+                    int64 is_glob4 = _lsp_find_top_symbol(ws_active, ws_syms, ws_scnt, tmp_sym, syl4, loc_buf);
+                    op = _lsp_append_cstr(out, 0, "{\"jsonrpc\":\"2.0\",\"id\":");
+                    op = _lsp_append_i64(out, op, req_id);
+                    op = _lsp_append_cstr(out, op, ",\"result\":{\"changes\":{");
+                    int64 first_file = 1;
+                    when is_glob4 == 1 {
+                        int64 wd4 = 0;
+                        cycle wd4 < 16 {
+                            when pe_get_u64(ws_active, wd4 * 8) == 1 {
+                                int64 wlen4 = pe_get_u64(ws_lens, wd4 * 8);
+                                int64 hc4 = _lsp_collect_sym_hits(ws_docs + (wd4 * 65536), wlen4, tmp_sym, syl4, 0, wlen4, hits_buf, 250);
+                                when hc4 > 0 {
+                                    when first_file == 0 { pe_set_byte(out, op, 44); op = op + 1; }
+                                    first_file = 0;
+                                    int64 wuri4 = ws_uris + (wd4 * 512);
+                                    op = _lsp_append_cstr(out, op, "\"");
+                                    op = _lsp_append_bytes(out, op, wuri4, _lsp_cstr_len(wuri4));
+                                    op = _lsp_append_cstr(out, op, "\":[");
+                                    int64 hi4 = 0;
+                                    cycle hi4 < hc4 {
+                                        when hi4 > 0 { pe_set_byte(out, op, 44); op = op + 1; }
+                                        int64 hl4 = pe_get_u64(hits_buf, hi4 * 16);
+                                        int64 hc4c = pe_get_u64(hits_buf, (hi4 * 16) + 8);
+                                        op = _lsp_append_cstr(out, op, "{\"range\":{\"start\":{\"line\":");
+                                        op = _lsp_append_i64(out, op, hl4);
+                                        op = _lsp_append_cstr(out, op, ",\"character\":");
+                                        op = _lsp_append_i64(out, op, hc4c);
+                                        op = _lsp_append_cstr(out, op, "},\"end\":{\"line\":");
+                                        op = _lsp_append_i64(out, op, hl4);
+                                        op = _lsp_append_cstr(out, op, ",\"character\":");
+                                        op = _lsp_append_i64(out, op, hc4c + syl4);
+                                        op = _lsp_append_cstr(out, op, "}},\"newText\":\"");
+                                        op = _lsp_append_bytes(out, op, new_sym, nlen);
+                                        op = _lsp_append_cstr(out, op, "\"}");
+                                        hi4 = hi4 + 1;
+                                    }
+                                    op = _lsp_append_cstr(out, op, "]");
+                                }
+                            }
+                            wd4 = wd4 + 1;
+                        }
+                    } otherwise {
+                        int64 toff4 = _lsp_pos_to_offset(ndoc, ndlen, pln4, pch4);
+                        _lsp_find_proc_span(ndoc, ndlen, toff4, span_buf);
+                        int64 hc4l = _lsp_collect_sym_hits(ndoc, ndlen, tmp_sym, syl4, pe_get_u64(span_buf, 0), pe_get_u64(span_buf, 8), hits_buf, 250);
+                        when hc4l > 0 {
+                            op = _lsp_append_cstr(out, op, "\"");
+                            op = _lsp_append_bytes(out, op, uri, _lsp_cstr_len(uri));
+                            op = _lsp_append_cstr(out, op, "\":[");
+                            int64 hi4l = 0;
+                            cycle hi4l < hc4l {
+                                when hi4l > 0 { pe_set_byte(out, op, 44); op = op + 1; }
+                                int64 hl4l = pe_get_u64(hits_buf, hi4l * 16);
+                                int64 hc4lc = pe_get_u64(hits_buf, (hi4l * 16) + 8);
+                                op = _lsp_append_cstr(out, op, "{\"range\":{\"start\":{\"line\":");
+                                op = _lsp_append_i64(out, op, hl4l);
+                                op = _lsp_append_cstr(out, op, ",\"character\":");
+                                op = _lsp_append_i64(out, op, hc4lc);
+                                op = _lsp_append_cstr(out, op, "},\"end\":{\"line\":");
+                                op = _lsp_append_i64(out, op, hl4l);
+                                op = _lsp_append_cstr(out, op, ",\"character\":");
+                                op = _lsp_append_i64(out, op, hc4lc + syl4);
+                                op = _lsp_append_cstr(out, op, "}},\"newText\":\"");
+                                op = _lsp_append_bytes(out, op, new_sym, nlen);
+                                op = _lsp_append_cstr(out, op, "\"}");
+                                hi4l = hi4l + 1;
+                            }
+                            op = _lsp_append_cstr(out, op, "]");
+                        }
+                    }
+                    op = _lsp_append_cstr(out, op, "}}}");
+                    _lsp_send_frame(h_out, out, op);
+                }
+            } }
+            handled = 1;
+        }
+        when handled == 0 && _lsp_find_sub(raw, read_tot, "\"textDocument/formatting\"") >= 0 {
+            _lsp_json_str(raw, read_tot, "\"uri\":", uri, 500);
+            int64 mslot = _lsp_ws_find(ws_uris, ws_active, uri);
+            when mslot < 0 {
+                _lsp_send_error(h_out, out, req_id, -32602, "Document not open");
+            } otherwise {
+                int64 flen = _lsp_format_doc(ws_docs + (mslot * 65536), pe_get_u64(ws_lens, mslot * 8), fmt_buf, 60000, end_line_b);
+                int64 eline = pe_get_u64(end_line_b, 0);
+                op = _lsp_append_cstr(out, 0, "{\"jsonrpc\":\"2.0\",\"id\":");
+                op = _lsp_append_i64(out, op, req_id);
+                op = _lsp_append_cstr(out, op, ",\"result\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":");
+                op = _lsp_append_i64(out, op, eline);
+                op = _lsp_append_cstr(out, op, ",\"character\":0}},\"newText\":\"");
+                op = _lsp_append_json_str(out, op, fmt_buf, flen);
+                op = _lsp_append_cstr(out, op, "\"}]}");
+                _lsp_send_frame(h_out, out, op);
+            }
+            handled = 1;
+        }
+        when handled == 0 && _lsp_find_sub(raw, read_tot, "\"textDocument/codeAction\"") >= 0 {
+            _lsp_json_str(raw, read_tot, "\"uri\":", uri, 500);
+            int64 aslot = _lsp_ws_find(ws_uris, ws_active, uri);
+            op = _lsp_append_cstr(out, 0, "{\"jsonrpc\":\"2.0\",\"id\":");
+            op = _lsp_append_i64(out, op, req_id);
+            op = _lsp_append_cstr(out, op, ",\"result\":[");
+            int64 act_cnt = 0;
+            when aslot >= 0 && pe_get_u64(ws_dcodes, aslot * 8) > 0 {
+                int64 dcode = pe_get_u64(ws_dcodes, aslot * 8);
+                int64 dln_a = pe_get_u64(ws_dlines, aslot * 8);
+                int64 dmsg_a = ws_dmsgs + (aslot * 512);
+                int64 dmsg_len = _lsp_cstr_len(dmsg_a);
+                int64 adoc = ws_docs + (aslot * 65536);
+                int64 alen = pe_get_u64(ws_lens, aslot * 8);
+                // Action 1: Undeclared variable quickfix (extract 'name' from compiler diagnostic)
+                int64 qpos = _lsp_find_sub(dmsg_a, dmsg_len, "undeclared variable '");
+                when qpos >= 0 {
+                    int64 ns_a = qpos + 21;
+                    int64 ne_a = ns_a;
+                    cycle ne_a < dmsg_len && pe_get_byte(dmsg_a, ne_a) != 39 && ne_a - ns_a < 60 { ne_a = ne_a + 1; }
+                    when ne_a > ns_a {
+                        op = _lsp_append_cstr(out, op, "{\"title\":\"Declare local 'int64 ");
+                        op = _lsp_append_bytes(out, op, dmsg_a + ns_a, ne_a - ns_a);
+                        op = _lsp_append_cstr(out, op, " = 0;'\",\"kind\":\"quickfix\",\"edit\":{\"changes\":{\"");
+                        op = _lsp_append_bytes(out, op, uri, _lsp_cstr_len(uri));
+                        op = _lsp_append_cstr(out, op, "\":[{\"range\":{\"start\":{\"line\":");
+                        op = _lsp_append_i64(out, op, dln_a);
+                        op = _lsp_append_cstr(out, op, ",\"character\":0},\"end\":{\"line\":");
+                        op = _lsp_append_i64(out, op, dln_a);
+                        op = _lsp_append_cstr(out, op, ",\"character\":0}},\"newText\":\"    int64 ");
+                        op = _lsp_append_bytes(out, op, dmsg_a + ns_a, ne_a - ns_a);
+                        op = _lsp_append_cstr(out, op, " = 0;\\n\"}]}}}");
+                        act_cnt = act_cnt + 1;
+                    }
+                }
+                // Action 2: Missing semicolon quickfix on dln_a or preceding line dln_a - 1
+                when dcode == 2 || dcode == 3 {
+                    int64 try_i = 0;
+                    int64 inserted_semi = 0;
+                    cycle try_i < 2 && inserted_semi == 0 {
+                        int64 cand_ln = dln_a - try_i;
+                        when cand_ln >= 0 {
+                            int64 lstart_a = _lsp_pos_to_offset(adoc, alen, cand_ln, 0);
+                            when lstart_a >= 0 {
+                                int64 lend_a = lstart_a;
+                                cycle lend_a < alen && pe_get_byte(adoc, lend_a) != 10 { lend_a = lend_a + 1; }
+                                cycle lend_a > lstart_a && (pe_get_byte(adoc, lend_a - 1) == 32 || pe_get_byte(adoc, lend_a - 1) == 13) { lend_a = lend_a - 1; }
+                                when lend_a > lstart_a {
+                                    int64 last_c = pe_get_byte(adoc, lend_a - 1);
+                                    when last_c != 59 && last_c != 123 && last_c != 125 {
+                                        when act_cnt > 0 { pe_set_byte(out, op, 44); op = op + 1; }
+                                        int64 col_end = lend_a - lstart_a;
+                                        op = _lsp_append_cstr(out, op, "{\"title\":\"Insert missing ';'\",\"kind\":\"quickfix\",\"edit\":{\"changes\":{\"");
+                                        op = _lsp_append_bytes(out, op, uri, _lsp_cstr_len(uri));
+                                        op = _lsp_append_cstr(out, op, "\":[{\"range\":{\"start\":{\"line\":");
+                                        op = _lsp_append_i64(out, op, cand_ln);
+                                        op = _lsp_append_cstr(out, op, ",\"character\":");
+                                        op = _lsp_append_i64(out, op, col_end);
+                                        op = _lsp_append_cstr(out, op, "},\"end\":{\"line\":");
+                                        op = _lsp_append_i64(out, op, cand_ln);
+                                        op = _lsp_append_cstr(out, op, ",\"character\":");
+                                        op = _lsp_append_i64(out, op, col_end);
+                                        op = _lsp_append_cstr(out, op, "}},\"newText\":\";\"}]}}}");
+                                        act_cnt = act_cnt + 1;
+                                        inserted_semi = 1;
+                                    }
+                                }
+                            }
+                        }
+                        try_i = try_i + 1;
+                    }
+                }
+            }
+            op = _lsp_append_cstr(out, op, "]}");
+            _lsp_send_frame(h_out, out, op);
+            handled = 1;
+        }
+        when handled == 0 && _lsp_find_sub(raw, read_tot, "\"shutdown\"") >= 0 {
+            op = _lsp_append_cstr(out, 0, "{\"jsonrpc\":\"2.0\",\"id\":");
+            op = _lsp_append_i64(out, op, req_id);
+            op = _lsp_append_cstr(out, op, ",\"result\":null}");
+            _lsp_send_frame(h_out, out, op);
+            handled = 1;
+        }
+        when handled == 0 && _lsp_find_sub(raw, read_tot, "\"exit\"") >= 0 {
+            break;
+        }
+        when handled == 0 && req_id >= 0 {
+            _lsp_send_error(h_out, out, req_id, -32601, "Method not found");
+        }
+    }
+    yield 0;
+}
