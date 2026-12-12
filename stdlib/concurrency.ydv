@@ -581,20 +581,20 @@ process _conc_pool_worker_loop(int64 desc_ptr) -> int64 {
     int64 wid = pe_get_u64(desc_ptr, 8);
     int64 seen_epoch = 0;
     cycle 1 == 1 {
-        when pe_get_u64(pool, 320) != 0 { yield 0; }
+        when pe_get_u64(pool, 384) != 0 { yield 0; }
         int64 cur_epoch = pe_get_u64(pool, 0);
         int64 spins = 0;
         cycle cur_epoch == seen_epoch {
-            when pe_get_u64(pool, 320) != 0 { yield 0; }
+            when pe_get_u64(pool, 384) != 0 { yield 0; }
             cpu_pause();
             spins = spins + 1;
             when (spins & 4095) == 4095 { Sleep(0); }
             cur_epoch = pe_get_u64(pool, 0);
         }
-        when pe_get_u64(pool, 320) != 0 { yield 0; }
-        int64 n = pe_get_u64(pool, 48);
-        int64 fn_p = pe_get_u64(pool, 32);
-        int64 ctx = pe_get_u64(pool, 40);
+        when pe_get_u64(pool, 384) != 0 { yield 0; }
+        int64 n = pe_get_u64(pool, 80);
+        int64 fn_p = pe_get_u64(pool, 64);
+        int64 ctx = pe_get_u64(pool, 72);
         int64 base = n / 4;
         int64 rem = n - (base * 4);
         int64 s = (wid * base);
@@ -605,7 +605,7 @@ process _conc_pool_worker_loop(int64 desc_ptr) -> int64 {
             call_ptr(fn_p, s, s + cnt, ctx, 0, 0, 0, 0, 0);
         }
         seen_epoch = cur_epoch;
-        atomic_add64(pool + 64, 1);
+        atomic_add64(pool + 128, 1);
     }
     yield 0;
 }
@@ -614,13 +614,13 @@ process conc_pool_new() -> int64 {
     int64 pool = VirtualAlloc(0, 512, 12288, 4);
     when pool == 0 { yield 0; }
     pe_set_u64(pool, 0, 0);
-    pe_set_u64(pool, 64, 0);
-    pe_set_u64(pool, 320, 0);
+    pe_set_u64(pool, 128, 0);
+    pe_set_u64(pool, 384, 0);
     pe_set_u64(pool, 24, 3);
     int64 wrk_fn = fn_addr(_conc_pool_worker_loop);
     int64 w = 1;
     cycle w <= 3 {
-        int64 d = pool + 64 + (w * 64);
+        int64 d = pool + 128 + (w * 64);
         pe_set_u64(d, 0, pool);
         pe_set_u64(d, 8, w);
         int64 h = CreateThread(0, 0, wrk_fn, d, 0, 0);
@@ -636,10 +636,10 @@ process par_for_range(int64 pool, int64 total_n, int64 worker_fn, int64 ctx_ptr)
         call_ptr(worker_fn, 0, total_n, ctx_ptr, 0, 0, 0, 0, 0);
         yield 0;
     }
-    pe_set_u64(pool, 32, worker_fn);
-    pe_set_u64(pool, 40, ctx_ptr);
-    pe_set_u64(pool, 48, total_n);
-    pe_set_u64(pool, 64, 0);
+    pe_set_u64(pool, 64, worker_fn);
+    pe_set_u64(pool, 72, ctx_ptr);
+    pe_set_u64(pool, 80, total_n);
+    pe_set_u64(pool, 128, 0);
     atomic_add64(pool, 1);
 
     int64 base = total_n / 4;
@@ -649,7 +649,7 @@ process par_for_range(int64 pool, int64 total_n, int64 worker_fn, int64 ctx_ptr)
     when cnt0 > 0 {
         call_ptr(worker_fn, 0, cnt0, ctx_ptr, 0, 0, 0, 0, 0);
     }
-    cycle pe_get_u64(pool, 64) < 3 {
+    cycle pe_get_u64(pool, 128) < 3 {
         cpu_pause();
     }
     yield 0;
@@ -657,14 +657,6 @@ process par_for_range(int64 pool, int64 total_n, int64 worker_fn, int64 ctx_ptr)
 
 process _conc_atomic_worker(int64 lo, int64 hi, int64 ctx_ptr) -> int64 {
     int64 i = lo;
-    int64 hi4 = hi - 3;
-    cycle i < hi4 {
-        atomic_add64(ctx_ptr, 1);
-        atomic_add64(ctx_ptr, 1);
-        atomic_add64(ctx_ptr, 1);
-        atomic_add64(ctx_ptr, 1);
-        i = i + 4;
-    }
     cycle i < hi {
         atomic_add64(ctx_ptr, 1);
         i = i + 1;
@@ -678,11 +670,11 @@ process conc_parallel_atomic_add64(int64 pool, int64 counter_ptr, int64 total_op
 
 process conc_pool_destroy(int64 pool) -> int64 {
     when pool == 0 { yield 0; }
-    atomic_add64(pool + 320, 1);
+    atomic_add64(pool + 384, 1);
     atomic_add64(pool, 1);
     int64 w = 1;
     cycle w <= 3 {
-        int64 h = pe_get_u64(pool + 64 + (w * 64), 16);
+        int64 h = pe_get_u64(pool + 128 + (w * 64), 16);
         when h != 0 {
             WaitForSingleObject(h, 5000);
             CloseHandle(h);

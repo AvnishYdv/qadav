@@ -43,6 +43,21 @@ process _http_enable_nodelay⦅int64 sock⦆ → int64 ⟦
     yield rc ·
 ⟧
 
+process _http_enable_fast_loopback⦅int64 sock⦆ → int64 ⟦
+    int64 h ↦ LoadLibraryA⦅"ws2_32.dll"⦆ ·
+    when h ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 pfn ↦ GetProcAddress⦅h ⸴ "WSAIoctl"⦆ ·
+    when pfn ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
+    pe_set_u64⦅buf ⸴ 0 ⸴ 1⦆ ·
+    pe_set_u64⦅buf ⸴ 8 ⸴ 0⦆ ·
+    int64 sio_fp ↦ 0 ⊖ 1744830448 ·
+    int64 rc ↦ call_ptr⦅pfn ⸴ sock ⸴ sio_fp ⸴ buf ⸴ 4 ⸴ 0 ⸴ 0 ⸴ buf ⊕ 8 ⸴ 0⦆ ·
+    VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+    yield rc ·
+⟧
+
 process _http_cstr_len⦅text s⦆ → int64 ⟦
     int64 n ↦ 0 ·
     cycle pe_get_byte⦅s ⸴ n⦆ ≠ 0 ⟦ n ← n ⊕ 1 · ⟧
@@ -397,6 +412,7 @@ process http_loopback_bench⦅int64 base_port ⸴ int64 rounds ⸴ int64 out_sta
         VirtualFree⦅bench_mem ⸴ 0 ⸴ 32768⦆ ·
         yield 0 ⊖ 5 ·
     ⟧
+    _http_enable_fast_loopback⦅lsock⦆ ·
     when listen⦅lsock ⸴ 16⦆ ≠ 0 ⟦
         closesocket⦅lsock⦆ ·
         WSACleanup⦅⦆ ·
@@ -421,6 +437,7 @@ process http_loopback_bench⦅int64 base_port ⸴ int64 rounds ⸴ int64 out_sta
     cycle pe_get_u64⦅ctx ⸴ 16⦆ ≡ 0 ⟦ cpu_pause⦅⦆ · ⟧
 
     int64 csock ↦ socket⦅2 ⸴ 1 ⸴ 6⦆ ·
+    when csock ≽ 0 ⟦ _http_enable_fast_loopback⦅csock⦆ · ⟧
     when csock ≺ 0 ∨ connect⦅csock ⸴ sa ⸴ 16⦆ ≠ 0 ⟦
         when csock ≽ 0 ⟦ closesocket⦅csock⦆ · ⟧
         closesocket⦅lsock⦆ ·

@@ -2349,11 +2349,29 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
     when has_ed ≡ 1 ⟦
         pe_set_u32⦅pe ⸴ 200 ⸴ edata_rva⦆ · pe_set_u32⦅pe ⸴ 204 ⸴ ed_raw_sz⦆ ·
     ⟧
-    pe_set_u32⦅pe ⸴ 208 ⸴ idata_rva⦆ · pe_set_u32⦅pe ⸴ 212 ⸴ 80⦆ ·
+    int64 use_ws2 ↦ 0 ·
+    int64 use_sec ↦ 0 ·
+    int64 scan_i ↦ 0 ·
+    int64 scan_lim ↦ code_len ⊖ 5 ·
+    cycle scan_i ≺ scan_lim ⟦
+        when pe_get_byte⦅code_buf ⸴ scan_i⦆ ≡ 255 ∧ pe_get_byte⦅code_buf ⸴ scan_i ⊕ 1⦆ ≡ 21 ⟦
+            int64 d32 ↦ pe_get_byte⦅code_buf ⸴ scan_i ⊕ 2⦆ ⊕ (pe_get_byte⦅code_buf ⸴ scan_i ⊕ 3⦆ ⊗ 256) ⊕ (pe_get_byte⦅code_buf ⸴ scan_i ⊕ 4⦆ ⊗ 65536) ⊕ (pe_get_byte⦅code_buf ⸴ scan_i ⊕ 5⦆ ⊗ 16777216) ·
+            when d32 ≽ 2147483648 ⟦ d32 ← d32 ⊖ 4294967296 · ⟧
+            int64 tgt_rva ↦ 4096 ⊕ scan_i ⊕ 6 ⊕ d32 ·
+            when tgt_rva ≽ (idata_rva ⊕ 336) ∧ tgt_rva ≼ (idata_rva ⊕ 408) ⟦ use_ws2 ← 1 · ⟧
+            when tgt_rva ≽ (idata_rva ⊕ 424) ∧ tgt_rva ≼ (idata_rva ⊕ 488) ⟦ use_sec ← 1 · ⟧
+        ⟧
+        scan_i ← scan_i ⊕ 1 ·
+    ⟧
+    int64 idata_dir_sz ↦ 40 ⊕ (use_ws2 ⊗ 20) ⊕ (use_sec ⊗ 20) ·
+    int64 iat_dir_sz ↦ 200 ·
+    when use_ws2 ≡ 1 ⟦ iat_dir_sz ← 288 · ⟧
+    when use_sec ≡ 1 ⟦ iat_dir_sz ← 376 · ⟧
+    pe_set_u32⦅pe ⸴ 208 ⸴ idata_rva⦆ · pe_set_u32⦅pe ⸴ 212 ⸴ idata_dir_sz⦆ ·
     when is_dll ≡ 1 ⟦
         pe_set_u32⦅pe ⸴ 240 ⸴ reloc_rva⦆ · pe_set_u32⦅pe ⸴ 244 ⸴ 8⦆ ·
     ⟧
-    pe_set_u32⦅pe ⸴ 296 ⸴ idata_rva ⊕ 128⦆ · pe_set_u32⦅pe ⸴ 300 ⸴ 376⦆ ·
+    pe_set_u32⦅pe ⸴ 296 ⸴ idata_rva ⊕ 128⦆ · pe_set_u32⦅pe ⸴ 300 ⸴ iat_dir_sz⦆ ·
     // Section 1: .text
     pe_set_u32⦅pe ⸴ 328 ⸴ 2019914798⦆ · pe_set_byte⦅pe ⸴ 332 ⸴ 116⦆ ·
     pe_set_u32⦅pe ⸴ 336 ⸴ text_file_sz⦆ · pe_set_u32⦅pe ⸴ 340 ⸴ 4096⦆ ·
@@ -2400,21 +2418,32 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
     pe_set_u32⦅pe ⸴ idata_foff ⸴ idata_rva ⊕ 512⦆ ·
     pe_set_u32⦅pe ⸴ idata_foff ⊕ 12 ⸴ idata_rva ⊕ 80⦆ ·
     pe_set_u32⦅pe ⸴ idata_foff ⊕ 16 ⸴ idata_rva ⊕ 128⦆ ·
-    // Descriptor 1: WS2_32.dll (ILT +728, Name +96, IAT +336, 10 entries)
-    pe_set_u32⦅pe ⸴ idata_foff ⊕ 20 ⸴ idata_rva ⊕ 728⦆ ·
-    pe_set_u32⦅pe ⸴ idata_foff ⊕ 32 ⸴ idata_rva ⊕ 96⦆ ·
-    pe_set_u32⦅pe ⸴ idata_foff ⊕ 36 ⸴ idata_rva ⊕ 336⦆ ·
-    // Descriptor 2: Secur32.dll (ILT +824, Name +112, IAT +424, 9 entries)
-    pe_set_u32⦅pe ⸴ idata_foff ⊕ 40 ⸴ idata_rva ⊕ 824⦆ ·
-    pe_set_u32⦅pe ⸴ idata_foff ⊕ 52 ⸴ idata_rva ⊕ 112⦆ ·
-    pe_set_u32⦅pe ⸴ idata_foff ⊕ 56 ⸴ idata_rva ⊕ 424⦆ ·
+    int64 desc_off ↦ 20 ·
+    when use_ws2 ≡ 1 ⟦
+        // Descriptor 1: WS2_32.dll (ILT +728, Name +96, IAT +336, 10 entries)
+        pe_set_u32⦅pe ⸴ idata_foff ⊕ desc_off ⸴ idata_rva ⊕ 728⦆ ·
+        pe_set_u32⦅pe ⸴ idata_foff ⊕ desc_off ⊕ 12 ⸴ idata_rva ⊕ 96⦆ ·
+        pe_set_u32⦅pe ⸴ idata_foff ⊕ desc_off ⊕ 16 ⸴ idata_rva ⊕ 336⦆ ·
+        desc_off ← desc_off ⊕ 20 ·
+    ⟧
+    when use_sec ≡ 1 ⟦
+        // Descriptor 2: Secur32.dll (ILT +824, Name +112, IAT +424, 9 entries)
+        pe_set_u32⦅pe ⸴ idata_foff ⊕ desc_off ⸴ idata_rva ⊕ 824⦆ ·
+        pe_set_u32⦅pe ⸴ idata_foff ⊕ desc_off ⊕ 12 ⸴ idata_rva ⊕ 112⦆ ·
+        pe_set_u32⦅pe ⸴ idata_foff ⊕ desc_off ⊕ 16 ⸴ idata_rva ⊕ 424⦆ ·
+        desc_off ← desc_off ⊕ 20 ·
+    ⟧
     // DLL Names at +80, +96, +112
     text dn0 ↦ "KERNEL32.dll" · int64 dni ↦ 0 ·
     cycle pe_get_byte⦅dn0 ⸴ dni⦆ ≠ 0 ⟦ pe_set_byte⦅pe ⸴ idata_foff ⊕ 80 ⊕ dni ⸴ pe_get_byte⦅dn0 ⸴ dni⦆⦆ · dni ← dni ⊕ 1 · ⟧
-    text dn1 ↦ "WS2_32.dll" · dni ← 0 ·
-    cycle pe_get_byte⦅dn1 ⸴ dni⦆ ≠ 0 ⟦ pe_set_byte⦅pe ⸴ idata_foff ⊕ 96 ⊕ dni ⸴ pe_get_byte⦅dn1 ⸴ dni⦆⦆ · dni ← dni ⊕ 1 · ⟧
-    text dn2 ↦ "Secur32.dll" · dni ← 0 ·
-    cycle pe_get_byte⦅dn2 ⸴ dni⦆ ≠ 0 ⟦ pe_set_byte⦅pe ⸴ idata_foff ⊕ 112 ⊕ dni ⸴ pe_get_byte⦅dn2 ⸴ dni⦆⦆ · dni ← dni ⊕ 1 · ⟧
+    when use_ws2 ≡ 1 ⟦
+        text dn1 ↦ "WS2_32.dll" · dni ← 0 ·
+        cycle pe_get_byte⦅dn1 ⸴ dni⦆ ≠ 0 ⟦ pe_set_byte⦅pe ⸴ idata_foff ⊕ 96 ⊕ dni ⸴ pe_get_byte⦅dn1 ⸴ dni⦆⦆ · dni ← dni ⊕ 1 · ⟧
+    ⟧
+    when use_sec ≡ 1 ⟦
+        text dn2 ↦ "Secur32.dll" · dni ← 0 ·
+        cycle pe_get_byte⦅dn2 ⸴ dni⦆ ≠ 0 ⟦ pe_set_byte⦅pe ⸴ idata_foff ⊕ 112 ⊕ dni ⸴ pe_get_byte⦅dn2 ⸴ dni⦆⦆ · dni ← dni ⊕ 1 · ⟧
+    ⟧
     int64 hn_cur ↦ 984 ·
     int64 k32_i ↦ 0 ·
     cycle k32_i ≺ 24 ⟦
@@ -2454,52 +2483,56 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
         hn_cur ← hn_cur ⊕ ((2 ⊕ nci ⊕ 2) & (0 ⊖ 2)) ·
         k32_i ← k32_i ⊕ 1 ·
     ⟧
-    int64 ws_i ↦ 0 ·
-    cycle ws_i ≺ 10 ⟦
-        text ws_n ↦ "WSAStartup" ·
-        when ws_i ≡ 1 ⟦ ws_n ← "socket" · ⟧
-        when ws_i ≡ 2 ⟦ ws_n ← "bind" · ⟧
-        when ws_i ≡ 3 ⟦ ws_n ← "listen" · ⟧
-        when ws_i ≡ 4 ⟦ ws_n ← "accept" · ⟧
-        when ws_i ≡ 5 ⟦ ws_n ← "connect" · ⟧
-        when ws_i ≡ 6 ⟦ ws_n ← "send" · ⟧
-        when ws_i ≡ 7 ⟦ ws_n ← "recv" · ⟧
-        when ws_i ≡ 8 ⟦ ws_n ← "closesocket" · ⟧
-        when ws_i ≡ 9 ⟦ ws_n ← "WSACleanup" · ⟧
-        pe_set_u64⦅pe ⸴ idata_foff ⊕ 728 ⊕ (ws_i ⊗ 8) ⸴ idata_rva ⊕ hn_cur⦆ ·
-        pe_set_u64⦅pe ⸴ idata_foff ⊕ 336 ⊕ (ws_i ⊗ 8) ⸴ idata_rva ⊕ hn_cur⦆ ·
-        pe_set_u16⦅pe ⸴ idata_foff ⊕ hn_cur ⸴ 0⦆ ·
-        int64 wci ↦ 0 ·
-        cycle pe_get_byte⦅ws_n ⸴ wci⦆ ≠ 0 ⟦
-            pe_set_byte⦅pe ⸴ idata_foff ⊕ hn_cur ⊕ 2 ⊕ wci ⸴ pe_get_byte⦅ws_n ⸴ wci⦆⦆ ·
-            wci ← wci ⊕ 1 ·
+    when use_ws2 ≡ 1 ⟦
+        int64 ws_i ↦ 0 ·
+        cycle ws_i ≺ 10 ⟦
+            text ws_n ↦ "WSAStartup" ·
+            when ws_i ≡ 1 ⟦ ws_n ← "socket" · ⟧
+            when ws_i ≡ 2 ⟦ ws_n ← "bind" · ⟧
+            when ws_i ≡ 3 ⟦ ws_n ← "listen" · ⟧
+            when ws_i ≡ 4 ⟦ ws_n ← "accept" · ⟧
+            when ws_i ≡ 5 ⟦ ws_n ← "connect" · ⟧
+            when ws_i ≡ 6 ⟦ ws_n ← "send" · ⟧
+            when ws_i ≡ 7 ⟦ ws_n ← "recv" · ⟧
+            when ws_i ≡ 8 ⟦ ws_n ← "closesocket" · ⟧
+            when ws_i ≡ 9 ⟦ ws_n ← "WSACleanup" · ⟧
+            pe_set_u64⦅pe ⸴ idata_foff ⊕ 728 ⊕ (ws_i ⊗ 8) ⸴ idata_rva ⊕ hn_cur⦆ ·
+            pe_set_u64⦅pe ⸴ idata_foff ⊕ 336 ⊕ (ws_i ⊗ 8) ⸴ idata_rva ⊕ hn_cur⦆ ·
+            pe_set_u16⦅pe ⸴ idata_foff ⊕ hn_cur ⸴ 0⦆ ·
+            int64 wci ↦ 0 ·
+            cycle pe_get_byte⦅ws_n ⸴ wci⦆ ≠ 0 ⟦
+                pe_set_byte⦅pe ⸴ idata_foff ⊕ hn_cur ⊕ 2 ⊕ wci ⸴ pe_get_byte⦅ws_n ⸴ wci⦆⦆ ·
+                wci ← wci ⊕ 1 ·
+            ⟧
+            pe_set_byte⦅pe ⸴ idata_foff ⊕ hn_cur ⊕ 2 ⊕ wci ⸴ 0⦆ ·
+            hn_cur ← hn_cur ⊕ ((2 ⊕ wci ⊕ 2) & (0 ⊖ 2)) ·
+            ws_i ← ws_i ⊕ 1 ·
         ⟧
-        pe_set_byte⦅pe ⸴ idata_foff ⊕ hn_cur ⊕ 2 ⊕ wci ⸴ 0⦆ ·
-        hn_cur ← hn_cur ⊕ ((2 ⊕ wci ⊕ 2) & (0 ⊖ 2)) ·
-        ws_i ← ws_i ⊕ 1 ·
     ⟧
-    int64 sec_i ↦ 0 ·
-    cycle sec_i ≺ 9 ⟦
-        text sec_n ↦ "AcquireCredentialsHandleA" ·
-        when sec_i ≡ 1 ⟦ sec_n ← "InitializeSecurityContextA" · ⟧
-        when sec_i ≡ 2 ⟦ sec_n ← "EncryptMessage" · ⟧
-        when sec_i ≡ 3 ⟦ sec_n ← "DecryptMessage" · ⟧
-        when sec_i ≡ 4 ⟦ sec_n ← "FreeContextBuffer" · ⟧
-        when sec_i ≡ 5 ⟦ sec_n ← "DeleteSecurityContext" · ⟧
-        when sec_i ≡ 6 ⟦ sec_n ← "FreeCredentialsHandle" · ⟧
-        when sec_i ≡ 7 ⟦ sec_n ← "QueryContextAttributesA" · ⟧
-        when sec_i ≡ 8 ⟦ sec_n ← "AcceptSecurityContext" · ⟧
-        pe_set_u64⦅pe ⸴ idata_foff ⊕ 824 ⊕ (sec_i ⊗ 8) ⸴ idata_rva ⊕ hn_cur⦆ ·
-        pe_set_u64⦅pe ⸴ idata_foff ⊕ 424 ⊕ (sec_i ⊗ 8) ⸴ idata_rva ⊕ hn_cur⦆ ·
-        pe_set_u16⦅pe ⸴ idata_foff ⊕ hn_cur ⸴ 0⦆ ·
-        int64 sci ↦ 0 ·
-        cycle pe_get_byte⦅sec_n ⸴ sci⦆ ≠ 0 ⟦
-            pe_set_byte⦅pe ⸴ idata_foff ⊕ hn_cur ⊕ 2 ⊕ sci ⸴ pe_get_byte⦅sec_n ⸴ sci⦆⦆ ·
-            sci ← sci ⊕ 1 ·
+    when use_sec ≡ 1 ⟦
+        int64 sec_i ↦ 0 ·
+        cycle sec_i ≺ 9 ⟦
+            text sec_n ↦ "AcquireCredentialsHandleA" ·
+            when sec_i ≡ 1 ⟦ sec_n ← "InitializeSecurityContextA" · ⟧
+            when sec_i ≡ 2 ⟦ sec_n ← "EncryptMessage" · ⟧
+            when sec_i ≡ 3 ⟦ sec_n ← "DecryptMessage" · ⟧
+            when sec_i ≡ 4 ⟦ sec_n ← "FreeContextBuffer" · ⟧
+            when sec_i ≡ 5 ⟦ sec_n ← "DeleteSecurityContext" · ⟧
+            when sec_i ≡ 6 ⟦ sec_n ← "FreeCredentialsHandle" · ⟧
+            when sec_i ≡ 7 ⟦ sec_n ← "QueryContextAttributesA" · ⟧
+            when sec_i ≡ 8 ⟦ sec_n ← "AcceptSecurityContext" · ⟧
+            pe_set_u64⦅pe ⸴ idata_foff ⊕ 824 ⊕ (sec_i ⊗ 8) ⸴ idata_rva ⊕ hn_cur⦆ ·
+            pe_set_u64⦅pe ⸴ idata_foff ⊕ 424 ⊕ (sec_i ⊗ 8) ⸴ idata_rva ⊕ hn_cur⦆ ·
+            pe_set_u16⦅pe ⸴ idata_foff ⊕ hn_cur ⸴ 0⦆ ·
+            int64 sci ↦ 0 ·
+            cycle pe_get_byte⦅sec_n ⸴ sci⦆ ≠ 0 ⟦
+                pe_set_byte⦅pe ⸴ idata_foff ⊕ hn_cur ⊕ 2 ⊕ sci ⸴ pe_get_byte⦅sec_n ⸴ sci⦆⦆ ·
+                sci ← sci ⊕ 1 ·
+            ⟧
+            pe_set_byte⦅pe ⸴ idata_foff ⊕ hn_cur ⊕ 2 ⊕ sci ⸴ 0⦆ ·
+            hn_cur ← hn_cur ⊕ ((2 ⊕ sci ⊕ 2) & (0 ⊖ 2)) ·
+            sec_i ← sec_i ⊕ 1 ·
         ⟧
-        pe_set_byte⦅pe ⸴ idata_foff ⊕ hn_cur ⊕ 2 ⊕ sci ⸴ 0⦆ ·
-        hn_cur ← hn_cur ⊕ ((2 ⊕ sci ⊕ 2) & (0 ⊖ 2)) ·
-        sec_i ← sec_i ⊕ 1 ·
     ⟧
 
     when has_ed ≡ 1 ⟦
