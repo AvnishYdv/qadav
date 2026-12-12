@@ -1,4 +1,4 @@
-﻿# Qadav (.ydv) — Existing 25-Patent Implementation Matrix
+# Qadav (.ydv) — Existing 25-Patent Implementation Matrix
 
 **Honest Audit Status (v2.2.1):** **16 Verified (dedicated `.ydv` impl + pos/neg test)**, **9 Partial (implemented or enforced elsewhere, proxy check in `test_25_patents_full.ydv`)**, **0 Docs-Only**.  
 Every row below reflects the actual `.ydv` source and test evidence in this repository (no stale `.ps1` references, no overstated claims).
