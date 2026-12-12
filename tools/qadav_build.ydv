@@ -238,6 +238,62 @@ process main⦅⦆ → int64 ⟦
         yield 3 ·
     ⟧
 
+    // Hash all transitive dependencies recorded in qadav.lock (read-only) so editing ANY transitive dep invalidates cache!
+    int64 qpk_lock ↦ qadav_alloc⦅32⦆ ·
+    pe_set_u32⦅qpk_lock ⸴ 0 ⸴ 1633968497⦆ · // qada
+    pe_set_u32⦅qpk_lock ⸴ 4 ⸴ 1869360758⦆ · // v.lo
+    pe_set_u16⦅qpk_lock ⸴ 8 ⸴ 27491⦆ ·      // ck
+    pe_set_byte⦅qpk_lock ⸴ 10 ⸴ 0⦆ ·
+    int64 hl_q ↦ CreateFileA⦅qpk_lock ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when hl_q ≠ (0 ⊖ 1) ⟦
+        int64 ql_buf ↦ qadav_alloc⦅32768⦆ ·
+        int64 ql_nr ↦ qadav_alloc⦅16⦆ ·
+        int64 ql_len ↦ 0 ·
+        int64 ql_done ↦ 0 ·
+        cycle ql_done ≡ 0 ∧ ql_len ≺ 32000 ⟦
+            pe_set_u32⦅ql_nr ⸴ 0 ⸴ 0⦆ ·
+            int64 ql_ok ↦ ReadFile⦅hl_q ⸴ ql_buf ⊕ ql_len ⸴ 32000 ⊖ ql_len ⸴ ql_nr ⸴ 0⦆ ·
+            int64 ql_ch ↦ pe_get_byte⦅ql_nr ⸴ 0⦆ ⊕ (pe_get_byte⦅ql_nr ⸴ 1⦆ ⊗ 256) ·
+            when ql_ok ≡ 0 ∨ ql_ch ≡ 0 ⟦ ql_done ← 1 · ⟧ otherwise ⟦ ql_len ← ql_len ⊕ ql_ch · ⟧
+        ⟧
+        CloseHandle⦅hl_q⦆ ·
+        when ql_len ≻ 0 ⟦
+            // Fold qadav.lock contents into build fingerprint
+            fp_hash ← fnv1a_buf⦅fp_hash ⸴ ql_buf ⸴ ql_len⦆ ·
+            // Also hash every installed transitive dep file: dep|<name>|... -> .qpk\deps\<name>.ydv
+            int64 lp ↦ 0 ·
+            cycle lp ≺ ql_len ⟦
+                int64 lls ↦ lp ·
+                cycle lp ≺ ql_len ∧ pe_get_byte⦅ql_buf ⸴ lp⦆ ≠ 10 ⟦ lp ← lp ⊕ 1 · ⟧
+                int64 lle ↦ lp ·
+                when lle ≻ lls ∧ pe_get_byte⦅ql_buf ⸴ lle ⊖ 1⦆ ≡ 13 ⟦ lle ← lle ⊖ 1 · ⟧
+                lp ← lp ⊕ 1 ·
+                when (lle ⊖ lls) ≻ 5 ∧ pe_get_byte⦅ql_buf ⸴ lls⦆ ≡ 100 ∧ pe_get_byte⦅ql_buf ⸴ lls ⊕ 1⦆ ≡ 101 ∧ pe_get_byte⦅ql_buf ⸴ lls ⊕ 2⦆ ≡ 112 ∧ pe_get_byte⦅ql_buf ⸴ lls ⊕ 3⦆ ≡ 124 ⟦
+                    int64 ns ↦ lls ⊕ 4 ·
+                    int64 ne ↦ ns ·
+                    cycle ne ≺ lle ∧ pe_get_byte⦅ql_buf ⸴ ne⦆ ≠ 124 ⟦ ne ← ne ⊕ 1 · ⟧
+                    int64 nlen ↦ ne ⊖ ns ·
+                    when nlen ≻ 0 ∧ nlen ≺ 128 ∧ is_safe_rel_path⦅ql_buf ⊕ ns ⸴ nlen⦆ ≡ 1 ⟦
+                        pe_set_byte⦅pbuf ⸴ 0 ⸴ 46⦆ · pe_set_byte⦅pbuf ⸴ 1 ⸴ 113⦆ · pe_set_byte⦅pbuf ⸴ 2 ⸴ 112⦆ · pe_set_byte⦅pbuf ⸴ 3 ⸴ 107⦆ ·
+                        pe_set_byte⦅pbuf ⸴ 4 ⸴ 92⦆ · pe_set_byte⦅pbuf ⸴ 5 ⸴ 100⦆ · pe_set_byte⦅pbuf ⸴ 6 ⸴ 101⦆ · pe_set_byte⦅pbuf ⸴ 7 ⸴ 112⦆ ·
+                        pe_set_byte⦅pbuf ⸴ 8 ⸴ 115⦆ · pe_set_byte⦅pbuf ⸴ 9 ⸴ 92⦆ ·
+                        int64 ti ↦ 0 ·
+                        cycle ti ≺ nlen ⟦ pe_set_byte⦅pbuf ⸴ 10 ⊕ ti ⸴ pe_get_byte⦅ql_buf ⸴ ns ⊕ ti⦆⦆ · ti ← ti ⊕ 1 · ⟧
+                        pe_set_byte⦅pbuf ⸴ 10 ⊕ nlen ⸴ 46⦆ · pe_set_byte⦅pbuf ⸴ 11 ⊕ nlen ⸴ 121⦆ ·
+                        pe_set_byte⦅pbuf ⸴ 12 ⊕ nlen ⸴ 100⦆ · pe_set_byte⦅pbuf ⸴ 13 ⊕ nlen ⸴ 118⦆ ·
+                        pe_set_byte⦅pbuf ⸴ 14 ⊕ nlen ⸴ 0⦆ ·
+                        int64 tfh ↦ hash_file_path⦅pbuf ⸴ fp_hash⦆ ·
+                        when tfh ≺ 0 ⟦
+                            emit "[qadav_build] ERROR: Missing transitive dependency in .qpk\\deps\\\n" ·
+                            yield 6 ·
+                        ⟧
+                        fp_hash ← tfh ·
+                    ⟧
+                ⟧
+            ⟧
+        ⟧
+    ⟧
+
     // Use .qadav_build.cache (never overwrite qpk's SHA3-256 qadav.lock!)
     int64 lock_name ↦ qadav_alloc⦅32⦆ ·
     pe_set_byte⦅lock_name ⸴ 0 ⸴ 46⦆ · pe_set_byte⦅lock_name ⸴ 1 ⸴ 113⦆ · pe_set_byte⦅lock_name ⸴ 2 ⸴ 97⦆ ·
