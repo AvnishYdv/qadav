@@ -11,7 +11,8 @@
 
 | File | Change |
 |---|---|
-| `stdlib/sort.ydv` | Fixed `radix_sort_i64` regression by routing through `radix_scratch_new(len)` -> `radix_sort_i64_with_scratch` -> `radix_scratch_free(rs)` (restored 1M `int64` sort from `126.2 ms` to `61.2 ms`). |
+| `stdlib/sort.ydv` | Fixed `radix_sort_i64` scratch routing + upgraded Pass 2 to 10-bit (1024-bucket) L1-resident partitioning with inline byte-pointer insertion sort + `_qsort_raw` fallback (1M `int64` sort: `126.2 ms` -> `61.2 ms` -> `40.9 ms`). |
+| `internal/qadav_native/macho_emitter.ydv` | Added pure-Qadav FIPS 180-4 `_macho_sha256_4096` CodeDirectory page hash, W^X `maxprot=5`, `LC_SYMTAB`, `LC_DYSYMTAB`, and `LC_BUILD_VERSION` (macOS 15 `dyld4` compatible; CI Run #207 3/3 green). |
 | `stdlib/qnmf_v8.ydv` | Added `qv8_deep_free(QnmfV8DeepStack s)` to reclaim `s.mm_desc`, and consolidated `qv8_safety_mesh_infer` allocations into a single 800 B slab (`st_buf` + `st_buf2 = st_buf + 400`). |
 | `stdlib/qnmf_p9_research.ydv` | Updated `SGR-SM` surprise gate (`gate = (surprise + 0.5) / (1.0 + surprise); when gate > 1.0 { gate = 1.0; }`) — raised `RET_A` / `RET_B` from `65%/70%` to `95%/95%` while retaining `ACQ_C=95%`. |
 | `stdlib/qnmf_v7.ydv` | Replaced implicit `float64 -> int64` narrowing on line 1323 (`_qv7_qmat`) with explicit `to_i64(qf + 0.5)` / `to_i64(qf - 0.5)`. |
@@ -32,7 +33,7 @@
 | 5 | `ArrSum 10M` (us) | **5,288** | 5,835 | 7,552 | `CHK=5114982592` (Qadav **#1**) |
 | 6 | `MatMul+ReLU 256x256` (us) | 4,489 | **3,639** | 11,778 | `CHK_I=8659734` (beats Go 2.6x; Rust faster) |
 | 7 | `64K FFT` (us) | **3,466** | 3,555 | 3,989 | `RE0_I=-327680` (Qadav **#1**) |
-| 8 | `Sort 1M int64` (us) | 61,238 | **30,656** | 245,563 | `OK=1 CHK=4620890951060959822` (beats Go 4.0x; Rust faster) |
+| 8 | `Sort 1M int64` (us) | 40,901 | **30,656** | 245,563 | `OK=1 CHK=5486835376655832404` (beats `< 48 ms` target & Go 6.0x; Rust faster) |
 | 9 | `Graph BFS 100k/500k` (us) | 9,501 | 11,528 | **9,053** | `CHK=35647926070` (beats Rust; Go slightly faster) |
 | 10 | `QRegion 1M x 32B` (us) | 23,463 | **96** | 2,073 | `CHK=127493856` (checked `QRegion` + `region_reset`; raw bump faster) |
 | 11 | `SHA3-256 1 MB` (us) | 4,476 | — | — | `W0=-9198286283976664962` (vs Python/OpenSSL C `3,805 us`) |
