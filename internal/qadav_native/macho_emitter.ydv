@@ -4,6 +4,7 @@
 
 declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
@@ -54,7 +55,7 @@ process macho_emit_text_seg_with_sec⦅int64 buf ⸴ int64 off ⸴ int64 code_of
     pe_set_u64⦅buf ⸴ off ⊕ 32 ⸴ 4096⦆ ·       // vmsize
     pe_set_u64⦅buf ⸴ off ⊕ 40 ⸴ 0⦆ ·
     pe_set_u64⦅buf ⸴ off ⊕ 48 ⸴ 4096⦆ ·       // filesize
-    _macho_set_u32⦅buf ⸴ off ⊕ 56 ⸴ 7⦆ ·      // maxprot rwx
+    _macho_set_u32⦅buf ⸴ off ⊕ 56 ⸴ 5⦆ ·      // maxprot r-x (W^X clean for macOS 15)
     _macho_set_u32⦅buf ⸴ off ⊕ 60 ⸴ 5⦆ ·      // initprot r-x
     _macho_set_u32⦅buf ⸴ off ⊕ 64 ⸴ 1⦆ ·      // nsects = 1
     // section_64 "__text" inside "__TEXT" at off+72
@@ -148,6 +149,98 @@ process macho_emit_lc_code_sig⦅int64 buf ⸴ int64 off ⸴ int64 dataoff ⸴ i
     yield 16 ·
 ⟧
 
+process _m_rotr32⦅int64 x ⸴ int64 n⦆ → int64 ⟦
+    int64 m ↦ 4294967295 ·
+    int64 v ↦ x & m ·
+    yield ((v >> n) | (v << (32 ⊖ n))) & m ·
+⟧
+
+process _m_load_be32⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
+    yield ((pe_get_byte⦅buf ⸴ off⦆ & 255) << 24) | ((pe_get_byte⦅buf ⸴ off ⊕ 1⦆ & 255) << 16) | ((pe_get_byte⦅buf ⸴ off ⊕ 2⦆ & 255) << 8) | (pe_get_byte⦅buf ⸴ off ⊕ 3⦆ & 255) ·
+⟧
+
+// Pure-Qadav FIPS 180-4 SHA-256 over exactly 4096 bytes at buf[0..4095], writes 32-byte digest at buf[out_off..out_off+31]
+process _macho_sha256_4096⦅int64 buf ⸴ int64 out_off⦆ → int64 ⟦
+    int64 m ↦ 4294967295 ·
+    int64 kbuf ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
+    when kbuf ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    // 64 SHA-256 round constants at kbuf[0..511] (8B stride)
+    pe_set_u64⦅kbuf ⸴ 0 ⸴ 1116352408⦆ · pe_set_u64⦅kbuf ⸴ 8 ⸴ 1899447441⦆ · pe_set_u64⦅kbuf ⸴ 16 ⸴ 3049323471⦆ · pe_set_u64⦅kbuf ⸴ 24 ⸴ 3921009573⦆ ·
+    pe_set_u64⦅kbuf ⸴ 32 ⸴ 961987163⦆ · pe_set_u64⦅kbuf ⸴ 40 ⸴ 1508970993⦆ · pe_set_u64⦅kbuf ⸴ 48 ⸴ 2453635748⦆ · pe_set_u64⦅kbuf ⸴ 56 ⸴ 2870763221⦆ ·
+    pe_set_u64⦅kbuf ⸴ 64 ⸴ 3624381080⦆ · pe_set_u64⦅kbuf ⸴ 72 ⸴ 310598401⦆ · pe_set_u64⦅kbuf ⸴ 80 ⸴ 607225278⦆ · pe_set_u64⦅kbuf ⸴ 88 ⸴ 1426881987⦆ ·
+    pe_set_u64⦅kbuf ⸴ 96 ⸴ 1925078388⦆ · pe_set_u64⦅kbuf ⸴ 104 ⸴ 2162078206⦆ · pe_set_u64⦅kbuf ⸴ 112 ⸴ 2614888103⦆ · pe_set_u64⦅kbuf ⸴ 120 ⸴ 3248222580⦆ ·
+    pe_set_u64⦅kbuf ⸴ 128 ⸴ 3835390401⦆ · pe_set_u64⦅kbuf ⸴ 136 ⸴ 4022224774⦆ · pe_set_u64⦅kbuf ⸴ 144 ⸴ 264347078⦆ · pe_set_u64⦅kbuf ⸴ 152 ⸴ 604807628⦆ ·
+    pe_set_u64⦅kbuf ⸴ 160 ⸴ 770255983⦆ · pe_set_u64⦅kbuf ⸴ 168 ⸴ 1249150122⦆ · pe_set_u64⦅kbuf ⸴ 176 ⸴ 1555081692⦆ · pe_set_u64⦅kbuf ⸴ 184 ⸴ 1996064986⦆ ·
+    pe_set_u64⦅kbuf ⸴ 192 ⸴ 2554220882⦆ · pe_set_u64⦅kbuf ⸴ 200 ⸴ 2821834349⦆ · pe_set_u64⦅kbuf ⸴ 208 ⸴ 2952996808⦆ · pe_set_u64⦅kbuf ⸴ 216 ⸴ 3210313671⦆ ·
+    pe_set_u64⦅kbuf ⸴ 224 ⸴ 3336571891⦆ · pe_set_u64⦅kbuf ⸴ 232 ⸴ 3584528711⦆ · pe_set_u64⦅kbuf ⸴ 240 ⸴ 113926993⦆ · pe_set_u64⦅kbuf ⸴ 248 ⸴ 338241895⦆ ·
+    pe_set_u64⦅kbuf ⸴ 256 ⸴ 666307205⦆ · pe_set_u64⦅kbuf ⸴ 264 ⸴ 773529912⦆ · pe_set_u64⦅kbuf ⸴ 272 ⸴ 1294757372⦆ · pe_set_u64⦅kbuf ⸴ 280 ⸴ 1396182291⦆ ·
+    pe_set_u64⦅kbuf ⸴ 288 ⸴ 1695183700⦆ · pe_set_u64⦅kbuf ⸴ 296 ⸴ 1986661051⦆ · pe_set_u64⦅kbuf ⸴ 304 ⸴ 2177026350⦆ · pe_set_u64⦅kbuf ⸴ 312 ⸴ 2456956037⦆ ·
+    pe_set_u64⦅kbuf ⸴ 320 ⸴ 2730485921⦆ · pe_set_u64⦅kbuf ⸴ 328 ⸴ 2820302411⦆ · pe_set_u64⦅kbuf ⸴ 336 ⸴ 3259730800⦆ · pe_set_u64⦅kbuf ⸴ 344 ⸴ 3345764771⦆ ·
+    pe_set_u64⦅kbuf ⸴ 352 ⸴ 3516065817⦆ · pe_set_u64⦅kbuf ⸴ 360 ⸴ 3600352804⦆ · pe_set_u64⦅kbuf ⸴ 368 ⸴ 4094571909⦆ · pe_set_u64⦅kbuf ⸴ 376 ⸴ 275423344⦆ ·
+    pe_set_u64⦅kbuf ⸴ 384 ⸴ 430227734⦆ · pe_set_u64⦅kbuf ⸴ 392 ⸴ 506948616⦆ · pe_set_u64⦅kbuf ⸴ 400 ⸴ 659060556⦆ · pe_set_u64⦅kbuf ⸴ 408 ⸴ 883997877⦆ ·
+    pe_set_u64⦅kbuf ⸴ 416 ⸴ 958139571⦆ · pe_set_u64⦅kbuf ⸴ 424 ⸴ 1322822218⦆ · pe_set_u64⦅kbuf ⸴ 432 ⸴ 1537002063⦆ · pe_set_u64⦅kbuf ⸴ 440 ⸴ 1747873779⦆ ·
+    pe_set_u64⦅kbuf ⸴ 448 ⸴ 1955562222⦆ · pe_set_u64⦅kbuf ⸴ 456 ⸴ 2024104815⦆ · pe_set_u64⦅kbuf ⸴ 464 ⸴ 2227730452⦆ · pe_set_u64⦅kbuf ⸴ 472 ⸴ 2361852424⦆ ·
+    pe_set_u64⦅kbuf ⸴ 480 ⸴ 2428436474⦆ · pe_set_u64⦅kbuf ⸴ 488 ⸴ 2756734187⦆ · pe_set_u64⦅kbuf ⸴ 496 ⸴ 3204031479⦆ · pe_set_u64⦅kbuf ⸴ 504 ⸴ 3329325298⦆ ·
+    // Message schedule w[0..63] at kbuf[512..1023] (8B stride)
+    int64 wbase ↦ kbuf ⊕ 512 ·
+    // Copy 4096B + SHA-256 padding (0x80 + zeros + BE64(32768)) into padded 4160B block? Use 65 blocks (64 full + 1 padding)
+    int64 pbuf ↦ VirtualAlloc⦅0 ⸴ 4160 ⸴ 12288 ⸴ 4⦆ ·
+    when pbuf ≡ 0 ⟦ VirtualFree⦅kbuf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 1 · ⟧
+    int64 ci ↦ 0 ·
+    cycle ci ≺ 4096 ⟦
+        pe_set_byte⦅pbuf ⸴ ci ⸴ pe_get_byte⦅buf ⸴ ci⦆⦆ ·
+        ci ← ci ⊕ 1 ·
+    ⟧
+    pe_set_byte⦅pbuf ⸴ 4096 ⸴ 128⦆ ·
+    // bit length = 4096 * 8 = 32768 = 0x8000 at pbuf[4152..4159]
+    pe_set_byte⦅pbuf ⸴ 4158 ⸴ 128⦆ ·
+    int64 h0 ↦ 1779033703 · int64 h1 ↦ 3144134277 · int64 h2 ↦ 1013904242 · int64 h3 ↦ 2773480762 ·
+    int64 h4 ↦ 1359893119 · int64 h5 ↦ 2600822924 · int64 h6 ↦ 528734635 · int64 h7 ↦ 1541459225 ·
+    int64 blk ↦ 0 ·
+    cycle blk ≺ 65 ⟦
+        int64 boff ↦ blk ⊗ 64 ·
+        int64 i ↦ 0 ·
+        cycle i ≺ 16 ⟦
+            pe_set_u64⦅wbase ⸴ i ⊗ 8 ⸴ _m_load_be32⦅pbuf ⸴ boff ⊕ (i ⊗ 4)⦆⦆ ·
+            i ← i ⊕ 1 ·
+        ⟧
+        i ← 16 ·
+        cycle i ≺ 64 ⟦
+            int64 w15 ↦ pe_get_u64⦅wbase ⸴ (i ⊖ 15) ⊗ 8⦆ ·
+            int64 w2 ↦ pe_get_u64⦅wbase ⸴ (i ⊖ 2) ⊗ 8⦆ ·
+            int64 s0 ↦ _m_rotr32⦅w15 ⸴ 7⦆ ^ _m_rotr32⦅w15 ⸴ 18⦆ ^ (w15 >> 3) ·
+            int64 s1 ↦ _m_rotr32⦅w2 ⸴ 17⦆ ^ _m_rotr32⦅w2 ⸴ 19⦆ ^ (w2 >> 10) ·
+            int64 wi ↦ (pe_get_u64⦅wbase ⸴ (i ⊖ 16) ⊗ 8⦆ ⊕ s0 ⊕ pe_get_u64⦅wbase ⸴ (i ⊖ 7) ⊗ 8⦆ ⊕ s1) & m ·
+            pe_set_u64⦅wbase ⸴ i ⊗ 8 ⸴ wi⦆ ·
+            i ← i ⊕ 1 ·
+        ⟧
+        int64 a ↦ h0 · int64 b ↦ h1 · int64 c ↦ h2 · int64 d ↦ h3 ·
+        int64 e ↦ h4 · int64 f ↦ h5 · int64 g ↦ h6 · int64 hh ↦ h7 ·
+        i ← 0 ·
+        cycle i ≺ 64 ⟦
+            int64 S1 ↦ _m_rotr32⦅e ⸴ 6⦆ ^ _m_rotr32⦅e ⸴ 11⦆ ^ _m_rotr32⦅e ⸴ 25⦆ ·
+            int64 ch ↦ ((e & f) ^ ((e ^ m) & g)) & m ·
+            int64 t1 ↦ (hh ⊕ S1 ⊕ ch ⊕ pe_get_u64⦅kbuf ⸴ i ⊗ 8⦆ ⊕ pe_get_u64⦅wbase ⸴ i ⊗ 8⦆) & m ·
+            int64 S0 ↦ _m_rotr32⦅a ⸴ 2⦆ ^ _m_rotr32⦅a ⸴ 13⦆ ^ _m_rotr32⦅a ⸴ 22⦆ ·
+            int64 maj ↦ ((a & b) ^ (a & c) ^ (b & c)) & m ·
+            int64 t2 ↦ (S0 ⊕ maj) & m ·
+            hh ← g · g ← f · f ← e · e ← (d ⊕ t1) & m ·
+            d ← c · c ← b · b ← a · a ← (t1 ⊕ t2) & m ·
+            i ← i ⊕ 1 ·
+        ⟧
+        h0 ← (h0 ⊕ a) & m · h1 ← (h1 ⊕ b) & m · h2 ← (h2 ⊕ c) & m · h3 ← (h3 ⊕ d) & m ·
+        h4 ← (h4 ⊕ e) & m · h5 ← (h5 ⊕ f) & m · h6 ← (h6 ⊕ g) & m · h7 ← (h7 ⊕ hh) & m ·
+        blk ← blk ⊕ 1 ·
+    ⟧
+    _macho_set_be32⦅buf ⸴ out_off ⸴ h0⦆ · _macho_set_be32⦅buf ⸴ out_off ⊕ 4 ⸴ h1⦆ ·
+    _macho_set_be32⦅buf ⸴ out_off ⊕ 8 ⸴ h2⦆ · _macho_set_be32⦅buf ⸴ out_off ⊕ 12 ⸴ h3⦆ ·
+    _macho_set_be32⦅buf ⸴ out_off ⊕ 16 ⸴ h4⦆ · _macho_set_be32⦅buf ⸴ out_off ⊕ 20 ⸴ h5⦆ ·
+    _macho_set_be32⦅buf ⸴ out_off ⊕ 24 ⸴ h6⦆ · _macho_set_be32⦅buf ⸴ out_off ⊕ 28 ⸴ h7⦆ ·
+    VirtualFree⦅pbuf ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅kbuf ⸴ 0 ⸴ 32768⦆ ·
+    yield 0 ·
+⟧
+
 process macho_write_exe⦅int64 code_buf ⸴ int64 code_len ⸴ text out_path⦆ → int64 ⟦
     int64 cs_len ↦ 128 ·
     int64 tot_sz ↦ 4096 ⊕ cs_len ·
@@ -194,6 +287,8 @@ process macho_write_exe⦅int64 code_buf ⸴ int64 code_len ⸴ text out_path⦆
         pe_set_byte⦅buf ⸴ cd ⊕ 52 ⊕ ii ⸴ pe_get_byte⦅ident_s ⸴ ii⦆⦆ ·
         ii ← ii ⊕ 1 ·
     ⟧
+    // Real FIPS 180-4 SHA-256 page hash of buf[0..4095] into CodeDirectory hash slot cd+64
+    _macho_sha256_4096⦅buf ⸴ cd ⊕ 64⦆ ·
     int64 h ↦ CreateFileA⦅out_path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ (0 ⊖ 1) ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 2 · ⟧
     int64 wr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
