@@ -1046,7 +1046,23 @@ process qv8_deep_new(int64 vocab, int64 d_model, int64 n_heads, int64 d_ff, int6
     int64 sm = max_seq * d_model;
     int64 sf = max_seq * d_ff;
     int64 sv = max_seq * vocab;
-    int64 desc = VirtualAlloc(0, 64, 12288, 4);
+    int64 hdr_bytes = 9 * 32;
+    int64 b_sm = (sm + 1) * 8;
+    int64 b_sf = (sf + 1) * 8;
+    int64 b_sv = (sv + 1) * 8;
+    int64 tot_slab = 64 + hdr_bytes + (7 * b_sm) + b_sf + b_sv;
+    int64 desc = VirtualAlloc(0, tot_slab, 12288, 4);
+    int64 h0 = desc + 64;
+    int64 d0 = h0 + hdr_bytes;
+    int64 p_xs = h0;       pe_set_u64(p_xs, 0, d0); pe_set_u64(p_xs, 8, sm); pe_set_u64(p_xs, 16, sm); d0 = d0 + b_sm;
+    int64 p_qb = h0 + 32;  pe_set_u64(p_qb, 0, d0); pe_set_u64(p_qb, 8, sm); pe_set_u64(p_qb, 16, sm); d0 = d0 + b_sm;
+    int64 p_kb = h0 + 64;  pe_set_u64(p_kb, 0, d0); pe_set_u64(p_kb, 8, sm); pe_set_u64(p_kb, 16, sm); d0 = d0 + b_sm;
+    int64 p_vb = h0 + 96;  pe_set_u64(p_vb, 0, d0); pe_set_u64(p_vb, 8, sm); pe_set_u64(p_vb, 16, sm); d0 = d0 + b_sm;
+    int64 p_rb = h0 + 128; pe_set_u64(p_rb, 0, d0); pe_set_u64(p_rb, 8, sm); pe_set_u64(p_rb, 16, sm); d0 = d0 + b_sm;
+    int64 p_ob = h0 + 160; pe_set_u64(p_ob, 0, d0); pe_set_u64(p_ob, 8, sm); pe_set_u64(p_ob, 16, sm); d0 = d0 + b_sm;
+    int64 p_f2 = h0 + 192; pe_set_u64(p_f2, 0, d0); pe_set_u64(p_f2, 8, sm); pe_set_u64(p_f2, 16, sm); d0 = d0 + b_sm;
+    int64 p_f1 = h0 + 224; pe_set_u64(p_f1, 0, d0); pe_set_u64(p_f1, 8, sf); pe_set_u64(p_f1, 16, sf); d0 = d0 + b_sf;
+    int64 p_lg = h0 + 256; pe_set_u64(p_lg, 0, d0); pe_set_u64(p_lg, 8, sv); pe_set_u64(p_lg, 16, sv);
     QnmfV8DeepStack st = record_init QnmfV8DeepStack {
         n_layers = nl,
         vocab_size = vocab,
@@ -1058,15 +1074,15 @@ process qv8_deep_new(int64 vocab, int64 d_model, int64 n_heads, int64 d_ff, int6
         l1 = c1,
         l2 = c2,
         l3 = c3,
-        x_stream = _qv8_alloc_f64(sm),
-        q_batch = _qv8_alloc_f64(sm),
-        k_batch = _qv8_alloc_f64(sm),
-        v_batch = _qv8_alloc_f64(sm),
-        r_batch = _qv8_alloc_f64(sm),
-        o_batch = _qv8_alloc_f64(sm),
-        ff1_batch = _qv8_alloc_f64(sf),
-        ff2_batch = _qv8_alloc_f64(sm),
-        logits_batch = _qv8_alloc_f64(sv),
+        x_stream = p_xs,
+        q_batch = p_qb,
+        k_batch = p_kb,
+        v_batch = p_vb,
+        r_batch = p_rb,
+        o_batch = p_ob,
+        ff1_batch = p_f1,
+        ff2_batch = p_f2,
+        logits_batch = p_lg,
         mm_desc = desc
     };
     yield st;

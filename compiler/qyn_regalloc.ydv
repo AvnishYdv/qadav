@@ -2306,16 +2306,20 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
         edata_fsz ← ((ed_raw_sz ⊕ 511) ⊘ 512) ⊗ 512 · when edata_fsz ≺ 512 ⟦ edata_fsz ← 512 · ⟧
         edata_vsz ← ((edata_fsz ⊕ 4095) ⊘ 4096) ⊗ 4096 ·
     ⟧
+    int64 reloc_fsz ↦ 0 · int64 reloc_vsz ↦ 0 ·
+    when is_dll ≡ 1 ⟦ reloc_fsz ← 512 · reloc_vsz ← 4096 · ⟧
     int64 rdata_rva ↦ 4096 ⊕ text_virt_sz ·
     int64 data_rva ↦ rdata_rva ⊕ rdata_vsz ·
     int64 idata_rva ↦ data_rva ⊕ data_vsz ·
     int64 edata_rva ↦ idata_rva ⊕ 4096 ·
+    int64 reloc_rva ↦ edata_rva ⊕ edata_vsz ·
     int64 rdata_foff ↦ hdr_sz ⊕ text_file_sz ·
     int64 data_foff ↦ rdata_foff ⊕ rdata_fsz ·
     int64 idata_foff ↦ data_foff ⊕ data_fsz ·
     int64 edata_foff ↦ idata_foff ⊕ 2048 ·
-    int64 img_sz ↦ idata_rva ⊕ 4096 ⊕ edata_vsz ·
-    int64 tot_sz ↦ edata_foff ⊕ edata_fsz ·
+    int64 reloc_foff ↦ edata_foff ⊕ edata_fsz ·
+    int64 img_sz ↦ idata_rva ⊕ 4096 ⊕ edata_vsz ⊕ reloc_vsz ·
+    int64 tot_sz ↦ edata_foff ⊕ edata_fsz ⊕ reloc_fsz ·
 
     int64 pe ↦ VirtualAlloc⦅0 ⸴ tot_sz ⊕ 64 ⸴ 12288 ⸴ 4⦆ ·
     pe_set_byte⦅pe ⸴ 0 ⸴ 77⦆ · pe_set_byte⦅pe ⸴ 1 ⸴ 90⦆ ·
@@ -2324,7 +2328,7 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
     pe_set_u16⦅pe ⸴ 68 ⸴ 34404⦆ ·
     int64 nsec_pe ↦ 2 ·
     when has_ex ≡ 1 ⟦ nsec_pe ← 4 · ⟧
-    nsec_pe ← nsec_pe ⊕ has_ed ·
+    nsec_pe ← nsec_pe ⊕ has_ed ⊕ is_dll ·
     pe_set_u16⦅pe ⸴ 70 ⸴ nsec_pe⦆ ·
     pe_set_u16⦅pe ⸴ 84 ⸴ 240⦆ ·
     when is_dll ≡ 1 ⟦ pe_set_u16⦅pe ⸴ 86 ⸴ 8226⦆ · ⟧ otherwise ⟦ pe_set_u16⦅pe ⸴ 86 ⸴ 34⦆ · ⟧
@@ -2338,7 +2342,7 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
     pe_set_u32⦅pe ⸴ 144 ⸴ img_sz⦆ ·
     pe_set_u32⦅pe ⸴ 148 ⸴ hdr_sz⦆ ·
     pe_set_u16⦅pe ⸴ 156 ⸴ 3⦆ ·
-    when is_dll ≡ 1 ⟦ pe_set_u16⦅pe ⸴ 158 ⸴ 33056⦆ · ⟧ otherwise ⟦ pe_set_u16⦅pe ⸴ 158 ⸴ 33120⦆ · ⟧
+    pe_set_u16⦅pe ⸴ 158 ⸴ 33120⦆ ·
     pe_set_u64⦅pe ⸴ 160 ⸴ 1048576⦆ · pe_set_u64⦅pe ⸴ 168 ⸴ 4096⦆ ·
     pe_set_u64⦅pe ⸴ 176 ⸴ 1048576⦆ · pe_set_u64⦅pe ⸴ 184 ⸴ 4096⦆ ·
     pe_set_u32⦅pe ⸴ 196 ⸴ 16⦆ ·
@@ -2346,6 +2350,9 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
         pe_set_u32⦅pe ⸴ 200 ⸴ edata_rva⦆ · pe_set_u32⦅pe ⸴ 204 ⸴ ed_raw_sz⦆ ·
     ⟧
     pe_set_u32⦅pe ⸴ 208 ⸴ idata_rva⦆ · pe_set_u32⦅pe ⸴ 212 ⸴ 80⦆ ·
+    when is_dll ≡ 1 ⟦
+        pe_set_u32⦅pe ⸴ 240 ⸴ reloc_rva⦆ · pe_set_u32⦅pe ⸴ 244 ⸴ 8⦆ ·
+    ⟧
     pe_set_u32⦅pe ⸴ 296 ⸴ idata_rva ⊕ 128⦆ · pe_set_u32⦅pe ⸴ 300 ⸴ 376⦆ ·
     // Section 1: .text
     pe_set_u32⦅pe ⸴ 328 ⸴ 2019914798⦆ · pe_set_byte⦅pe ⸴ 332 ⸴ 116⦆ ·
@@ -2374,6 +2381,15 @@ process pe_write_exe_ex⦅int64 code_buf ⸴ int64 code_len ⸴ int64 entry_rva 
         pe_set_u32⦅pe ⸴ ed_sh ⊕ 8 ⸴ edata_fsz⦆ · pe_set_u32⦅pe ⸴ ed_sh ⊕ 12 ⸴ edata_rva⦆ ·
         pe_set_u32⦅pe ⸴ ed_sh ⊕ 16 ⸴ edata_fsz⦆ · pe_set_u32⦅pe ⸴ ed_sh ⊕ 20 ⸴ edata_foff⦆ ·
         pe_set_u32⦅pe ⸴ ed_sh ⊕ 36 ⸴ 1073741888⦆ ·
+    ⟧
+    when is_dll ≡ 1 ⟦
+        int64 rel_sh ↦ id_sh ⊕ 40 ⊕ (has_ed ⊗ 40) ·
+        pe_set_u32⦅pe ⸴ rel_sh ⸴ 1818587694⦆ · pe_set_u16⦅pe ⸴ rel_sh ⊕ 4 ⸴ 25455⦆ ·
+        pe_set_u32⦅pe ⸴ rel_sh ⊕ 8 ⸴ 8⦆ · pe_set_u32⦅pe ⸴ rel_sh ⊕ 12 ⸴ reloc_rva⦆ ·
+        pe_set_u32⦅pe ⸴ rel_sh ⊕ 16 ⸴ 512⦆ · pe_set_u32⦅pe ⸴ rel_sh ⊕ 20 ⸴ reloc_foff⦆ ·
+        pe_set_u32⦅pe ⸴ rel_sh ⊕ 36 ⸴ 1107296320⦆ ·
+        pe_set_u32⦅pe ⸴ reloc_foff ⸴ 4096⦆ ·
+        pe_set_u32⦅pe ⸴ reloc_foff ⊕ 4 ⸴ 8⦆ ·
     ⟧
 
     int64 ci ↦ 0 ·
