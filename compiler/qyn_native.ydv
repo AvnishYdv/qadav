@@ -5367,8 +5367,11 @@ process qyn_parse_stmt⦅int64 ctx⦆ → int64 ⟦
         int64 y_start ↦ ctx_get_u64⦅ctx ⸴ 24⦆ ·
         er ← qyn_parse_expr⦅ctx⦆ ·
         when er ≠ 0 ⟦ yield er · ⟧
-        // code=26: Static escape guard — reject yielding region_alloc(local_r, ...)
-        when ctx_tok_kind⦅ctx ⸴ y_start⦆ ≡ 1 ∧ ctx_tok_slen⦅ctx ⸴ y_start⦆ ≡ 12 ∧ ctx_bytes_eq⦅ctx_get_u64⦅ctx ⸴ 0⦆ ⊕ ctx_tok_soff⦅ctx ⸴ y_start⦆ ⸴ 12 ⸴ "region_alloc" ⸴ 12⦆ ≡ 1 ⟦
+        // code=26: Static escape guard — reject yielding region_alloc(local_r, ...) or region_alloc_fast(local_r, ...)
+        int64 is_ra_esc ↦ 0 ·
+        when ctx_tok_kind⦅ctx ⸴ y_start⦆ ≡ 1 ∧ ctx_tok_slen⦅ctx ⸴ y_start⦆ ≡ 12 ∧ ctx_bytes_eq⦅ctx_get_u64⦅ctx ⸴ 0⦆ ⊕ ctx_tok_soff⦅ctx ⸴ y_start⦆ ⸴ 12 ⸴ "region_alloc" ⸴ 12⦆ ≡ 1 ⟦ is_ra_esc ← 1 · ⟧
+        when ctx_tok_kind⦅ctx ⸴ y_start⦆ ≡ 1 ∧ ctx_tok_slen⦅ctx ⸴ y_start⦆ ≡ 17 ∧ ctx_bytes_eq⦅ctx_get_u64⦅ctx ⸴ 0⦆ ⊕ ctx_tok_soff⦅ctx ⸴ y_start⦆ ⸴ 17 ⸴ "region_alloc_fast" ⸴ 17⦆ ≡ 1 ⟦ is_ra_esc ← 1 · ⟧
+        when is_ra_esc ≡ 1 ⟦
             when ctx_tok_kind⦅ctx ⸴ y_start ⊕ 1⦆ ≡ 20 ∧ ctx_tok_kind⦅ctx ⸴ y_start ⊕ 2⦆ ≡ 1 ⟦
                 int64 r_tok ↦ y_start ⊕ 2 ·
                 when qyn_sym_exists⦅ctx ⸴ r_tok⦆ ≡ 1 ∧ qyn_sym_get_ty⦅ctx ⸴ r_tok⦆ ≽ 10000 ⟦
@@ -8286,6 +8289,7 @@ process _ir_be_expr_p⦅int64 st ⸴ IRModule m ⸴ int64 min_p⦆ → int64 ⟦
                         ⟧
                     ⟧
                 ⟧
+                when f_id ≺ 0 ⟦ pe_set_u64⦅st ⸴ 224 ⸴ 4⦆ · yield 0 · ⟧
                 int64 ai ↦ 0 ·
                 cycle ai ≺ nargs ⟦
                     int64 aid ↦ ir_emit⦅m ⸴ 18 ⸴ 1 ⸴ 0 ⊖ 1 ⸴ ctx_get_u32⦅avs ⸴ ai ⊗ 4⦆ ⸴ 0 ⊖ 1 ⸴ blk ⸴ ai⦆ ·

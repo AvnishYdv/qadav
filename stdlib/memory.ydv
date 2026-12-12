@@ -106,13 +106,16 @@ process region_alloc⦅QRegion r ⸴ int64 size_bytes⦆ → int64 ⟦
 
 // Branchless single-block fast-path bump allocator (eligible for leaf inlining)
 process region_alloc_fast⦅QRegion r ⸴ int64 size_bytes⦆ → int64 ⟦
-    when size_bytes ≼ 0 ∨ size_bytes ≻ 1073741824 ∨ fast_get_u64⦅r ⸴ 24⦆ ≠ 0 ⟦ yield 0 · ⟧
+    int64 r_addr ↦ r ·
+    when r_addr ≼ 0 ∨ size_bytes ≼ 0 ∨ size_bytes ≻ 1073741824 ∨ fast_get_u64⦅r ⸴ 24⦆ ≠ 0 ⟦ yield 0 · ⟧
     int64 off ↦ fast_get_u64⦅r ⸴ 16⦆ ·
     int64 cap ↦ fast_get_u64⦅r ⸴ 8⦆ ·
+    int64 base ↦ fast_get_u64⦅r ⸴ 0⦆ ·
+    when base ≼ 0 ∨ cap ≼ 0 ∨ off ≺ 0 ⟦ yield 0 · ⟧
     int64 aligned_sz ↦ (size_bytes ⊕ 15) & (0 ⊖ 16) ·
     int64 next_off ↦ off ⊕ aligned_sz ·
+    when next_off ≺ off ⟦ yield 0 · ⟧
     int64 mask ↦ (next_off ≻ cap) ⊖ 1 ·
-    int64 base ↦ fast_get_u64⦅r ⸴ 0⦆ ·
     fast_set_u64⦅r ⸴ 16 ⸴ off ^ ((next_off ^ off) & mask)⦆ ·
     yield (base ⊕ off) & mask ·
 ⟧
@@ -281,6 +284,12 @@ process mem_tracker_new⦅int64 max_slots⦆ → MemTracker ⟦
     int64 gbuf ↦ VirtualAlloc⦅0 ⸴ m ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
     int64 lp ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
     when lp ≠ 0 ⟦ pe_set_u64⦅lp ⸴ 0 ⸴ 0⦆ · ⟧
+    when sbuf ≡ 0 ∨ gbuf ≡ 0 ∨ lp ≡ 0 ⟦
+        when sbuf ≠ 0 ⟦ VirtualFree⦅sbuf ⸴ 0 ⸴ 32768⦆ · sbuf ← 0 · ⟧
+        when gbuf ≠ 0 ⟦ VirtualFree⦅gbuf ⸴ 0 ⸴ 32768⦆ · gbuf ← 0 · ⟧
+        when lp ≠ 0 ⟦ VirtualFree⦅lp ⸴ 0 ⸴ 32768⦆ · lp ← 0 · ⟧
+        m ← 0 ·
+    ⟧
     yield record_init MemTracker ⟦
         slots ↦ sbuf ⸴ count ↦ 0 ⸴ max_slots ↦ m ⸴ lock_ptr ↦ lp ⸴
         live_allocs ↦ 0 ⸴ live_bytes ↦ 0 ⸴ peak_bytes ↦ 0 ⸴
@@ -289,6 +298,7 @@ process mem_tracker_new⦅int64 max_slots⦆ → MemTracker ⟦
         overflow_traps ↦ 0 ⸴ align_traps ↦ 0 ⸴
         gen_table ↦ gbuf ⸴ gen_seq ↦ 1 ⸴ last_slot ↦ 0 ⊖ 1 ⸴ stale_gen_traps ↦ 0
     ⟧ ·
+
 ⟧
 
 process mem_alloc_tracked⦅MemTracker t ⸴ int64 size_bytes ⸴ int64 align⦆ → int64 ⟦
@@ -687,5 +697,163 @@ process mem_write_u64_at⦅MemTracker t ⸴ ProvPtr p ⸴ int64 off ⸴ int64 va
     int64 rc ↦ _prov_validate_at⦅t ⸴ p ⸴ off ⸴ 8⦆ ·
     when rc ≠ 0 ⟦ yield rc · ⟧
     pe_set_u64⦅p.addr ⸴ off ⸴ val⦆ ·
+    yield 0 ·
+⟧
+
+// ----------------------------------------------------------------------------
+// QSlab: O(1) Generation-Tagged Small-Object Slab Pool
+// Slot layout: [8B header: state(0=FREE,1=LIVE) | tag] + [aligned_obj_size]
+// ----------------------------------------------------------------------------
+record QSlab ⟦
+    base_ptr    ↦ int64 ·
+    free_head   ↦ int64 ·
+    slot_stride ↦ int64 ·
+    obj_size    ↦ int64 ·
+    capacity    ↦ int64 ·
+    live_count  ↦ int64 ·
+    bump_next   ↦ int64 ·
+    lock_ptr    ↦ int64 ·
+    is_freed    ↦ int64 ·
+    double_free_traps ↦ int64 ·
+    invalid_free_traps ↦ int64 ·
+⟧
+
+process _slab_lock⦅QSlab s⦆ → int64 ⟦
+    when s.lock_ptr ≡ 0 ⟦ yield 0 · ⟧
+    int64 spins ↦ 0 ·
+    cycle spins ≺ 10000000 ⟦
+        when atomic_cas64⦅s.lock_ptr ⸴ 0 ⸴ 1⦆ ≡ 0 ⟦ yield 0 · ⟧
+        cpu_pause⦅⦆ ·
+        spins ← spins ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
+process _slab_unlock⦅QSlab s⦆ → int64 ⟦
+    when s.lock_ptr ≡ 0 ⟦ yield 0 · ⟧
+    atomic_cas64⦅s.lock_ptr ⸴ 1 ⸴ 0⦆ ·
+    yield 0 ·
+⟧
+
+process slab_new⦅int64 obj_bytes ⸴ int64 max_objs⦆ → QSlab ⟦
+    when obj_bytes ≼ 0 ∨ obj_bytes ≻ 65536 ∨ max_objs ≼ 0 ∨ max_objs ≻ 1048576 ⟦
+        yield record_init QSlab ⟦ base_ptr ↦ 0 ⸴ free_head ↦ 0 ⊖ 1 ⸴ slot_stride ↦ 0 ⸴ obj_size ↦ 0 ⸴ capacity ↦ 0 ⸴ live_count ↦ 0 ⸴ bump_next ↦ 0 ⸴ lock_ptr ↦ 0 ⸴ is_freed ↦ 0 ⊖ 1 ⸴ double_free_traps ↦ 0 ⸴ invalid_free_traps ↦ 0 ⟧ ·
+    ⟧
+    int64 align_obj ↦ (obj_bytes ⊕ 15) & (0 ⊖ 16) ·
+    int64 stride ↦ align_obj ⊕ 16 ·
+    int64 total ↦ stride ⊗ max_objs ·
+    int64 bp ↦ VirtualAlloc⦅0 ⸴ total ⸴ 12288 ⸴ 4⦆ ·
+    int64 lp ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    when lp ≠ 0 ⟦ pe_set_u64⦅lp ⸴ 0 ⸴ 0⦆ · ⟧
+    when bp ≡ 0 ∨ lp ≡ 0 ⟦
+        when bp ≠ 0 ⟦ VirtualFree⦅bp ⸴ 0 ⸴ 32768⦆ · bp ← 0 · ⟧
+        when lp ≠ 0 ⟦ VirtualFree⦅lp ⸴ 0 ⸴ 32768⦆ · lp ← 0 · ⟧
+        yield record_init QSlab ⟦ base_ptr ↦ 0 ⸴ free_head ↦ 0 ⊖ 1 ⸴ slot_stride ↦ 0 ⸴ obj_size ↦ 0 ⸴ capacity ↦ 0 ⸴ live_count ↦ 0 ⸴ bump_next ↦ 0 ⸴ lock_ptr ↦ 0 ⸴ is_freed ↦ 0 ⊖ 1 ⸴ double_free_traps ↦ 0 ⸴ invalid_free_traps ↦ 0 ⟧ ·
+    ⟧
+    yield record_init QSlab ⟦
+        base_ptr ↦ bp ⸴ free_head ↦ 0 ⊖ 1 ⸴ slot_stride ↦ stride ⸴ obj_size ↦ align_obj ⸴
+        capacity ↦ max_objs ⸴ live_count ↦ 0 ⸴ bump_next ↦ 0 ⸴ lock_ptr ↦ lp ⸴ is_freed ↦ 0 ⸴
+        double_free_traps ↦ 0 ⸴ invalid_free_traps ↦ 0
+    ⟧ ·
+⟧
+
+process slab_alloc⦅QSlab s⦆ → int64 ⟦
+    int64 s_addr ↦ s ·
+    when s_addr ≼ 0 ∨ s.is_freed ≠ 0 ∨ s.base_ptr ≼ 0 ⟦ yield 0 · ⟧
+    _slab_lock⦅s⦆ ·
+    int64 slot_idx ↦ 0 ⊖ 1 ·
+    when s.free_head ≽ 0 ⟦
+        slot_idx ← s.free_head ·
+        int64 hdr_p ↦ s.base_ptr ⊕ (slot_idx ⊗ s.slot_stride) ·
+        s.free_head ← fast_get_u64⦅hdr_p ⸴ 8⦆ ·
+    ⟧ otherwise ⟦
+        when s.bump_next ≺ s.capacity ⟦
+            slot_idx ← s.bump_next ·
+            s.bump_next ← s.bump_next ⊕ 1 ·
+        ⟧
+    ⟧
+    when slot_idx ≺ 0 ⟦
+        _slab_unlock⦅s⦆ ·
+        yield 0 ·
+    ⟧
+    int64 slot_hdr ↦ s.base_ptr ⊕ (slot_idx ⊗ s.slot_stride) ·
+    fast_set_u64⦅slot_hdr ⸴ 0 ⸴ 1397506370 ^ (s.base_ptr ⊕ slot_idx)⦆ ·
+    fast_set_u64⦅slot_hdr ⸴ 8 ⸴ 1⦆ ·
+    s.live_count ← s.live_count ⊕ 1 ·
+    _slab_unlock⦅s⦆ ·
+    yield slot_hdr ⊕ 16 ·
+⟧
+
+process slab_free⦅QSlab s ⸴ int64 ptr⦆ → int64 ⟦
+    int64 s_addr ↦ s ·
+    when s_addr ≼ 0 ∨ s.is_freed ≠ 0 ∨ s.base_ptr ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    _slab_lock⦅s⦆ ·
+    int64 slot_hdr ↦ ptr ⊖ 16 ·
+    int64 rel ↦ slot_hdr ⊖ s.base_ptr ·
+    when rel ≺ 0 ∨ rel ≽ (s.bump_next ⊗ s.slot_stride) ⟦
+        s.invalid_free_traps ← s.invalid_free_traps ⊕ 1 ·
+        _slab_unlock⦅s⦆ ·
+        yield 0 ⊖ 1 ·
+    ⟧
+    int64 slot_idx ↦ rel ⊘ s.slot_stride ·
+    when (slot_idx ⊗ s.slot_stride) ≠ rel ⟦
+        s.invalid_free_traps ← s.invalid_free_traps ⊕ 1 ·
+        _slab_unlock⦅s⦆ ·
+        yield 0 ⊖ 1 ·
+    ⟧
+    int64 magic ↦ fast_get_u64⦅slot_hdr ⸴ 0⦆ ·
+    int64 state ↦ fast_get_u64⦅slot_hdr ⸴ 8⦆ ·
+    when magic ≡ (1179796805 ^ (s.base_ptr ⊕ slot_idx)) ⟦
+        s.double_free_traps ← s.double_free_traps ⊕ 1 ·
+        _slab_unlock⦅s⦆ ·
+        yield 0 ⊖ 2 ·
+    ⟧
+    when magic ≠ (1397506370 ^ (s.base_ptr ⊕ slot_idx)) ⟦
+        s.invalid_free_traps ← s.invalid_free_traps ⊕ 1 ·
+        _slab_unlock⦅s⦆ ·
+        yield 0 ⊖ 4 ·
+    ⟧
+    when state ≠ 1 ⟦
+        s.double_free_traps ← s.double_free_traps ⊕ 1 ·
+        _slab_unlock⦅s⦆ ·
+        yield 0 ⊖ 2 ·
+    ⟧
+    fast_set_u64⦅slot_hdr ⸴ 0 ⸴ 1179796805 ^ (s.base_ptr ⊕ slot_idx)⦆ ·
+    fast_set_u64⦅slot_hdr ⸴ 8 ⸴ s.free_head⦆ ·
+    s.free_head ← slot_idx ·
+    s.live_count ← s.live_count ⊖ 1 ·
+    _slab_unlock⦅s⦆ ·
+    yield 0 ·
+⟧
+
+process slab_reset⦅QSlab s⦆ → int64 ⟦
+    int64 s_addr ↦ s ·
+    when s_addr ≼ 0 ∨ s.is_freed ≠ 0 ∨ s.base_ptr ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    _slab_lock⦅s⦆ ·
+    s.free_head ← 0 ⊖ 1 ·
+    s.bump_next ← 0 ·
+    s.live_count ← 0 ·
+    _slab_unlock⦅s⦆ ·
+    yield 0 ·
+⟧
+
+process slab_destroy⦅QSlab s⦆ → int64 ⟦
+    int64 s_addr ↦ s ·
+    when s_addr ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when s.is_freed ≡ 1 ⟦ yield 0 ⊖ 2 · ⟧
+    when s.is_freed ≠ 0 ∨ s.base_ptr ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    _slab_lock⦅s⦆ ·
+    int64 bp ↦ s.base_ptr ·
+    int64 lp ↦ s.lock_ptr ·
+    s.base_ptr ← 0 ·
+    s.free_head ← 0 ⊖ 1 ·
+    s.bump_next ← 0 ·
+    s.live_count ← 0 ·
+    s.is_freed ← 1 ·
+    _slab_unlock⦅s⦆ ·
+    s.lock_ptr ← 0 ·
+    int64 ok ↦ VirtualFree⦅bp ⸴ 0 ⸴ 32768⦆ ·
+    when lp ≠ 0 ⟦ VirtualFree⦅lp ⸴ 0 ⸴ 32768⦆ · ⟧
+    when ok ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
     yield 0 ·
 ⟧
