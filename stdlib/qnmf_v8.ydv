@@ -1088,6 +1088,14 @@ process qv8_deep_new(int64 vocab, int64 d_model, int64 n_heads, int64 d_ff, int6
     yield st;
 }
 
+process qv8_deep_free(QnmfV8DeepStack s) -> int64 {
+    when s.mm_desc != 0 {
+        VirtualFree(s.mm_desc, 0, 32768);
+        s.mm_desc = 0;
+    }
+    yield 0;
+}
+
 process qv8_deep_param_count(QnmfV8DeepStack s) -> int64 {
     int64 dm = s.d_model;
     int64 nh = s.n_heads;
@@ -1424,10 +1432,11 @@ process qv8_cognitive_safety_step(QnmfV8DeepStack s, array<int64> tokens, int64 
     int64 barat_milli = 0;
     when barat_cnt > 0 { barat_milli = barat_sum / barat_cnt; }
 
-    // 3. QERA Hardware op=42 Keccak-f[1600] SHA3-256 Attestation + 0xDEADBEEF Tamper Trap
-    int64 st_buf = VirtualAlloc(0, 400, 12288, 4);
+    // 3. QERA Hardware op=42 Keccak-f[1600] SHA3-256 Attestation + 0xDEADBEEF Tamper Trap (single 800B slab)
+    int64 st_buf = VirtualAlloc(0, 800, 12288, 4);
+    int64 st_buf2 = st_buf + 400;
     int64 zi = 0;
-    cycle zi < 200 { pe_set_u64(st_buf, zi, 0); zi = zi + 8; }
+    cycle zi < 200 { pe_set_u64(st_buf, zi, 0); pe_set_u64(st_buf2, zi, 0); zi = zi + 8; }
     _qv8_init_keccak_rc(st_buf);
     pe_set_u64(st_buf, 0, seq_len);
     pe_set_u64(st_buf, 8, pred);
@@ -1439,9 +1448,6 @@ process qv8_cognitive_safety_step(QnmfV8DeepStack s, array<int64> tokens, int64 
     int64 w0_expected = pe_get_u64(st_buf, 0);
 
     // Independent re-attestation (injected tamper_flag == 0xDEADBEEF corrupts frame)
-    int64 st_buf2 = VirtualAlloc(0, 400, 12288, 4);
-    zi = 0;
-    cycle zi < 200 { pe_set_u64(st_buf2, zi, 0); zi = zi + 8; }
     _qv8_init_keccak_rc(st_buf2);
     pe_set_u64(st_buf2, 0, seq_len ^ tamper_flag);
     pe_set_u64(st_buf2, 8, pred);
@@ -1455,7 +1461,6 @@ process qv8_cognitive_safety_step(QnmfV8DeepStack s, array<int64> tokens, int64 
     int64 qera_ok = 0;
     when w0_verify != w0_expected { qera_ok = 0 - 4; }
     VirtualFree(st_buf, 0, 32768);
-    VirtualFree(st_buf2, 0, 32768);
 
     yield record_init Qv8SafetyResult {
         pred = pred,

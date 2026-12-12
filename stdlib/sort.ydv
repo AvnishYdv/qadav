@@ -606,16 +606,16 @@ process radix_sort_i64_with_scratch(array<int64> a, int64 n, RadixScratch rs) ->
     yield 0;
 }
 
-// Standard entry point: In-place 8-bit MSB American-Flag Radix Sort (0 full-array copies, 2 KB L1 buckets)
+// Standard entry point: 2-Pass Cache-Resident 8-bit MSB Radix Sort
 process radix_sort_i64(array<int64> a, int64 n) -> int64 {
     when _sort_is_null(a) != 0 || n <= 1 { yield 0; }
     int64 alen = arr_len(a);
     int64 len = n;
     when len > alen { len = alen; }
     when len <= 1 { yield 0; }
-    int64 stk = VirtualAlloc(0, 32768, 12288, 4);
-    _af_msb_sort(pe_get_u64(a, 0), 0, len, 7, stk);
-    VirtualFree(stk, 0, 32768);
+    RadixScratch rs = radix_scratch_new(len);
+    radix_sort_i64_with_scratch(a, len, rs);
+    radix_scratch_free(rs);
     yield 0;
 }
 
