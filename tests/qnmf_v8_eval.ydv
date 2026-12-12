@@ -64,6 +64,52 @@ process _eval_tf_acc(NativeTransformer tf, array<int64> toks, array<int64> tgts,
     yield (hits * 1.0) / (seq_len * 1.0);
 }
 
+process _qv8_ce_loss_only(QnmfV8Model m, array<int64> toks, array<int64> tgts, int64 seq_len) -> float64 {
+    QnmfV6Model c = m.core;
+    qv6_forward_seq(c, toks, seq_len);
+    int64 V = c.vocab_size;
+    QnmfV6Fwd fwd = c.fwd;
+    array<float64> logits = fwd.logits_buf;
+    float64 loss = 0.0;
+    int64 t = 0;
+    cycle t < seq_len {
+        int64 loff = t * V;
+        float64 ml = logits[loff];
+        int64 vc = 1;
+        cycle vc < V { when logits[loff + vc] > ml { ml = logits[loff + vc]; } vc = vc + 1; }
+        float64 se = 0.0;
+        vc = 0;
+        cycle vc < V { se = se + nn_exp_f64(logits[loff + vc] - ml); vc = vc + 1; }
+        float64 pt = nn_exp_f64(logits[loff + tgts[t]] - ml) / se;
+        loss = loss - nn_ln_f64(pt);
+        t = t + 1;
+    }
+    yield loss / (seq_len * 1.0);
+}
+
+process _check_fd_group(QnmfV8Model m, array<int64> toks, array<int64> tgts, int64 seq_len, array<float64> w, array<float64> g, int64 idx, int64 gid) -> int64 {
+    float64 analytical = g[idx];
+    float64 eps = 0.00001;
+    float64 orig = w[idx];
+    w[idx] = orig + eps;
+    float64 lp = _qv8_ce_loss_only(m, toks, tgts, seq_len);
+    w[idx] = orig - eps;
+    float64 lm = _qv8_ce_loss_only(m, toks, tgts, seq_len);
+    w[idx] = orig;
+
+    float64 num = (lp - lm) / (2.0 * eps);
+    float64 diff = analytical - num;
+    when diff < 0.0 { diff = -diff; }
+    float64 denom = analytical;
+    when denom < 0.0 { denom = -denom; }
+    when denom < 1.0 { denom = 1.0; }
+    float64 rel_err = diff / denom;
+    when rel_err < 0.00000001 { yield 1; }
+    int64 err_i = (rel_err * 1000000000.0) + 0;
+    emit "FD_FAIL_GID="; emit gid; emit " ERR_1E9="; emit err_i; emit "\n";
+    yield 0;
+}
+
 process test_finite_diff() -> int64 {
     int64 seq_len = 8;
     array<int64> toks = _alloc_i64(seq_len);
@@ -74,33 +120,37 @@ process test_finite_diff() -> int64 {
         tgts[i] = (i + 1) % 6;
         i = i + 1;
     }
-    QnmfV8Model m = qv8_new(8, 16, 4, 5, 32, 32, 42);
-    qv8_compute_grads_ce(m, toks, tgts, seq_len);
-    QnmfV6Model c = m.core;
-    QnmfV6Grads g = c.gr;
-    array<float64> g_wo = g.g_w_out;
-    array<float64> wo = c.w_out;
-    float64 analytical = g_wo[3];
-
-    float64 eps = 0.000001;
-    float64 orig = wo[3];
-    wo[3] = orig + eps;
-    float64 lp = qv8_compute_grads_ce(m, toks, tgts, seq_len);
-    wo[3] = orig - eps;
-    float64 lm = qv8_compute_grads_ce(m, toks, tgts, seq_len);
-    wo[3] = orig;
-
-    float64 num = (lp - lm) / (2.0 * eps);
-    float64 diff = analytical - num;
-    when diff < 0.0 { diff = -diff; }
-    float64 denom = analytical;
-    when denom < 0.0 { denom = -denom; }
-    when denom < 1.0 { denom = 1.0; }
-    float64 rel_err = diff / denom;
-    int64 err_scaled = 0;
-    float64 tmp_e = rel_err * 1000000000.0;
+    int64 ok_cnt = 0;
+    int64 total_checks = 0;
+    int64 s = 0;
+    cycle s < 2 {
+        int64 seed = 42;
+        when s == 1 { seed = 1337; }
+        QnmfV8Model m = qv8_new(8, 16, 4, 5, 32, 32, seed);
+        qv8_compute_grads_ce(m, toks, tgts, seq_len);
+        QnmfV6Model c = m.core;
+        QnmfV6Grads g = c.gr;
+        ok_cnt = ok_cnt + _check_fd_group(m, toks, tgts, seq_len, c.tok_emb, g.g_tok_emb, 19, 1);
+        ok_cnt = ok_cnt + _check_fd_group(m, toks, tgts, seq_len, c.wq, g.g_wq, 5, 2);
+        ok_cnt = ok_cnt + _check_fd_group(m, toks, tgts, seq_len, c.wk, g.g_wk, 7, 3);
+        ok_cnt = ok_cnt + _check_fd_group(m, toks, tgts, seq_len, c.wv, g.g_wv, 9, 4);
+        ok_cnt = ok_cnt + _check_fd_group(m, toks, tgts, seq_len, c.wo, g.g_wo, 11, 5);
+        ok_cnt = ok_cnt + _check_fd_group(m, toks, tgts, seq_len, c.w_gamma, g.g_w_gamma, 2, 6);
+        ok_cnt = ok_cnt + _check_fd_group(m, toks, tgts, seq_len, c.b_gamma, g.g_b_gamma, 1, 7);
+        ok_cnt = ok_cnt + _check_fd_group(m, toks, tgts, seq_len, c.w_beta, g.g_w_beta, 3, 8);
+        ok_cnt = ok_cnt + _check_fd_group(m, toks, tgts, seq_len, c.b_beta, g.g_b_beta, 2, 9);
+        ok_cnt = ok_cnt + _check_fd_group(m, toks, tgts, seq_len, c.rms1_g, g.g_rms1, 4, 10);
+        ok_cnt = ok_cnt + _check_fd_group(m, toks, tgts, seq_len, c.w_ff_gate, g.g_w_ff_gate, 6, 11);
+        ok_cnt = ok_cnt + _check_fd_group(m, toks, tgts, seq_len, c.w_ff_up, g.g_w_ff_up, 8, 12);
+        ok_cnt = ok_cnt + _check_fd_group(m, toks, tgts, seq_len, c.w_ff_down, g.g_w_ff_down, 10, 13);
+        ok_cnt = ok_cnt + _check_fd_group(m, toks, tgts, seq_len, c.w_out, g.g_w_out, 3, 14);
+        ok_cnt = ok_cnt + _check_fd_group(m, toks, tgts, seq_len, c.b_out, g.g_b_out, 1, 15);
+        total_checks = total_checks + 15;
+        s = s + 1;
+    }
+    emit "QV8_FD_15x2_OK="; emit ok_cnt; emit "/"; emit total_checks; emit "\n";
     emit "QV8_FD_CHECK=";
-    when rel_err < 0.00000001 {
+    when ok_cnt == total_checks {
         emit "PASS\n";
         yield 1;
     }
