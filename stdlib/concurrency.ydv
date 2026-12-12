@@ -581,17 +581,17 @@ process _conc_pool_worker_loop(int64 desc_ptr) -> int64 {
     int64 wid = pe_get_u64(desc_ptr, 8);
     int64 seen_epoch = 0;
     cycle 1 == 1 {
-        when atomic_add64(pool + 320, 0) != 0 { yield 0; }
-        int64 cur_epoch = atomic_add64(pool, 0);
+        when pe_get_u64(pool, 320) != 0 { yield 0; }
+        int64 cur_epoch = pe_get_u64(pool, 0);
         int64 spins = 0;
         cycle cur_epoch == seen_epoch {
-            when atomic_add64(pool + 320, 0) != 0 { yield 0; }
+            when pe_get_u64(pool, 320) != 0 { yield 0; }
             cpu_pause();
             spins = spins + 1;
             when (spins & 16383) == 16383 { Sleep(0); }
-            cur_epoch = atomic_add64(pool, 0);
+            cur_epoch = pe_get_u64(pool, 0);
         }
-        when atomic_add64(pool + 320, 0) != 0 { yield 0; }
+        when pe_get_u64(pool, 320) != 0 { yield 0; }
         int64 n = pe_get_u64(pool, 48);
         int64 fn_p = pe_get_u64(pool, 32);
         int64 ctx = pe_get_u64(pool, 40);
@@ -649,7 +649,7 @@ process par_for_range(int64 pool, int64 total_n, int64 worker_fn, int64 ctx_ptr)
     when cnt0 > 0 {
         call_ptr(worker_fn, 0, cnt0, ctx_ptr, 0, 0, 0, 0, 0);
     }
-    cycle atomic_add64(pool + 64, 0) < 3 {
+    cycle pe_get_u64(pool, 64) < 3 {
         cpu_pause();
     }
     yield 0;

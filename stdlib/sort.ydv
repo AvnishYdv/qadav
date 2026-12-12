@@ -383,176 +383,29 @@ process radix_sort_i64_with_scratch(array<int64> a, int64 n, RadixScratch rs) ->
     int64 a_dp = pe_get_u64(a, 0);
     int64 b_dp = pe_get_u64(b, 0);
 
-    // Hybrid 1-Pass MSB (byte 7 -> 256 L1/L2-resident buckets) + 7-Pass L2-Resident LSD Radix Sort
-    when len >= 4096 {
-        // Pass 7 (MSB) histogram into cnt_dp[0..255]
-        int64 z7 = 0;
-        cycle z7 < 256 {
-            fast_set_u64(cnt_dp, z7 << 3, 0);
-            z7 = z7 + 1;
-        }
-        int64 end_p7 = a_dp + (len << 3);
-        int64 ap7 = a_dp;
-        cycle ap7 < end_p7 {
-            int64 v7 = fast_get_u64(ap7, 0);
-            int64 bk7 = (((v7 >> 56) & 255) ^ 128) << 3;
-            fast_set_u64(cnt_dp, bk7, fast_get_u64(cnt_dp, bk7) + 1);
-            ap7 = ap7 + 8;
-        }
-        int64 first_v7 = fast_get_u64(a_dp, 0);
-        int64 first_bk7 = ((first_v7 >> 56) & 255) ^ 128;
-        when fast_get_u64(cnt_dp, first_bk7 << 3) < len {
-            // Prefix sums in cnt_dp[0..255] and save bucket ends in cnt_dp[256..511]
-            int64 acc7 = 0;
-            int64 j7 = 0;
-            cycle j7 < 256 {
-                int64 c7 = fast_get_u64(cnt_dp, j7 << 3);
-                fast_set_u64(cnt_dp, j7 << 3, acc7);
-                acc7 = acc7 + c7;
-                fast_set_u64(cnt_dp, (256 + j7) << 3, acc7);
-                j7 = j7 + 1;
-            }
-            // Scatter a -> b by MSB byte 7
-            ap7 = a_dp;
-            cycle ap7 < end_p7 {
-                int64 val7s = fast_get_u64(ap7, 0);
-                int64 bks = (((val7s >> 56) & 255) ^ 128) << 3;
-                int64 pos7s = fast_get_u64(cnt_dp, bks);
-                fast_set_u64(cnt_dp, bks, pos7s + 1);
-                fast_set_u64(b_dp, pos7s << 3, val7s);
-                ap7 = ap7 + 8;
-            }
-            // Now sort each bucket [prev_e .. next_e) in L1/L2 cache using 7-pass LSD (p=0..6)
-            int64 lsd_cnt = cnt_dp + 4096; // offset 512 * 8 = 4096 (uses slots 512..2303, total 2304 <= 2048? Wait: cnt has 2048 slots! Use cnt_dp[512..2047] = 1536 slots, wait 7*256=1792! So loop p=0..6 using cnt_dp[256..] or save ends in stk? No, 512 + 1792 = 2304 > 2048! Let's save prev_e/next_e or only use 1-pass per bucket? Wait: cnt_dp[256..511] has ends, and 2048-512=1536 = 6*256! So we can fuse p=0..5 (6 passes) + p=6 separate, OR allocate 2560 in counts! Even simpler: fuse p=0..5 (6*256=1536) in cnt_dp[512..2047], and count p=6 in cnt_dp[0..255] if needed—NO, 6*256=1536 + 256 = 1792, so if we store ends in cnt_dp[0..255] after scatter (since scatter overwrote 0..255, copy 256..511 -> 0..255!), then cnt_dp[256..2047] has 1792 slots = 7 * 256 EXACTLY!!)
-            int64 cp7 = 0;
-            cycle cp7 < 256 {
-                fast_set_u64(cnt_dp, cp7 << 3, fast_get_u64(cnt_dp, (256 + cp7) << 3));
-                cp7 = cp7 + 1;
-            }
-            int64 lsd_base = cnt_dp + 2048; // 256 * 8 = 2048, has 1792 qwords (7 * 256)!
-            int64 prev_e = 0;
-            int64 bk_i = 0;
-            cycle bk_i < 256 {
-                int64 next_e = fast_get_u64(cnt_dp, bk_i << 3);
-                int64 blen = next_e - prev_e;
-                when blen == 1 {
-                    fast_set_u64(a_dp, prev_e << 3, fast_get_u64(b_dp, prev_e << 3));
-                } otherwise {
-                    when blen > 1 && blen <= 24 {
-                        int64 ci = prev_e;
-                        cycle ci < next_e {
-                            fast_set_u64(a_dp, ci << 3, fast_get_u64(b_dp, ci << 3));
-                            ci = ci + 1;
-                        }
-                        _af_ins_sort(a_dp, prev_e, next_e);
-                    } otherwise {
-                        when blen > 24 {
-                            // Zero 7*256 = 1792 slots in lsd_base
-                            int64 zi2 = 0;
-                            cycle zi2 < 1792 {
-                                fast_set_u64(lsd_base, zi2 << 3, 0);
-                                zi2 = zi2 + 1;
-                            }
-                            int64 bp_cur = b_dp + (prev_e << 3);
-                            int64 bp_end = b_dp + (next_e << 3);
-                            cycle bp_cur < bp_end {
-                                int64 vv = fast_get_u64(bp_cur, 0);
-                                int64 q0 = (vv & 255) << 3;
-                                int64 q1 = (256 + ((vv >> 8) & 255)) << 3;
-                                int64 q2 = (512 + ((vv >> 16) & 255)) << 3;
-                                int64 q3 = (768 + ((vv >> 24) & 255)) << 3;
-                                fast_set_u64(lsd_base, q0, fast_get_u64(lsd_base, q0) + 1);
-                                fast_set_u64(lsd_base, q1, fast_get_u64(lsd_base, q1) + 1);
-                                fast_set_u64(lsd_base, q2, fast_get_u64(lsd_base, q2) + 1);
-                                fast_set_u64(lsd_base, q3, fast_get_u64(lsd_base, q3) + 1);
-                                int64 q4 = (1024 + ((vv >> 32) & 255)) << 3;
-                                int64 q5 = (1280 + ((vv >> 40) & 255)) << 3;
-                                int64 q6 = (1536 + ((vv >> 48) & 255)) << 3;
-                                fast_set_u64(lsd_base, q4, fast_get_u64(lsd_base, q4) + 1);
-                                fast_set_u64(lsd_base, q5, fast_get_u64(lsd_base, q5) + 1);
-                                fast_set_u64(lsd_base, q6, fast_get_u64(lsd_base, q6) + 1);
-                                bp_cur = bp_cur + 8;
-                            }
-                            int64 bv0 = fast_get_u64(b_dp, prev_e << 3);
-                            int64 b_src = b_dp;
-                            int64 b_dst = a_dp;
-                            int64 in_a = 0;
-                            int64 lp = 0;
-                            cycle lp < 7 {
-                                int64 lbase = lp << 8;
-                                int64 lsh = lp << 3;
-                                int64 lb0 = (bv0 >> lsh) & 255;
-                                when fast_get_u64(lsd_base, (lbase + lb0) << 3) < blen {
-                                    int64 lacc = prev_e;
-                                    int64 lj = 0;
-                                    cycle lj < 256 {
-                                        int64 loff = (lbase + lj) << 3;
-                                        int64 lc = fast_get_u64(lsd_base, loff);
-                                        fast_set_u64(lsd_base, loff, lacc);
-                                        lacc = lacc + lc;
-                                        lj = lj + 1;
-                                    }
-                                    int64 lc_base = lsd_base + (lbase << 3);
-                                    int64 lsp = b_src + (prev_e << 3);
-                                    int64 lsp_end = b_src + (next_e << 3);
-                                    cycle lsp < lsp_end {
-                                        int64 lval = fast_get_u64(lsp, 0);
-                                        int64 lbk = ((lval >> lsh) & 255) << 3;
-                                        int64 lpos = fast_get_u64(lc_base, lbk);
-                                        fast_set_u64(lc_base, lbk, lpos + 1);
-                                        fast_set_u64(b_dst, lpos << 3, lval);
-                                        lsp = lsp + 8;
-                                    }
-                                    int64 ltmp = b_src; b_src = b_dst; b_dst = ltmp;
-                                    in_a = 1 - in_a;
-                                }
-                                lp = lp + 1;
-                            }
-                            when in_a == 0 {
-                                int64 ci2 = prev_e;
-                                cycle ci2 < next_e {
-                                    fast_set_u64(a_dp, ci2 << 3, fast_get_u64(b_dp, ci2 << 3));
-                                    ci2 = ci2 + 1;
-                                }
-                            }
-                        }
-                    }
-                }
-                prev_e = next_e;
-                bk_i = bk_i + 1;
-            }
-            yield 0;
-        }
-    }
-
-    // 8-bit 8-pass LSD radix sort with 256-bucket L1-resident histograms (2 KB/pass, 16 KB total)
+    // 11-bit 6-pass LSD radix sort (11+11+11+11+11+9 = 64 bits, 10752-entry fused histogram)
     int64 zi = 0;
-    cycle zi < 2048 {
+    cycle zi < 10752 {
         fast_set_u64(cnt_dp, zi << 3, 0);
         zi = zi + 1;
     }
 
-    int64 i = 0;
     int64 end_p = a_dp + (len << 3);
     int64 ap = a_dp;
     cycle ap < end_p {
         int64 v = fast_get_u64(ap, 0);
-        int64 k0 = v & 255;
-        int64 k1 = 256 + ((v >> 8) & 255);
-        int64 k2 = 512 + ((v >> 16) & 255);
-        int64 k3 = 768 + ((v >> 24) & 255);
+        int64 k0 = v & 2047;
+        int64 k1 = 2048 + ((v >> 11) & 2047);
+        int64 k2 = 4096 + ((v >> 22) & 2047);
+        int64 k3 = 6144 + ((v >> 33) & 2047);
+        int64 k4 = 8192 + ((v >> 44) & 2047);
+        int64 k5 = 10240 + (((v >> 55) & 511) ^ 256);
         fast_set_u64(cnt_dp, k0 << 3, fast_get_u64(cnt_dp, k0 << 3) + 1);
         fast_set_u64(cnt_dp, k1 << 3, fast_get_u64(cnt_dp, k1 << 3) + 1);
         fast_set_u64(cnt_dp, k2 << 3, fast_get_u64(cnt_dp, k2 << 3) + 1);
         fast_set_u64(cnt_dp, k3 << 3, fast_get_u64(cnt_dp, k3 << 3) + 1);
-        int64 k4 = 1024 + ((v >> 32) & 255);
-        int64 k5 = 1280 + ((v >> 40) & 255);
-        int64 k6 = 1536 + ((v >> 48) & 255);
-        int64 k7 = 1792 + (((v >> 56) & 255) ^ 128);
         fast_set_u64(cnt_dp, k4 << 3, fast_get_u64(cnt_dp, k4 << 3) + 1);
         fast_set_u64(cnt_dp, k5 << 3, fast_get_u64(cnt_dp, k5 << 3) + 1);
-        fast_set_u64(cnt_dp, k6 << 3, fast_get_u64(cnt_dp, k6 << 3) + 1);
-        fast_set_u64(cnt_dp, k7 << 3, fast_get_u64(cnt_dp, k7 << 3) + 1);
         ap = ap + 8;
     }
 
@@ -561,18 +414,22 @@ process radix_sort_i64_with_scratch(array<int64> a, int64 n, RadixScratch rs) ->
     int64 dst_p = b_dp;
     int64 in_b = 0;
 
-    int64 used_msd = 0;
-
     int64 p = 0;
-    cycle used_msd == 0 && p < 8 {
-        int64 base_c = p << 8;
-        int64 sh = p << 3;
-        int64 b0 = (v0 >> sh) & 255;
-        when p == 7 { b0 = b0 ^ 128; }
+    cycle p < 6 {
+        int64 base_c = p << 11;
+        int64 sh = p * 11;
+        int64 bcnt = 2048;
+        int64 mask = 2047;
+        int64 b0 = (v0 >> sh) & 2047;
+        when p == 5 {
+            bcnt = 512;
+            mask = 511;
+            b0 = ((v0 >> 55) & 511) ^ 256;
+        }
         when fast_get_u64(cnt_dp, (base_c + b0) << 3) < len {
             int64 acc = 0;
             int64 j = 0;
-            cycle j < 256 {
+            cycle j < bcnt {
                 int64 off_j = (base_c + j) << 3;
                 int64 c = fast_get_u64(cnt_dp, off_j);
                 fast_set_u64(cnt_dp, off_j, acc);
@@ -582,19 +439,19 @@ process radix_sort_i64_with_scratch(array<int64> a, int64 n, RadixScratch rs) ->
             int64 c_base = cnt_dp + (base_c << 3);
             int64 sp_end = src_p + (len << 3);
             int64 sp_cur = src_p;
-            when p == 7 {
+            when p == 5 {
                 cycle sp_cur < sp_end {
-                    int64 val7 = fast_get_u64(sp_cur, 0);
-                    int64 bk7 = (((val7 >> 56) & 255) ^ 128) << 3;
-                    int64 pos7 = fast_get_u64(c_base, bk7);
-                    fast_set_u64(c_base, bk7, pos7 + 1);
-                    fast_set_u64(dst_p, pos7 << 3, val7);
+                    int64 val5 = fast_get_u64(sp_cur, 0);
+                    int64 bk5 = (((val5 >> 55) & 511) ^ 256) << 3;
+                    int64 pos5 = fast_get_u64(c_base, bk5);
+                    fast_set_u64(c_base, bk5, pos5 + 1);
+                    fast_set_u64(dst_p, pos5 << 3, val5);
                     sp_cur = sp_cur + 8;
                 }
             } otherwise {
                 cycle sp_cur < sp_end {
                     int64 val = fast_get_u64(sp_cur, 0);
-                    int64 bk = ((val >> sh) & 255) << 3;
+                    int64 bk = ((val >> sh) & mask) << 3;
                     int64 pos = fast_get_u64(c_base, bk);
                     fast_set_u64(c_base, bk, pos + 1);
                     fast_set_u64(dst_p, pos << 3, val);
@@ -608,7 +465,7 @@ process radix_sort_i64_with_scratch(array<int64> a, int64 n, RadixScratch rs) ->
     }
 
     when in_b != 0 {
-        i = 0;
+        int64 i = 0;
         cycle i < len {
             fast_set_u64(a_dp, i << 3, fast_get_u64(b_dp, i << 3));
             i = i + 1;
