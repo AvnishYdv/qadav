@@ -9,6 +9,7 @@ declare i64 @CreateDirectoryA(i64, i64)
 declare i64 @ReadFile(i64, i64, i64, i64, i64)
 declare i64 @WriteFile(i64, i64, i64, i64, i64)
 declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
 declare i64 @GetFileSize(i64, i64)
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
@@ -205,12 +206,148 @@ process _qpk_read_entry_from_pkg⦅int64 entry_buf⦆ → int64 ⟦
     yield 0 ·
 ⟧
 
+process _qpk_safe_pkg_name⦅int64 s⦆ → int64 ⟦
+    int64 i ↦ 0 · int64 len ↦ 0 ·
+    cycle pe_get_byte⦅s ⸴ i⦆ ≠ 0 ⟦
+        int64 c ↦ pe_get_byte⦅s ⸴ i⦆ ·
+        int64 ok ↦ 0 ·
+        when (c ≽ 97 ∧ c ≼ 122) ∨ (c ≽ 65 ∧ c ≼ 90) ∨ (c ≽ 48 ∧ c ≼ 57) ∨ c ≡ 95 ∨ c ≡ 45 ⟦ ok ← 1 · ⟧
+        when ok ≡ 0 ⟦ yield 0 · ⟧
+        len ← len ⊕ 1 · i ← i ⊕ 1 ·
+    ⟧
+    when len ≡ 0 ∨ len ≻ 64 ⟦ yield 0 · ⟧
+    yield 1 ·
+⟧
+
+process _qpk_read_pkg_all⦅int64 buf ⸴ int64 cap⦆ → int64 ⟦
+    int64 gen_rd ↦ 0 ⊖ 2147483648 ·
+    int64 hf ↦ CreateFileA⦅"qadav.pkg" ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when hf ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
+    int64 sz ↦ GetFileSize⦅hf ⸴ 0⦆ ·
+    when sz ≺ 0 ∨ sz ≽ cap ⟦ CloseHandle⦅hf⦆ · yield 0 ⊖ 2 · ⟧
+    int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    ReadFile⦅hf ⸴ buf ⸴ sz ⸴ nr ⸴ 0⦆ ·
+    CloseHandle⦅hf⦆ ·
+    VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
+    pe_set_byte⦅buf ⸴ sz ⸴ 0⦆ ·
+    yield sz ·
+⟧
+
+process _qpk_line_has_dep⦅int64 buf ⸴ int64 lstart ⸴ int64 lend ⸴ int64 name⦆ → int64 ⟦
+    when lend ⊖ lstart ≺ 5 ⟦ yield 0 · ⟧
+    when pe_get_byte⦅buf ⸴ lstart⦆ ≠ 100 ∨ pe_get_byte⦅buf ⸴ lstart ⊕ 1⦆ ≠ 101 ∨ pe_get_byte⦅buf ⸴ lstart ⊕ 2⦆ ≠ 112 ∨ pe_get_byte⦅buf ⸴ lstart ⊕ 3⦆ ≠ 46 ⟦ yield 0 · ⟧
+    int64 j ↦ 0 ·
+    cycle pe_get_byte⦅name ⸴ j⦆ ≠ 0 ⟦
+        when lstart ⊕ 4 ⊕ j ≽ lend ⟦ yield 0 · ⟧
+        when pe_get_byte⦅buf ⸴ lstart ⊕ 4 ⊕ j⦆ ≠ pe_get_byte⦅name ⸴ j⦆ ⟦ yield 0 · ⟧
+        j ← j ⊕ 1 ·
+    ⟧
+    int64 p ↦ lstart ⊕ 4 ⊕ j ·
+    when p ≺ lend ∧ (pe_get_byte⦅buf ⸴ p⦆ ≡ 32 ∨ pe_get_byte⦅buf ⸴ p⦆ ≡ 61) ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
 process main⦅⦆ → int64 ⟦
     int64 sub ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
     int64 arg2 ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
     int64 argc ↦ _qpk_parse_args⦅GetCommandLineA⦅⦆ ⸴ sub ⸴ arg2⦆ ·
-    when argc ≺ 2 ⟦ emit "Usage: qpk <init|lock|verify> [name]\n" · yield 1 · ⟧
+    when argc ≺ 2 ⟦ emit "Usage: qpk <init|add|remove|tree|info|lock|verify|clean> [name]\n" · yield 1 · ⟧
     int64 wr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+
+    when _qpk_cstr_eq⦅sub ⸴ "clean"⦆ ≡ 1 ⟦
+        DeleteFileA⦅"qadav.lock"⦆ ·
+        emit "[qpk] Cleaned qadav.lock\n" ·
+        yield 0 ·
+    ⟧
+    when _qpk_cstr_eq⦅sub ⸴ "info"⦆ ≡ 1 ⟦
+        int64 pbuf ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
+        int64 psz ↦ _qpk_read_pkg_all⦅pbuf ⸴ 65500⦆ ·
+        when psz ≺ 0 ⟦ emit "[qpk] Missing or unreadable qadav.pkg\n" · yield 2 · ⟧
+        emit "[qpk] qadav.pkg:\n" ·
+        WriteFile⦅GetStdHandle⦅0 ⊖ 11⦆ ⸴ pbuf ⸴ psz ⸴ wr ⸴ 0⦆ ·
+        int64 gen_rd_i ↦ 0 ⊖ 2147483648 ·
+        int64 hl_i ↦ CreateFileA⦅"qadav.lock" ⸴ gen_rd_i ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+        when hl_i ≡ (0 ⊖ 1) ⟦ emit "[qpk] lock: MISSING\n" · ⟧ otherwise ⟦ CloseHandle⦅hl_i⦆ · emit "[qpk] lock: PRESENT (run 'qpk verify' to check SHA3-256)\n" · ⟧
+        VirtualFree⦅pbuf ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ·
+    ⟧
+    when _qpk_cstr_eq⦅sub ⸴ "tree"⦆ ≡ 1 ⟦
+        int64 tbuf ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
+        int64 tsz ↦ _qpk_read_pkg_all⦅tbuf ⸴ 65500⦆ ·
+        when tsz ≺ 0 ⟦ emit "[qpk] Missing qadav.pkg\n" · yield 2 · ⟧
+        emit "qadav.pkg\n" ·
+        int64 ti ↦ 0 · int64 dcnt ↦ 0 ·
+        cycle ti ≺ tsz ⟦
+            int64 ls ↦ ti ·
+            cycle ti ≺ tsz ∧ pe_get_byte⦅tbuf ⸴ ti⦆ ≠ 10 ⟦ ti ← ti ⊕ 1 · ⟧
+            int64 le ↦ ti ·
+            when ti ≺ tsz ⟦ ti ← ti ⊕ 1 · ⟧
+            when le ⊖ ls ≻ 4 ∧ pe_get_byte⦅tbuf ⸴ ls⦆ ≡ 100 ∧ pe_get_byte⦅tbuf ⸴ ls ⊕ 1⦆ ≡ 101 ∧ pe_get_byte⦅tbuf ⸴ ls ⊕ 2⦆ ≡ 112 ∧ pe_get_byte⦅tbuf ⸴ ls ⊕ 3⦆ ≡ 46 ⟦
+                emit "  |-- " ·
+                WriteFile⦅GetStdHandle⦅0 ⊖ 11⦆ ⸴ tbuf ⊕ ls ⊕ 4 ⸴ le ⊖ ls ⊖ 4 ⸴ wr ⸴ 0⦆ ·
+                emit "\n" ·
+                dcnt ← dcnt ⊕ 1 ·
+            ⟧
+        ⟧
+        when dcnt ≡ 0 ⟦ emit "  (no dependencies)\n" · ⟧
+        VirtualFree⦅tbuf ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ·
+    ⟧
+    when _qpk_cstr_eq⦅sub ⸴ "add"⦆ ≡ 1 ⟦
+        when argc ≺ 3 ⟦ emit "Usage: qpk add <pkg_name>\n" · yield 1 · ⟧
+        when _qpk_safe_pkg_name⦅arg2⦆ ≡ 0 ⟦ emit "[qpk] SECURITY ERROR: Invalid package name\n" · yield 4 · ⟧
+        int64 abuf ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
+        int64 asz ↦ _qpk_read_pkg_all⦅abuf ⸴ 65000⦆ ·
+        when asz ≺ 0 ⟦ emit "[qpk] Missing qadav.pkg\n" · yield 2 · ⟧
+        int64 ai ↦ 0 · int64 found ↦ 0 ·
+        cycle ai ≺ asz ⟦
+            int64 ls2 ↦ ai ·
+            cycle ai ≺ asz ∧ pe_get_byte⦅abuf ⸴ ai⦆ ≠ 10 ⟦ ai ← ai ⊕ 1 · ⟧
+            int64 le2 ↦ ai ·
+            when ai ≺ asz ⟦ ai ← ai ⊕ 1 · ⟧
+            when _qpk_line_has_dep⦅abuf ⸴ ls2 ⸴ le2 ⸴ arg2⦆ ≡ 1 ⟦ found ← 1 · break · ⟧
+        ⟧
+        when found ≡ 1 ⟦ emit "[qpk] Dependency already present\n" · VirtualFree⦅abuf ⸴ 0 ⸴ 32768⦆ · yield 0 · ⟧
+        int64 ap ↦ asz ·
+        when ap ≻ 0 ∧ pe_get_byte⦅abuf ⸴ ap ⊖ 1⦆ ≠ 10 ⟦ pe_set_byte⦅abuf ⸴ ap ⸴ 10⦆ · ap ← ap ⊕ 1 · ⟧
+        ap ← _qpk_append_cstr⦅abuf ⸴ ap ⸴ "dep."⦆ ·
+        ap ← _qpk_append_cstr⦅abuf ⸴ ap ⸴ arg2⦆ ·
+        ap ← _qpk_append_cstr⦅abuf ⸴ ap ⸴ " = \"local\"\n"⦆ ·
+        int64 ha ↦ CreateFileA⦅"qadav.pkg" ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+        WriteFile⦅ha ⸴ abuf ⸴ ap ⸴ wr ⸴ 0⦆ · CloseHandle⦅ha⦆ ·
+        VirtualFree⦅abuf ⸴ 0 ⸴ 32768⦆ ·
+        emit "[qpk] Added dependency to qadav.pkg\n" ·
+        yield 0 ·
+    ⟧
+    when _qpk_cstr_eq⦅sub ⸴ "remove"⦆ ≡ 1 ⟦
+        when argc ≺ 3 ⟦ emit "Usage: qpk remove <pkg_name>\n" · yield 1 · ⟧
+        when _qpk_safe_pkg_name⦅arg2⦆ ≡ 0 ⟦ emit "[qpk] SECURITY ERROR: Invalid package name\n" · yield 4 · ⟧
+        int64 rbuf ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
+        int64 obuf ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
+        int64 rsz ↦ _qpk_read_pkg_all⦅rbuf ⸴ 65000⦆ ·
+        when rsz ≺ 0 ⟦ emit "[qpk] Missing qadav.pkg\n" · yield 2 · ⟧
+        int64 ri ↦ 0 · int64 op ↦ 0 · int64 removed ↦ 0 ·
+        cycle ri ≺ rsz ⟦
+            int64 ls3 ↦ ri ·
+            cycle ri ≺ rsz ∧ pe_get_byte⦅rbuf ⸴ ri⦆ ≠ 10 ⟦ ri ← ri ⊕ 1 · ⟧
+            int64 le3 ↦ ri ·
+            int64 has_nl ↦ 0 ·
+            when ri ≺ rsz ⟦ has_nl ← 1 · ri ← ri ⊕ 1 · ⟧
+            when _qpk_line_has_dep⦅rbuf ⸴ ls3 ⸴ le3 ⸴ arg2⦆ ≡ 1 ⟦
+                removed ← 1 ·
+            ⟧ otherwise ⟦
+                int64 cp ↦ ls3 ·
+                cycle cp ≺ le3 ⟦ pe_set_byte⦅obuf ⸴ op ⸴ pe_get_byte⦅rbuf ⸴ cp⦆⦆ · op ← op ⊕ 1 · cp ← cp ⊕ 1 · ⟧
+                when has_nl ≡ 1 ⟦ pe_set_byte⦅obuf ⸴ op ⸴ 10⦆ · op ← op ⊕ 1 · ⟧
+            ⟧
+        ⟧
+        when removed ≡ 0 ⟦ emit "[qpk] Dependency not found\n" · VirtualFree⦅rbuf ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅obuf ⸴ 0 ⸴ 32768⦆ · yield 1 · ⟧
+        int64 hr ↦ CreateFileA⦅"qadav.pkg" ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+        WriteFile⦅hr ⸴ obuf ⸴ op ⸴ wr ⸴ 0⦆ · CloseHandle⦅hr⦆ ·
+        VirtualFree⦅rbuf ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅obuf ⸴ 0 ⸴ 32768⦆ ·
+        emit "[qpk] Removed dependency from qadav.pkg\n" ·
+        yield 0 ·
+    ⟧
 
     when _qpk_cstr_eq⦅sub ⸴ "init"⦆ ≡ 1 ⟦
         when argc ≺ 3 ⟦ arg2 ← "my_qadav_app" · ⟧
@@ -277,6 +414,6 @@ process main⦅⦆ → int64 ⟦
         emit "[qpk] LOCK MISMATCH (tampered)\n" ·
         yield 1 ·
     ⟧
-    emit "Usage: qpk <init|lock|verify> [name]\n" ·
+    emit "Usage: qpk <init|add|remove|tree|info|lock|verify|clean> [name]\n" ·
     yield 1 ·
 ⟧

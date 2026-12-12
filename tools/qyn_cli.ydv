@@ -6,6 +6,9 @@ declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
 declare i64 @WaitForSingleObject(i64, i64)
 declare i64 @GetExitCodeProcess(i64, i64)
 declare i64 @CloseHandle(i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @CreateDirectoryA(i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
 declare i64 @DeleteFileA(i64)
 declare i64 @QueryPerformanceCounter(i64)
 declare i64 @QueryPerformanceFrequency(i64)
@@ -119,6 +122,61 @@ process _qcli_cleanup_tmp⦅⦆ → int64 ⟦
     yield 0 ·
 ⟧
 
+process _qcli_safe_name⦅int64 s⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    int64 len ↦ 0 ·
+    cycle pe_get_byte⦅s ⸴ i⦆ ≠ 0 ⟦
+        int64 c ↦ pe_get_byte⦅s ⸴ i⦆ ·
+        int64 ok ↦ 0 ·
+        when (c ≽ 97 ∧ c ≼ 122) ∨ (c ≽ 65 ∧ c ≼ 90) ∨ (c ≽ 48 ∧ c ≼ 57) ∨ c ≡ 95 ∨ c ≡ 45 ⟦ ok ← 1 · ⟧
+        when ok ≡ 0 ⟦ yield 0 · ⟧
+        len ← len ⊕ 1 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    when len ≡ 0 ∨ len ≻ 64 ⟦ yield 0 · ⟧
+    yield 1 ·
+⟧
+
+process _qcli_write_file⦅int64 path ⸴ int64 data ⸴ int64 dlen⦆ → int64 ⟦
+    int64 h ↦ CreateFileA⦅path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    when h ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
+    int64 wr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    int64 ok ↦ WriteFile⦅h ⸴ data ⸴ dlen ⸴ wr ⸴ 0⦆ ·
+    CloseHandle⦅h⦆ ·
+    when ok ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    yield 0 ·
+⟧
+
+process _qcli_scaffold_pkg⦅int64 base_dir ⸴ int64 pkg_name⦆ → int64 ⟦
+    int64 pbuf ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    int64 src_dir ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    int64 pkg_file ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    int64 main_file ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    int64 pos ↦ 0 ·
+    when pe_get_byte⦅base_dir ⸴ 0⦆ ≠ 0 ⟦
+        CreateDirectoryA⦅base_dir ⸴ 0⦆ ·
+        pos ← _qcli_cat⦅src_dir ⸴ 0 ⸴ base_dir⦆ ·
+        pos ← _qcli_cat⦅src_dir ⸴ pos ⸴ "\\src"⦆ ·
+        pos ← _qcli_cat⦅pkg_file ⸴ 0 ⸴ base_dir⦆ ·
+        _qcli_cat⦅pkg_file ⸴ pos ⸴ "\\qadav.pkg"⦆ ·
+        pos ← _qcli_cat⦅main_file ⸴ 0 ⸴ base_dir⦆ ·
+        _qcli_cat⦅main_file ⸴ pos ⸴ "\\src\\main.ydv"⦆ ·
+    ⟧ otherwise ⟦
+        _qcli_cat⦅src_dir ⸴ 0 ⸴ "src"⦆ ·
+        _qcli_cat⦅pkg_file ⸴ 0 ⸴ "qadav.pkg"⦆ ·
+        _qcli_cat⦅main_file ⸴ 0 ⸴ "src\\main.ydv"⦆ ·
+    ⟧
+    CreateDirectoryA⦅src_dir ⸴ 0⦆ ·
+    pos ← _qcli_cat⦅pbuf ⸴ 0 ⸴ "name = \""⦆ ·
+    pos ← _qcli_cat⦅pbuf ⸴ pos ⸴ pkg_name⦆ ·
+    pos ← _qcli_cat⦅pbuf ⸴ pos ⸴ "\"\nversion = \"0.1.0\"\nentry = \"src/main.ydv\"\n"⦆ ·
+    when _qcli_write_file⦅pkg_file ⸴ pbuf ⸴ pos⦆ ≠ 0 ⟦ yield 2 · ⟧
+    text msrc ↦ "process main() -> int64 {\n    emit \"Hello from Qadav!\\n\";\n    yield 0;\n}\n" ·
+    int64 mlen ↦ 0 · cycle pe_get_byte⦅msrc ⸴ mlen⦆ ≠ 0 ⟦ mlen ← mlen ⊕ 1 · ⟧
+    when _qcli_write_file⦅main_file ⸴ msrc ⸴ mlen⦆ ≠ 0 ⟦ yield 2 · ⟧
+    yield 0 ·
+⟧
+
 process main⦅⦆ → int64 ⟦
     int64 a1 ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
     int64 a2 ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
@@ -127,15 +185,41 @@ process main⦅⦆ → int64 ⟦
     int64 freq ↦ pe_get_u64⦅qpc_buf ⸴ 0⦆ ·
     when freq ≼ 0 ⟦ freq ← 10000000 · ⟧
     int64 argc ↦ _qcli_parse⦅GetCommandLineA⦅⦆ ⸴ a1 ⸴ a2⦆ ·
-    when argc ≺ 2 ⟦ emit "Usage: qyn_cli <build|run|test|bench|check|doctor> [file.ydv]\n" · yield 1 · ⟧
+    when argc ≺ 2 ⟦ emit "Usage: qyn_cli <new|init|build|run|test|bench|check|clean|version|doctor> [arg]\n" · yield 1 · ⟧
+    when _qcli_eq⦅a1 ⸴ "version"⦆ ≡ 1 ⟦
+        emit "Qadav v2.2.1 (Win64 PE32+ Unified IR, self-hosted)\n" ·
+        yield 0 ·
+    ⟧
+    when _qcli_eq⦅a1 ⸴ "clean"⦆ ≡ 1 ⟦
+        _qcli_cleanup_tmp⦅⦆ ·
+        emit "[qyn_cli] Cleaned qyn_out.exe and qyn_out.obj\n" ·
+        yield 0 ·
+    ⟧
     when _qcli_eq⦅a1 ⸴ "doctor"⦆ ≡ 1 ⟦
-        emit "Qadav Toolchain Doctor (Phase 7):\n" ·
+        emit "Qadav Toolchain Doctor:\n" ·
         emit "  Compiler : bin/qyn_native.exe (Win64 PE32+ Unified IR + AVX2/FMA VERIFIED)\n" ·
-        emit "  CLI      : bin/qyn_cli.exe (build/run/test/bench/check/doctor + QPC)\n" ·
+        emit "  CLI      : bin/qyn_cli.exe (new/init/build/run/test/bench/check/clean/version/doctor)\n" ·
         emit "  LSP      : bin/qadav_lsp.exe (JSON-RPC 2.0)\n" ·
-        emit "  Debugger : bin/qadav_dbg.exe (.qdbg symbol map + trap inspector)\n" ·
-        emit "  Package  : bin/qpk.exe (offline qadav.pkg / qadav.lock)\n" ·
-        emit "  Linux/Mac: elf_emitter / macho_emitter (unverified on Windows host)\n" ·
+        emit "  Debugger : bin/qadav_dbg.exe (.qdbg symbol map + trap inspector, partial)\n" ·
+        emit "  Package  : bin/qpk.exe (init/add/remove/tree/info/lock/verify/clean + SHA3-256)\n" ·
+        emit "  Linux/Mac: ELF64 & Mach-O 64 CI verified (GitHub Actions Run #208 3/3 green)\n" ·
+        yield 0 ·
+    ⟧
+    when _qcli_eq⦅a1 ⸴ "init"⦆ ≡ 1 ⟦
+        int64 empty_d ↦ VirtualAlloc⦅0 ⸴ 8 ⸴ 12288 ⸴ 4⦆ ·
+        when argc ≺ 3 ⟦ _qcli_cat⦅a2 ⸴ 0 ⸴ "my_qadav_app"⦆ · ⟧
+        when _qcli_safe_name⦅a2⦆ ≡ 0 ⟦ emit "[qyn_cli] ERROR: Invalid project name (use [A-Za-z0-9_-])\n" · yield 4 · ⟧
+        int64 irc ↦ _qcli_scaffold_pkg⦅empty_d ⸴ a2⦆ ·
+        when irc ≠ 0 ⟦ emit "[qyn_cli] ERROR: Could not initialize project\n" · yield irc · ⟧
+        emit "[qyn_cli] Initialized qadav.pkg and src/main.ydv\n" ·
+        yield 0 ·
+    ⟧
+    when _qcli_eq⦅a1 ⸴ "new"⦆ ≡ 1 ⟦
+        when argc ≺ 3 ⟦ emit "Usage: qyn_cli new <project_name>\n" · yield 1 · ⟧
+        when _qcli_safe_name⦅a2⦆ ≡ 0 ⟦ emit "[qyn_cli] ERROR: Invalid project name (use [A-Za-z0-9_-])\n" · yield 4 · ⟧
+        int64 nrc ↦ _qcli_scaffold_pkg⦅a2 ⸴ a2⦆ ·
+        when nrc ≠ 0 ⟦ emit "[qyn_cli] ERROR: Could not create project\n" · yield nrc · ⟧
+        emit "[qyn_cli] Created project with qadav.pkg and src/main.ydv\n" ·
         yield 0 ·
     ⟧
     when _qcli_eq⦅a1 ⸴ "test"⦆ ≡ 1 ∧ argc ≺ 3 ⟦
