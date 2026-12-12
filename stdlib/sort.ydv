@@ -368,6 +368,76 @@ process par_sort_i64(array<int64> a, int64 n) -> int64 {
 // Handles negative int64s properly by flipping sign bit (^ 256) on the top 9-bit pass.
 // Computes all 6 histograms in a single sequential pass, skips uniform passes,
 // and ping-pongs between `a` and `rs.buf`.
+process _qsort_raw(int64 a_dp, int64 lo_in, int64 hi_in, int64 qstk) -> int64 {
+    int64 sp = 0;
+    int64 lo = lo_in;
+    int64 hi = hi_in;
+    cycle 1 == 1 {
+        cycle (hi - lo) > 24 {
+            int64 mid = (lo + hi) >> 1;
+            int64 last = hi - 1;
+            int64 vlo = fast_get_u64(a_dp, lo << 3);
+            int64 vmid = fast_get_u64(a_dp, mid << 3);
+            int64 vlast = fast_get_u64(a_dp, last << 3);
+            when vlo > vmid {
+                fast_set_u64(a_dp, lo << 3, vmid);
+                fast_set_u64(a_dp, mid << 3, vlo);
+                int64 t1 = vlo; vlo = vmid; vmid = t1;
+            }
+            when vmid > vlast {
+                fast_set_u64(a_dp, mid << 3, vlast);
+                fast_set_u64(a_dp, last << 3, vmid);
+                int64 t2 = vmid; vmid = vlast; vlast = t2;
+                when vlo > vmid {
+                    fast_set_u64(a_dp, lo << 3, vmid);
+                    fast_set_u64(a_dp, mid << 3, vlo);
+                    int64 t3 = vlo; vlo = vmid; vmid = t3;
+                }
+            }
+            int64 piv = vmid;
+            int64 i = lo + 1;
+            int64 j = last - 1;
+            cycle 1 == 1 {
+                int64 vi = fast_get_u64(a_dp, i << 3);
+                cycle vi < piv {
+                    i = i + 1;
+                    vi = fast_get_u64(a_dp, i << 3);
+                }
+                int64 vj = fast_get_u64(a_dp, j << 3);
+                cycle vj > piv {
+                    j = j - 1;
+                    vj = fast_get_u64(a_dp, j << 3);
+                }
+                when i >= j { break; }
+                fast_set_u64(a_dp, i << 3, vj);
+                fast_set_u64(a_dp, j << 3, vi);
+                i = i + 1;
+                j = j - 1;
+            }
+            int64 split = j + 1;
+            int64 l_len = split - lo;
+            int64 r_len = hi - split;
+            when l_len > r_len {
+                fast_set_u64(qstk, sp << 4, lo);
+                fast_set_u64(qstk, (sp << 4) + 8, split);
+                sp = sp + 1;
+                lo = split;
+            } otherwise {
+                fast_set_u64(qstk, sp << 4, split);
+                fast_set_u64(qstk, (sp << 4) + 8, hi);
+                sp = sp + 1;
+                hi = split;
+            }
+        }
+        _af_ins_sort(a_dp, lo, hi);
+        when sp == 0 { break; }
+        sp = sp - 1;
+        lo = fast_get_u64(qstk, sp << 4);
+        hi = fast_get_u64(qstk, (sp << 4) + 8);
+    }
+    yield 0;
+}
+
 process radix_sort_i64_with_scratch(array<int64> a, int64 n, RadixScratch rs) -> int64 {
     when _sort_is_null(a) != 0 || n <= 1 { yield 0; }
     int64 alen = arr_len(a);
@@ -382,94 +452,156 @@ process radix_sort_i64_with_scratch(array<int64> a, int64 n, RadixScratch rs) ->
     int64 cnt_dp = pe_get_u64(cnt, 0);
     int64 a_dp = pe_get_u64(a, 0);
     int64 b_dp = pe_get_u64(b, 0);
+    int64 qstk = cnt_dp + 4096; // 512..10751 slots available for explicit qsort stack (only ~320B needed)
 
-    // 11-bit 6-pass LSD radix sort (11+11+11+11+11+9 = 64 bits, 10752-entry fused histogram)
-    int64 zi = 0;
-    cycle zi < 10752 {
-        fast_set_u64(cnt_dp, zi << 3, 0);
-        zi = zi + 1;
+    when len <= 4096 {
+        _qsort_raw(a_dp, 0, len, qstk);
+        yield 0;
     }
 
-    int64 end_p = a_dp + (len << 3);
-    int64 ap = a_dp;
-    cycle ap < end_p {
-        int64 v = fast_get_u64(ap, 0);
-        int64 k0 = v & 2047;
-        int64 k1 = 2048 + ((v >> 11) & 2047);
-        int64 k2 = 4096 + ((v >> 22) & 2047);
-        int64 k3 = 6144 + ((v >> 33) & 2047);
-        int64 k4 = 8192 + ((v >> 44) & 2047);
-        int64 k5 = 10240 + (((v >> 55) & 511) ^ 256);
-        fast_set_u64(cnt_dp, k0 << 3, fast_get_u64(cnt_dp, k0 << 3) + 1);
-        fast_set_u64(cnt_dp, k1 << 3, fast_get_u64(cnt_dp, k1 << 3) + 1);
-        fast_set_u64(cnt_dp, k2 << 3, fast_get_u64(cnt_dp, k2 << 3) + 1);
-        fast_set_u64(cnt_dp, k3 << 3, fast_get_u64(cnt_dp, k3 << 3) + 1);
-        fast_set_u64(cnt_dp, k4 << 3, fast_get_u64(cnt_dp, k4 << 3) + 1);
-        fast_set_u64(cnt_dp, k5 << 3, fast_get_u64(cnt_dp, k5 << 3) + 1);
-        ap = ap + 8;
-    }
-
-    int64 v0 = fast_get_u64(a_dp, 0);
-    int64 src_p = a_dp;
-    int64 dst_p = b_dp;
-    int64 in_b = 0;
-
-    int64 p = 0;
-    cycle p < 6 {
-        int64 base_c = p << 11;
-        int64 sh = p * 11;
-        int64 bcnt = 2048;
-        int64 mask = 2047;
-        int64 b0 = (v0 >> sh) & 2047;
-        when p == 5 {
-            bcnt = 512;
-            mask = 511;
-            b0 = ((v0 >> 55) & 511) ^ 256;
+    // 2-Pass Cache-Resident 8-bit MSB Radix Sort:
+    // Pass 1 (DRAM): a -> b on highest non-uniform byte `bp` (256 buckets, ~31 KB each)
+    // Pass 2 (L2 Cache): b -> a on `bp - 1` (256 sub-buckets, ~15 elems each) + L1 insertion sort
+    int64 bp = 7;
+    int64 partitioned = 0;
+    cycle bp >= 0 && partitioned == 0 {
+        int64 z = 0;
+        cycle z < 256 {
+            fast_set_u64(cnt_dp, z << 3, 0);
+            z = z + 1;
         }
-        when fast_get_u64(cnt_dp, (base_c + b0) << 3) < len {
+        int64 sh = bp << 3;
+        int64 end_p = a_dp + (len << 3);
+        int64 ap = a_dp;
+        int64 first_v = fast_get_u64(a_dp, 0);
+        int64 first_bk = (first_v >> sh) & 255;
+        when bp == 7 {
+            first_bk = first_bk ^ 128;
+            cycle ap < end_p {
+                int64 v7 = fast_get_u64(ap, 0);
+                int64 bk7 = (((v7 >> 56) & 255) ^ 128) << 3;
+                fast_set_u64(cnt_dp, bk7, fast_get_u64(cnt_dp, bk7) + 1);
+                ap = ap + 8;
+            }
+        } otherwise {
+            cycle ap < end_p {
+                int64 v = fast_get_u64(ap, 0);
+                int64 bk = ((v >> sh) & 255) << 3;
+                fast_set_u64(cnt_dp, bk, fast_get_u64(cnt_dp, bk) + 1);
+                ap = ap + 8;
+            }
+        }
+        when fast_get_u64(cnt_dp, first_bk << 3) < len {
             int64 acc = 0;
             int64 j = 0;
-            cycle j < bcnt {
-                int64 off_j = (base_c + j) << 3;
-                int64 c = fast_get_u64(cnt_dp, off_j);
-                fast_set_u64(cnt_dp, off_j, acc);
+            cycle j < 256 {
+                int64 c = fast_get_u64(cnt_dp, j << 3);
+                fast_set_u64(cnt_dp, j << 3, acc);
                 acc = acc + c;
+                fast_set_u64(cnt_dp, (256 + j) << 3, acc);
                 j = j + 1;
             }
-            int64 c_base = cnt_dp + (base_c << 3);
-            int64 sp_end = src_p + (len << 3);
-            int64 sp_cur = src_p;
-            when p == 5 {
-                cycle sp_cur < sp_end {
-                    int64 val5 = fast_get_u64(sp_cur, 0);
-                    int64 bk5 = (((val5 >> 55) & 511) ^ 256) << 3;
-                    int64 pos5 = fast_get_u64(c_base, bk5);
-                    fast_set_u64(c_base, bk5, pos5 + 1);
-                    fast_set_u64(dst_p, pos5 << 3, val5);
-                    sp_cur = sp_cur + 8;
+            ap = a_dp;
+            when bp == 7 {
+                cycle ap < end_p {
+                    int64 val7 = fast_get_u64(ap, 0);
+                    int64 bks7 = (((val7 >> 56) & 255) ^ 128) << 3;
+                    int64 pos7 = fast_get_u64(cnt_dp, bks7);
+                    fast_set_u64(cnt_dp, bks7, pos7 + 1);
+                    fast_set_u64(b_dp, pos7 << 3, val7);
+                    ap = ap + 8;
                 }
             } otherwise {
-                cycle sp_cur < sp_end {
-                    int64 val = fast_get_u64(sp_cur, 0);
-                    int64 bk = ((val >> sh) & mask) << 3;
-                    int64 pos = fast_get_u64(c_base, bk);
-                    fast_set_u64(c_base, bk, pos + 1);
-                    fast_set_u64(dst_p, pos << 3, val);
-                    sp_cur = sp_cur + 8;
+                cycle ap < end_p {
+                    int64 val = fast_get_u64(ap, 0);
+                    int64 bks = ((val >> sh) & 255) << 3;
+                    int64 pos = fast_get_u64(cnt_dp, bks);
+                    fast_set_u64(cnt_dp, bks, pos + 1);
+                    fast_set_u64(b_dp, pos << 3, val);
+                    ap = ap + 8;
                 }
             }
-            int64 tmp_p = src_p; src_p = dst_p; dst_p = tmp_p;
-            in_b = 1 - in_b;
-        }
-        p = p + 1;
-    }
 
-    when in_b != 0 {
-        int64 i = 0;
-        cycle i < len {
-            fast_set_u64(a_dp, i << 3, fast_get_u64(b_dp, i << 3));
-            i = i + 1;
+            when bp == 0 {
+                int64 c0 = 0;
+                cycle c0 < len {
+                    fast_set_u64(a_dp, c0 << 3, fast_get_u64(b_dp, c0 << 3));
+                    c0 = c0 + 1;
+                }
+                yield 0;
+            }
+
+            int64 sh2 = (bp - 1) << 3;
+            int64 cnt2_dp = cnt_dp + 4096; // 256 starts + 256 ends
+            int64 sub_stk = cnt_dp + 8192; // for _af_msb_sort fallback if slen > 32
+            int64 prev_e = 0;
+            int64 bk_i = 0;
+            cycle bk_i < 256 {
+                int64 next_e = fast_get_u64(cnt_dp, (256 + bk_i) << 3);
+                int64 blen = next_e - prev_e;
+                when blen > 0 {
+                    when blen <= 24 {
+                        int64 ci = prev_e;
+                        cycle ci < next_e {
+                            fast_set_u64(a_dp, ci << 3, fast_get_u64(b_dp, ci << 3));
+                            ci = ci + 1;
+                        }
+                        when blen > 1 { _af_ins_sort(a_dp, prev_e, next_e); }
+                    } otherwise {
+                        int64 z2 = 0;
+                        cycle z2 < 256 {
+                            fast_set_u64(cnt2_dp, z2 << 3, 0);
+                            z2 = z2 + 1;
+                        }
+                        int64 bp_p = b_dp + (prev_e << 3);
+                        int64 bp_e = b_dp + (next_e << 3);
+                        cycle bp_p < bp_e {
+                            int64 v2 = fast_get_u64(bp_p, 0);
+                            int64 bk2 = ((v2 >> sh2) & 255) << 3;
+                            fast_set_u64(cnt2_dp, bk2, fast_get_u64(cnt2_dp, bk2) + 1);
+                            bp_p = bp_p + 8;
+                        }
+                        int64 acc2 = prev_e;
+                        int64 j2 = 0;
+                        cycle j2 < 256 {
+                            int64 c2 = fast_get_u64(cnt2_dp, j2 << 3);
+                            fast_set_u64(cnt2_dp, j2 << 3, acc2);
+                            acc2 = acc2 + c2;
+                            fast_set_u64(cnt2_dp, (256 + j2) << 3, acc2);
+                            j2 = j2 + 1;
+                        }
+                        bp_p = b_dp + (prev_e << 3);
+                        cycle bp_p < bp_e {
+                            int64 val2 = fast_get_u64(bp_p, 0);
+                            int64 bks2 = ((val2 >> sh2) & 255) << 3;
+                            int64 pos2 = fast_get_u64(cnt2_dp, bks2);
+                            fast_set_u64(cnt2_dp, bks2, pos2 + 1);
+                            fast_set_u64(a_dp, pos2 << 3, val2);
+                            bp_p = bp_p + 8;
+                        }
+                        int64 sprev = prev_e;
+                        int64 sj = 0;
+                        cycle sj < 256 {
+                            int64 snext = fast_get_u64(cnt2_dp, (256 + sj) << 3);
+                            int64 slen = snext - sprev;
+                            when slen > 1 {
+                                when slen <= 32 || bp < 2 {
+                                    _af_ins_sort(a_dp, sprev, snext);
+                                } otherwise {
+                                    _af_msb_sort(a_dp, sprev, snext, bp - 2, sub_stk);
+                                }
+                            }
+                            sprev = snext;
+                            sj = sj + 1;
+                        }
+                    }
+                }
+                prev_e = next_e;
+                bk_i = bk_i + 1;
+            }
+            yield 0;
         }
+        bp = bp - 1;
     }
     yield 0;
 }

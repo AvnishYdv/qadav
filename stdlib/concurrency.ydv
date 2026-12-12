@@ -588,7 +588,7 @@ process _conc_pool_worker_loop(int64 desc_ptr) -> int64 {
             when pe_get_u64(pool, 320) != 0 { yield 0; }
             cpu_pause();
             spins = spins + 1;
-            when (spins & 16383) == 16383 { Sleep(0); }
+            when (spins & 4095) == 4095 { Sleep(0); }
             cur_epoch = pe_get_u64(pool, 0);
         }
         when pe_get_u64(pool, 320) != 0 { yield 0; }
@@ -657,6 +657,14 @@ process par_for_range(int64 pool, int64 total_n, int64 worker_fn, int64 ctx_ptr)
 
 process _conc_atomic_worker(int64 lo, int64 hi, int64 ctx_ptr) -> int64 {
     int64 i = lo;
+    int64 hi4 = hi - 3;
+    cycle i < hi4 {
+        atomic_add64(ctx_ptr, 1);
+        atomic_add64(ctx_ptr, 1);
+        atomic_add64(ctx_ptr, 1);
+        atomic_add64(ctx_ptr, 1);
+        i = i + 4;
+    }
     cycle i < hi {
         atomic_add64(ctx_ptr, 1);
         i = i + 1;

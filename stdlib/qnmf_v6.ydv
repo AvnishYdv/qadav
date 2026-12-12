@@ -222,6 +222,18 @@ process qv6_param_count(QnmfV6Model m) -> int64 {
     yield c;
 }
 
+process _qv6_bump_f64(int64 ctx, int64 n) -> array<float64> {
+    int64 cnt = n;
+    when cnt <= 0 { cnt = 1; }
+    int64 cur = pe_get_u64(ctx, 0);
+    int64 bytes = 32 + ((cnt + 1) * 8);
+    pe_set_u64(ctx, 0, cur + bytes);
+    pe_set_u64(cur, 0, cur + 32);
+    pe_set_u64(cur, 8, cnt);
+    pe_set_u64(cur, 16, cnt);
+    yield cur;
+}
+
 process qv6_new(int64 vocab, int64 d_model, int64 n_heads, int64 d_ff, int64 max_seq, int64 seed) -> QnmfV6Model {
     int64 dm = d_model;
     int64 nh = n_heads;
@@ -233,21 +245,29 @@ process qv6_new(int64 vocab, int64 d_model, int64 n_heads, int64 d_ff, int64 max
     int64 ms = max_seq;
     when ms <= 0 { ms = 64; }
 
-    array<float64> tok_emb = _qv6_alloc_f64(vocab * dm);
-    array<float64> wq = _qv6_alloc_f64(dm * dm);
-    array<float64> wk = _qv6_alloc_f64(dm * dm);
-    array<float64> wv = _qv6_alloc_f64(dm * dm);
-    array<float64> wo = _qv6_alloc_f64(dm * dm);
-    array<float64> w_gamma = _qv6_alloc_f64(dm * nh);
-    array<float64> b_gamma = _qv6_alloc_f64(nh);
-    array<float64> w_beta = _qv6_alloc_f64(dm * nh);
-    array<float64> b_beta = _qv6_alloc_f64(nh);
-    array<float64> rms1_g = _qv6_alloc_f64(dm);
-    array<float64> w_ff_gate = _qv6_alloc_f64(dm * df);
-    array<float64> w_ff_up = _qv6_alloc_f64(dm * df);
-    array<float64> w_ff_down = _qv6_alloc_f64(df * dm);
-    array<float64> w_out = _qv6_alloc_f64(dm * vocab);
-    array<float64> b_out = _qv6_alloc_f64(vocab);
+    int64 w_elems = (vocab * dm) + (4 * dm * dm) + (2 * dm * nh) + (2 * nh) + dm + (3 * dm * df) + (dm * vocab) + vocab;
+    int64 f_elems = (14 * ms * dm) + (4 * ms * nh) + (4 * ms * df) + (ms * vocab) + (ms * nh * dh * dh) + (nh * dh * dh) + ms;
+    int64 i_elems = (8 * dm) + (2 * df) + vocab;
+    int64 g_elems = (7 * ms * dm) + (2 * ms * nh) + (nh * dh * dh) + (dh * dh) + vocab + w_elems;
+    int64 slab_bytes = 4096 + ((w_elems + f_elems + i_elems + g_elems + 128) * 8) + (96 * 32);
+    int64 sc = VirtualAlloc(0, slab_bytes, 12288, 4);
+    pe_set_u64(sc, 0, sc + 64);
+
+    array<float64> tok_emb = _qv6_bump_f64(sc, vocab * dm);
+    array<float64> wq = _qv6_bump_f64(sc, dm * dm);
+    array<float64> wk = _qv6_bump_f64(sc, dm * dm);
+    array<float64> wv = _qv6_bump_f64(sc, dm * dm);
+    array<float64> wo = _qv6_bump_f64(sc, dm * dm);
+    array<float64> w_gamma = _qv6_bump_f64(sc, dm * nh);
+    array<float64> b_gamma = _qv6_bump_f64(sc, nh);
+    array<float64> w_beta = _qv6_bump_f64(sc, dm * nh);
+    array<float64> b_beta = _qv6_bump_f64(sc, nh);
+    array<float64> rms1_g = _qv6_bump_f64(sc, dm);
+    array<float64> w_ff_gate = _qv6_bump_f64(sc, dm * df);
+    array<float64> w_ff_up = _qv6_bump_f64(sc, dm * df);
+    array<float64> w_ff_down = _qv6_bump_f64(sc, df * dm);
+    array<float64> w_out = _qv6_bump_f64(sc, dm * vocab);
+    array<float64> b_out = _qv6_bump_f64(sc, vocab);
 
     int64 r = seed;
     r = _qv6_init_rng(tok_emb, vocab * dm, r, 0.25);
@@ -275,7 +295,7 @@ process qv6_new(int64 vocab, int64 d_model, int64 n_heads, int64 d_ff, int64 max
     }
 
     // Precompute sinusoidal phase table (0 extra trainable params)
-    array<float64> pos_table = _qv6_alloc_f64(ms * dm);
+    array<float64> pos_table = _qv6_bump_f64(sc, ms * dm);
     int64 t = 0;
     cycle t < ms {
         int64 d = 0;
@@ -295,73 +315,73 @@ process qv6_new(int64 vocab, int64 d_model, int64 n_heads, int64 d_ff, int64 max
 
     QnmfV6Fwd fwd = record_init QnmfV6Fwd {
         pos_table = pos_table,
-        x_buf = _qv6_alloc_f64(ms * dm),
-        q_buf = _qv6_alloc_f64(ms * dm),
-        k_buf = _qv6_alloc_f64(ms * dm),
-        v_buf = _qv6_alloc_f64(ms * dm),
-        qh_buf = _qv6_alloc_f64(ms * dm),
-        kh_buf = _qv6_alloc_f64(ms * dm),
-        inv_nq_buf = _qv6_alloc_f64(ms * nh),
-        inv_nk_buf = _qv6_alloc_f64(ms * nh),
-        gamma_buf = _qv6_alloc_f64(ms * nh),
-        beta_buf = _qv6_alloc_f64(ms * nh),
-        p_buf = _qv6_alloc_f64(ms * dm),
-        delta_buf = _qv6_alloc_f64(ms * dm),
-        m_hist = _qv6_alloc_f64(ms * nh * dh * dh),
-        m_state = _qv6_alloc_f64(nh * dh * dh),
-        r_buf = _qv6_alloc_f64(ms * dm),
-        u_buf = _qv6_alloc_f64(ms * dm),
-        rms_inv_buf = _qv6_alloc_f64(ms),
-        nu_norm_buf = _qv6_alloc_f64(ms * dm),
-        nu_buf = _qv6_alloc_f64(ms * dm),
-        ff_gp_buf = _qv6_alloc_f64(ms * df),
-        ff_g_buf = _qv6_alloc_f64(ms * df),
-        ff_up_buf = _qv6_alloc_f64(ms * df),
-        ff_h_buf = _qv6_alloc_f64(ms * df),
-        y_buf = _qv6_alloc_f64(ms * dm),
-        logits_buf = _qv6_alloc_f64(ms * vocab),
+        x_buf = _qv6_bump_f64(sc, ms * dm),
+        q_buf = _qv6_bump_f64(sc, ms * dm),
+        k_buf = _qv6_bump_f64(sc, ms * dm),
+        v_buf = _qv6_bump_f64(sc, ms * dm),
+        qh_buf = _qv6_bump_f64(sc, ms * dm),
+        kh_buf = _qv6_bump_f64(sc, ms * dm),
+        inv_nq_buf = _qv6_bump_f64(sc, ms * nh),
+        inv_nk_buf = _qv6_bump_f64(sc, ms * nh),
+        gamma_buf = _qv6_bump_f64(sc, ms * nh),
+        beta_buf = _qv6_bump_f64(sc, ms * nh),
+        p_buf = _qv6_bump_f64(sc, ms * dm),
+        delta_buf = _qv6_bump_f64(sc, ms * dm),
+        m_hist = _qv6_bump_f64(sc, ms * nh * dh * dh),
+        m_state = _qv6_bump_f64(sc, nh * dh * dh),
+        r_buf = _qv6_bump_f64(sc, ms * dm),
+        u_buf = _qv6_bump_f64(sc, ms * dm),
+        rms_inv_buf = _qv6_bump_f64(sc, ms),
+        nu_norm_buf = _qv6_bump_f64(sc, ms * dm),
+        nu_buf = _qv6_bump_f64(sc, ms * dm),
+        ff_gp_buf = _qv6_bump_f64(sc, ms * df),
+        ff_g_buf = _qv6_bump_f64(sc, ms * df),
+        ff_up_buf = _qv6_bump_f64(sc, ms * df),
+        ff_h_buf = _qv6_bump_f64(sc, ms * df),
+        y_buf = _qv6_bump_f64(sc, ms * dm),
+        logits_buf = _qv6_bump_f64(sc, ms * vocab),
     };
     QnmfV6Inf inf = record_init QnmfV6Inf {
-        inf_x = _qv6_alloc_f64(dm),
-        inf_q = _qv6_alloc_f64(dm),
-        inf_k = _qv6_alloc_f64(dm),
-        inf_v = _qv6_alloc_f64(dm),
-        inf_r = _qv6_alloc_f64(dm),
-        inf_u = _qv6_alloc_f64(dm),
-        inf_nu = _qv6_alloc_f64(dm),
-        inf_g = _qv6_alloc_f64(df),
-        inf_up = _qv6_alloc_f64(df),
-        inf_y = _qv6_alloc_f64(dm),
-        inf_logits = _qv6_alloc_f64(vocab),
+        inf_x = _qv6_bump_f64(sc, dm),
+        inf_q = _qv6_bump_f64(sc, dm),
+        inf_k = _qv6_bump_f64(sc, dm),
+        inf_v = _qv6_bump_f64(sc, dm),
+        inf_r = _qv6_bump_f64(sc, dm),
+        inf_u = _qv6_bump_f64(sc, dm),
+        inf_nu = _qv6_bump_f64(sc, dm),
+        inf_g = _qv6_bump_f64(sc, df),
+        inf_up = _qv6_bump_f64(sc, df),
+        inf_y = _qv6_bump_f64(sc, dm),
+        inf_logits = _qv6_bump_f64(sc, vocab),
     };
     QnmfV6Grads gr = record_init QnmfV6Grads {
-        dy_buf = _qv6_alloc_f64(ms * dm),
-        du_buf = _qv6_alloc_f64(ms * dm),
-        dr_buf = _qv6_alloc_f64(ms * dm),
-        dm_next = _qv6_alloc_f64(nh * dh * dh),
-        dm_tot = _qv6_alloc_f64(dh * dh),
-        dq_buf = _qv6_alloc_f64(ms * dm),
-        dk_buf = _qv6_alloc_f64(ms * dm),
-        dv_buf = _qv6_alloc_f64(ms * dm),
-        dgamma_buf = _qv6_alloc_f64(ms * nh),
-        dbeta_buf = _qv6_alloc_f64(ms * nh),
-        dx_buf = _qv6_alloc_f64(ms * dm),
-        dl_buf = _qv6_alloc_f64(vocab),
-        g_tok_emb = _qv6_alloc_f64(vocab * dm),
-        g_wq = _qv6_alloc_f64(dm * dm),
-        g_wk = _qv6_alloc_f64(dm * dm),
-        g_wv = _qv6_alloc_f64(dm * dm),
-        g_wo = _qv6_alloc_f64(dm * dm),
-        g_w_gamma = _qv6_alloc_f64(dm * nh),
-        g_b_gamma = _qv6_alloc_f64(nh),
-        g_w_beta = _qv6_alloc_f64(dm * nh),
-        g_b_beta = _qv6_alloc_f64(nh),
-        g_rms1 = _qv6_alloc_f64(dm),
-        g_w_ff_gate = _qv6_alloc_f64(dm * df),
-        g_w_ff_up = _qv6_alloc_f64(dm * df),
-        g_w_ff_down = _qv6_alloc_f64(df * dm),
-        g_w_out = _qv6_alloc_f64(dm * vocab),
-        g_b_out = _qv6_alloc_f64(vocab)
+        dy_buf = _qv6_bump_f64(sc, ms * dm),
+        du_buf = _qv6_bump_f64(sc, ms * dm),
+        dr_buf = _qv6_bump_f64(sc, ms * dm),
+        dm_next = _qv6_bump_f64(sc, nh * dh * dh),
+        dm_tot = _qv6_bump_f64(sc, dh * dh),
+        dq_buf = _qv6_bump_f64(sc, ms * dm),
+        dk_buf = _qv6_bump_f64(sc, ms * dm),
+        dv_buf = _qv6_bump_f64(sc, ms * dm),
+        dgamma_buf = _qv6_bump_f64(sc, ms * nh),
+        dbeta_buf = _qv6_bump_f64(sc, ms * nh),
+        dx_buf = _qv6_bump_f64(sc, ms * dm),
+        dl_buf = _qv6_bump_f64(sc, vocab),
+        g_tok_emb = _qv6_bump_f64(sc, vocab * dm),
+        g_wq = _qv6_bump_f64(sc, dm * dm),
+        g_wk = _qv6_bump_f64(sc, dm * dm),
+        g_wv = _qv6_bump_f64(sc, dm * dm),
+        g_wo = _qv6_bump_f64(sc, dm * dm),
+        g_w_gamma = _qv6_bump_f64(sc, dm * nh),
+        g_b_gamma = _qv6_bump_f64(sc, nh),
+        g_w_beta = _qv6_bump_f64(sc, dm * nh),
+        g_b_beta = _qv6_bump_f64(sc, nh),
+        g_rms1 = _qv6_bump_f64(sc, dm),
+        g_w_ff_gate = _qv6_bump_f64(sc, dm * df),
+        g_w_ff_up = _qv6_bump_f64(sc, dm * df),
+        g_w_ff_down = _qv6_bump_f64(sc, df * dm),
+        g_w_out = _qv6_bump_f64(sc, dm * vocab),
+        g_b_out = _qv6_bump_f64(sc, vocab)
     };
 
     QnmfV6Q8 q8 = record_init QnmfV6Q8 {

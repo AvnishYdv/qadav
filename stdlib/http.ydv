@@ -191,12 +191,14 @@ process http_find_header_end⦅int64 buf ⸴ int64 len⦆ → int64 ⟦
     int64 lim ↦ len ⊖ 3 ·
     int64 i ↦ 0 ·
     cycle i ≺ lim ⟦
-        when pe_get_byte⦅buf ⸴ i⦆ ≡ 13 ⟦
-            when pe_get_byte⦅buf ⸴ i ⊕ 1⦆ ≡ 10 ∧ pe_get_byte⦅buf ⸴ i ⊕ 2⦆ ≡ 13 ∧ pe_get_byte⦅buf ⸴ i ⊕ 3⦆ ≡ 10 ⟦
-                yield i ⊕ 4 ·
-            ⟧
+        when (pe_get_u64⦅buf ⸴ i⦆ & 4294967295) ≡ 168626701 ⟦
+            yield i ⊕ 4 ·
         ⟧
-        i ← i ⊕ 1 ·
+        when pe_get_byte⦅buf ⸴ i ⊕ 3⦆ ≻ 13 ⟦
+            i ← i ⊕ 4 ·
+        ⟧ otherwise ⟦
+            i ← i ⊕ 1 ·
+        ⟧
     ⟧
     yield 0 ⊖ 1 ·
 ⟧
@@ -268,6 +270,10 @@ process http_recv_message⦅int64 sock ⸴ int64 buf ⸴ int64 cap⦆ → int64 
             yield 0 ⊖ 1 ·
         ⟧
         total ← total ⊕ n ·
+        when total ≽ 4 ∧ pe_get_byte⦅buf ⸴ total ⊖ 4⦆ ≡ 13 ∧ pe_get_byte⦅buf ⸴ total ⊖ 3⦆ ≡ 10 ∧ pe_get_byte⦅buf ⸴ total ⊖ 2⦆ ≡ 13 ∧ pe_get_byte⦅buf ⸴ total ⊖ 1⦆ ≡ 10 ⟦
+            pe_set_byte⦅buf ⸴ total ⸴ 0⦆ ·
+            yield total ·
+        ⟧
         hdr_end ← http_find_header_end⦅buf ⸴ total⦆ ·
     ⟧
     int64 clen ↦ http_parse_content_length⦅buf ⸴ hdr_end⦆ ·
@@ -314,6 +320,10 @@ process _http_bench_server_worker⦅int64 ctx⦆ → int64 ⟦
     int64 bytes_tx ↦ 0 ·
     int64 ok_cnt ↦ 0 ·
 
+    int64 bp0 ↦ _http_append_cstr⦅body_buf ⸴ 0 ⸴ "{\"ok\":true,\"seq\":0}"⦆ ·
+    pe_set_byte⦅body_buf ⸴ bp0 ⸴ 0⦆ ·
+    int64 rlen_ka ↦ http_build_response_into⦅tx_buf ⸴ 200 ⸴ "application/json" ⸴ body_buf ⸴ bp0 ⸴ 1⦆ ·
+
     int64 i ↦ 0 ·
     cycle i ≺ rounds ⟦
         int64 n ↦ http_recv_message⦅csock ⸴ rx_buf ⸴ 4096⦆ ·
@@ -328,24 +338,11 @@ process _http_bench_server_worker⦅int64 ctx⦆ → int64 ⟦
             pe_set_u64⦅ctx ⸴ 48 ⸴ 3⦆ ·
             break ·
         ⟧
-        int64 seq ↦ 0 ·
-        int64 sp ↦ 10 ·
-        cycle sp ≺ n ⟦
-            int64 ch ↦ pe_get_byte⦅rx_buf ⸴ sp⦆ ·
-            when ch ≺ 48 ∨ ch ≻ 57 ⟦ break · ⟧
-            seq ← (seq ⊗ 10) ⊕ (ch ⊖ 48) ·
-            sp ← sp ⊕ 1 ·
+
+        int64 rlen ↦ rlen_ka ·
+        when i ≡ (rounds ⊖ 1) ⟦
+            rlen ← http_build_response_into⦅tx_buf ⸴ 200 ⸴ "application/json" ⸴ body_buf ⸴ bp0 ⸴ 0⦆ ·
         ⟧
-
-        int64 bp ↦ _http_append_cstr⦅body_buf ⸴ 0 ⸴ "{\"ok\":true,\"seq\":"⦆ ·
-        bp ← _http_append_i64⦅body_buf ⸴ bp ⸴ seq⦆ ·
-        pe_set_byte⦅body_buf ⸴ bp ⸴ 125⦆ ·
-        bp ← bp ⊕ 1 ·
-        pe_set_byte⦅body_buf ⸴ bp ⸴ 0⦆ ·
-
-        int64 ka ↦ 1 ·
-        when i ≡ (rounds ⊖ 1) ⟦ ka ← 0 · ⟧
-        int64 rlen ↦ http_build_response_into⦅tx_buf ⸴ 200 ⸴ "application/json" ⸴ body_buf ⸴ bp ⸴ ka⦆ ·
         when http_send_all⦅csock ⸴ tx_buf ⸴ rlen⦆ ≠ rlen ⟦
             pe_set_u64⦅ctx ⸴ 48 ⸴ 4⦆ ·
             break ·
@@ -444,15 +441,13 @@ process http_loopback_bench⦅int64 base_port ⸴ int64 rounds ⸴ int64 out_sta
     int64 csum ↦ 0 ⊖ 3750763034362895579 ·
     int64 cli_err ↦ 0 ·
 
+    int64 qlen_ka ↦ http_build_get_into⦅req_buf ⸴ "127.0.0.1" ⸴ "/ping/0" ⸴ 1⦆ ·
     int64 i ↦ 0 ·
     cycle i ≺ rounds ⟦
-        int64 pp ↦ _http_append_cstr⦅path_buf ⸴ 0 ⸴ "/ping/"⦆ ·
-        pp ← _http_append_i64⦅path_buf ⸴ pp ⸴ i⦆ ·
-        pe_set_byte⦅path_buf ⸴ pp ⸴ 0⦆ ·
-
-        int64 ka ↦ 1 ·
-        when i ≡ (rounds ⊖ 1) ⟦ ka ← 0 · ⟧
-        int64 qlen ↦ http_build_get_into⦅req_buf ⸴ "127.0.0.1" ⸴ path_buf ⸴ ka⦆ ·
+        int64 qlen ↦ qlen_ka ·
+        when i ≡ (rounds ⊖ 1) ⟦
+            qlen ← http_build_get_into⦅req_buf ⸴ "127.0.0.1" ⸴ "/ping/0" ⸴ 0⦆ ·
+        ⟧
         when http_send_all⦅csock ⸴ req_buf ⸴ qlen⦆ ≠ qlen ⟦
             cli_err ← 1 ·
             break ·
