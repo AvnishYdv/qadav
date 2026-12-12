@@ -94,10 +94,31 @@ record QnmfV8Mom {
     v_b_out = array<float64>;
 }
 
+record QnmfV8Q8 {
+    ready = int64;
+    s_wq_col = array<float64>;
+    s_wk_col = array<float64>;
+    s_wv_col = array<float64>;
+    s_wo_col = array<float64>;
+    s_ff_g_col = array<float64>;
+    s_ff_u_col = array<float64>;
+    s_ff_d_col = array<float64>;
+    s_out_col = array<float64>;
+    m_wq_col = array<float64>;
+    m_wk_col = array<float64>;
+    m_wv_col = array<float64>;
+    m_wo_col = array<float64>;
+    m_ff_g_col = array<float64>;
+    m_ff_u_col = array<float64>;
+    m_ff_d_col = array<float64>;
+    m_out_col = array<float64>;
+}
+
 record QnmfV8Model {
     core = QnmfV6Model;
     cryst = QnmfV8Cryst;
     mom = QnmfV8Mom;
+    q8_v8 = QnmfV8Q8;
     n_slots = int64;
     ecra_early_exits = int64;
     ecra_abstains = int64;
@@ -218,10 +239,31 @@ process qv8_new(int64 vocab, int64 d_model, int64 n_heads, int64 n_slots, int64 
         v_b_out = _qv8_alloc_f64(vocab)
     };
 
+    QnmfV8Q8 q8_v8 = record_init QnmfV8Q8 {
+        ready = 0,
+        s_wq_col = _qv8_alloc_f64(((d_model + 3) / 4) * d_model),
+        s_wk_col = _qv8_alloc_f64(((d_model + 3) / 4) * d_model),
+        s_wv_col = _qv8_alloc_f64(((d_model + 3) / 4) * d_model),
+        s_wo_col = _qv8_alloc_f64(((d_model + 3) / 4) * d_model),
+        s_ff_g_col = _qv8_alloc_f64(((d_model + 3) / 4) * d_ff),
+        s_ff_u_col = _qv8_alloc_f64(((d_model + 3) / 4) * d_ff),
+        s_ff_d_col = _qv8_alloc_f64(((d_ff + 3) / 4) * d_model),
+        s_out_col = _qv8_alloc_f64(((d_model + 3) / 4) * vocab),
+        m_wq_col = _qv8_alloc_f64(((d_model + 3) / 4) * d_model),
+        m_wk_col = _qv8_alloc_f64(((d_model + 3) / 4) * d_model),
+        m_wv_col = _qv8_alloc_f64(((d_model + 3) / 4) * d_model),
+        m_wo_col = _qv8_alloc_f64(((d_model + 3) / 4) * d_model),
+        m_ff_g_col = _qv8_alloc_f64(((d_model + 3) / 4) * d_ff),
+        m_ff_u_col = _qv8_alloc_f64(((d_model + 3) / 4) * d_ff),
+        m_ff_d_col = _qv8_alloc_f64(((d_ff + 3) / 4) * d_model),
+        m_out_col = _qv8_alloc_f64(((d_model + 3) / 4) * vocab)
+    };
+
     QnmfV8Model m = record_init QnmfV8Model {
         core = core,
         cryst = cryst,
         mom = mom,
+        q8_v8 = q8_v8,
         n_slots = ns,
         ecra_early_exits = 0,
         ecra_abstains = 0,
@@ -251,6 +293,8 @@ process qv8_compute_grads_ce(QnmfV8Model m, array<int64> tokens, array<int64> ta
 
 process qv8_step_sgd(QnmfV8Model m, float64 lr, float64 clip_norm) -> int64 {
     QnmfV6Model c = m.core;
+    QnmfV8Q8 q8v = m.q8_v8;
+    q8v.ready = 0;
     yield qv6_step_sgd(c, lr, clip_norm);
 }
 
@@ -307,6 +351,8 @@ process qv8_step_mom(QnmfV8Model m, float64 lr, float64 mu, float64 clip_norm) -
     _qv8_mom_arr(c.b_out, gr.g_b_out, mm.v_b_out, V, lr, mu, scale);
     QnmfV6Q8 q8 = c.q8;
     q8.ready = 0;
+    QnmfV8Q8 q8v = m.q8_v8;
+    q8v.ready = 0;
     yield 0;
 }
 
@@ -323,14 +369,268 @@ process qv8_forward_infer(QnmfV8Model m, array<int64> tokens, int64 seq_len, arr
     yield qv6_forward_infer(c, tokens, seq_len, out_preds, write_preds);
 }
 
+process _qv8_sigmoid(float64 x) -> float64 {
+    float64 ax = x;
+    when ax < 0.0 { ax = -ax; }
+    yield 0.5 + ((0.5 * x) / (1.0 + ax));
+}
+
+process _qv8_quantize_mat_cols(array<float64> src, array<int64> dst, array<float64> scales, array<float64> mins, int64 rows, int64 cols) -> int64 {
+    // High-precision block-wise Q8_1 (block size = 4 along rows, uint8 [0..255] + min + scale)
+    int64 nb = (rows + 3) / 4;
+    int64 b = 0;
+    cycle b < nb {
+        int64 r0 = b * 4;
+        int64 r1 = r0 + 4;
+        when r1 > rows { r1 = rows; }
+        int64 c = 0;
+        cycle c < cols {
+            float64 min_v = src[(r0 * cols) + c];
+            float64 max_v = min_v;
+            int64 r = r0 + 1;
+            cycle r < r1 {
+                float64 v = src[(r * cols) + c];
+                when v < min_v { min_v = v; }
+                when v > max_v { max_v = v; }
+                r = r + 1;
+            }
+            float64 rng = max_v - min_v;
+            when rng < 0.000000000001 { rng = 0.000000000001; }
+            mins[(b * cols) + c] = min_v;
+            scales[(b * cols) + c] = rng / 255.0;
+            float64 inv_s = 255.0 / rng;
+            r = r0;
+            cycle r < r1 {
+                int64 idx = (r * cols) + c;
+                float64 qf = (src[idx] - min_v) * inv_s;
+                int64 qi = qf + 0.5;
+                when qi > 255 { qi = 255; }
+                when qi < 0 { qi = 0; }
+                dst[idx] = qi;
+                r = r + 1;
+            }
+            c = c + 1;
+        }
+        b = b + 1;
+    }
+    yield 0;
+}
+
+process _qv8_q8_matvec_b4(array<float64> x, array<int64> q_w, array<float64> scales, array<float64> mins, array<float64> out, int64 rows, int64 cols) -> int64 {
+    int64 c = 0;
+    cycle c < cols { out[c] = 0.0; c = c + 1; }
+    int64 nb = (rows + 3) / 4;
+    int64 b = 0;
+    cycle b < nb {
+        int64 r0 = b * 4;
+        int64 r1 = r0 + 4;
+        when r1 > rows { r1 = rows; }
+        float64 xsum = 0.0;
+        int64 r = r0;
+        cycle r < r1 { xsum = xsum + x[r]; r = r + 1; }
+        int64 sb = b * cols;
+        c = 0;
+        cycle c < cols {
+            float64 acc = 0.0;
+            r = r0;
+            cycle r < r1 {
+                acc = acc + (x[r] * (q_w[(r * cols) + c] * 1.0));
+                r = r + 1;
+            }
+            out[c] = out[c] + (xsum * mins[sb + c]) + (acc * scales[sb + c]);
+            c = c + 1;
+        }
+        b = b + 1;
+    }
+    yield 0;
+}
+
 process qv8_prepare_q8(QnmfV8Model m) -> int64 {
     QnmfV6Model c = m.core;
-    yield qv6_prepare_q8(c);
+    int64 dm = c.d_model;
+    int64 df = c.d_ff;
+    int64 V = c.vocab_size;
+    QnmfV6Q8 q8 = c.q8;
+    QnmfV8Q8 q8v = m.q8_v8;
+    _qv8_quantize_mat_cols(c.wq, q8.q_wq, q8v.s_wq_col, q8v.m_wq_col, dm, dm);
+    _qv8_quantize_mat_cols(c.wk, q8.q_wk, q8v.s_wk_col, q8v.m_wk_col, dm, dm);
+    _qv8_quantize_mat_cols(c.wv, q8.q_wv, q8v.s_wv_col, q8v.m_wv_col, dm, dm);
+    _qv8_quantize_mat_cols(c.wo, q8.q_wo, q8v.s_wo_col, q8v.m_wo_col, dm, dm);
+    _qv8_quantize_mat_cols(c.w_ff_gate, q8.q_ff_gate, q8v.s_ff_g_col, q8v.m_ff_g_col, dm, df);
+    _qv8_quantize_mat_cols(c.w_ff_up, q8.q_ff_up, q8v.s_ff_u_col, q8v.m_ff_u_col, dm, df);
+    _qv8_quantize_mat_cols(c.w_ff_down, q8.q_ff_down, q8v.s_ff_d_col, q8v.m_ff_d_col, df, dm);
+    _qv8_quantize_mat_cols(c.w_out, q8.q_w_out, q8v.s_out_col, q8v.m_out_col, dm, V);
+    q8.ready = 1;
+    q8v.ready = 1;
+    yield 0;
+}
+
+process _qv8_infer_q8_ffn_head(QnmfV8Model m) -> int64 {
+    QnmfV6Model c_mod = m.core;
+    int64 dm = c_mod.d_model;
+    int64 df = c_mod.d_ff;
+    int64 V = c_mod.vocab_size;
+    QnmfV6Inf inf = c_mod.inf;
+    QnmfV6Q8 q8 = c_mod.q8;
+    QnmfV8Q8 q8v = m.q8_v8;
+    array<int64> q_fg = q8.q_ff_gate;
+    array<int64> q_fu = q8.q_ff_up;
+    array<int64> q_fd = q8.q_ff_down;
+    array<int64> q_out = q8.q_w_out;
+    array<float64> swo = q8v.s_wo_col;
+    array<float64> sfg = q8v.s_ff_g_col;
+    array<float64> sfu = q8v.s_ff_u_col;
+    array<float64> sfd = q8v.s_ff_d_col;
+    array<float64> sout = q8v.s_out_col;
+    array<float64> rmsg = c_mod.rms1_g;
+    array<float64> bout = c_mod.b_out;
+    array<float64> ix = inf.inf_x;
+    array<float64> iu = inf.inf_u;
+    array<float64> inu = inf.inf_nu;
+    array<float64> ig = inf.inf_g;
+    array<float64> iup = inf.inf_up;
+    array<float64> iy = inf.inf_y;
+    array<float64> ilog = inf.inf_logits;
+
+    float64 u2 = 0.0;
+    int64 c = 0;
+    cycle c < dm {
+        float64 uv = ix[c] + iu[c];
+        iu[c] = uv;
+        u2 = u2 + (uv * uv);
+        c = c + 1;
+    }
+    float64 ri = 1.0 / _qv8_fast_sqrt((u2 / (dm * 1.0)) + 0.000001);
+    int64 i = 0;
+    cycle i < dm { inu[i] = iu[i] * ri * rmsg[i]; i = i + 1; }
+
+    _qv8_q8_matvec_b4(inu, q_fg, sfg, q8v.m_ff_g_col, ig, dm, df);
+    _qv8_q8_matvec_b4(inu, q_fu, sfu, q8v.m_ff_u_col, iup, dm, df);
+
+    int64 f = 0;
+    cycle f < df {
+        float64 gp = ig[f];
+        ig[f] = gp * _qv8_sigmoid(gp) * iup[f];
+        f = f + 1;
+    }
+    _qv8_q8_matvec_b4(ig, q_fd, sfd, q8v.m_ff_d_col, iy, df, dm);
+    c = 0;
+    cycle c < dm { iy[c] = iu[c] + iy[c]; c = c + 1; }
+
+    _qv8_q8_matvec_b4(iy, q_out, sout, q8v.m_out_col, ilog, dm, V);
+    int64 best = 0;
+    float64 best_l = ilog[0] + bout[0];
+    int64 vc = 1;
+    cycle vc < V {
+        float64 lv = ilog[vc] + bout[vc];
+        when lv > best_l { best_l = lv; best = vc; }
+        vc = vc + 1;
+    }
+    yield best;
 }
 
 process qv8_forward_infer_q8(QnmfV8Model m, array<int64> tokens, int64 seq_len, array<int64> out_preds, int64 write_preds) -> int64 {
-    QnmfV6Model c = m.core;
-    yield qv6_forward_infer_q8(c, tokens, seq_len, out_preds, write_preds);
+    QnmfV8Q8 q8v = m.q8_v8;
+    when q8v.ready == 0 { qv8_prepare_q8(m); }
+    QnmfV6Model c_mod = m.core;
+    QnmfV6Q8 q8 = c_mod.q8;
+    int64 dm = c_mod.d_model;
+    int64 nh = c_mod.n_heads;
+    int64 dh = c_mod.d_head;
+    int64 V = c_mod.vocab_size;
+    int64 hh = nh * dh * dh;
+    QnmfV6Fwd fwd = c_mod.fwd;
+    QnmfV6Inf inf = c_mod.inf;
+
+    array<float64> tok_emb = c_mod.tok_emb;
+    array<float64> pos_t = fwd.pos_table;
+    array<int64> q_wq = q8.q_wq; array<int64> q_wk = q8.q_wk; array<int64> q_wv = q8.q_wv; array<int64> q_wo = q8.q_wo;
+    array<float64> swq = q8v.s_wq_col; array<float64> swk = q8v.s_wk_col; array<float64> swv = q8v.s_wv_col;
+
+    array<float64> wg = c_mod.w_gamma; array<float64> bg = c_mod.b_gamma;
+    array<float64> wb = c_mod.w_beta; array<float64> bb = c_mod.b_beta;
+    array<float64> ms = fwd.m_state;
+    array<float64> ix = inf.inf_x;
+    array<float64> iq = inf.inf_q; array<float64> ik = inf.inf_k; array<float64> iv = inf.inf_v;
+    array<float64> ir = inf.inf_r; array<float64> iu = inf.inf_u;
+
+    int64 z = 0;
+    cycle z < hh { ms[z] = 0.0; z = z + 1; }
+
+    int64 last_pred = 0;
+    int64 t = 0;
+    cycle t < seq_len {
+        int64 tok = tokens[t];
+        int64 poff = (t % c_mod.max_seq) * dm;
+        int64 i = 0;
+        cycle i < dm {
+            float64 xv = tok_emb[(tok * dm) + i];
+            when c_mod.use_pos != 0 { xv = xv + pos_t[poff + i]; }
+            ix[i] = xv;
+            i = i + 1;
+        }
+
+        _qv8_q8_matvec_b4(ix, q_wq, swq, q8v.m_wq_col, iq, dm, dm);
+        _qv8_q8_matvec_b4(ix, q_wk, swk, q8v.m_wk_col, ik, dm, dm);
+        _qv8_q8_matvec_b4(ix, q_wv, swv, q8v.m_wv_col, iv, dm, dm);
+
+        int64 h = 0;
+        cycle h < nh {
+            float64 g_val = 0.85; float64 b_val = 0.25;
+            when c_mod.use_gates != 0 {
+                float64 zg = bg[h]; float64 zb = bb[h];
+                i = 0;
+                cycle i < dm {
+                    float64 xi = ix[i];
+                    int64 gi = (i * nh) + h;
+                    zg = zg + (xi * wg[gi]); zb = zb + (xi * wb[gi]);
+                    i = i + 1;
+                }
+                g_val = _qv8_sigmoid(zg); b_val = _qv8_sigmoid(zb);
+            }
+            int64 hoff = h * dh;
+            float64 nq2 = 0.000001; float64 nk2 = 0.000001;
+            int64 j = 0;
+            cycle j < dh {
+                float64 qv = iq[hoff + j]; float64 kv = ik[hoff + j];
+                nq2 = nq2 + (qv * qv); nk2 = nk2 + (kv * kv);
+                j = j + 1;
+            }
+            float64 inv_q = 1.0 / _qv8_fast_sqrt(nq2); float64 inv_k = 1.0 / _qv8_fast_sqrt(nk2);
+            j = 0;
+            cycle j < dh { iq[hoff + j] = iq[hoff + j] * inv_q; ik[hoff + j] = ik[hoff + j] * inv_k; j = j + 1; }
+
+            int64 ms_base = h * dh * dh;
+            i = 0;
+            cycle i < dh {
+                int64 mrow = ms_base + (i * dh);
+                float64 psum = 0.0;
+                when c_mod.use_delta != 0 {
+                    j = 0;
+                    cycle j < dh { psum = psum + (ms[mrow + j] * ik[hoff + j]); j = j + 1; }
+                }
+                float64 bdv = b_val * (iv[hoff + i] - psum);
+                float64 rsum = 0.0;
+                j = 0;
+                cycle j < dh {
+                    float64 mnew = (g_val * ms[mrow + j]) + (bdv * ik[hoff + j]);
+                    ms[mrow + j] = mnew;
+                    rsum = rsum + (mnew * iq[hoff + j]);
+                    j = j + 1;
+                }
+                ir[hoff + i] = rsum;
+                i = i + 1;
+            }
+            h = h + 1;
+        }
+
+        _qv8_q8_matvec_b4(ir, q_wo, q8v.s_wo_col, q8v.m_wo_col, iu, dm, dm);
+        int64 best = _qv8_infer_q8_ffn_head(m);
+        last_pred = best;
+        when write_preds != 0 { out_preds[t] = best; }
+        t = t + 1;
+    }
+    yield last_pred;
 }
 
 // ============================================================================
@@ -486,6 +786,71 @@ process qv8_rel_bind(QnmfV8Model m, int64 tok_a, int64 tok_b) -> int64 {
     yield 0;
 }
 
+process qv8_revoke_fact(QnmfV8Model m, int64 key_tok) -> int64 {
+    QnmfV6Model c = m.core;
+    int64 dm = c.d_model;
+    int64 V = c.vocab_size;
+    when key_tok < 0 || key_tok >= V { yield -1; }
+    array<float64> mf = m.m_fwd;
+    array<float64> mb = m.m_bwd;
+    array<float64> rk = m.rel_keys;
+    array<float64> v_fwd = m.rel_tmp1;
+    array<float64> u_bwd = m.rel_tmp2;
+    int64 ko = key_tok * dm;
+
+    // v_fwd = (m_fwd * rk_k) / ||rk_k||^2 ; u_bwd^T = (rk_k^T * m_bwd) / ||rk_k||^2
+    float64 rk_n2 = 0.0;
+    int64 i = 0;
+    cycle i < dm {
+        float64 rkv = rk[ko + i];
+        rk_n2 = rk_n2 + (rkv * rkv);
+        i = i + 1;
+    }
+    when rk_n2 <= 0.000000001 { yield -1; }
+    float64 inv_n2 = 1.0 / rk_n2;
+
+    i = 0;
+    cycle i < dm {
+        float64 sf = 0.0;
+        int64 j = 0;
+        cycle j < dm {
+            sf = sf + (mf[(i * dm) + j] * rk[ko + j]);
+            j = j + 1;
+        }
+        v_fwd[i] = sf * inv_n2;
+        i = i + 1;
+    }
+
+    int64 j = 0;
+    cycle j < dm {
+        float64 sb = 0.0;
+        i = 0;
+        cycle i < dm {
+            sb = sb + (rk[ko + i] * mb[(i * dm) + j]);
+            i = i + 1;
+        }
+        u_bwd[j] = sb * inv_n2;
+        j = j + 1;
+    }
+
+    // m_fwd <- m_fwd - (m_fwd * rk_k) * rk_k^T
+    // m_bwd <- m_bwd - rk_k * (rk_k^T * m_bwd)
+    i = 0;
+    cycle i < dm {
+        float64 vf = v_fwd[i];
+        float64 rki = rk[ko + i];
+        j = 0;
+        cycle j < dm {
+            int64 idx = (i * dm) + j;
+            mf[idx] = mf[idx] - (vf * rk[ko + j]);
+            mb[idx] = mb[idx] - (rki * u_bwd[j]);
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    yield 0;
+}
+
 process _qv8_matvec(array<float64> mat, array<float64> v_in, array<float64> v_out, int64 dm) -> int64 {
     int64 i = 0;
     cycle i < dm {
@@ -516,6 +881,7 @@ process _qv8_argmax_key(array<float64> cur, array<float64> rk, int64 V, int64 dm
         }
         cand = cand + 1;
     }
+    when best_sim <= 0.001 { yield -1; }
     yield best;
 }
 

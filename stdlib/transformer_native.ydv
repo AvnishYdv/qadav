@@ -42,11 +42,12 @@ record NativeTransformerScratch ⟦
 ⟧
 
 record NativeTransformer ⟦
-    vocab_size ↦ int64 ·
-    d_model    ↦ int64 ·
-    n_heads    ↦ int64 ·
-    d_ff       ↦ int64 ·
-    max_seq    ↦ int64 ·
+    vocab_size  ↦ int64 ·
+    d_model     ↦ int64 ·
+    n_heads     ↦ int64 ·
+    d_ff        ↦ int64 ·
+    max_seq     ↦ int64 ·
+    use_sin_pos ↦ int64 ·
     // Trainable Parameters
     tok_emb    ↦ array<float64> · // vocab_size * d_model
     pos_emb    ↦ array<float64> · // max_seq * d_model
@@ -126,7 +127,7 @@ process tf_new⦅int64 vocab ⸴ int64 d_model ⸴ int64 n_heads ⸴ int64 d_ff 
     ⟧ ·
 
     yield record_init NativeTransformer ⟦
-        vocab_size ↦ vocab ⸴ d_model ↦ dm ⸴ n_heads ↦ nh ⸴ d_ff ↦ d_ff ⸴ max_seq ↦ max_seq ⸴
+        vocab_size ↦ vocab ⸴ d_model ↦ dm ⸴ n_heads ↦ nh ⸴ d_ff ↦ d_ff ⸴ max_seq ↦ max_seq ⸴ use_sin_pos ↦ 0 ⸴
         tok_emb ↦ tok_emb ⸴ pos_emb ↦ pos_emb ⸴
         wq ↦ wq ⸴ wk ↦ wk ⸴ wv ↦ wv ⸴ wo ↦ wo ⸴
         w1 ↦ w1 ⸴ b1 ↦ b1 ⸴ w2 ↦ w2 ⸴ b2 ↦ b2 ⸴ w_out ↦ w_out ⸴ b_out ↦ b_out ⸴
@@ -134,11 +135,65 @@ process tf_new⦅int64 vocab ⸴ int64 d_model ⸴ int64 n_heads ⸴ int64 d_ff 
     ⟧ ·
 ⟧
 
-process tf_param_count⦅NativeTransformer tf⦆ → int64 ⟦
-    int64 p ↦ (tf.vocab_size ⊗ tf.d_model) ⊕ (tf.max_seq ⊗ tf.d_model) ·
+process _tf_sin_f64⦅float64 x⦆ → float64 ⟦
+    float64 pi ↦ 3.141592653589793 ·
+    float64 twopi ↦ 6.283185307179586 ·
+    float64 y ↦ x ·
+    cycle y ≻ pi ⟦ y ← y ⊖ twopi · ⟧
+    cycle y ≺ (0.0 ⊖ pi) ⟦ y ← y ⊕ twopi · ⟧
+    float64 y2 ↦ y ⊗ y ·
+    float64 t3 ↦ (y ⊗ y2) ⊘ 6.0 ·
+    float64 t5 ↦ (t3 ⊗ y2) ⊘ 20.0 ·
+    float64 t7 ↦ (t5 ⊗ y2) ⊘ 42.0 ·
+    yield y ⊖ t3 ⊕ t5 ⊖ t7 ·
+⟧
+
+process _tf_cos_f64⦅float64 x⦆ → float64 ⟦
+    yield _tf_sin_f64⦅x ⊕ 1.5707963267948966⦆ ·
+⟧
+
+process _tf_init_sinpos⦅array<float64> pos_emb ⸴ int64 max_seq ⸴ int64 dm⦆ → int64 ⟦
+    float64 ln10000 ↦ 9.210340371976184 ·
+    int64 t ↦ 0 ·
+    cycle t ≺ max_seq ⟦
+        int64 i ↦ 0 ·
+        cycle i ≺ dm ⟦
+            int64 k ↦ i ⊘ 2 ·
+            float64 exponent ↦ (0.0 ⊖ ((2.0 ⊗ (k ⊗ 1.0)) ⊘ (dm ⊗ 1.0))) ⊗ ln10000 ·
+            float64 freq ↦ nn_exp_f64⦅exponent⦆ ·
+            float64 angle ↦ (t ⊗ 1.0) ⊗ freq ·
+            when (i % 2) == 0 ⟦
+                pos_emb[(t ⊗ dm) ⊕ i] ← _tf_sin_f64⦅angle⦆ ⊗ 0.15 ·
+            ⟧ otherwise ⟦
+                pos_emb[(t ⊗ dm) ⊕ i] ← _tf_cos_f64⦅angle⦆ ⊗ 0.15 ·
+            ⟧
+            i ← i ⊕ 1 ·
+        ⟧
+        t ← t ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process tf_new_sinpos⦅int64 vocab ⸴ int64 d_model ⸴ int64 n_heads ⸴ int64 d_ff ⸴ int64 max_seq ⸴ int64 seed⦆ → NativeTransformer ⟦
+    NativeTransformer tf ↦ tf_new⦅vocab ⸴ d_model ⸴ n_heads ⸴ d_ff ⸴ max_seq ⸴ seed⦆ ·
+    tf.use_sin_pos ← 1 ·
+    _tf_init_sinpos⦅tf.pos_emb ⸴ max_seq ⸴ tf.d_model⦆ ·
+    yield tf ·
+⟧
+
+process tf_param_count_sinpos⦅NativeTransformer tf⦆ → int64 ⟦
+    int64 p ↦ (tf.vocab_size ⊗ tf.d_model) ·
     p ← p ⊕ (4 ⊗ tf.d_model ⊗ tf.d_model) ·
     p ← p ⊕ (tf.d_model ⊗ tf.d_ff) ⊕ tf.d_ff ⊕ (tf.d_ff ⊗ tf.d_model) ⊕ tf.d_model ·
     p ← p ⊕ (tf.d_model ⊗ tf.vocab_size) ⊕ tf.vocab_size ·
+    yield p ·
+⟧
+
+process tf_param_count⦅NativeTransformer tf⦆ → int64 ⟦
+    int64 p ↦ tf_param_count_sinpos⦅tf⦆ ·
+    when tf.use_sin_pos == 0 ⟦
+        p ← p ⊕ (tf.max_seq ⊗ tf.d_model) ·
+    ⟧
     yield p ·
 ⟧
 
@@ -511,7 +566,9 @@ process _tf_bwd_qkv⦅NativeTransformer tf ⸴ array<int64> tokens ⸴ int64 seq
                 c ← c ⊕ 1 ·
             ⟧
             tok_emb[(tok ⊗ dm) ⊕ i] ← tok_emb[(tok ⊗ dm) ⊕ i] ⊖ (lr ⊗ gx) ·
-            pos_emb[(t ⊗ dm) ⊕ i] ← pos_emb[(t ⊗ dm) ⊕ i] ⊖ (lr ⊗ gx) ·
+            when tf.use_sin_pos == 0 ⟦
+                pos_emb[(t ⊗ dm) ⊕ i] ← pos_emb[(t ⊗ dm) ⊕ i] ⊖ (lr ⊗ gx) ·
+            ⟧
             i ← i ⊕ 1 ·
         ⟧
         t ← t ⊕ 1 ·

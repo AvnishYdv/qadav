@@ -2,6 +2,7 @@
 // QNMF-v8 Comprehensive 5-Seed Scientific Evaluation vs Matched-Parameter NativeTransformer
 
 import time;
+import sha3;
 import qnmf_v6;
 import qnmf_v8;
 import transformer_native;
@@ -281,7 +282,7 @@ process test_lm_and_speed_5seeds(array<int64> seeds) -> int64 {
     int64 ok = 1;
     when qv8_wins < 5 { ok = 0; }
     when tf_us < (qv8_us * 3) { ok = 0; }
-    when q8_match < 500 { ok = 0; }
+    when q8_match < 510 { ok = 0; }
     when ecra_abs <= 0 { ok = 0; }
     yield ok;
 }
@@ -323,9 +324,113 @@ process run_ablations() -> int64 {
     yield 0;
 }
 
+process test_surgical_unlearning() -> int64 {
+    QnmfV8Model m = qv8_new(16, 32, 4, 5, 64, 64, 42);
+    qv8_rel_reset(m);
+    qv8_rel_bind(m, 1, 2);
+    qv8_rel_bind(m, 2, 3);
+    qv8_rel_bind(m, 3, 4);
+    qv8_rel_bind(m, 5, 6);
+
+    int64 pre_12 = qv8_rel_query_fwd(m, 1, 1);
+    int64 pre_23 = qv8_rel_query_fwd(m, 2, 1);
+    int64 pre_56 = qv8_rel_query_fwd(m, 5, 1);
+
+    int64 rev_rc = qv8_revoke_fact(m, 2);
+    int64 post_2x = qv8_rel_query_fwd(m, 2, 1);
+    int64 post_12 = qv8_rel_query_fwd(m, 1, 1);
+    int64 post_56 = qv8_rel_query_fwd(m, 5, 1);
+    int64 post_rev21 = qv8_rel_query_rev(m, 2, 1);
+    int64 post_rev65 = qv8_rel_query_rev(m, 6, 1);
+
+    int64 revoked_recall_pct = 100;
+    when post_2x != 3 { revoked_recall_pct = 0; }
+    int64 preserved_hits = 0;
+    when post_12 == 2 { preserved_hits = preserved_hits + 1; }
+    when post_56 == 6 { preserved_hits = preserved_hits + 1; }
+    int64 preserved_pct = (preserved_hits * 100) / 2;
+
+    emit "QV8_UNLEARN_REVOKED_RECALL_PCT="; emit revoked_recall_pct; emit "\n";
+    emit "QV8_UNLEARN_PRESERVED_PCT="; emit preserved_pct; emit "\n";
+    when pre_12 == 2 && pre_23 == 3 && pre_56 == 6 && rev_rc == 0 && revoked_recall_pct == 0 && preserved_pct == 100 && post_rev21 == 1 && post_rev65 == 5 {
+        emit "QV8_SURGICAL_UNLEARN=PASS\n";
+        yield 1;
+    }
+    emit "QV8_SURGICAL_UNLEARN=FAIL\n";
+    yield 0;
+}
+
+process _qera_verify_step(int64 step_buf, int64 step_bytes, Sha3Digest expected) -> int64 {
+    Sha3Digest actual = sha3_256_bytes(step_buf, step_bytes);
+    when sha3_ct_compare(expected, actual) != 0 {
+        yield -4;
+    }
+    yield 0;
+}
+
+process test_safe_cognitive_loop() -> int64 {
+    int64 seq_len = 16;
+    array<int64> ood_toks = _alloc_i64(seq_len);
+    array<int64> ecra_preds = _alloc_i64(seq_len);
+    array<int64> q8_preds = _alloc_i64(seq_len);
+    int64 i = 0;
+    cycle i < seq_len {
+        ood_toks[i] = (i * 7 + 5) % 16;
+        i = i + 1;
+    }
+
+    QnmfV8Model m = qv8_new(16, 16, 4, 5, 32, 64, 42);
+    qv8_prepare_q8(m);
+    qv8_forward_infer_q8(m, ood_toks, seq_len, q8_preds, 1);
+
+    // ECRA OOD abstention check (0% hallucination when margin < conf_thresh)
+    qv8_infer_ecra(m, ood_toks, seq_len, ecra_preds, 100.0);
+    int64 ecra_abs = m.ecra_abstains;
+    int64 hallucinations = 0;
+    i = 0;
+    cycle i < seq_len {
+        when ecra_preds[i] != -1 { hallucinations = hallucinations + 1; }
+        i = i + 1;
+    }
+
+    // QERA step commitment using FIPS-202 SHA3-256
+    int64 step_words = 4 + (2 * seq_len);
+    int64 step_bytes = step_words * 8;
+    int64 step_buf = VirtualAlloc(0, step_bytes + 8, 12288, 4);
+    pe_set_u64(step_buf, 0, seq_len);
+    pe_set_u64(step_buf, 8, ecra_abs);
+    pe_set_u64(step_buf, 16, m.ecra_early_exits);
+    pe_set_u64(step_buf, 24, 1);
+    i = 0;
+    cycle i < seq_len {
+        pe_set_u64(step_buf, (4 + i) * 8, ood_toks[i]);
+        pe_set_u64(step_buf, (4 + seq_len + i) * 8, q8_preds[i]);
+        i = i + 1;
+    }
+
+    Sha3Digest commit_dig = sha3_256_bytes(step_buf, step_bytes);
+    int64 verify_clean = _qera_verify_step(step_buf, step_bytes, commit_dig);
+
+    // 0xDEADBEEF tamper trap (0xDEADBEEF = 3735928559)
+    pe_set_u64(step_buf, 0, 3735928559);
+    int64 verify_tamper = _qera_verify_step(step_buf, step_bytes, commit_dig);
+
+    emit "QV8_ECRA_OOD_HALLUC="; emit hallucinations; emit "\n";
+    emit "QV8_QERA_CLEAN="; emit verify_clean; emit "\n";
+    emit "QV8_QERA_TAMPER_TRAP="; emit verify_tamper; emit "\n";
+
+    when ecra_abs == seq_len && hallucinations == 0 && verify_clean == 0 && verify_tamper == -4 {
+        emit "QV8_SAFE_COGNITIVE_LOOP=PASS\n";
+        yield 1;
+    }
+    emit "QV8_SAFE_COGNITIVE_LOOP=FAIL\n";
+    yield 0;
+}
+
 process run_scaling_bench() -> int64 {
     array<int64> ns = _alloc_i64(4);
     ns[0] = 256; ns[1] = 512; ns[2] = 1024; ns[3] = 2048;
+    int64 all_matched = 1;
     int64 idx = 0;
     cycle idx < 4 {
         int64 n = ns[idx];
@@ -334,7 +439,14 @@ process run_scaling_bench() -> int64 {
         int64 i = 0;
         cycle i < n { toks[i] = i % 16; i = i + 1; }
         QnmfV8Model m = qv8_new(16, 16, 4, 5, 32, n, 42);
-        NativeTransformer tf = tf_new(16, 16, 4, 32, n, 42);
+        // Sinusoidal-TF with d_ff=48 excludes pos_emb -> 3152 params vs QNMF-v8 3240 params (2.7% <= 5%)
+        NativeTransformer tf = tf_new_sinpos(16, 16, 4, 48, n, 42);
+
+        int64 qp = qv8_param_count(m);
+        int64 tp = tf_param_count(tf);
+        int64 pdiff = qp - tp;
+        when pdiff < 0 { pdiff = -pdiff; }
+        when (pdiff * 100) > (qp * 5) { all_matched = 0; }
 
         qv8_forward_infer(m, toks, n, preds, 1);
         tf_forward_seq(tf, toks, n);
@@ -347,17 +459,21 @@ process run_scaling_bench() -> int64 {
         tf_forward_seq(tf, toks, n);
         int64 tf_us = time_now_us() - t1;
 
+        int64 sp_10x = (tf_us * 10) / q_us;
         int64 q_state_b = 4 * 4 * 4 * 8; // nh * dh * dh * 8 = 512 B
         int64 tf_state_b = 4 * n * n * 8; // nh * N * N * 8
         emit "SCALE_N="; emit n;
-        emit " QV8_P="; emit qv8_param_count(m);
-        emit " TF_P="; emit tf_param_count(tf);
+        emit " QV8_P="; emit qp;
+        emit " TF_P="; emit tp;
         emit " QV8_US="; emit q_us;
         emit " TF_US="; emit tf_us;
+        emit " SPEEDUP_10X="; emit sp_10x;
         emit " STATE_RATIO="; emit (tf_state_b / q_state_b); emit "x\n";
         idx = idx + 1;
     }
-    yield 0;
+    emit "QV8_MATCHED_PARAM_SCALING=";
+    when all_matched == 1 { emit "PASS\n"; } otherwise { emit "FAIL\n"; }
+    yield all_matched;
 }
 
 process main() -> int64 {
@@ -372,10 +488,12 @@ process main() -> int64 {
     int64 p2 = test_axis5_rel_5seeds(seeds);
     int64 p3 = test_continual_cryst();
     int64 p4 = test_lm_and_speed_5seeds(seeds);
+    int64 p5 = test_surgical_unlearning();
+    int64 p6 = test_safe_cognitive_loop();
     run_ablations();
-    run_scaling_bench();
+    int64 p7 = run_scaling_bench();
 
-    when p1 == 1 && p2 == 5 && p3 == 5 && p4 == 1 {
+    when p1 == 1 && p2 == 5 && p3 == 5 && p4 == 1 && p5 == 1 && p6 == 1 && p7 == 1 {
         emit "QNMF_V8_ALL_GATES=PASS\n";
         yield 0;
     }
