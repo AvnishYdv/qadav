@@ -481,7 +481,7 @@ process regalloc_run⦅IRModule m ⸴ int64 max_regs⦆ → RegAllocResult ⟦
                         pe_set_u32⦅reg_owner ⸴ rj ⊗ 4 ⸴ 999999⦆ ·
                         when free_r ≡ 999999 ∧ rj ≺ r_lim ⟦ free_r ← rj · ⟧
                     ⟧ otherwise ⟦
-                        active_cnt ← active_cnt ⊕ 1 ·
+                        when free_r ≠ rj ⟦ active_cnt ← active_cnt ⊕ 1 · ⟧
                     ⟧
                 ⟧ otherwise ⟦
                     when free_r ≡ 999999 ∧ rj ≺ r_lim ⟦ free_r ← rj · ⟧
@@ -1820,15 +1820,26 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                 p ← p ⊕ 20 ·
             ⟧
         ⟧
-        // 29=AVX2_CPUID (cpuid leaf 7 ecx=0 -> ebx): 53 B8 07 00 00 00 31 C9 0F A2 89 D8 5B
+        // 29=AVX2_CPUID (verify OSXSAVE ECX[27] + XCR0[2:1]=11 before leaf 7 ECX=0 EBX):
         when op ≡ 29 ⟦
-            pe_set_byte⦅code_buf ⸴ p ⸴ 83⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 184⦆ ·
-            pe_set_u32⦅code_buf ⸴ p ⊕ 2 ⸴ 7⦆ ·
-            pe_set_byte⦅code_buf ⸴ p ⊕ 6 ⸴ 49⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 7 ⸴ 201⦆ ·
+            // push rbx; push rcx; push rdx; mov eax,1; cpuid; xor eax,eax; bt ecx,27; jnc done_c; xor ecx,ecx; xgetbv; and eax,6; cmp al,6; jne done_c; mov eax,7; xor ecx,ecx; cpuid; mov eax,ebx; done_c: pop rdx; pop rcx; pop rbx
+            pe_set_byte⦅code_buf ⸴ p ⸴ 83⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 81⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 82⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 3 ⸴ 184⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 4 ⸴ 1⦆ ·
             pe_set_byte⦅code_buf ⸴ p ⊕ 8 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 9 ⸴ 162⦆ ·
-            pe_set_byte⦅code_buf ⸴ p ⊕ 10 ⸴ 137⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 11 ⸴ 216⦆ ·
-            pe_set_byte⦅code_buf ⸴ p ⊕ 12 ⸴ 91⦆ ·
-            p ← _emit_store_vreg⦅code_buf ⸴ p ⊕ 13 ⸴ ra ⸴ dst⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 10 ⸴ 49⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 11 ⸴ 192⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 12 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 13 ⸴ 186⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 14 ⸴ 225⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 15 ⸴ 27⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 16 ⸴ 115⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 17 ⸴ 24⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 18 ⸴ 49⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 19 ⸴ 201⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 20 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 21 ⸴ 1⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 22 ⸴ 208⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 23 ⸴ 131⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 24 ⸴ 224⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 25 ⸴ 6⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 26 ⸴ 60⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 27 ⸴ 6⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 28 ⸴ 117⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 29 ⸴ 12⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 30 ⸴ 184⦆ · pe_set_u32⦅code_buf ⸴ p ⊕ 31 ⸴ 7⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 35 ⸴ 49⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 36 ⸴ 201⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 37 ⸴ 15⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 38 ⸴ 162⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 39 ⸴ 137⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 40 ⸴ 216⦆ ·
+            pe_set_byte⦅code_buf ⸴ p ⊕ 41 ⸴ 90⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 42 ⸴ 89⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 43 ⸴ 91⦆ ·
+            p ← _emit_store_vreg⦅code_buf ⸴ p ⊕ 44 ⸴ ra ⸴ dst⦆ ·
         ⟧
         // 30=AVX2_DOT4_F64 (s1=ptr_a, s2=ptr_b -> dst F64): true 256-bit YMM VEX AVX2
         when op ≡ 30 ⟦
