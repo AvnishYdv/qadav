@@ -133,7 +133,28 @@ process _qpk_init_keccak_rc(int64 st_buf) -> int64 {
     yield 0;
 }
 
-process _qpk_sha3_absorb_file(int64 path, int64 st, int64 pos_in) -> int64 {
+process _qpk_sha3_absorb_bytes(int64 data, int64 dlen, int64 st, int64 pos_in) -> int64 {
+    int64 pos = pos_in;
+    int64 i = 0;
+    cycle i < dlen {
+        int64 b = pe_get_byte(data, i);
+        pe_set_byte(st, pos, pe_get_byte(st, pos) ^ b);
+        pos = pos + 1;
+        when pos == 136 { keccak_f1600_hw(st); pos = 0; }
+        i = i + 1;
+    }
+    yield pos;
+}
+
+process _qpk_sha3_absorb_u64_le(int64 v, int64 st, int64 pos_in) -> int64 {
+    int64 ub = VirtualAlloc(0, 16, 12288, 4);
+    pe_set_u64(ub, 0, v);
+    int64 p = _qpk_sha3_absorb_bytes(ub, 8, st, pos_in);
+    VirtualFree(ub, 0, 32768);
+    yield p;
+}
+
+process _qpk_sha3_absorb_file(int64 path, int64 st, int64 pos_in, int64 framed) -> int64 {
     int64 gen_rd = 0 - 2147483648;
     int64 hf = CreateFileA(path, gen_rd, 1, 0, 3, 128, 0);
     when hf == (0 - 1) { yield 0 - 1; }
@@ -143,14 +164,8 @@ process _qpk_sha3_absorb_file(int64 path, int64 st, int64 pos_in) -> int64 {
     int64 nr = VirtualAlloc(0, 16, 12288, 4);
     ReadFile(hf, buf, sz, nr, 0); CloseHandle(hf);
     int64 pos = pos_in;
-    int64 i = 0;
-    cycle i < sz {
-        int64 b = pe_get_byte(buf, i);
-        pe_set_byte(st, pos, pe_get_byte(st, pos) ^ b);
-        pos = pos + 1;
-        when pos == 136 { keccak_f1600_hw(st); pos = 0; }
-        i = i + 1;
-    }
+    when framed == 1 { pos = _qpk_sha3_absorb_u64_le(sz, st, pos); }
+    pos = _qpk_sha3_absorb_bytes(buf, sz, st, pos);
     VirtualFree(nr, 0, 32768);
     VirtualFree(buf, 0, 32768);
     yield pos;
@@ -177,9 +192,10 @@ process _qpk_sha3_finish_hex(int64 st, int64 pos, int64 hex_out) -> int64 {
 process _qpk_sha3_two_files(int64 p1, int64 p2, int64 hex_out) -> int64 {
     int64 st = VirtualAlloc(0, 512, 12288, 4);
     _qpk_init_keccak_rc(st);
-    int64 pos = _qpk_sha3_absorb_file(p1, st, 0);
+    int64 pos = _qpk_sha3_absorb_bytes("QPK2", 4, st, 0);
+    pos = _qpk_sha3_absorb_file(p1, st, pos, 1);
     when pos < 0 { VirtualFree(st, 0, 32768); yield -1; }
-    pos = _qpk_sha3_absorb_file(p2, st, pos);
+    pos = _qpk_sha3_absorb_file(p2, st, pos, 1);
     when pos < 0 { VirtualFree(st, 0, 32768); yield -2; }
     _qpk_sha3_finish_hex(st, pos, hex_out);
     VirtualFree(st, 0, 32768);
@@ -189,7 +205,7 @@ process _qpk_sha3_two_files(int64 p1, int64 p2, int64 hex_out) -> int64 {
 process _qpk_sha3_one_file(int64 p1, int64 hex_out) -> int64 {
     int64 st = VirtualAlloc(0, 512, 12288, 4);
     _qpk_init_keccak_rc(st);
-    int64 pos = _qpk_sha3_absorb_file(p1, st, 0);
+    int64 pos = _qpk_sha3_absorb_file(p1, st, 0, 0);
     when pos < 0 { VirtualFree(st, 0, 32768); yield -1; }
     _qpk_sha3_finish_hex(st, pos, hex_out);
     VirtualFree(st, 0, 32768);
@@ -385,24 +401,24 @@ process _qpk_find_best_in_index(int64 idx_buf, int64 idx_sz, int64 name, int64 n
 // Extract normalized deps_csv ("a@req1,b@req2") from qadav.pkg buffer
 process _qpk_extract_deps_csv(int64 pbuf, int64 psz, int64 deps_csv) -> int64 {
     int64 dc = 0; int64 di = 0;
-    cycle di < psz {
+    cycle di < psz && dc < 980 {
         int64 ls = di;
         cycle di < psz && pe_get_byte(pbuf, di) != 10 { di = di + 1; }
         int64 le = di; when di < psz { di = di + 1; }
         when le - ls > 5 && pe_get_byte(pbuf, ls) == 100 && pe_get_byte(pbuf, ls + 1) == 101 && pe_get_byte(pbuf, ls + 2) == 112 && pe_get_byte(pbuf, ls + 3) == 46 {
             when dc > 0 { pe_set_byte(deps_csv, dc, 44); dc = dc + 1; }
             int64 eq = ls + 4;
-            cycle eq < le && pe_get_byte(pbuf, eq) != 32 && pe_get_byte(pbuf, eq) != 61 {
+            cycle eq < le && pe_get_byte(pbuf, eq) != 32 && pe_get_byte(pbuf, eq) != 61 && dc < 980 {
                 pe_set_byte(deps_csv, dc, pe_get_byte(pbuf, eq)); dc = dc + 1; eq = eq + 1;
             }
-            pe_set_byte(deps_csv, dc, 64); dc = dc + 1;
+            when dc < 980 { pe_set_byte(deps_csv, dc, 64); dc = dc + 1; }
             int64 q = eq; cycle q < le && pe_get_byte(pbuf, q) != 34 { q = q + 1; }
             when q < le {
                 q = q + 1;
-                cycle q < le && pe_get_byte(pbuf, q) != 34 {
+                cycle q < le && pe_get_byte(pbuf, q) != 34 && dc < 1000 {
                     pe_set_byte(deps_csv, dc, pe_get_byte(pbuf, q)); dc = dc + 1; q = q + 1;
                 }
-            } otherwise { pe_set_byte(deps_csv, dc, 42); dc = dc + 1; }
+            } otherwise { when dc < 1000 { pe_set_byte(deps_csv, dc, 42); dc = dc + 1; } }
         }
     }
     pe_set_byte(deps_csv, dc, 0);
@@ -543,13 +559,16 @@ process _qpk_resolve_all_from_pkg(int64 pbuf, int64 psz, int64 idx_buf, int64 id
     yield 0;
 }
 
-process _qpk_write_lock_v2(int64 root_hex, int64 res_names, int64 res_vers, int64 res_sha, int64 rcnt) -> int64 {
-    int64 lck = VirtualAlloc(0, 32768, 12288, 4);
+process _qpk_write_lock_v2(int64 root_hex, int64 res_names, int64 res_vers, int64 res_sha, int64 rcnt, int64 req_sig) -> int64 {
+    int64 lck = VirtualAlloc(0, 65536, 12288, 4);
     int64 p = _qpk_append_cstr(lck, 0, "lock_version=2\nhash_alg=sha3_256\nroot_sha3_256=");
     p = _qpk_append_cstr(lck, p, root_hex);
     pe_set_byte(lck, p, 10); p = p + 1;
+    when req_sig == 1 {
+        p = _qpk_append_cstr(lck, p, "require_signed=1\n");
+    }
     int64 i = 0;
-    cycle i < rcnt {
+    cycle i < rcnt && p < 64000 {
         p = _qpk_append_cstr(lck, p, "dep|");
         p = _qpk_append_cstr(lck, p, res_names + (i * 256));
         p = _qpk_append_cstr(lck, p, "|");
@@ -591,7 +610,13 @@ process _qpk_rm_tree_prefix(int64 dir, int64 prefix, int64 plen, int64 fn_ff, in
                 int64 cp = _qpk_append_cstr(child, 0, dir);
                 cp = _qpk_append_cstr(child, cp, "\\");
                 _qpk_append_cstr(child, cp, nm);
-                int64 attr = pe_get_byte(fd, 0);
+                int64 attr = pe_get_byte(fd, 0) + (pe_get_byte(fd, 1) * 256);
+                when (attr & 1024) != 0 {
+                    // Reject reparse points / directory junctions cleanly instead of traversing outside prefix
+                    call_ptr(fn_fc, h, 0, 0, 0, 0, 0, 0, 0);
+                    VirtualFree(child, 0, 32768); VirtualFree(fd, 0, 32768); VirtualFree(pat, 0, 32768);
+                    yield -4;
+                }
                 when (attr & 16) != 0 {
                     int64 sub_r = _qpk_rm_tree_prefix(child, prefix, plen, fn_ff, fn_fn, fn_fc, fn_rd, depth + 1);
                     when sub_r < 0 {
@@ -623,8 +648,14 @@ process _qpk_clean_subdir(int64 dir, int64 prefix, int64 plen) -> int64 {
     int64 fn_fn = GetProcAddress(hk, "FindNextFileA");
     int64 fn_fc = GetProcAddress(hk, "FindClose");
     int64 fn_rd = GetProcAddress(hk, "RemoveDirectoryA");
-    when fn_ff == 0 || fn_fn == 0 || fn_fc == 0 || fn_rd == 0 { yield -2; }
-    yield _qpk_rm_tree_prefix(dir, prefix, plen, fn_ff, fn_fn, fn_fc, fn_rd, 0);
+    int64 fn_fl = GetProcAddress(hk, "FreeLibrary");
+    when fn_ff == 0 || fn_fn == 0 || fn_fc == 0 || fn_rd == 0 {
+        when hk != 0 && fn_fl != 0 { call_ptr(fn_fl, hk, 0, 0, 0, 0, 0, 0, 0); }
+        yield -2;
+    }
+    int64 rc = _qpk_rm_tree_prefix(dir, prefix, plen, fn_ff, fn_fn, fn_fc, fn_rd, 0);
+    when fn_fl != 0 { call_ptr(fn_fl, hk, 0, 0, 0, 0, 0, 0, 0); }
+    yield rc;
 }
 
 process _qpk_copy_flat_dir(int64 src_dir, int64 dst_dir) -> int64 {
@@ -632,7 +663,11 @@ process _qpk_copy_flat_dir(int64 src_dir, int64 dst_dir) -> int64 {
     int64 fn_ff = GetProcAddress(hk, "FindFirstFileA");
     int64 fn_fn = GetProcAddress(hk, "FindNextFileA");
     int64 fn_fc = GetProcAddress(hk, "FindClose");
-    when fn_ff == 0 || fn_fn == 0 || fn_fc == 0 { yield -2; }
+    int64 fn_fl = GetProcAddress(hk, "FreeLibrary");
+    when fn_ff == 0 || fn_fn == 0 || fn_fc == 0 {
+        when hk != 0 && fn_fl != 0 { call_ptr(fn_fl, hk, 0, 0, 0, 0, 0, 0, 0); }
+        yield -2;
+    }
     CreateDirectoryA(dst_dir, 0);
     int64 pat = VirtualAlloc(0, 512, 12288, 4);
     int64 pp = _qpk_append_cstr(pat, 0, src_dir);
@@ -662,6 +697,7 @@ process _qpk_copy_flat_dir(int64 src_dir, int64 dst_dir) -> int64 {
     }
     VirtualFree(pat, 0, 32768); VirtualFree(fd, 0, 32768);
     VirtualFree(sf, 0, 32768); VirtualFree(df, 0, 32768);
+    when fn_fl != 0 { call_ptr(fn_fl, hk, 0, 0, 0, 0, 0, 0, 0); }
     yield copied;
 }
 
@@ -1014,7 +1050,7 @@ process _qpk_stage_and_commit(int64 res_names, int64 res_vers, int64 res_sha, in
         i = i + 1;
     }
 
-    _qpk_write_lock_v2(root_hex, res_names, res_vers, res_sha, rcnt);
+    _qpk_write_lock_v2(root_hex, res_names, res_vers, res_sha, rcnt, req_signed);
     _qpk_write_tx_state("COMMITTED|install\n");
     _qpk_clean_subdir(".qpk\\staging", ".qpk\\staging", 12);
 
@@ -1377,11 +1413,11 @@ process _qpk_cmd_install(int64 cli, int64 sub) -> int64 {
             when irc != 0 { yield irc; }
         } otherwise {
             _qpk_snapshot_rollback();
-            _qpk_write_lock_v2(root_hex, res_names, res_vers, res_sha, rcnt);
+            _qpk_write_lock_v2(root_hex, res_names, res_vers, res_sha, rcnt, req_sig);
             _qpk_write_tx_state("COMMITTED|install\n");
         }
     } otherwise {
-        _qpk_write_lock_v2(root_hex, res_names, res_vers, res_sha, rcnt);
+        _qpk_write_lock_v2(root_hex, res_names, res_vers, res_sha, rcnt, req_sig);
     }
     emit "[qpk] Wrote qadav.lock (sha3_256=";
     WriteFile(GetStdHandle(0 - 11), root_hex, 64, wr, 0);
@@ -1424,19 +1460,30 @@ process _qpk_cmd_verify(int64 cli) -> int64 {
     int64 req_sig = pe_get_u64(cli, 152);
     int64 pbuf = VirtualAlloc(0, 65536, 12288, 4);
     int64 psz = _qpk_read_file_all("qadav.pkg", pbuf, 65000);
-    when psz < 0 { emit "[qpk] Missing qadav.pkg\n"; yield 2; }
+    when psz < 0 { emit "[qpk] Missing qadav.pkg\n"; VirtualFree(pbuf, 0, 32768); yield 2; }
     int64 entry_buf = VirtualAlloc(0, 256, 12288, 4);
     when _qpk_read_kv(pbuf, psz, "entry", entry_buf) <= 0 { _qpk_append_cstr(entry_buf, 0, "src/main.ydv"); }
     when _qpk_is_safe_path(entry_buf, _qpk_cstr_len(entry_buf)) == 0 {
-        emit "[qpk] SECURITY ERROR: Unsafe entry path in qadav.pkg\n"; yield 4;
+        emit "[qpk] SECURITY ERROR: Unsafe entry path in qadav.pkg\n";
+        VirtualFree(pbuf, 0, 32768); VirtualFree(entry_buf, 0, 32768);
+        yield 4;
     }
     int64 hex_cur = VirtualAlloc(0, 128, 12288, 4);
     when _qpk_sha3_two_files("qadav.pkg", entry_buf, hex_cur) != 0 {
-        emit "[qpk] Missing entry source file\n"; yield 2;
+        emit "[qpk] Missing entry source file\n";
+        VirtualFree(pbuf, 0, 32768); VirtualFree(entry_buf, 0, 32768); VirtualFree(hex_cur, 0, 32768);
+        yield 2;
     }
     int64 lbuf = VirtualAlloc(0, 32768, 12288, 4);
     int64 lsz = _qpk_read_file_all("qadav.lock", lbuf, 32700);
-    when lsz < 0 { emit "[qpk] Missing qadav.lock\n"; yield 2; }
+    when lsz < 0 {
+        emit "[qpk] Missing qadav.lock\n";
+        VirtualFree(pbuf, 0, 32768); VirtualFree(entry_buf, 0, 32768); VirtualFree(hex_cur, 0, 32768); VirtualFree(lbuf, 0, 32768);
+        yield 2;
+    }
+
+    // Downgrade prevention: if lockfile was created under --require-signed, enforce signatures even if caller omits flag
+    when _qpk_contains(lbuf, lsz, "require_signed=1", 16) == 1 { req_sig = 1; }
 
     int64 ok = 1;
     int64 root_off = -1;
@@ -1453,6 +1500,7 @@ process _qpk_cmd_verify(int64 cli) -> int64 {
 
     int64 li = 0;
     int64 seen_names = VirtualAlloc(0, 16384, 12288, 4);
+    int64 seen_vers = VirtualAlloc(0, 16384, 12288, 4);
     int64 seen_cnt = 0;
     int64 nm = VirtualAlloc(0, 256, 12288, 4);
     int64 vr = VirtualAlloc(0, 256, 12288, 4);
@@ -1485,6 +1533,7 @@ process _qpk_cmd_verify(int64 cli) -> int64 {
                     when seen_cnt >= 64 { ok = 0; }
                     otherwise {
                         _qpk_append_cstr(seen_names + (seen_cnt * 256), 0, nm);
+                        _qpk_append_cstr(seen_vers + (seen_cnt * 256), 0, vr);
                         seen_cnt = seen_cnt + 1;
                         int64 pp = _qpk_append_cstr(cpkg, 0, ".qpk\\cache\\");
                         pp = _qpk_append_cstr(cpkg, pp, nm); pp = _qpk_append_cstr(cpkg, pp, "-"); pp = _qpk_append_cstr(cpkg, pp, vr); _qpk_append_cstr(cpkg, pp, "\\qadav.pkg");
@@ -1534,10 +1583,51 @@ process _qpk_cmd_verify(int64 cli) -> int64 {
                 ok = 0;
             }
             VirtualFree(rn2, 0, 32768); VirtualFree(rv2, 0, 32768); VirtualFree(rs2, 0, 32768); VirtualFree(rcp2, 0, 32768);
+        } otherwise {
+            // Even when local .qpk_registry\index.db is absent (remote consumer workspace),
+            // verify every direct dependency in qadav.pkg is locked and satisfies SemVer constraint!
+            int64 mdp = 0;
+            int64 m_dn = VirtualAlloc(0, 256, 12288, 4);
+            int64 m_rq = VirtualAlloc(0, 256, 12288, 4);
+            cycle ok == 1 && mdp < psz {
+                int64 mls = mdp;
+                cycle mdp < psz && pe_get_byte(pbuf, mdp) != 10 { mdp = mdp + 1; }
+                int64 mle = mdp; when mdp < psz { mdp = mdp + 1; }
+                when mle - mls > 5 && pe_get_byte(pbuf, mls) == 100 && pe_get_byte(pbuf, mls + 1) == 101 && pe_get_byte(pbuf, mls + 2) == 112 && pe_get_byte(pbuf, mls + 3) == 46 {
+                    int64 meq = mls + 4; int64 mni = 0;
+                    cycle meq < mle && pe_get_byte(pbuf, meq) != 32 && pe_get_byte(pbuf, meq) != 61 && mni < 240 {
+                        pe_set_byte(m_dn, mni, pe_get_byte(pbuf, meq)); mni = mni + 1; meq = meq + 1;
+                    }
+                    pe_set_byte(m_dn, mni, 0);
+                    int64 mq = meq; cycle mq < mle && pe_get_byte(pbuf, mq) != 34 { mq = mq + 1; }
+                    int64 mri = 0;
+                    when mq < mle {
+                        mq = mq + 1;
+                        cycle mq < mle && pe_get_byte(pbuf, mq) != 34 && mri < 240 {
+                            pe_set_byte(m_rq, mri, pe_get_byte(pbuf, mq)); mri = mri + 1; mq = mq + 1;
+                        }
+                    }
+                    pe_set_byte(m_rq, mri, 0);
+                    int64 f_idx = _qpk_find_resolved(seen_names, seen_cnt, m_dn, mni);
+                    when f_idx < 0 { ok = 0; }
+                    otherwise {
+                        int64 locked_v = seen_vers + (f_idx * 256);
+                        SemVer lsv = semver_parse(locked_v, _qpk_cstr_len(locked_v));
+                        when semver_matches(lsv, m_rq, mri) != 1 { ok = 0; }
+                    }
+                }
+            }
+            VirtualFree(m_dn, 0, 32768); VirtualFree(m_rq, 0, 32768);
         }
         VirtualFree(ibv, 0, 32768);
     }
-    VirtualFree(seen_names, 0, 32768);
+    VirtualFree(pbuf, 0, 32768); VirtualFree(entry_buf, 0, 32768); VirtualFree(hex_cur, 0, 32768);
+    VirtualFree(lbuf, 0, 32768); VirtualFree(seen_names, 0, 32768); VirtualFree(seen_vers, 0, 32768);
+    VirtualFree(nm, 0, 32768); VirtualFree(vr, 0, 32768); VirtualFree(esha, 0, 32768);
+    VirtualFree(cpkg, 0, 32768); VirtualFree(cmod, 0, 32768); VirtualFree(csig, 0, 32768);
+    VirtualFree(dmod, 0, 32768); VirtualFree(dsig, 0, 32768); VirtualFree(dsha, 0, 32768);
+    VirtualFree(cmod_sha, 0, 32768); VirtualFree(dmod_sha, 0, 32768);
+    VirtualFree(cpkg_buf, 0, 32768); VirtualFree(cdeps, 0, 32768); VirtualFree(sbuf, 0, 32768);
     when ok == 1 { emit "[qpk] LOCK VERIFIED (SHA3-256 + Trust)\n"; yield 0; }
     emit "[qpk] LOCK MISMATCH (tampered or untrusted)\n";
     yield 1;

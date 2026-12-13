@@ -1,0 +1,243 @@
+// tests/test_area_f_qpk_security.ydv
+// Area F QPK Security Hardening Regression Suite:
+// - Case-insensitive Ed25519 hex check/revoke (uppercase hex cannot bypass REVOKED/ROTATED status)
+// - Blocked resurrection of ROTATED keys in qt_keyring_trust
+// - Domain+length-framed QPK2 SHA3-256 parity (boundary shift cannot collide)
+// - Downgrade prevention: require_signed=1 in qadav.lock enforces signatures even on plain `qpk verify`
+// - Direct manifest dep check when local .qpk_registry/index.db is absent
+
+import ed25519;
+import qpk_trust;
+import qpk_remote;
+
+declare i64 @CreateDirectoryA(i64, i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @LoadLibraryA(i64)
+declare i64 @GetProcAddress(i64, i64)
+declare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+
+process _af_len(int64 p) -> int64 {
+    int64 n = 0;
+    cycle pe_get_byte(p, n) != 0 { n = n + 1; }
+    yield n;
+}
+
+process _af_write(text path, int64 buf, int64 len) -> int64 {
+    int64 h = CreateFileA(path, 1073741824, 0, 0, 2, 128, 0);
+    when h == (0 - 1) { yield -1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    WriteFile(h, buf, len, wr, 0);
+    VirtualFree(wr, 0, 32768); CloseHandle(h);
+    yield 0;
+}
+
+process _af_read(text path, int64 buf, int64 cap) -> int64 {
+    int64 h = CreateFileA(path, 0 - 2147483648, 1, 0, 3, 128, 0);
+    when h == (0 - 1) { yield -1; }
+    int64 nr = VirtualAlloc(0, 16, 12288, 4);
+    pe_set_u32(nr, 0, 0);
+    ReadFile(h, buf, cap, nr, 0);
+    int64 got = pe_get_byte(nr, 0) + (pe_get_byte(nr, 1) * 256) + (pe_get_byte(nr, 2) * 65536);
+    VirtualFree(nr, 0, 32768); CloseHandle(h);
+    pe_set_byte(buf, got, 0);
+    yield got;
+}
+
+process _af_exec(int64 cmd, int64 cwd) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 ok = CreateProcessA(0, cmd, 0, 0, 0, 0, 0, cwd, si, pi);
+    int64 rc = 0 - 99;
+    when ok != 0 {
+        int64 hp = pe_get_u64(pi, 0);
+        int64 ht = pe_get_u64(pi, 8);
+        WaitForSingleObject(hp, 30000);
+        int64 ec = VirtualAlloc(0, 16, 12288, 4);
+        GetExitCodeProcess(hp, ec);
+        rc = pe_get_u64(ec, 0) & 4294967295;
+        VirtualFree(ec, 0, 32768); CloseHandle(hp);
+        when ht != 0 { CloseHandle(ht); }
+    }
+    VirtualFree(si, 0, 32768); VirtualFree(pi, 0, 32768);
+    yield rc;
+}
+
+process _af_rmdir_tree(int64 dir, int64 depth) -> int64 {
+    when depth > 8 { yield 0; }
+    int64 hk = LoadLibraryA("kernel32.dll");
+    int64 fff = GetProcAddress(hk, "FindFirstFileA");
+    int64 ffn = GetProcAddress(hk, "FindNextFileA");
+    int64 ffc = GetProcAddress(hk, "FindClose");
+    int64 frd = GetProcAddress(hk, "RemoveDirectoryA");
+    int64 ffl = GetProcAddress(hk, "FreeLibrary");
+    int64 pat = VirtualAlloc(0, 512, 12288, 4);
+    int64 p = qt_cat_cstr_helper(pat, dir);
+    pe_set_byte(pat, p, 92); pe_set_byte(pat, p + 1, 42); pe_set_byte(pat, p + 2, 0);
+    int64 fd = VirtualAlloc(0, 512, 12288, 4);
+    int64 ch = VirtualAlloc(0, 512, 12288, 4);
+    int64 h = call_ptr(fff, pat, fd, 0, 0, 0, 0, 0, 0);
+    when h != (0 - 1) && h != 0 {
+        int64 more = 1;
+        cycle more != 0 {
+            int64 nm = fd + 44;
+            int64 b0 = pe_get_byte(nm, 0); int64 b1 = pe_get_byte(nm, 1); int64 b2 = pe_get_byte(nm, 2);
+            when (b0 == 46 && b1 == 0) == 0 && (b0 == 46 && b1 == 46 && b2 == 0) == 0 {
+                int64 q = qt_cat_cstr_helper(ch, dir);
+                pe_set_byte(ch, q, 92);
+                int64 qi = 0;
+                cycle pe_get_byte(nm, qi) != 0 { pe_set_byte(ch, q + 1 + qi, pe_get_byte(nm, qi)); qi = qi + 1; }
+                pe_set_byte(ch, q + 1 + qi, 0);
+                when (pe_get_byte(fd, 0) & 16) != 0 { _af_rmdir_tree(ch, depth + 1); }
+                otherwise { DeleteFileA(ch); }
+            }
+            more = call_ptr(ffn, h, fd, 0, 0, 0, 0, 0, 0);
+        }
+        call_ptr(ffc, h, 0, 0, 0, 0, 0, 0, 0);
+    }
+    call_ptr(frd, dir, 0, 0, 0, 0, 0, 0, 0);
+    VirtualFree(pat, 0, 32768); VirtualFree(fd, 0, 32768); VirtualFree(ch, 0, 32768);
+    when ffl != 0 { call_ptr(ffl, hk, 0, 0, 0, 0, 0, 0, 0); }
+    yield 0;
+}
+
+process qt_cat_cstr_helper(int64 dst, int64 src) -> int64 {
+    int64 i = 0;
+    cycle pe_get_byte(src, i) != 0 { pe_set_byte(dst, i, pe_get_byte(src, i)); i = i + 1; }
+    pe_set_byte(dst, i, 0);
+    yield i;
+}
+
+process main() -> int64 {
+    int64 fails = 0;
+    int64 hk_cwd = LoadLibraryA("kernel32.dll");
+    int64 fn_gcd = GetProcAddress(hk_cwd, "GetCurrentDirectoryA");
+    int64 fn_scd = GetProcAddress(hk_cwd, "SetCurrentDirectoryA");
+    int64 fn_flc = GetProcAddress(hk_cwd, "FreeLibrary");
+    int64 orig_cwd = VirtualAlloc(0, 512, 12288, 4);
+    call_ptr(fn_gcd, 500, orig_cwd, 0, 0, 0, 0, 0, 0);
+    _af_rmdir_tree(to_i64("_af_ws"), 0);
+    CreateDirectoryA("_af_ws", 0);
+    call_ptr(fn_scd, to_i64("_af_ws"), 0, 0, 0, 0, 0, 0, 0);
+
+    // 1. Keyring case-insensitive revoke/check + ROTATED key resurrection block
+    when qt_keygen_publisher(to_i64("sec_pub"), 0) != 0 { emit "FAIL_KEYGEN1\n"; fails = fails + 1; }
+    int64 kb = VirtualAlloc(0, 4096, 12288, 4);
+    int64 ksz = _af_read(".qpk\\keys\\sec_pub.key", kb, 4000);
+    int64 pk1 = VirtualAlloc(0, 128, 12288, 4);
+    int64 pk1_upper = VirtualAlloc(0, 128, 12288, 4);
+    when qt_parse_kv(kb, ksz, to_i64("pubkey"), pk1, 128) != 64 { emit "FAIL_PK1_READ\n"; fails = fails + 1; }
+    int64 hi = 0;
+    cycle hi < 64 {
+        int64 ch = pe_get_byte(pk1, hi);
+        when ch >= 97 && ch <= 102 { ch = ch - 32; }
+        pe_set_byte(pk1_upper, hi, ch);
+        hi = hi + 1;
+    }
+    pe_set_byte(pk1_upper, 64, 0);
+
+    // Uppercase form of active key must still be trusted (+1)
+    when qt_keyring_check(to_i64("sec_pub"), pk1_upper) != 1 { emit "FAIL_CI_ACTIVE\n"; fails = fails + 1; }
+
+    // Rotate key -> old pk1 becomes ROTATED
+    when qt_keygen_publisher(to_i64("sec_pub"), 1) != 0 { emit "FAIL_ROTATE\n"; fails = fails + 1; }
+    when qt_keyring_check(to_i64("sec_pub"), pk1_upper) != -3 { emit "FAIL_CI_ROTATED\n"; fails = fails + 1; }
+    // Attempt to resurrect old ROTATED key via qt_keyring_trust -> must fail (<0)
+    when qt_keyring_trust(to_i64("sec_pub"), pk1_upper, 1) >= 0 { emit "FAIL_ROTATED_RESURRECT\n"; fails = fails + 1; }
+
+    // Revoke uppercase pk1 -> must match & turn check to -2
+    when qt_keyring_revoke(to_i64("sec_pub"), pk1_upper) <= 0 { emit "FAIL_CI_REVOKE\n"; fails = fails + 1; }
+    when qt_keyring_check(to_i64("sec_pub"), pk1) != -2 { emit "FAIL_REVOKED_LOWER\n"; fails = fails + 1; }
+    VirtualFree(kb, 0, 32768); VirtualFree(pk1, 0, 32768); VirtualFree(pk1_upper, 0, 32768);
+
+    // 2. Domain+length-framed QPK2 SHA3-256 anti-collision test ("AB","C" != "A","BC")
+    int64 h1 = VirtualAlloc(0, 128, 12288, 4);
+    int64 h2 = VirtualAlloc(0, 128, 12288, 4);
+    _qr_sha3_pair_mem(to_i64("AB"), 2, to_i64("C"), 1, h1);
+    _qr_sha3_pair_mem(to_i64("A"), 1, to_i64("BC"), 2, h2);
+    int64 eq_h = 1;
+    int64 j = 0;
+    cycle j < 64 { when pe_get_byte(h1, j) != pe_get_byte(h2, j) { eq_h = 0; break; } j = j + 1; }
+    when eq_h == 1 { emit "FAIL_SHA3_BOUNDARY_COLLISION\n"; fails = fails + 1; }
+    VirtualFree(h1, 0, 32768); VirtualFree(h2, 0, 32768);
+
+    // 3. CLI downgrade protection (require_signed=1 in qadav.lock enforces signatures on plain `qpk verify`)
+    //    AND missing-index.db missing-dep rejection!
+    CreateDirectoryA("reg", 0);
+    CreateDirectoryA("app", 0);
+    CreateDirectoryA("app\\src", 0);
+    text msrc = "process main() -> int64 { yield 0; }\n";
+    _af_write("app\\src\\main.ydv", msrc, _af_len(msrc));
+    text apkg = "name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\n";
+    _af_write("app\\qadav.pkg", apkg, _af_len(apkg));
+
+    int64 qpk_cmd = VirtualAlloc(0, 512, 12288, 4);
+    int64 qp = qt_cat_cstr_helper(qpk_cmd, orig_cwd);
+    pe_set_byte(qpk_cmd, qp, 92); qp = qp + 1;
+    int64 qi2 = 0; text qrel = "bin\\qpk.exe verify";
+    cycle pe_get_byte(qrel, qi2) != 0 { pe_set_byte(qpk_cmd, qp + qi2, pe_get_byte(qrel, qi2)); qi2 = qi2 + 1; }
+    pe_set_byte(qpk_cmd, qp + qi2, 0);
+
+    // Test direct install lock -> strip signature from unsigned test lock with require_signed=1?
+    int64 app_cwd = VirtualAlloc(0, 512, 12288, 4);
+    int64 ap = qt_cat_cstr_helper(app_cwd, orig_cwd);
+    text arel = "\\_af_ws\\app";
+    int64 ai = 0;
+    cycle pe_get_byte(arel, ai) != 0 { pe_set_byte(app_cwd, ap + ai, pe_get_byte(arel, ai)); ai = ai + 1; }
+    pe_set_byte(app_cwd, ap + ai, 0);
+
+    int64 inst_cmd = VirtualAlloc(0, 512, 12288, 4);
+    int64 ip = qt_cat_cstr_helper(inst_cmd, orig_cwd);
+    text irel = "\\bin\\qpk.exe install --require-signed";
+    int64 ii = 0;
+    cycle pe_get_byte(irel, ii) != 0 { pe_set_byte(inst_cmd, ip + ii, pe_get_byte(irel, ii)); ii = ii + 1; }
+    pe_set_byte(inst_cmd, ip + ii, 0);
+    when _af_exec(inst_cmd, app_cwd) != 0 { emit "FAIL_AF_INST0\n"; fails = fails + 1; }
+
+    int64 lb = VirtualAlloc(0, 4096, 12288, 4);
+    int64 lsz = _af_read("app\\qadav.lock", lb, 4000);
+    // Check require_signed=1 was written into qadav.lock
+    int64 has_rs = 0;
+    int64 li = 0; text rsk = "require_signed=1";
+    cycle li + 16 <= lsz {
+        int64 okr = 1; int64 rk = 0;
+        cycle rk < 16 { when pe_get_byte(lb, li + rk) != pe_get_byte(rsk, rk) { okr = 0; break; } rk = rk + 1; }
+        when okr == 1 { has_rs = 1; break; }
+        li = li + 1;
+    }
+    when has_rs != 1 { emit "FAIL_LOCK_HAS_REQ_SIG\n"; fails = fails + 1; }
+    VirtualFree(lb, 0, 32768);
+
+    // Add dep.ghost = "^1.0.0" to app\qadav.pkg WITHOUT updating qadav.lock & WITH NO index.db -> plain `qpk verify` MUST FAIL!
+    text apkg_ghost = "name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.ghost = \"^1.0.0\"\n";
+    _af_write("app\\qadav.pkg", apkg_ghost, _af_len(apkg_ghost));
+    when _af_exec(qpk_cmd, app_cwd) == 0 { emit "FAIL_MISSING_IDX_GHOST_DEP_ACCEPTED\n"; fails = fails + 1; }
+
+    VirtualFree(qpk_cmd, 0, 32768); VirtualFree(app_cwd, 0, 32768); VirtualFree(inst_cmd, 0, 32768);
+
+    call_ptr(fn_scd, orig_cwd, 0, 0, 0, 0, 0, 0, 0);
+    when fn_flc != 0 { call_ptr(fn_flc, hk_cwd, 0, 0, 0, 0, 0, 0, 0); }
+    VirtualFree(orig_cwd, 0, 32768);
+    _af_rmdir_tree(to_i64("_af_ws"), 0);
+
+    when fails == 0 {
+        emit "AREA_F_QPK_SECURITY_PASS\n";
+        yield 0;
+    }
+    emit "AREA_F_FAILS="; emit fails; emit "\n";
+    yield 1;
+}

@@ -278,6 +278,11 @@ process qr_tcp_connect(int64 host, int64 port, int64 timeout_ms) -> int64 {
             }
             VirtualFree(hints, 0, 32768); VirtualFree(pstr, 0, 32768); VirtualFree(res_p, 0, 32768);
         }
+        int64 hk_rf = LoadLibraryA("kernel32.dll");
+        when hk_rf != 0 {
+            int64 fn_fl = GetProcAddress(hk_rf, "FreeLibrary");
+            when fn_fl != 0 { call_ptr(fn_fl, hw, 0, 0, 0, 0, 0, 0, 0); call_ptr(fn_fl, hk_rf, 0, 0, 0, 0, 0, 0, 0); }
+        }
     }
     VirtualFree(sa, 0, 32768);
     yield sock;
@@ -409,6 +414,7 @@ process _qr_tls_client_handshake(int64 sock, int64 host, int64 h_cred_out, int64
         }
     }
     when done == 0 && err == 0 { err = -16; }
+    when err != 0 && has_ctx != 0 { DeleteSecurityContext(h_ctx_out); }
 
     VirtualFree(ts_exp, 0, 32768); VirtualFree(in_wire, 0, 32768);
     VirtualFree(in_desc, 0, 32768); VirtualFree(in_bufs, 0, 32768);
@@ -455,10 +461,24 @@ process _qr_tls_recv_http(int64 sock, int64 h_ctx, int64 out_buf, int64 out_cap)
                 wlen = wlen + rn2;
             } otherwise {
                 when du32 == 590615 { // SEC_I_CONTEXT_EXPIRED
+                    int64 bi_e = 0;
+                    cycle bi_e < 4 {
+                        when _qr_u32_at(m_bufs, (bi_e * 16) + 4) == 1 {
+                            int64 bl_e = _qr_u32_at(m_bufs, bi_e * 16);
+                            int64 bp_e = _qr_u64_at(m_bufs, (bi_e * 16) + 8);
+                            when bl_e > 0 && bp_e != 0 && pt_len + bl_e < out_cap {
+                                int64 ke = 0;
+                                cycle ke < bl_e { pe_set_byte(out_buf, pt_len + ke, pe_get_byte(bp_e, ke)); ke = ke + 1; }
+                                pt_len = pt_len + bl_e;
+                            }
+                        }
+                        bi_e = bi_e + 1;
+                    }
                     eof = 1;
                     loop_dec = 0;
                 } otherwise {
-                    when du32 != 0 { err = -23; loop_dec = 0; }
+                    when du32 == 590625 { err = -26; loop_dec = 0; } // SEC_I_RENEGOTIATE rejected cleanly
+                    otherwise { when du32 != 0 { err = -23; loop_dec = 0; }
                     otherwise {
                         int64 ex_len = 0;
                         int64 ex_ptr = 0;
@@ -493,6 +513,7 @@ process _qr_tls_recv_http(int64 sock, int64 h_ctx, int64 out_buf, int64 out_cap)
                             loop_dec = 0;
                         }
                     }
+                }
                 }
             }
         }
@@ -652,9 +673,9 @@ process qr_http_request(int64 base_url, int64 method, int64 path_suffix, int64 b
     yield 0;
 }
 
-// Compute SHA3-256 hex of (buf1 || buf2) in-memory using hardware op=42 keccak_f1600_hw
+// Compute domain+length-framed SHA3-256 hex of ("QPK2" || le64(sz1) || buf1 || le64(sz2) || buf2)
 process _qr_sha3_pair_mem(int64 buf1, int64 sz1, int64 buf2, int64 sz2, int64 hex_out) -> int64 {
-    int64 tot = sz1 + sz2;
+    int64 tot = 20 + sz1 + sz2;
     int64 pad_sz = ((tot / 136) + 2) * 136;
     int64 msg = VirtualAlloc(0, pad_sz, 12288, 4);
     int64 st = VirtualAlloc(0, 512, 12288, 4);
@@ -670,10 +691,13 @@ process _qr_sha3_pair_mem(int64 buf1, int64 sz1, int64 buf2, int64 sz2, int64 he
     pe_set_u64(st, 344, 32778); pe_set_u64(st, 352, 0 - 9223372034707292150);
     pe_set_u64(st, 360, 0 - 9223372034707259263); pe_set_u64(st, 368, 0 - 9223372036854742912);
     pe_set_u64(st, 376, 2147483649); pe_set_u64(st, 384, 0 - 9223372034707259384);
+    pe_set_byte(msg, 0, 81); pe_set_byte(msg, 1, 80); pe_set_byte(msg, 2, 75); pe_set_byte(msg, 3, 50);
+    pe_set_u64(msg, 4, sz1);
     int64 k = 0;
-    cycle k < sz1 { pe_set_byte(msg, k, pe_get_byte(buf1, k)); k = k + 1; }
+    cycle k < sz1 { pe_set_byte(msg, 12 + k, pe_get_byte(buf1, k)); k = k + 1; }
+    pe_set_u64(msg, 12 + sz1, sz2);
     k = 0;
-    cycle k < sz2 { pe_set_byte(msg, sz1 + k, pe_get_byte(buf2, k)); k = k + 1; }
+    cycle k < sz2 { pe_set_byte(msg, 20 + sz1 + k, pe_get_byte(buf2, k)); k = k + 1; }
     pe_set_byte(msg, tot, 6);
     int64 rem = tot - ((tot / 136) * 136);
     int64 mlen = tot + (136 - rem);
@@ -809,16 +833,19 @@ process _qr_handle_publish_post(int64 csock, int64 req, int64 he, int64 rlen, in
         _qr_sha3_pair_mem(body + sep, n_b, body + sep + n_b, m_b, calc_sha);
         when _qr_mem_eq(calc_sha, 64, psha, 64) == 0 { code = 400; }
     }
-    // If signature supplied, verify Ed25519 signature over canonical metadata preimage
+    // If signature supplied, verify Ed25519 signature over canonical metadata preimage AND reject locally REVOKED/ROTATED publisher keys
     when code == 200 && s_b > 0 {
+        when qt_keyring_check(ppub, ppk) < 0 { code = 403; }
         int64 pre = VirtualAlloc(0, 4096, 12288, 4);
         int64 pk32 = VirtualAlloc(0, 64, 12288, 4);
         int64 sig64 = VirtualAlloc(0, 128, 12288, 4);
-        int64 plen = qt_build_sig_preimage(ppub, pname, pver, psha, pdeps, ppk, pre);
-        when plen <= 0 || ed25519_from_hex(ppk, pk32, 32) != 0 || ed25519_from_hex(psig, sig64, 64) != 0 {
-            code = 400;
-        } otherwise {
-            when ed25519_verify(pre, plen, pk32, sig64) != 1 { code = 403; }
+        when code == 200 {
+            int64 plen = qt_build_sig_preimage(ppub, pname, pver, psha, pdeps, ppk, pre);
+            when plen <= 0 || ed25519_from_hex(ppk, pk32, 32) != 0 || ed25519_from_hex(psig, sig64, 64) != 0 {
+                code = 400;
+            } otherwise {
+                when ed25519_verify(pre, plen, pk32, sig64) != 1 { code = 403; }
+            }
         }
         VirtualFree(pre, 0, 32768); VirtualFree(pk32, 0, 32768); VirtualFree(sig64, 0, 32768);
     }
