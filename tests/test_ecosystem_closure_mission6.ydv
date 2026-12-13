@@ -1,0 +1,593 @@
+// tests/test_ecosystem_closure_mission6.ydv
+// Mission 6: Independent Full Ecosystem Closure & Adversarial Test Suite
+// Exercises: qpk (signed transitive deps, 20-pkg chain, corrupt lock, tamper, recovery),
+// qadav_build (cache hit/miss & transitive invalidation), qyn_native (--check, --ir-backend, --dll, --debug, --mem-debug),
+// qyn_cli (test), qadav_lsp (JSON-RPC 2.0 diagnostics/codeAction/formatting/rename/references),
+// qadav_dbg (.qdbg v2 INT3 breakpoint + bt + locals + print + exit), and runtime/memory traps.
+
+declare i64 @CreateDirectoryA(i64, i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @GetFileSize(i64, i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @TerminateProcess(i64, i64)
+declare i64 @LoadLibraryA(i64)
+declare i64 @GetProcAddress(i64, i64)
+declare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _m6_cat(int64 dst, int64 pos, int64 src) -> int64 {
+    int64 i = 0;
+    cycle pe_get_byte(src, i) != 0 {
+        pe_set_byte(dst, pos + i, pe_get_byte(src, i));
+        i = i + 1;
+    }
+    pe_set_byte(dst, pos + i, 0);
+    yield pos + i;
+}
+
+process _m6_cat_u64(int64 dst, int64 pos, int64 v) -> int64 {
+    when v == 0 { pe_set_byte(dst, pos, 48); pe_set_byte(dst, pos + 1, 0); yield pos + 1; }
+    int64 tmp = VirtualAlloc(0, 32, 12288, 4);
+    int64 n = v; int64 k = 0;
+    cycle n > 0 {
+        int64 q = n / 10;
+        pe_set_byte(tmp, k, 48 + (n - (q * 10)));
+        k = k + 1; n = q;
+    }
+    int64 p = pos;
+    cycle k > 0 { k = k - 1; pe_set_byte(dst, p, pe_get_byte(tmp, k)); p = p + 1; }
+    pe_set_byte(dst, p, 0);
+    VirtualFree(tmp, 0, 32768);
+    yield p;
+}
+
+process _m6_slen(int64 s) -> int64 {
+    int64 n = 0;
+    cycle pe_get_byte(s, n) != 0 { n = n + 1; }
+    yield n;
+}
+
+process _m6_contains(int64 buf, int64 blen, int64 sub) -> int64 {
+    int64 sl = _m6_slen(sub);
+    when sl == 0 { yield 1; }
+    int64 i = 0;
+    cycle i + sl <= blen {
+        int64 ok = 1; int64 j = 0;
+        cycle j < sl {
+            when pe_get_byte(buf, i + j) != pe_get_byte(sub, j) { ok = 0; break; }
+            j = j + 1;
+        }
+        when ok == 1 { yield 1; }
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process _m6_write(int64 path, int64 data, int64 dlen) -> int64 {
+    int64 h = CreateFileA(path, 1073741824, 0, 0, 2, 128, 0);
+    when h == (0 - 1) || h == 0 { yield -1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    WriteFile(h, data, dlen, wr, 0);
+    CloseHandle(h); VirtualFree(wr, 0, 32768);
+    yield 0;
+}
+
+process _m6_write_str(int64 path, int64 s) -> int64 {
+    yield _m6_write(path, s, _m6_slen(s));
+}
+
+process _m6_read(int64 path, int64 buf, int64 cap) -> int64 {
+    int64 h = CreateFileA(path, 0 - 2147483648, 1, 0, 3, 128, 0);
+    when h == (0 - 1) || h == 0 { yield -1; }
+    int64 sz = GetFileSize(h, 0);
+    when sz < 0 || sz >= cap { CloseHandle(h); yield -2; }
+    int64 nr = VirtualAlloc(0, 16, 12288, 4);
+    ReadFile(h, buf, sz, nr, 0);
+    CloseHandle(h); VirtualFree(nr, 0, 32768);
+    pe_set_byte(buf, sz, 0);
+    yield sz;
+}
+
+process _m6_join(int64 dir, int64 rel, int64 out) -> int64 {
+    int64 p = _m6_cat(out, 0, dir);
+    p = _m6_cat(out, p, "\\");
+    yield _m6_cat(out, p, rel);
+}
+
+process _m6_cmd(int64 exe, int64 args, int64 out) -> int64 {
+    int64 p = _m6_cat(out, 0, "\"");
+    p = _m6_cat(out, p, exe);
+    p = _m6_cat(out, p, "\" ");
+    yield _m6_cat(out, p, args);
+}
+
+process _m6_exec_dir(int64 cmd, int64 cwd) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 cmd_rw = VirtualAlloc(0, 2048, 12288, 4);
+    _m6_cat(cmd_rw, 0, cmd);
+    int64 ok = CreateProcessA(0, cmd_rw, 0, 0, 0, 0, 0, cwd, si, pi);
+    int64 code = -1;
+    when ok != 0 {
+        int64 hProc = pe_get_u64(pi, 0);
+        int64 hThrd = pe_get_u64(pi, 8);
+        int64 wrc = WaitForSingleObject(hProc, 60000);
+        int64 ec = VirtualAlloc(0, 16, 12288, 4);
+        GetExitCodeProcess(hProc, ec);
+        code = pe_get_byte(ec, 0) + (pe_get_byte(ec, 1) * 256);
+        when wrc != 0 { TerminateProcess(hProc, 99); code = 99; }
+        CloseHandle(hProc); CloseHandle(hThrd);
+        VirtualFree(ec, 0, 32768);
+    }
+    VirtualFree(cmd_rw, 0, 32768); VirtualFree(si, 0, 32768); VirtualFree(pi, 0, 32768);
+    yield code;
+}
+
+process _m6_exec_stdio(int64 cmd, int64 cwd, int64 in_path, int64 out_path) -> int64 {
+    int64 sa = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(sa, 0, 24); pe_set_u64(sa, 8, 0); pe_set_u32(sa, 16, 1); // bInheritHandle = TRUE
+    int64 h_in = CreateFileA(in_path, 0 - 2147483648, 3, sa, 3, 128, 0);
+    int64 h_out = CreateFileA(out_path, 1073741824, 3, sa, 2, 128, 0);
+    when h_in == (0 - 1) || h_out == (0 - 1) {
+        when h_in != (0 - 1) { CloseHandle(h_in); }
+        when h_out != (0 - 1) { CloseHandle(h_out); }
+        VirtualFree(sa, 0, 32768);
+        yield -2;
+    }
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    pe_set_u32(si, 60, 256); // STARTF_USESTDHANDLES
+    pe_set_u64(si, 80, h_in);
+    pe_set_u64(si, 88, h_out);
+    pe_set_u64(si, 96, h_out);
+    int64 cmd_rw = VirtualAlloc(0, 2048, 12288, 4);
+    _m6_cat(cmd_rw, 0, cmd);
+    int64 ok = CreateProcessA(0, cmd_rw, 0, 0, 1, 0, 0, cwd, si, pi);
+    int64 code = -1;
+    when ok != 0 {
+        int64 hProc = pe_get_u64(pi, 0);
+        int64 hThrd = pe_get_u64(pi, 8);
+        int64 wrc = WaitForSingleObject(hProc, 60000);
+        int64 ec = VirtualAlloc(0, 16, 12288, 4);
+        GetExitCodeProcess(hProc, ec);
+        code = pe_get_byte(ec, 0) + (pe_get_byte(ec, 1) * 256);
+        when wrc != 0 { TerminateProcess(hProc, 99); code = 99; }
+        CloseHandle(hProc); CloseHandle(hThrd);
+        VirtualFree(ec, 0, 32768);
+    }
+    CloseHandle(h_in); CloseHandle(h_out);
+    VirtualFree(sa, 0, 32768); VirtualFree(cmd_rw, 0, 32768);
+    VirtualFree(si, 0, 32768); VirtualFree(pi, 0, 32768);
+    yield code;
+}
+
+process _m6_rm_tree(int64 dir, int64 fn_ff, int64 fn_fn, int64 fn_fc, int64 fn_rd, int64 depth) -> int64 {
+    when depth > 14 { yield 0; }
+    int64 pat = VirtualAlloc(0, 512, 12288, 4);
+    int64 pp = _m6_cat(pat, 0, dir);
+    _m6_cat(pat, pp, "\\*");
+    int64 fd = VirtualAlloc(0, 512, 12288, 4);
+    int64 h = call_ptr(fn_ff, pat, fd, 0, 0, 0, 0, 0, 0);
+    int64 ch = VirtualAlloc(0, 512, 12288, 4);
+    when h != (0 - 1) && h != 0 {
+        int64 more = 1;
+        cycle more != 0 {
+            int64 nm = fd + 44;
+            int64 b0 = pe_get_byte(nm, 0); int64 b1 = pe_get_byte(nm, 1); int64 b2 = pe_get_byte(nm, 2);
+            int64 is_dot = 0;
+            when b0 == 46 && b1 == 0 { is_dot = 1; }
+            when b0 == 46 && b1 == 46 && b2 == 0 { is_dot = 1; }
+            when is_dot == 0 {
+                int64 cp = _m6_cat(ch, 0, dir); cp = _m6_cat(ch, cp, "\\"); _m6_cat(ch, cp, nm);
+                when (pe_get_byte(fd, 0) & 16) != 0 { _m6_rm_tree(ch, fn_ff, fn_fn, fn_fc, fn_rd, depth + 1); }
+                otherwise { DeleteFileA(ch); }
+            }
+            more = call_ptr(fn_fn, h, fd, 0, 0, 0, 0, 0, 0);
+        }
+        call_ptr(fn_fc, h, 0, 0, 0, 0, 0, 0, 0);
+    }
+    call_ptr(fn_rd, dir, 0, 0, 0, 0, 0, 0, 0);
+    VirtualFree(pat, 0, 32768); VirtualFree(fd, 0, 32768); VirtualFree(ch, 0, 32768);
+    yield 0;
+}
+
+process _m6_lsp_frame(int64 dst, int64 pos, int64 json_str) -> int64 {
+    int64 jl = _m6_slen(json_str);
+    int64 p = _m6_cat(dst, pos, "Content-Length: ");
+    p = _m6_cat_u64(dst, p, jl);
+    p = _m6_cat(dst, p, "\r\n\r\n");
+    p = _m6_cat(dst, p, json_str);
+    yield p;
+}
+
+process _m6_files_equal(int64 p1, int64 p2) -> int64 {
+    int64 b1 = VirtualAlloc(0, 524288, 12288, 4);
+    int64 b2 = VirtualAlloc(0, 524288, 12288, 4);
+    int64 s1 = _m6_read(p1, b1, 520000);
+    int64 s2 = _m6_read(p2, b2, 520000);
+    int64 eq = 1;
+    when s1 <= 0 || s1 != s2 { eq = 0; }
+    otherwise {
+        int64 i = 0;
+        cycle i < s1 {
+            when pe_get_byte(b1, i) != pe_get_byte(b2, i) { eq = 0; break; }
+            i = i + 1;
+        }
+    }
+    VirtualFree(b1, 0, 32768); VirtualFree(b2, 0, 32768);
+    yield eq;
+}
+
+// End-to-End Parts 1..11 (QPK signed transitive deps, Build Cache, Compile+Link+DLL+Stdlib+App, CLI)
+process _m6_run_e2e_core(int64 cwd, int64 root) -> int64 {
+    int64 qyn = VirtualAlloc(0, 512, 12288, 4); _m6_join(cwd, "bin\\qyn_native.exe", qyn);
+    int64 qpk = VirtualAlloc(0, 512, 12288, 4); _m6_join(cwd, "bin\\qpk.exe", qpk);
+    int64 qbld = VirtualAlloc(0, 512, 12288, 4); _m6_join(cwd, "bin\\qadav_build.exe", qbld);
+    int64 qcli = VirtualAlloc(0, 512, 12288, 4); _m6_join(cwd, "bin\\qyn_cli.exe", qcli);
+
+    int64 ws = VirtualAlloc(0, 512, 12288, 4); _m6_join(root, "e2e_ws", ws); CreateDirectoryA(ws, 0);
+    int64 p_leaf = VirtualAlloc(0, 512, 12288, 4); _m6_join(root, "pkg_leaf", p_leaf); CreateDirectoryA(p_leaf, 0);
+    int64 p_mid = VirtualAlloc(0, 512, 12288, 4); _m6_join(root, "pkg_mid", p_mid); CreateDirectoryA(p_mid, 0);
+
+    int64 cmd = VirtualAlloc(0, 2048, 12288, 4);
+    int64 tmp = VirtualAlloc(0, 512, 12288, 4);
+    int64 tmp2 = VirtualAlloc(0, 512, 12288, 4);
+    int64 big = VirtualAlloc(0, 131072, 12288, 4);
+
+    // 1. Keygen & publish signed leaf_math@1.0.0 and mid_vec@1.2.0 into ws\.qpk_registry
+    _m6_cmd(qpk, "registry init", cmd);
+    when _m6_exec_dir(cmd, ws) != 0 { emit "FAIL_E2E_REG\n"; yield 1; }
+    _m6_cmd(qpk, "keygen org_pub", cmd);
+    when _m6_exec_dir(cmd, ws) != 0 { emit "FAIL_E2E_KG\n"; yield 1; }
+
+    // Publish leaf_math & mid_vec from ws staging dirs sharing ws\.qpk_registry
+    _m6_join(ws, "src", tmp); CreateDirectoryA(tmp, 0);
+    _m6_join(ws, "qadav.pkg", tmp);
+    _m6_write_str(tmp, "name = \"leaf_math\"\nversion = \"1.0.0\"\nentry = \"src/leaf_math.ydv\"\n");
+    _m6_join(ws, "src\\leaf_math.ydv", tmp);
+    _m6_write_str(tmp, "process leaf_mul_add(int64 a, int64 b) -> int64 { yield (a * b) + 5; }\n");
+    _m6_cmd(qpk, "publish --sign org_pub", cmd);
+    when _m6_exec_dir(cmd, ws) != 0 { emit "FAIL_E2E_PUB_LEAF\n"; yield 2; }
+
+    _m6_join(ws, "qadav.pkg", tmp);
+    _m6_write_str(tmp, "name = \"mid_vec\"\nversion = \"1.2.0\"\nentry = \"src/mid_vec.ydv\"\ndep.leaf_math = \"^1.0.0\"\n");
+    _m6_join(ws, "src\\mid_vec.ydv", tmp);
+    _m6_write_str(tmp, "import leaf_math;\nprocess mid_compute(int64 x) -> int64 { yield leaf_mul_add(x, 4) + 2; }\n");
+    _m6_cmd(qpk, "publish --sign org_pub", cmd);
+    when _m6_exec_dir(cmd, ws) != 0 { emit "FAIL_E2E_PUB_MID\n"; yield 2; }
+
+    // Write consumer app.ydv BEFORE qpk install (since install computes root SHA3-256 over qadav.pkg + entry)
+    _m6_join(ws, "qadav.pkg", tmp);
+    _m6_write_str(tmp, "name = \"e2e_app\"\nversion = \"1.0.0\"\nentry = \"src/app.ydv\"\ndep.mid_vec = \"^1.0.0\"\n");
+    _m6_join(ws, "qadav.toml", tmp);
+    _m6_write_str(tmp, "name = \"e2e_app\"\nversion = \"1.0.0\"\nentry = \"src\\\\app.ydv\"\n");
+    _m6_join(ws, "qadav.sig", tmp); DeleteFileA(tmp);
+    _m6_join(ws, "src\\app.ydv", tmp);
+    _m6_write_str(tmp, "import mid_vec;\nimport json;\nimport option;\ndeclare i64 @LoadLibraryA(i64)\ndeclare i64 @GetProcAddress(i64, i64)\ndeclare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64, i64, i64)\nrecord Box<T: numeric> { val = T; }\nvariant Step { | Add(v = int64); | Done; }\nprocess id_fn<T>(T x) -> T { yield x; }\nprocess main() -> int64 {\n    Box<int64> b = record_init Box<int64> { val = id_fn<int64>(9) };\n    int64 m = mid_compute(b.val);\n    Step st = variant_init Step(Add = m);\n    int64 acc = 0;\n    match st { | Add(v) => acc = v; | Done => acc = 0; }\n    array<int64> arr = [1, 2, 3];\n    int64 jv = json_get_int(\"{\\\"k\\\":10}\", \"k\", 0);\n    int64 h = LoadLibraryA(\"plugin.dll\");\n    int64 f = GetProcAddress(h, \"ext_scale\");\n    int64 d = call_ptr(f, 2, 3, 0, 0, 0, 0, 0, 0);\n    int64 total = acc + arr[2] + jv + d;\n    Option<int64> o = variant_init Option<int64>(Some = total);\n    int64 u = opt_unwrap_or<int64>(o, 0);\n    when u != 63 { yield 99; }\n    emit \"APP_E2E_OK\\n\";\n    yield 0;\n}\n");
+
+    _m6_cmd(qpk, "install --require-signed", cmd);
+    when _m6_exec_dir(cmd, ws) != 0 { emit "FAIL_E2E_INSTALL\n"; yield 3; }
+    _m6_cmd(qpk, "verify --require-signed", cmd);
+    when _m6_exec_dir(cmd, ws) != 0 { emit "FAIL_E2E_VERIFY\n"; yield 3; }
+    emit "[PASS] E2E_01: Signed transitive QPK install & verification (leaf_math + mid_vec)\n";
+
+    // Write plugin DLL source & compile plugin.dll
+    _m6_join(ws, "src\\plugin.ydv", tmp);
+    _m6_write_str(tmp, "export process ext_scale(int64 a, int64 b) -> int64 { yield (a * b) + 1; }\n");
+    int64 cp = _m6_cmd(qyn, "src\\plugin.ydv --dll --ir-backend -o plugin.dll", cmd);
+    when _m6_exec_dir(cmd, ws) != 0 { emit "FAIL_E2E_DLL_BUILD\n"; yield 4; }
+
+    // 2. Build Cache Hit/Miss & Transitive Dependency Invalidation (qadav_build.exe)
+    _m6_cmd(qbld, "qadav.toml", cmd);
+    when _m6_exec_dir(cmd, ws) != 10 { emit "FAIL_E2E_BUILD_MISS1\n"; yield 5; }
+    when _m6_exec_dir(cmd, ws) != 0 { emit "FAIL_E2E_BUILD_HIT\n"; yield 5; }
+    // Modify transitive dependency leaf_math.ydv -> must invalidate qadav_build cache (rc=10)
+    _m6_join(ws, ".qpk\\deps\\leaf_math.ydv", tmp);
+    int64 lsz = _m6_read(tmp, big, 65000);
+    _m6_write_str(tmp, "// edited\nprocess leaf_mul_add(int64 a, int64 b) -> int64 { yield (a * b) + 5; }\n");
+    _m6_cmd(qbld, "qadav.toml", cmd);
+    when _m6_exec_dir(cmd, ws) != 10 { emit "FAIL_E2E_BUILD_INVAL\n"; yield 5; }
+    _m6_write(tmp, big, lsz);
+    _m6_cmd(qbld, "qadav.toml", cmd);
+    when _m6_exec_dir(cmd, ws) != 10 { emit "FAIL_E2E_BUILD_REFRESH\n"; yield 5; }
+    when _m6_exec_dir(cmd, ws) != 0 { emit "FAIL_E2E_BUILD_REHIT\n"; yield 5; }
+    emit "[PASS] E2E_02: qadav_build incremental cache hit/miss & transitive invalidation\n";
+
+    // 3. Parse -> Check -> IR Compile (repeated builds) -> Link -> Execute -> Stdlib/DLL/QPK -> qyn_cli test
+    int64 inc_s = VirtualAlloc(0, 1024, 12288, 4);
+    cp = _m6_cat(inc_s, 0, "src\\app.ydv --check -I .qpk\\deps -I \"");
+    cp = _m6_cat(inc_s, cp, cwd); cp = _m6_cat(inc_s, cp, "\\stdlib\"");
+    _m6_cmd(qyn, inc_s, cmd);
+    when _m6_exec_dir(cmd, ws) != 0 { emit "FAIL_E2E_CHECK\n"; yield 6; }
+
+    cp = _m6_cat(inc_s, 0, "src\\app.ydv -I .qpk\\deps -I \"");
+    cp = _m6_cat(inc_s, cp, cwd); cp = _m6_cat(inc_s, cp, "\\stdlib\" --ir-backend -o app1.exe");
+    _m6_cmd(qyn, inc_s, cmd);
+    when _m6_exec_dir(cmd, ws) != 0 { emit "FAIL_E2E_COMPILE1\n"; yield 6; }
+
+    cp = _m6_cat(inc_s, 0, "src\\app.ydv -I .qpk\\deps -I \"");
+    cp = _m6_cat(inc_s, cp, cwd); cp = _m6_cat(inc_s, cp, "\\stdlib\" --ir-backend -o app2.exe");
+    _m6_cmd(qyn, inc_s, cmd);
+    when _m6_exec_dir(cmd, ws) != 0 { emit "FAIL_E2E_COMPILE2\n"; yield 6; }
+
+    _m6_join(ws, "app1.exe", tmp); _m6_join(ws, "app2.exe", tmp2);
+    when _m6_files_equal(tmp, tmp2) != 1 { emit "FAIL_ADV09_NONDETERMINISTIC\n"; yield 7; }
+    when _m6_exec_dir(tmp, ws) != 0 { emit "FAIL_E2E_EXEC_APP\n"; yield 7; }
+
+    // Automated testing via qyn_cli test from root cwd against examples/real_apps/app06_generics_option_result.ydv
+    _m6_cmd(qcli, "test examples\\real_apps\\app06_generics_option_result.ydv", cmd);
+    when _m6_exec_dir(cmd, cwd) != 0 { emit "FAIL_E2E_QYN_TEST\n"; yield 7; }
+
+    emit "[PASS] E2E_03 & ADV_09 & ADV_11: Parse/check/IR/DLL/QPK/stdlib/qyn_cli test + deterministic repeated builds OK\n";
+    yield 0;
+}
+
+// End-to-End LSP Workflow (initialize -> didOpen bug -> codeAction -> didChange fix -> formatting -> rename -> references -> shutdown -> exit)
+process _m6_run_lsp_e2e(int64 cwd, int64 root) -> int64 {
+    int64 lsp = VirtualAlloc(0, 512, 12288, 4); _m6_join(cwd, "bin\\qadav_lsp.exe", lsp);
+    int64 lws = VirtualAlloc(0, 512, 12288, 4); _m6_join(root, "lsp_ws", lws); CreateDirectoryA(lws, 0);
+    int64 lin = VirtualAlloc(0, 512, 12288, 4); _m6_join(lws, "lsp_in.txt", lin);
+    int64 lout = VirtualAlloc(0, 512, 12288, 4); _m6_join(lws, "lsp_out.txt", lout);
+
+    int64 stream = VirtualAlloc(0, 65536, 12288, 4);
+    int64 p = 0;
+    p = _m6_lsp_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}");
+    p = _m6_lsp_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///m6_a.ydv\",\"text\":\"process main() -> int64 {\\nmissing_z = 5;\\nyield 0;\\n}\"}}}");
+    p = _m6_lsp_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/codeAction\",\"params\":{\"textDocument\":{\"uri\":\"file:///m6_a.ydv\"}}}");
+    p = _m6_lsp_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///m6_a.ydv\"},\"contentChanges\":[{\"text\":\"process main() -> int64 {\\nint64 foo_v = 5;\\nyield foo_v;\\n}\"}]}}");
+    p = _m6_lsp_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/formatting\",\"params\":{\"textDocument\":{\"uri\":\"file:///m6_a.ydv\"}}}");
+    p = _m6_lsp_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/rename\",\"params\":{\"textDocument\":{\"uri\":\"file:///m6_a.ydv\"},\"position\":{\"line\":1,\"character\":7},\"newName\":\"bar_v\"}}");
+    p = _m6_lsp_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/references\",\"params\":{\"textDocument\":{\"uri\":\"file:///m6_a.ydv\"},\"position\":{\"line\":1,\"character\":7}}}");
+    p = _m6_lsp_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"shutdown\",\"params\":{}}");
+    p = _m6_lsp_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\",\"params\":{}}");
+    _m6_write(lin, stream, p);
+
+    int64 cmd = VirtualAlloc(0, 1024, 12288, 4);
+    _m6_cmd(lsp, "", cmd);
+    int64 rc = _m6_exec_stdio(cmd, cwd, lin, lout);
+    int64 outb = VirtualAlloc(0, 65536, 12288, 4);
+    int64 osz = _m6_read(lout, outb, 65000);
+
+    when rc != 0 || osz <= 0 { emit "FAIL_LSP_EXEC\n"; yield 1; }
+    when _m6_contains(outb, osz, "Declare local 'int64 missing_z = 0;'") != 1 { emit "FAIL_LSP_CODEACTION\n"; yield 2; }
+    when _m6_contains(outb, osz, "\"diagnostics\":[]") != 1 { emit "FAIL_LSP_FIX_DIAG\n"; yield 3; }
+    when _m6_contains(outb, osz, "\"newText\":\"bar_v\"") != 1 { emit "FAIL_LSP_RENAME\n"; yield 4; }
+    when _m6_contains(outb, osz, "\"result\":[{\"uri\"") != 1 { emit "FAIL_LSP_REFS\n"; yield 5; }
+    when _m6_contains(outb, osz, "\"id\":6,\"result\":null") != 1 { emit "FAIL_LSP_SHUTDOWN\n"; yield 6; }
+
+    emit "[PASS] E2E_04: qadav_lsp.exe JSON-RPC diagnostics, codeAction, formatting, rename, references & shutdown\n";
+    yield 0;
+}
+
+// End-to-End Debugger Workflow (--debug .qdbg v2 + breakpoint + locals + print + bt + exit)
+process _m6_run_dbg_e2e(int64 cwd, int64 root) -> int64 {
+    int64 qyn = VirtualAlloc(0, 512, 12288, 4); _m6_join(cwd, "bin\\qyn_native.exe", qyn);
+    int64 dbg = VirtualAlloc(0, 512, 12288, 4); _m6_join(cwd, "bin\\qadav_dbg.exe", dbg);
+    int64 dws = VirtualAlloc(0, 512, 12288, 4); _m6_join(root, "dbg_ws", dws); CreateDirectoryA(dws, 0);
+    int64 dsrc = VirtualAlloc(0, 512, 12288, 4); _m6_join(dws, "dbg_t.ydv", dsrc);
+    int64 dexe = VirtualAlloc(0, 512, 12288, 4); _m6_join(dws, "dbg_t.exe", dexe);
+    int64 din = VirtualAlloc(0, 512, 12288, 4); _m6_join(dws, "dbg_in.txt", din);
+    int64 dout = VirtualAlloc(0, 512, 12288, 4); _m6_join(dws, "dbg_out.txt", dout);
+
+    // Line 1: process dbg_calc(int64 a) -> int64 {
+    // Line 2:     int64 s = a * 3;
+    // Line 3:     int64 res = s + 7;
+    // Line 4:     yield res;
+    // Line 5: }
+    // Line 6: process main() -> int64 { yield dbg_calc(5); }
+    _m6_write_str(dsrc, "process dbg_calc(int64 a) -> int64 {\n    int64 s = a * 3;\n    int64 res = s + 7;\n    yield res;\n}\nprocess main() -> int64 { yield dbg_calc(5); }\n");
+
+    int64 args = VirtualAlloc(0, 1024, 12288, 4);
+    int64 cp = _m6_cat(args, 0, "\""); cp = _m6_cat(args, cp, dsrc);
+    cp = _m6_cat(args, cp, "\" --ir-backend --debug -o \""); cp = _m6_cat(args, cp, dexe); _m6_cat(args, cp, "\"");
+    int64 cmd = VirtualAlloc(0, 2048, 12288, 4);
+    _m6_cmd(qyn, args, cmd);
+    when _m6_exec_dir(cmd, cwd) != 0 { emit "FAIL_DBG_COMPILE\n"; yield 1; }
+
+    _m6_write_str(din, "b 3\nc\nbt\nlocals\np s\nc\n");
+    cp = _m6_cat(args, 0, "\""); cp = _m6_cat(args, cp, dexe); _m6_cat(args, cp, "\"");
+    _m6_cmd(dbg, args, cmd);
+    int64 drc = _m6_exec_stdio(cmd, dws, din, dout);
+    int64 outb = VirtualAlloc(0, 65536, 12288, 4);
+    int64 osz = _m6_read(dout, outb, 65000);
+
+    when drc != 22 || osz <= 0 { emit "FAIL_DBG_EXIT="; emit drc; emit "\n"; yield 2; }
+    when _m6_contains(outb, osz, "[QDBG] Loaded symbols:") != 1 { emit "FAIL_DBG_SYM\n"; yield 3; }
+    when _m6_contains(outb, osz, "[QDBG] Hit breakpoint #1") != 1 { emit "FAIL_DBG_BP\n"; yield 4; }
+    when _m6_contains(outb, osz, "s = 15") != 1 { emit "FAIL_DBG_VAR\n"; yield 5; }
+    when _m6_contains(outb, osz, "[QDBG] Process exited with code=22") != 1 { emit "FAIL_DBG_CODE\n"; yield 6; }
+
+    emit "[PASS] E2E_05: qadav_dbg.exe .qdbg v2 symbols, INT3 breakpoint, locals/print/bt & exit=22\n";
+    yield 0;
+}
+
+// Independent Adversarial Cases ADV_01..ADV_10 (excluding ADV_09/11/12 done elsewhere)
+process _m6_run_adversarial(int64 cwd, int64 root) -> int64 {
+    int64 qyn = VirtualAlloc(0, 512, 12288, 4); _m6_join(cwd, "bin\\qyn_native.exe", qyn);
+    int64 qpk = VirtualAlloc(0, 512, 12288, 4); _m6_join(cwd, "bin\\qpk.exe", qpk);
+    int64 qbld = VirtualAlloc(0, 512, 12288, 4); _m6_join(cwd, "bin\\qadav_build.exe", qbld);
+    int64 aws = VirtualAlloc(0, 512, 12288, 4); _m6_join(root, "adv_ws", aws); CreateDirectoryA(aws, 0);
+    int64 srcp = VirtualAlloc(0, 512, 12288, 4); _m6_join(aws, "adv_tmp.ydv", srcp);
+    int64 exep = VirtualAlloc(0, 512, 12288, 4); _m6_join(aws, "adv_tmp.exe", exep);
+    int64 args = VirtualAlloc(0, 1024, 12288, 4);
+    int64 cmd = VirtualAlloc(0, 2048, 12288, 4);
+    int64 tmp = VirtualAlloc(0, 512, 12288, 4);
+
+    // ADV_01: Malformed source code
+    _m6_write_str(srcp, "process bad( { ->");
+    int64 cp = _m6_cat(args, 0, "--check \""); cp = _m6_cat(args, cp, srcp); _m6_cat(args, cp, "\"");
+    _m6_cmd(qyn, args, cmd);
+    when _m6_exec_dir(cmd, cwd) == 0 { emit "FAIL_ADV01\n"; yield 1; }
+    emit "[PASS] ADV_01: Malformed source code rejected cleanly\n";
+
+    // ADV_02: Invalid types (float64->int64 implicit narrowing in Unified IR backend & generic bound violation)
+    _m6_write_str(srcp, "process main() -> int64 { int64 x = 1.5; yield x; }\n");
+    cp = _m6_cat(args, 0, "\""); cp = _m6_cat(args, cp, srcp); cp = _m6_cat(args, cp, "\" --ir-backend -o \""); cp = _m6_cat(args, cp, exep); _m6_cat(args, cp, "\"");
+    _m6_cmd(qyn, args, cmd);
+    when _m6_exec_dir(cmd, cwd) != 10 { emit "FAIL_ADV02_NARROW\n"; yield 2; }
+    _m6_write_str(srcp, "record R<T: numeric> { v = T; } process main() -> int64 { R<text> r = record_init R<text> { v = \"bad\" }; yield 0; }\n");
+    cp = _m6_cat(args, 0, "--check \""); cp = _m6_cat(args, cp, srcp); _m6_cat(args, cp, "\"");
+    _m6_cmd(qyn, args, cmd);
+    when _m6_exec_dir(cmd, cwd) != 10 { emit "FAIL_ADV02_GEN\n"; yield 2; }
+    emit "[PASS] ADV_02: Invalid implicit float->int narrowing (ir-backend rc=10) & generic constraint (rc=10) rejected\n";
+
+    // ADV_06: Runtime traps (OOB array + --mem-debug NULL deref)
+    _m6_write_str(srcp, "process main() -> int64 { array<int64> a = [7, 8]; yield a[10]; }\n");
+    cp = _m6_cat(args, 0, "\""); cp = _m6_cat(args, cp, srcp); cp = _m6_cat(args, cp, "\" --ir-backend -o \""); cp = _m6_cat(args, cp, exep); _m6_cat(args, cp, "\"");
+    _m6_cmd(qyn, args, cmd);
+    when _m6_exec_dir(cmd, cwd) != 0 { emit "FAIL_ADV06_C1\n"; yield 6; }
+    when _m6_exec_dir(exep, aws) != 99 { emit "FAIL_ADV06_OOB\n"; yield 6; }
+
+    _m6_write_str(srcp, "declare i64 @pe_get_byte(i64, i64) process main() -> int64 { yield pe_get_byte(0, 0); }\n");
+    cp = _m6_cat(args, 0, "\""); cp = _m6_cat(args, cp, srcp); cp = _m6_cat(args, cp, "\" --ir-backend --mem-debug -o \""); cp = _m6_cat(args, cp, exep); _m6_cat(args, cp, "\"");
+    _m6_cmd(qyn, args, cmd);
+    when _m6_exec_dir(cmd, cwd) != 0 { emit "FAIL_ADV06_C2\n"; yield 6; }
+    when _m6_exec_dir(exep, aws) != 99 { emit "FAIL_ADV06_NULL\n"; yield 6; }
+    emit "[PASS] ADV_06: Array OOB & --mem-debug NULL pointer traps exited with 99\n";
+
+    // ADV_07: Memory boundary violations (QSlab double-free/invalid-free/canary + QRegion OOM/destroy guards)
+    _m6_write_str(srcp, "import memory;\nprocess main() -> int64 {\n    QSlab s = slab_new(32, 2);\n    int64 p = slab_alloc(s);\n    when p == 0 { yield 1; }\n    when slab_free(s, p) != 0 { yield 2; }\n    when slab_free(s, p) != (0 - 2) { yield 3; }\n    when s.double_free_traps != 1 { yield 4; }\n    when slab_free(s, p + 8) != (0 - 1) { yield 5; }\n    when slab_destroy(s) != 0 { yield 6; }\n    QRegion r = region_new(64);\n    when region_alloc_fast(r, 128) != 0 { yield 7; }\n    region_destroy(r);\n    when region_alloc_fast(r, 16) != 0 { yield 8; }\n    yield 0;\n}\n");
+    cp = _m6_cat(args, 0, "\""); cp = _m6_cat(args, cp, srcp); cp = _m6_cat(args, cp, "\" -I \""); cp = _m6_cat(args, cp, cwd); cp = _m6_cat(args, cp, "\\stdlib\" --ir-backend -o \""); cp = _m6_cat(args, cp, exep); _m6_cat(args, cp, "\"");
+    _m6_cmd(qyn, args, cmd);
+    when _m6_exec_dir(cmd, cwd) != 0 { emit "FAIL_ADV07_C\n"; yield 7; }
+    when _m6_exec_dir(exep, aws) != 0 { emit "FAIL_ADV07_RUN\n"; yield 7; }
+    emit "[PASS] ADV_07: QSlab double-free/unaligned traps & QRegion bounds/UAF guards OK\n";
+
+    // ADV_03, ADV_04, ADV_05, ADV_08, ADV_10 inside aws
+    _m6_cmd(qpk, "registry init", cmd);
+    when _m6_exec_dir(cmd, aws) != 0 { yield 8; }
+    // Generate 20-package transitive dependency chain p00 -> p01 -> ... -> p19 in local registry!
+    int64 idx_b = VirtualAlloc(0, 65536, 12288, 4);
+    int64 ip = _m6_cat(idx_b, 0, "# QPK_REGISTRY_INDEX_V1\n");
+    int64 sha_fixed = "0000000000000000000000000000000000000000000000000000000000000000";
+    // Use real publish for p19..p00 so SHA3-256 hashes are 100% genuine!
+    int64 src_d = VirtualAlloc(0, 512, 12288, 4); _m6_join(aws, "src", src_d); CreateDirectoryA(src_d, 0);
+    int64 pi = 19;
+    int64 mpath = VirtualAlloc(0, 512, 12288, 4); _m6_join(aws, "qadav.pkg", mpath);
+    int64 epath = VirtualAlloc(0, 512, 12288, 4);
+    int64 buf_m = VirtualAlloc(0, 1024, 12288, 4);
+    cycle pi >= 0 {
+        int64 mp = _m6_cat(buf_m, 0, "name = \"pkg");
+        when pi < 10 { mp = _m6_cat(buf_m, mp, "0"); }
+        mp = _m6_cat_u64(buf_m, mp, pi);
+        mp = _m6_cat(buf_m, mp, "\"\nversion = \"1.0.0\"\nentry = \"src/pkg");
+        when pi < 10 { mp = _m6_cat(buf_m, mp, "0"); }
+        mp = _m6_cat_u64(buf_m, mp, pi);
+        mp = _m6_cat(buf_m, mp, ".ydv\"\n");
+        when pi < 19 {
+            mp = _m6_cat(buf_m, mp, "dep.pkg");
+            when pi + 1 < 10 { mp = _m6_cat(buf_m, mp, "0"); }
+            mp = _m6_cat_u64(buf_m, mp, pi + 1);
+            mp = _m6_cat(buf_m, mp, " = \"^1.0.0\"\n");
+        }
+        _m6_write(mpath, buf_m, mp);
+        int64 ep = _m6_cat(epath, 0, src_d); ep = _m6_cat(epath, ep, "\\pkg");
+        when pi < 10 { ep = _m6_cat(epath, ep, "0"); }
+        ep = _m6_cat_u64(epath, ep, pi); _m6_cat(epath, ep, ".ydv");
+        _m6_write_str(epath, "process fn_ok() -> int64 { yield 1; }\n");
+        _m6_cmd(qpk, "publish", cmd);
+        when _m6_exec_dir(cmd, aws) != 0 { emit "FAIL_ADV08_PUB\n"; yield 8; }
+        pi = pi - 1;
+    }
+
+    // Install root depending on pkg00 -> pulls full 20-package transitive graph!
+    _m6_join(aws, "src\\main.ydv", tmp); _m6_write_str(tmp, "process main() -> int64 { yield 0; }\n");
+    _m6_write_str(mpath, "name = \"big_app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.pkg00 = \"^1.0.0\"\n");
+    _m6_cmd(qpk, "install", cmd);
+    when _m6_exec_dir(cmd, aws) != 0 { emit "FAIL_ADV08_INSTALL\n"; yield 8; }
+    _m6_cmd(qpk, "verify", cmd);
+    when _m6_exec_dir(cmd, aws) != 0 { emit "FAIL_ADV08_VERIFY\n"; yield 8; }
+    _m6_join(aws, "qadav.lock", tmp);
+    int64 big_l = VirtualAlloc(0, 65536, 12288, 4);
+    int64 lsz = _m6_read(tmp, big_l, 65000);
+    when _m6_contains(big_l, lsz, "dep|pkg19|1.0.0|") != 1 { emit "FAIL_ADV08_LEAF\n"; yield 8; }
+    emit "[PASS] ADV_08: 20-package transitive DAG resolved, installed & verified\n";
+
+    // ADV_04: Corrupt lockfile (truncated & tampered hash) rejected; then restore valid lock
+    _m6_write_str(tmp, "lock_version=2\nroot_sha3_256=bad");
+    _m6_cmd(qpk, "verify", cmd);
+    when _m6_exec_dir(cmd, aws) == 0 { emit "FAIL_ADV04\n"; yield 4; }
+    _m6_write(tmp, big_l, lsz);
+    emit "[PASS] ADV_04: Corrupt lockfile rejected\n";
+
+    // ADV_05: Tamper installed transitive dependency pkg19.ydv -> verify rejected; restore -> passes
+    int64 p19 = VirtualAlloc(0, 512, 12288, 4); _m6_join(aws, ".qpk\\deps\\pkg19.ydv", p19);
+    int64 p19_sz = _m6_read(p19, buf_m, 1000);
+    _m6_write_str(p19, "process fn_ok() -> int64 { yield 999; }\n");
+    _m6_cmd(qpk, "verify", cmd);
+    when _m6_exec_dir(cmd, aws) == 0 { emit "FAIL_ADV05\n"; yield 5; }
+    _m6_write(p19, buf_m, p19_sz);
+    emit "[PASS] ADV_05: Package tampering rejected\n";
+
+    // ADV_03: Missing dependency rejected cleanly in qpk & qadav_build
+    // Delete pkg19.ydv while qadav.lock expects it -> qadav_build returns rc=6; qpk with missing dep -> rc=3
+    DeleteFileA(p19);
+    int64 tomlp = VirtualAlloc(0, 512, 12288, 4); _m6_join(aws, "qadav.toml", tomlp);
+    _m6_write_str(tomlp, "name = \"big_app\"\nversion = \"1.0.0\"\nentry = \"src\\\\main.ydv\"\n");
+    _m6_cmd(qbld, "qadav.toml", cmd);
+    when _m6_exec_dir(cmd, aws) != 6 { emit "FAIL_ADV03_BUILD\n"; yield 3; }
+    _m6_write(p19, buf_m, p19_sz);
+    _m6_write_str(mpath, "name = \"big_app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.ghost_missing = \"^1.0.0\"\n");
+    _m6_cmd(qpk, "install", cmd);
+    when _m6_exec_dir(cmd, aws) != 3 { emit "FAIL_ADV03_QPK\n"; yield 3; }
+    _m6_write_str(mpath, "name = \"big_app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.pkg00 = \"^1.0.0\"\n");
+    emit "[PASS] ADV_03: Missing dependencies rejected by qpk (rc=3) and qadav_build (rc=6)\n";
+
+    // ADV_10: Interrupted operation simulation (create valid snapshot via install, inject IN_PROGRESS + corrupt lock -> recover)
+    _m6_cmd(qpk, "install", cmd); // snapshot exists & clean
+    int64 txp = VirtualAlloc(0, 512, 12288, 4); _m6_join(aws, ".qpk\\tx_state", txp);
+    _m6_write_str(txp, "IN_PROGRESS|update\n");
+    _m6_write_str(tmp, "BROKEN");
+    _m6_cmd(qpk, "verify", cmd);
+    when _m6_exec_dir(cmd, aws) != 8 { emit "FAIL_ADV10_TRAP\n"; yield 10; }
+    _m6_cmd(qpk, "recover", cmd);
+    when _m6_exec_dir(cmd, aws) != 0 { emit "FAIL_ADV10_REC\n"; yield 10; }
+    // Reset manifest after test
+    emit "[PASS] ADV_10: Interrupted operation trapped (rc=8) & recovered (rc=0)\n";
+    yield 0;
+}
+
+process main() -> int64 {
+    int64 hk = LoadLibraryA("kernel32.dll");
+    int64 fn_gcwd = GetProcAddress(hk, "GetCurrentDirectoryA");
+    int64 fn_pid = GetProcAddress(hk, "GetCurrentProcessId");
+    int64 fn_genv = GetProcAddress(hk, "GetEnvironmentVariableA");
+    int64 cwd = VirtualAlloc(0, 512, 12288, 4);
+    call_ptr(fn_gcwd, 500, cwd, 0, 0, 0, 0, 0, 0);
+
+    int64 root = VirtualAlloc(0, 512, 12288, 4);
+    int64 tlen = call_ptr(fn_genv, "TEMP", root, 300, 0, 0, 0, 0, 0);
+    when tlen <= 0 { _m6_cat(root, 0, "C:\\Windows\\Temp"); }
+    int64 p = _m6_slen(root);
+    p = _m6_cat(root, p, "\\qadav_m6_");
+    _m6_cat_u64(root, p, call_ptr(fn_pid, 0, 0, 0, 0, 0, 0, 0, 0));
+    CreateDirectoryA(root, 0);
+
+    when _m6_run_e2e_core(cwd, root) != 0 { yield 1; }
+    when _m6_run_lsp_e2e(cwd, root) != 0 { yield 2; }
+    when _m6_run_dbg_e2e(cwd, root) != 0 { yield 3; }
+    when _m6_run_adversarial(cwd, root) != 0 { yield 4; }
+
+    int64 fn_ff = GetProcAddress(hk, "FindFirstFileA");
+    int64 fn_fn = GetProcAddress(hk, "FindNextFileA");
+    int64 fn_fc = GetProcAddress(hk, "FindClose");
+    int64 fn_rd = GetProcAddress(hk, "RemoveDirectoryA");
+    _m6_rm_tree(root, fn_ff, fn_fn, fn_fc, fn_rd, 0);
+
+    emit "MISSION6_ECOSYSTEM_CLOSURE_ALL_PASS\n";
+    yield 0;
+}

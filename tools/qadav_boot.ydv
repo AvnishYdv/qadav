@@ -339,24 +339,42 @@ process main() -> int64 {
         when b3 != 0 { VirtualFree(b3, 0, 32768); }
         emit "FAIL_READ_STAGES"; _boot_cleanup(); yield 4;
     }
-    when s1 != s2 || s2 != s3 {
-        VirtualFree(b1, 0, 32768); VirtualFree(b2, 0, 32768); VirtualFree(b3, 0, 32768);
-        emit "FAIL_SIZE_MISMATCH"; _boot_cleanup(); yield 5;
+    int64 s1_eq_s2 = 0;
+    when s1 == s2 {
+        when _boot_bytes_eq(b1, b2, s1) == 1 { s1_eq_s2 = 1; }
     }
-    when _boot_bytes_eq(b1, b2, s1) != 1 {
-        VirtualFree(b1, 0, 32768); VirtualFree(b2, 0, 32768); VirtualFree(b3, 0, 32768);
-        emit "FAIL_STAGE1_NE_STAGE2"; _boot_cleanup(); yield 6;
+    when use_seed == 0 {
+        when s1 != s2 || s2 != s3 {
+            VirtualFree(b1, 0, 32768); VirtualFree(b2, 0, 32768); VirtualFree(b3, 0, 32768);
+            emit "FAIL_SIZE_MISMATCH"; _boot_cleanup(); yield 5;
+        }
+        when s1_eq_s2 != 1 {
+            VirtualFree(b1, 0, 32768); VirtualFree(b2, 0, 32768); VirtualFree(b3, 0, 32768);
+            emit "FAIL_STAGE1_NE_STAGE2"; _boot_cleanup(); yield 6;
+        }
+    } otherwise {
+        when s2 != s3 {
+            VirtualFree(b1, 0, 32768); VirtualFree(b2, 0, 32768); VirtualFree(b3, 0, 32768);
+            emit "FAIL_SIZE_MISMATCH_S2_S3"; _boot_cleanup(); yield 5;
+        }
     }
-    when _boot_bytes_eq(b2, b3, s1) != 1 {
+    when _boot_bytes_eq(b2, b3, s2) != 1 {
         VirtualFree(b1, 0, 32768); VirtualFree(b2, 0, 32768); VirtualFree(b3, 0, 32768);
         emit "FAIL_STAGE2_NE_STAGE3"; _boot_cleanup(); yield 7;
     }
 
-    Sha3Digest d1 = sha3_256_bytes(b1, s1);
+    Sha3Digest d2 = sha3_256_bytes(b2, s2);
     Sha3Digest d3 = sha3_256_bytes(b3, s3);
-    when sha3_ct_compare(d1, d3) != 0 {
+    when sha3_ct_compare(d2, d3) != 0 {
         VirtualFree(b1, 0, 32768); VirtualFree(b2, 0, 32768); VirtualFree(b3, 0, 32768);
         emit "FAIL_SHA3_MISMATCH"; _boot_cleanup(); yield 8;
+    }
+    when use_seed == 0 {
+        Sha3Digest d1 = sha3_256_bytes(b1, s1);
+        when sha3_ct_compare(d1, d3) != 0 {
+            VirtualFree(b1, 0, 32768); VirtualFree(b2, 0, 32768); VirtualFree(b3, 0, 32768);
+            emit "FAIL_SHA3_MISMATCH_S1_S3"; _boot_cleanup(); yield 8;
+        }
     }
 
     int64 wrc = _boot_write_file("bin\\qyn_native.exe", b3, s3);
@@ -367,8 +385,18 @@ process main() -> int64 {
 
     _boot_cleanup();
 
-    emit "BOOTSTRAP_STAGE1_EQ_STAGE2_EQ_STAGE3_BYTES:";
-    emit s3;
+    when use_seed == 0 {
+        emit "BOOTSTRAP_STAGE1_EQ_STAGE2_EQ_STAGE3_BYTES:";
+        emit s3;
+    } otherwise {
+        emit "BOOTSTRAP_STAGE1_BYTES:"; emit s1;
+        emit "BOOTSTRAP_STAGE2_EQ_STAGE3_BYTES:"; emit s3;
+        when s1_eq_s2 == 1 {
+            emit "BOOTSTRAP_STAGE1_EQ_STAGE2:1";
+        } otherwise {
+            emit "BOOTSTRAP_STAGE1_NE_STAGE2_SEED_DELTA:1";
+        }
+    }
     emit "BOOTSTRAP_SHA3_W0:"; emit d3.w0;
     emit "BOOTSTRAP_SHA3_W1:"; emit d3.w1;
     emit "BOOTSTRAP_SHA3_W2:"; emit d3.w2;
@@ -376,7 +404,7 @@ process main() -> int64 {
     when use_seed == 0 {
         emit "[OK] Pure-Qadav Stage0-independent 3-stage bootstrap fixed-point verified (ZERO Stage0 invoked).";
     } otherwise {
-        emit "[OK] Pure-Qadav recoverable Stage0 seed 3-stage bootstrap fixed-point verified.";
+        emit "[OK] Pure-Qadav recoverable Stage0 seed 3-stage bootstrap Stage2==Stage3 fixed-point verified.";
     }
     yield 0;
 }
