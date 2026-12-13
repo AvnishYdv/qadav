@@ -317,7 +317,7 @@ process regalloc_run⦅IRModule m ⸴ int64 max_regs⦆ → RegAllocResult ⟦
                 when ii ≻ ir_get_u32⦅iv_end ⸴ dst ⊗ 4⦆ ⟦ pe_set_u32⦅iv_end ⸴ dst ⊗ 4 ⸴ ii⦆ · ⟧
                 pe_set_u32⦅v_uses ⸴ dst ⊗ 4 ⸴ ir_get_u32⦅v_uses ⸴ dst ⊗ 4⦆ ⊕ 1⦆ ·
             ⟧
-            when ((op ≽ 2 ∧ op ≼ 21) ∨ op ≡ 23 ∨ op ≡ 24 ∨ op ≡ 30 ∨ op ≡ 31 ∨ op ≡ 33 ∨ op ≡ 35 ∨ op ≡ 36 ∨ op ≡ 37 ∨ op ≡ 38 ∨ op ≡ 39 ∨ op ≡ 40 ∨ op ≡ 41 ∨ op ≡ 42 ∨ op ≡ 43) ∧ s1 ≽ 0 ∧ s1 ≺ n ⟦
+            when ((op ≽ 2 ∧ op ≼ 21) ∨ op ≡ 23 ∨ op ≡ 24 ∨ op ≡ 30 ∨ op ≡ 31 ∨ op ≡ 33 ∨ op ≡ 35 ∨ op ≡ 36 ∨ op ≡ 37 ∨ op ≡ 38 ∨ op ≡ 39 ∨ op ≡ 40 ∨ op ≡ 41 ∨ op ≡ 42 ∨ op ≡ 43 ∨ op ≡ 45) ∧ s1 ≽ 0 ∧ s1 ≺ n ⟦
                 when ii ≻ ir_get_u32⦅iv_end ⸴ s1 ⊗ 4⦆ ⟦ pe_set_u32⦅iv_end ⸴ s1 ⊗ 4 ⸴ ii⦆ · ⟧
                 pe_set_u32⦅v_uses ⸴ s1 ⊗ 4 ⸴ ir_get_u32⦅v_uses ⸴ s1 ⊗ 4⦆ ⊕ 1⦆ ·
             ⟧
@@ -905,10 +905,16 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
     int64 exit_iat_rva ↦ 0 ·
     int64 call_patches ↦ 0 ·
     int64 call_cnt_ptr ↦ 0 ·
+    int64 dbg_lines_buf ↦ 0 ·
+    int64 dbg_lines_cnt_p ↦ 0 ·
+    int64 dbg_fn_id ↦ 0 ·
     when call_ctx ≠ 0 ⟦
         exit_iat_rva ← ir_get_u64⦅call_ctx ⸴ 0⦆ ·
         call_patches ← ir_get_u64⦅call_ctx ⸴ 8⦆ ·
         call_cnt_ptr ← ir_get_u64⦅call_ctx ⸴ 16⦆ ·
+        dbg_lines_buf ← ir_get_u64⦅call_ctx ⸴ 24⦆ ·
+        dbg_lines_cnt_p ← ir_get_u64⦅call_ctx ⸴ 32⦆ ·
+        dbg_fn_id ← ir_get_u64⦅call_ctx ⸴ 40⦆ ·
     ⟧
     int64 blk_pc ↦ VirtualAlloc⦅0 ⸴ 16384 ⸴ 12288 ⸴ 4⦆ ·
     int64 patches ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
@@ -1044,7 +1050,7 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
         int64 imm ↦ ir_get_u64⦅m.insts ⸴ off ⊕ 24⦆ ·
         int64 flg ↦ ir_get_u32⦅m.insts ⸴ off ⊕ 32⦆ ·
 
-        when op ≺ 0 ∨ op ≻ 44 ⟦ yield 0 ⊖ 1 · ⟧
+        when op ≺ 0 ∨ op ≻ 45 ⟦ yield 0 ⊖ 1 · ⟧
         when blk ≠ cur_blk ⟦
             cur_blk ← blk ·
             pe_set_u32⦅blk_pc ⸴ blk ⊗ 4 ⸴ p⦆ ·
@@ -2242,6 +2248,18 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                 p ← _emit_load_vreg⦅code_buf ⸴ p ⸴ ra ⸴ s2 ⸴ 1⦆ ·
                 pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 211⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 192⦆ ·
                 p ← _emit_store_vreg⦅code_buf ⸴ p ⊕ 3 ⸴ ra ⸴ dst⦆ ·
+            ⟧
+        ⟧
+        // 45=DBG_LINE: record .text offset for source line (s1 < 0) or debug live-keep marker (s1 >= 0)
+        when op ≡ 45 ∧ s1 ≺ 0 ∧ dbg_lines_buf ≠ 0 ∧ dbg_lines_cnt_p ≠ 0 ⟦
+            int64 dlc ↦ ir_get_u32⦅dbg_lines_cnt_p ⸴ 0⦆ ·
+            when dlc ≺ 32760 ⟦
+                int64 dloff ↦ dlc ⊗ 16 ·
+                pe_set_u32⦅dbg_lines_buf ⸴ dloff ⸴ dbg_fn_id⦆ ·
+                pe_set_u32⦅dbg_lines_buf ⸴ dloff ⊕ 4 ⸴ imm⦆ ·
+                pe_set_u32⦅dbg_lines_buf ⸴ dloff ⊕ 8 ⸴ p⦆ ·
+                pe_set_u32⦅dbg_lines_buf ⸴ dloff ⊕ 12 ⸴ cur_blk⦆ ·
+                pe_set_u32⦅dbg_lines_cnt_p ⸴ 0 ⸴ dlc ⊕ 1⦆ ·
             ⟧
         ⟧
         i ← i ⊕ 1 ·
