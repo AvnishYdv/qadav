@@ -1,0 +1,1037 @@
+// tools/qpk_remote.ydv
+// QPK Hardened HTTP/1.1 + Schannel TLS Remote Registry Client & Loopback Registry Server
+// Pure Qadav (.ydv) — Zero external dependencies, Win32 Winsock2 + Secur32 Schannel TLS
+
+import http;
+import qpk_trust;
+
+declare i64 @InitializeSecurityContextA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @EncryptMessage(i64, i64, i64, i64)
+declare i64 @DecryptMessage(i64, i64, i64, i64)
+declare i64 @FreeContextBuffer(i64)
+declare i64 @DeleteSecurityContext(i64)
+declare i64 @QueryContextAttributesA(i64, i64, i64)
+declare i64 @keccak_f1600_hw(i64)
+
+process _qr_slen(int64 s) -> int64 {
+    when s == 0 { yield 0; }
+    int64 n = 0;
+    cycle pe_get_byte(s, n) != 0 { n = n + 1; }
+    yield n;
+}
+
+process _qr_cat(int64 dst, int64 pos, int64 src) -> int64 {
+    when src == 0 { pe_set_byte(dst, pos, 0); yield pos; }
+    int64 i = 0;
+    cycle pe_get_byte(src, i) != 0 {
+        pe_set_byte(dst, pos + i, pe_get_byte(src, i));
+        i = i + 1;
+    }
+    pe_set_byte(dst, pos + i, 0);
+    yield pos + i;
+}
+
+process _qr_cats(int64 dst, int64 pos, int64 src, int64 n) -> int64 {
+    int64 i = 0;
+    cycle i < n {
+        pe_set_byte(dst, pos + i, pe_get_byte(src, i));
+        i = i + 1;
+    }
+    pe_set_byte(dst, pos + n, 0);
+    yield pos + n;
+}
+
+process _qr_mem_eq(int64 a, int64 alen, int64 b, int64 blen) -> int64 {
+    when alen != blen { yield 0; }
+    int64 i = 0;
+    cycle i < alen {
+        when pe_get_byte(a, i) != pe_get_byte(b, i) { yield 0; }
+        i = i + 1;
+    }
+    yield 1;
+}
+
+process _qr_cstr_eq(int64 a, int64 b) -> int64 {
+    when a == 0 || b == 0 { yield 0; }
+    int64 i = 0;
+    cycle 1 == 1 {
+        int64 ca = pe_get_byte(a, i);
+        int64 cb = pe_get_byte(b, i);
+        when ca != cb { yield 0; }
+        when ca == 0 { yield 1; }
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process _qr_cat_u64(int64 dst, int64 pos, int64 v) -> int64 {
+    when v == 0 { pe_set_byte(dst, pos, 48); pe_set_byte(dst, pos + 1, 0); yield pos + 1; }
+    int64 tmp = VirtualAlloc(0, 32, 12288, 4);
+    int64 n = v;
+    int64 k = 0;
+    cycle n > 0 {
+        int64 q = n / 10;
+        pe_set_byte(tmp, k, 48 + (n - (q * 10)));
+        k = k + 1;
+        n = q;
+    }
+    int64 p = pos;
+    cycle k > 0 {
+        k = k - 1;
+        pe_set_byte(dst, p, pe_get_byte(tmp, k));
+        p = p + 1;
+    }
+    pe_set_byte(dst, p, 0);
+    VirtualFree(tmp, 0, 32768);
+    yield p;
+}
+
+process _qr_u32_at(int64 p, int64 off) -> int64 {
+    int64 b0 = pe_get_byte(p, off);
+    int64 b1 = pe_get_byte(p, off + 1);
+    int64 b2 = pe_get_byte(p, off + 2);
+    int64 b3 = pe_get_byte(p, off + 3);
+    yield b0 + (b1 * 256) + (b2 * 65536) + (b3 * 16777216);
+}
+
+process _qr_u64_at(int64 p, int64 off) -> int64 {
+    yield pe_get_u64(p, off);
+}
+
+process _qr_no_ctl_or_dotdot(int64 s) -> int64 {
+    when s == 0 { yield 0; }
+    int64 i = 0;
+    cycle pe_get_byte(s, i) != 0 {
+        int64 c = pe_get_byte(s, i);
+        when c == 10 || c == 13 || c == 92 { yield 0; }
+        when c == 46 && pe_get_byte(s, i + 1) == 46 { yield 0; }
+        i = i + 1;
+    }
+    yield 1;
+}
+
+process qr_safe_ver(int64 v) -> int64 {
+    when v == 0 { yield 0; }
+    int64 i = 0;
+    cycle pe_get_byte(v, i) != 0 {
+        int64 c = pe_get_byte(v, i);
+        int64 ok = 0;
+        when (c >= 48 && c <= 57) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 46 || c == 45 || c == 43 {
+            ok = 1;
+        }
+        when ok == 0 { yield 0; }
+        when c == 46 && pe_get_byte(v, i + 1) == 46 { yield 0; }
+        i = i + 1;
+    }
+    when i == 0 || i > 64 { yield 0; }
+    yield 1;
+}
+
+// Parse URL: http://host[:port][/base] or https://host[:port][/base]
+// Returns 0=OK, <0=invalid URL
+process qr_parse_url(int64 url, int64 is_tls_out, int64 host_out, int64 port_out, int64 base_out) -> int64 {
+    when url == 0 { yield -1; }
+    int64 ulen = _qr_slen(url);
+    when ulen < 8 || _qr_no_ctl_or_dotdot(url) == 0 { yield -1; }
+
+    int64 p = 0;
+    int64 is_tls = 0;
+    int64 port = 80;
+    when ulen >= 8 && _qr_mem_eq(url, 8, "https://", 8) == 1 {
+        is_tls = 1; port = 443; p = 8;
+    } otherwise {
+        when ulen >= 7 && _qr_mem_eq(url, 7, "http://", 7) == 1 {
+            is_tls = 0; port = 80; p = 7;
+        } otherwise {
+            yield -2;
+        }
+    }
+
+    int64 hs = p;
+    cycle p < ulen && pe_get_byte(url, p) != 58 && pe_get_byte(url, p) != 47 { p = p + 1; }
+    int64 hl = p - hs;
+    when hl <= 0 || hl > 200 { yield -3; }
+    _qr_cats(host_out, 0, url + hs, hl);
+
+    when p < ulen && pe_get_byte(url, p) == 58 {
+        p = p + 1;
+        int64 pv = 0; int64 pd = 0;
+        cycle p < ulen && pe_get_byte(url, p) != 47 {
+            int64 ch = pe_get_byte(url, p);
+            when ch < 48 || ch > 57 { yield -4; }
+            pv = (pv * 10) + (ch - 48);
+            pd = pd + 1; p = p + 1;
+        }
+        when pd == 0 || pv <= 0 || pv > 65535 { yield -4; }
+        port = pv;
+    }
+
+    when p < ulen && pe_get_byte(url, p) == 47 {
+        int64 bl = ulen - p;
+        when bl > 240 { yield -5; }
+        _qr_cats(base_out, 0, url + p, bl);
+        // Strip trailing '/'
+        int64 bend = _qr_slen(base_out);
+        cycle bend > 0 && pe_get_byte(base_out, bend - 1) == 47 {
+            bend = bend - 1;
+            pe_set_byte(base_out, bend, 0);
+        }
+    } otherwise {
+        pe_set_byte(base_out, 0, 0);
+    }
+
+    pe_set_u64(is_tls_out, 0, is_tls);
+    pe_set_u64(port_out, 0, port);
+    yield 0;
+}
+
+process _qr_parse_ipv4(int64 host, int64 sa, int64 port) -> int64 {
+    int64 o0 = 0; int64 o1 = 0; int64 o2 = 0; int64 o3 = 0;
+    int64 part = 0; int64 cur = 0; int64 digs = 0; int64 i = 0;
+    cycle 1 == 1 {
+        int64 ch = pe_get_byte(host, i);
+        when ch == 46 || ch == 0 {
+            when digs == 0 || cur > 255 { yield -1; }
+            when part == 0 { o0 = cur; }
+            when part == 1 { o1 = cur; }
+            when part == 2 { o2 = cur; }
+            when part == 3 { o3 = cur; }
+            part = part + 1; cur = 0; digs = 0;
+            when ch == 0 { break; }
+        } otherwise {
+            when ch < 48 || ch > 57 { yield -1; }
+            cur = (cur * 10) + (ch - 48);
+            digs = digs + 1;
+        }
+        i = i + 1;
+    }
+    when part != 4 { yield -1; }
+    http_fill_sockaddr_ipv4(sa, port, o0, o1, o2, o3);
+    yield 0;
+}
+
+process _qr_set_socket_timeouts(int64 sock, int64 timeout_ms) -> int64 {
+    int64 hw = LoadLibraryA("ws2_32.dll");
+    when hw == 0 { yield -1; }
+    int64 p_sso = GetProcAddress(hw, "setsockopt");
+    when p_sso == 0 { yield -2; }
+    int64 tb = VirtualAlloc(0, 16, 12288, 4);
+    pe_set_u32(tb, 0, timeout_ms);
+    // SOL_SOCKET = 65535, SO_SNDTIMEO = 4101, SO_RCVTIMEO = 4102
+    call_ptr(p_sso, sock, 65535, 4101, tb, 4, 0, 0, 0);
+    call_ptr(p_sso, sock, 65535, 4102, tb, 4, 0, 0, 0);
+    // TCP_NODELAY = 1 at IPPROTO_TCP = 6
+    pe_set_u32(tb, 0, 1);
+    call_ptr(p_sso, sock, 6, 1, tb, 4, 0, 0, 0);
+    VirtualFree(tb, 0, 32768);
+    yield 0;
+}
+
+process qr_tcp_connect(int64 host, int64 port, int64 timeout_ms) -> int64 {
+    int64 wsa = VirtualAlloc(0, 512, 12288, 4);
+    when WSAStartup(514, wsa) != 0 { VirtualFree(wsa, 0, 32768); yield -1; }
+    VirtualFree(wsa, 0, 32768);
+
+    int64 sa = VirtualAlloc(0, 64, 12288, 4);
+    int64 ok_ip = _qr_parse_ipv4(host, sa, port);
+    int64 sock = -1;
+
+    when ok_ip == 0 {
+        sock = socket(2, 1, 6);
+        when sock >= 0 {
+            _qr_set_socket_timeouts(sock, timeout_ms);
+            when connect(sock, sa, 16) != 0 {
+                closesocket(sock);
+                sock = -1;
+            }
+        }
+    } otherwise {
+        // Hostname resolution via ws2_32!getaddrinfo (AF_INET=2, SOCK_STREAM=1, IPPROTO_TCP=6)
+        int64 hw = LoadLibraryA("ws2_32.dll");
+        int64 p_gai = GetProcAddress(hw, "getaddrinfo");
+        int64 p_fai = GetProcAddress(hw, "freeaddrinfo");
+        when p_gai != 0 && p_fai != 0 {
+            int64 hints = VirtualAlloc(0, 64, 12288, 4);
+            pe_set_u32(hints, 4, 2);  // ai_family = AF_INET
+            pe_set_u32(hints, 8, 1);  // ai_socktype = SOCK_STREAM
+            pe_set_u32(hints, 12, 6); // ai_protocol = IPPROTO_TCP
+            int64 pstr = VirtualAlloc(0, 32, 12288, 4);
+            _qr_cat_u64(pstr, 0, port);
+            int64 res_p = VirtualAlloc(0, 16, 12288, 4);
+            when call_ptr(p_gai, host, pstr, hints, res_p, 0, 0, 0, 0) == 0 {
+                int64 ai = _qr_u64_at(res_p, 0);
+                when ai != 0 {
+                    int64 alen = _qr_u32_at(ai, 16);
+                    int64 aptr = _qr_u64_at(ai, 32);
+                    when aptr != 0 && alen >= 16 {
+                        sock = socket(2, 1, 6);
+                        when sock >= 0 {
+                            _qr_set_socket_timeouts(sock, timeout_ms);
+                            when connect(sock, aptr, alen) != 0 {
+                                closesocket(sock);
+                                sock = -1;
+                            }
+                        }
+                    }
+                    call_ptr(p_fai, ai, 0, 0, 0, 0, 0, 0, 0);
+                }
+            }
+            VirtualFree(hints, 0, 32768); VirtualFree(pstr, 0, 32768); VirtualFree(res_p, 0, 32768);
+        }
+    }
+    VirtualFree(sa, 0, 32768);
+    yield sock;
+}
+
+process _qr_tls_send_all(int64 sock, int64 h_ctx, int64 hdr_sz, int64 trl_sz, int64 max_msg, int64 data, int64 dlen) -> int64 {
+    when max_msg <= 0 { yield -1; }
+    int64 chunk_max = max_msg;
+    when chunk_max > 16384 { chunk_max = 16384; }
+    int64 enc_buf = VirtualAlloc(0, hdr_sz + chunk_max + trl_sz + 64, 12288, 4);
+    int64 m_desc = VirtualAlloc(0, 16, 12288, 4);
+    int64 m_bufs = VirtualAlloc(0, 64, 12288, 4);
+    int64 sent = 0;
+    int64 rc = 0;
+    cycle sent < dlen {
+        int64 n = dlen - sent;
+        when n > chunk_max { n = chunk_max; }
+        int64 i = 0;
+        cycle i < n {
+            pe_set_byte(enc_buf, hdr_sz + i, pe_get_byte(data, sent + i));
+            i = i + 1;
+        }
+        pe_set_u32(m_bufs, 0, hdr_sz); pe_set_u32(m_bufs, 4, 7); pe_set_u64(m_bufs, 8, enc_buf);
+        pe_set_u32(m_bufs, 16, n);     pe_set_u32(m_bufs, 20, 1); pe_set_u64(m_bufs, 24, enc_buf + hdr_sz);
+        pe_set_u32(m_bufs, 32, trl_sz); pe_set_u32(m_bufs, 36, 6); pe_set_u64(m_bufs, 40, enc_buf + hdr_sz + n);
+        pe_set_u32(m_bufs, 48, 0);     pe_set_u32(m_bufs, 52, 0); pe_set_u64(m_bufs, 56, 0);
+        pe_set_u32(m_desc, 0, 0); pe_set_u32(m_desc, 4, 4); pe_set_u64(m_desc, 8, m_bufs);
+        when EncryptMessage(h_ctx, 0, m_desc, 0) != 0 { rc = -2; break; }
+        int64 tot = _qr_u32_at(m_bufs, 0) + _qr_u32_at(m_bufs, 16) + _qr_u32_at(m_bufs, 32);
+        when http_send_all(sock, enc_buf, tot) != tot { rc = -3; break; }
+        sent = sent + n;
+    }
+    VirtualFree(enc_buf, 0, 32768); VirtualFree(m_desc, 0, 32768); VirtualFree(m_bufs, 0, 32768);
+    when rc != 0 { yield rc; }
+    yield sent;
+}
+
+// Perform Schannel TLS 1.2/1.3 client handshake with REAL OS CA + Hostname validation (NO manual bypass)
+// Returns 0=OK, <0=TLS/cert validation failure
+process _qr_tls_client_handshake(int64 sock, int64 host, int64 h_cred_out, int64 h_ctx_out) -> int64 {
+    int64 scred = VirtualAlloc(0, 128, 12288, 4);
+    pe_set_u32(scred, 0, 4);   // dwVersion = SCHANNEL_CRED_VERSION
+    pe_set_u32(scred, 72, 48); // SCH_CRED_NO_DEFAULT_CREDS(16) | SCH_CRED_AUTO_CRED_VALIDATION(32)
+    int64 ts_exp = VirtualAlloc(0, 16, 12288, 4);
+    int64 acq_rc = AcquireCredentialsHandleA(0, "Microsoft Unified Security Protocol Provider", 2, 0, scred, 0, 0, h_cred_out, ts_exp);
+    VirtualFree(scred, 0, 32768);
+    when acq_rc != 0 { VirtualFree(ts_exp, 0, 32768); yield -10; }
+
+    int64 in_wire = VirtualAlloc(0, 65536, 12288, 4);
+    int64 in_desc = VirtualAlloc(0, 16, 12288, 4);
+    int64 in_bufs = VirtualAlloc(0, 64, 12288, 4);
+    int64 out_desc = VirtualAlloc(0, 16, 12288, 4);
+    int64 out_buf = VirtualAlloc(0, 32, 12288, 4);
+    int64 ctx_attr = VirtualAlloc(0, 16, 12288, 4);
+
+    int64 in_len = 0;
+    int64 has_ctx = 0;
+    int64 done = 0;
+    int64 err = 0;
+    int64 step = 0;
+
+    cycle done == 0 && err == 0 && step < 32 {
+        step = step + 1;
+        pe_set_u32(out_buf, 0, 0); pe_set_u32(out_buf, 4, 2); pe_set_u64(out_buf, 8, 0);
+        pe_set_u32(out_desc, 0, 0); pe_set_u32(out_desc, 4, 1); pe_set_u64(out_desc, 8, out_buf);
+
+        int64 p_in_d = 0;
+        int64 p_old = 0;
+        when has_ctx != 0 {
+            p_old = h_ctx_out;
+            pe_set_u32(in_bufs, 0, in_len); pe_set_u32(in_bufs, 4, 2); pe_set_u64(in_bufs, 8, in_wire);
+            pe_set_u32(in_bufs, 16, 0);     pe_set_u32(in_bufs, 20, 0); pe_set_u64(in_bufs, 24, 0);
+            pe_set_u32(in_desc, 0, 0); pe_set_u32(in_desc, 4, 2); pe_set_u64(in_desc, 8, in_bufs);
+            p_in_d = in_desc;
+        }
+        // 33052 = SEQUENCE_DETECT | REPLAY_DETECT | CONFIDENTIALITY | ALLOCATE_MEMORY | STREAM
+        int64 isc = InitializeSecurityContextA(h_cred_out, p_old, host, 33052, 0, 16, p_in_d, 0, h_ctx_out, out_desc, ctx_attr, ts_exp);
+        int64 isc_u32 = isc & 4294967295;
+        has_ctx = 1;
+
+        int64 out_len = _qr_u32_at(out_buf, 0);
+        int64 out_ptr = _qr_u64_at(out_buf, 8);
+        when out_len > 0 && out_ptr != 0 {
+            int64 sret = http_send_all(sock, out_ptr, out_len);
+            FreeContextBuffer(out_ptr);
+            when sret != out_len { err = -11; }
+        }
+
+        when err == 0 {
+            when isc_u32 == 0 {
+                done = 1;
+            } otherwise {
+                when isc_u32 == 590610 { // SEC_I_CONTINUE_NEEDED
+                    // Preserve SECBUFFER_EXTRA if present, otherwise shift to 0
+                    int64 extra = 0;
+                    when p_in_d != 0 && _qr_u32_at(in_bufs, 20) == 5 {
+                        extra = _qr_u32_at(in_bufs, 16);
+                    }
+                    when extra > 0 && extra < in_len {
+                        int64 k = 0;
+                        int64 src_off = in_len - extra;
+                        cycle k < extra {
+                            pe_set_byte(in_wire, k, pe_get_byte(in_wire, src_off + k));
+                            k = k + 1;
+                        }
+                        in_len = extra;
+                    } otherwise {
+                        in_len = 0;
+                    }
+                    when in_len == 0 {
+                        int64 rn = recv(sock, in_wire, 65000, 0);
+                        when rn <= 0 { err = -12; }
+                        otherwise { in_len = rn; }
+                    }
+                } otherwise {
+                    when isc_u32 == 2148074264 { // SEC_E_INCOMPLETE_MESSAGE
+                        when in_len >= 65000 { err = -13; }
+                        otherwise {
+                            int64 rn2 = recv(sock, in_wire + in_len, 65000 - in_len, 0);
+                            when rn2 <= 0 { err = -14; }
+                            otherwise { in_len = in_len + rn2; }
+                        }
+                    } otherwise {
+                        // Certificate validation failure, untrusted root, wrong host, or handshake abort
+                        err = -15;
+                    }
+                }
+            }
+        }
+    }
+    when done == 0 && err == 0 { err = -16; }
+
+    VirtualFree(ts_exp, 0, 32768); VirtualFree(in_wire, 0, 32768);
+    VirtualFree(in_desc, 0, 32768); VirtualFree(in_bufs, 0, 32768);
+    VirtualFree(out_desc, 0, 32768); VirtualFree(out_buf, 0, 32768);
+    VirtualFree(ctx_attr, 0, 32768);
+    yield err;
+}
+
+process _qr_tls_recv_http(int64 sock, int64 h_ctx, int64 out_buf, int64 out_cap) -> int64 {
+    int64 wire = VirtualAlloc(0, 65536, 12288, 4);
+    int64 m_desc = VirtualAlloc(0, 16, 12288, 4);
+    int64 m_bufs = VirtualAlloc(0, 64, 12288, 4);
+    int64 wlen = 0;
+    int64 pt_len = 0;
+    int64 eof = 0;
+    int64 err = 0;
+
+    cycle eof == 0 && err == 0 {
+        // Check if we already received full HTTP headers + Content-Length
+        int64 he = http_find_header_end(out_buf, pt_len);
+        when he > 0 {
+            int64 cl = http_parse_content_length(out_buf, he);
+            when cl >= 0 && pt_len >= he + cl { break; }
+        }
+        when wlen == 0 {
+            int64 rn = recv(sock, wire, 65000, 0);
+            when rn == 0 { break; }
+            when rn < 0 { err = -20; break; }
+            wlen = rn;
+        }
+        int64 loop_dec = 1;
+        cycle loop_dec == 1 && wlen > 0 && err == 0 {
+            pe_set_u32(m_bufs, 0, wlen); pe_set_u32(m_bufs, 4, 1); pe_set_u64(m_bufs, 8, wire);
+            pe_set_u32(m_bufs, 16, 0); pe_set_u32(m_bufs, 20, 0); pe_set_u64(m_bufs, 24, 0);
+            pe_set_u32(m_bufs, 32, 0); pe_set_u32(m_bufs, 36, 0); pe_set_u64(m_bufs, 40, 0);
+            pe_set_u32(m_bufs, 48, 0); pe_set_u32(m_bufs, 52, 0); pe_set_u64(m_bufs, 56, 0);
+            pe_set_u32(m_desc, 0, 0); pe_set_u32(m_desc, 4, 4); pe_set_u64(m_desc, 8, m_bufs);
+            int64 drc = DecryptMessage(h_ctx, m_desc, 0, 0);
+            int64 du32 = drc & 4294967295;
+            when du32 == 2148074264 { // SEC_E_INCOMPLETE_MESSAGE
+                when wlen >= 65000 { err = -21; break; }
+                int64 rn2 = recv(sock, wire + wlen, 65000 - wlen, 0);
+                when rn2 <= 0 { err = -22; break; }
+                wlen = wlen + rn2;
+            } otherwise {
+                when du32 == 590615 { // SEC_I_CONTEXT_EXPIRED
+                    eof = 1;
+                    loop_dec = 0;
+                } otherwise {
+                    when du32 != 0 { err = -23; loop_dec = 0; }
+                    otherwise {
+                        int64 ex_len = 0;
+                        int64 ex_ptr = 0;
+                        int64 bi = 0;
+                        cycle bi < 4 {
+                            int64 bt = _qr_u32_at(m_bufs, (bi * 16) + 4);
+                            int64 bl = _qr_u32_at(m_bufs, bi * 16);
+                            int64 bp = _qr_u64_at(m_bufs, (bi * 16) + 8);
+                            when bt == 1 && bl > 0 && bp != 0 {
+                                when pt_len + bl >= out_cap { err = -24; break; }
+                                int64 k = 0;
+                                cycle k < bl {
+                                    pe_set_byte(out_buf, pt_len + k, pe_get_byte(bp, k));
+                                    k = k + 1;
+                                }
+                                pt_len = pt_len + bl;
+                            }
+                            when bt == 5 && bl > 0 && bp != 0 {
+                                ex_len = bl; ex_ptr = bp;
+                            }
+                            bi = bi + 1;
+                        }
+                        when ex_len > 0 && ex_ptr != 0 {
+                            int64 k2 = 0;
+                            cycle k2 < ex_len {
+                                pe_set_byte(wire, k2, pe_get_byte(ex_ptr, k2));
+                                k2 = k2 + 1;
+                            }
+                            wlen = ex_len;
+                        } otherwise {
+                            wlen = 0;
+                            loop_dec = 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    pe_set_byte(out_buf, pt_len, 0);
+    VirtualFree(wire, 0, 32768); VirtualFree(m_desc, 0, 32768); VirtualFree(m_bufs, 0, 32768);
+    when err != 0 { yield err; }
+    yield pt_len;
+}
+
+process _qr_tcp_recv_http(int64 sock, int64 out_buf, int64 out_cap, int64 is_req) -> int64 {
+    int64 total = 0;
+    int64 hdr_end = -1;
+    cycle hdr_end < 0 {
+        when total >= out_cap - 1 { yield -21; }
+        int64 n = recv(sock, out_buf + total, (out_cap - 1) - total, 0);
+        when n < 0 { yield -22; }
+        when n == 0 {
+            // Connection closed before full HTTP headers -> malformed/truncated response!
+            yield -23;
+        }
+        total = total + n;
+        hdr_end = http_find_header_end(out_buf, total);
+    }
+    when is_req == 0 {
+        // Validate HTTP/1. response status line
+        when hdr_end < 12 || (_qr_mem_eq(out_buf, 7, "HTTP/1.", 7) == 0) { yield -24; }
+    } otherwise {
+        when hdr_end < 10 { yield -24; }
+    }
+    int64 clen = http_parse_content_length(out_buf, hdr_end);
+    when clen >= 0 {
+        int64 need = hdr_end + clen;
+        when need >= out_cap { yield -25; }
+        cycle total < need {
+            int64 n2 = recv(sock, out_buf + total, need - total, 0);
+            when n2 <= 0 { yield -26; }
+            total = total + n2;
+        }
+    } otherwise {
+        when is_req == 0 {
+            // Response without Content-Length: read until clean EOF
+            cycle total < out_cap - 1 {
+                int64 n3 = recv(sock, out_buf + total, (out_cap - 1) - total, 0);
+                when n3 == 0 { break; }
+                when n3 < 0 { yield -27; }
+                total = total + n3;
+            }
+        }
+    }
+    pe_set_byte(out_buf, total, 0);
+    yield total;
+}
+
+// Execute HTTP/HTTPS request against base_url + path_suffix.
+// Returns 0 if valid HTTP response received (status in status_out, body in resp_body_out, len in rlen_out),
+// or < 0 on invalid URL, connection failure, timeout, TLS/cert failure, or malformed HTTP response.
+process qr_http_request(int64 base_url, int64 method, int64 path_suffix, int64 bearer_tok, int64 body, int64 body_len, int64 resp_body_out, int64 resp_cap, int64 status_out, int64 rlen_out) -> int64 {
+    when _qr_no_ctl_or_dotdot(path_suffix) == 0 { yield -1; }
+    when bearer_tok != 0 && _qr_no_ctl_or_dotdot(bearer_tok) == 0 { yield -1; }
+
+    int64 is_tls_p = VirtualAlloc(0, 16, 12288, 4);
+    int64 port_p = VirtualAlloc(0, 16, 12288, 4);
+    int64 host = VirtualAlloc(0, 256, 12288, 4);
+    int64 bpath = VirtualAlloc(0, 256, 12288, 4);
+    int64 purc = qr_parse_url(base_url, is_tls_p, host, port_p, bpath);
+    int64 is_tls = pe_get_u64(is_tls_p, 0);
+    int64 port = pe_get_u64(port_p, 0);
+    VirtualFree(is_tls_p, 0, 32768); VirtualFree(port_p, 0, 32768);
+    when purc != 0 { VirtualFree(host, 0, 32768); VirtualFree(bpath, 0, 32768); yield -2; }
+
+    int64 sock = qr_tcp_connect(host, port, 5000);
+    when sock < 0 { VirtualFree(host, 0, 32768); VirtualFree(bpath, 0, 32768); yield -3; }
+
+    int64 req_cap = 4096 + body_len;
+    int64 req_buf = VirtualAlloc(0, req_cap, 12288, 4);
+    int64 p = _qr_cat(req_buf, 0, method);
+    p = _qr_cat(req_buf, p, " ");
+    p = _qr_cat(req_buf, p, bpath);
+    p = _qr_cat(req_buf, p, path_suffix);
+    p = _qr_cat(req_buf, p, " HTTP/1.1\r\nHost: ");
+    p = _qr_cat(req_buf, p, host);
+    p = _qr_cat(req_buf, p, ":");
+    p = _qr_cat_u64(req_buf, p, port);
+    p = _qr_cat(req_buf, p, "\r\nUser-Agent: qpk/2.2\r\nConnection: close\r\n");
+    when bearer_tok != 0 && _qr_slen(bearer_tok) > 0 {
+        p = _qr_cat(req_buf, p, "Authorization: Bearer ");
+        p = _qr_cat(req_buf, p, bearer_tok);
+        p = _qr_cat(req_buf, p, "\r\n");
+    }
+    when body != 0 && body_len > 0 {
+        p = _qr_cat(req_buf, p, "Content-Type: application/octet-stream\r\nContent-Length: ");
+        p = _qr_cat_u64(req_buf, p, body_len);
+        p = _qr_cat(req_buf, p, "\r\n");
+    }
+    p = _qr_cat(req_buf, p, "\r\n");
+    when body != 0 && body_len > 0 {
+        p = _qr_cats(req_buf, p, body, body_len);
+    }
+
+    int64 raw_cap = resp_cap + 4096;
+    int64 raw_buf = VirtualAlloc(0, raw_cap, 12288, 4);
+    int64 raw_len = -1;
+
+    when is_tls == 1 {
+        int64 h_cred = VirtualAlloc(0, 32, 12288, 4);
+        int64 h_ctx = VirtualAlloc(0, 32, 12288, 4);
+        int64 hrc = _qr_tls_client_handshake(sock, host, h_cred, h_ctx);
+        when hrc == 0 {
+            int64 sizes = VirtualAlloc(0, 32, 12288, 4);
+            when QueryContextAttributesA(h_ctx, 4, sizes) == 0 {
+                int64 shdr = _qr_u32_at(sizes, 0);
+                int64 strl = _qr_u32_at(sizes, 4);
+                int64 smax = _qr_u32_at(sizes, 8);
+                when _qr_tls_send_all(sock, h_ctx, shdr, strl, smax, req_buf, p) == p {
+                    raw_len = _qr_tls_recv_http(sock, h_ctx, raw_buf, raw_cap);
+                }
+            }
+            VirtualFree(sizes, 0, 32768);
+            DeleteSecurityContext(h_ctx);
+        }
+        FreeCredentialsHandle(h_cred);
+        VirtualFree(h_cred, 0, 32768); VirtualFree(h_ctx, 0, 32768);
+    } otherwise {
+        when http_send_all(sock, req_buf, p) == p {
+            raw_len = _qr_tcp_recv_http(sock, raw_buf, raw_cap, 0);
+        }
+    }
+
+    closesocket(sock);
+    VirtualFree(host, 0, 32768); VirtualFree(bpath, 0, 32768);
+    VirtualFree(req_buf, 0, 32768);
+
+    when raw_len < 12 { VirtualFree(raw_buf, 0, 32768); yield -4; }
+    int64 he = http_find_header_end(raw_buf, raw_len);
+    int64 st = http_parse_status(raw_buf);
+    when he < 12 || _qr_mem_eq(raw_buf, 7, "HTTP/1.", 7) == 0 || st < 100 || st > 599 {
+        VirtualFree(raw_buf, 0, 32768);
+        yield -5;
+    }
+    int64 blen = raw_len - he;
+    int64 cl = http_parse_content_length(raw_buf, he);
+    when cl >= 0 {
+        when blen < cl { VirtualFree(raw_buf, 0, 32768); yield -6; }
+        blen = cl;
+    }
+    when blen >= resp_cap { VirtualFree(raw_buf, 0, 32768); yield -7; }
+    int64 k = 0;
+    cycle k < blen {
+        pe_set_byte(resp_body_out, k, pe_get_byte(raw_buf, he + k));
+        k = k + 1;
+    }
+    pe_set_byte(resp_body_out, blen, 0);
+    pe_set_u64(status_out, 0, st);
+    pe_set_u64(rlen_out, 0, blen);
+    VirtualFree(raw_buf, 0, 32768);
+    yield 0;
+}
+
+// Compute SHA3-256 hex of (buf1 || buf2) in-memory using hardware op=42 keccak_f1600_hw
+process _qr_sha3_pair_mem(int64 buf1, int64 sz1, int64 buf2, int64 sz2, int64 hex_out) -> int64 {
+    int64 tot = sz1 + sz2;
+    int64 pad_sz = ((tot / 136) + 2) * 136;
+    int64 msg = VirtualAlloc(0, pad_sz, 12288, 4);
+    int64 st = VirtualAlloc(0, 512, 12288, 4);
+    pe_set_u64(st, 200, 1); pe_set_u64(st, 208, 32898);
+    pe_set_u64(st, 216, 0 - 9223372036854742902); pe_set_u64(st, 224, 0 - 9223372034707259392);
+    pe_set_u64(st, 232, 32907); pe_set_u64(st, 240, 2147483649);
+    pe_set_u64(st, 248, 0 - 9223372034707259263); pe_set_u64(st, 256, 0 - 9223372036854743031);
+    pe_set_u64(st, 264, 138); pe_set_u64(st, 272, 136);
+    pe_set_u64(st, 280, 2147516425); pe_set_u64(st, 288, 2147483658);
+    pe_set_u64(st, 296, 2147516555); pe_set_u64(st, 304, 0 - 9223372036854775669);
+    pe_set_u64(st, 312, 0 - 9223372036854742903); pe_set_u64(st, 320, 0 - 9223372036854743037);
+    pe_set_u64(st, 328, 0 - 9223372036854743038); pe_set_u64(st, 336, 0 - 9223372036854775680);
+    pe_set_u64(st, 344, 32778); pe_set_u64(st, 352, 0 - 9223372034707292150);
+    pe_set_u64(st, 360, 0 - 9223372034707259263); pe_set_u64(st, 368, 0 - 9223372036854742912);
+    pe_set_u64(st, 376, 2147483649); pe_set_u64(st, 384, 0 - 9223372034707259384);
+    int64 k = 0;
+    cycle k < sz1 { pe_set_byte(msg, k, pe_get_byte(buf1, k)); k = k + 1; }
+    k = 0;
+    cycle k < sz2 { pe_set_byte(msg, sz1 + k, pe_get_byte(buf2, k)); k = k + 1; }
+    pe_set_byte(msg, tot, 6);
+    int64 rem = tot - ((tot / 136) * 136);
+    int64 mlen = tot + (136 - rem);
+    pe_set_byte(msg, mlen - 1, pe_get_byte(msg, mlen - 1) ^ 128);
+    int64 blk = 0;
+    cycle blk < mlen {
+        int64 w = 0;
+        cycle w < 17 {
+            pe_set_u64(st, w * 8, pe_get_u64(st, w * 8) ^ pe_get_u64(msg, blk + (w * 8)));
+            w = w + 1;
+        }
+        keccak_f1600_hw(st);
+        blk = blk + 136;
+    }
+    ed25519_to_hex(st, 32, hex_out);
+    VirtualFree(msg, 0, 32768); VirtualFree(st, 0, 32768);
+    yield 0;
+}
+
+process _qr_parse_u64_dec(int64 s) -> int64 {
+    when s == 0 || pe_get_byte(s, 0) == 0 { yield -1; }
+    int64 v = 0; int64 i = 0;
+    cycle pe_get_byte(s, i) != 0 {
+        int64 c = pe_get_byte(s, i);
+        when c < 48 || c > 57 { yield -1; }
+        v = (v * 10) + (c - 48);
+        i = i + 1;
+    }
+    yield v;
+}
+
+process _qr_extract_bearer(int64 req, int64 he, int64 tok_out, int64 cap) -> int64 {
+    int64 i = 0;
+    cycle i + 21 < he {
+        when (i == 0 || pe_get_byte(req, i - 1) == 10) {
+            when (pe_get_byte(req, i) | 32) == 97 && (pe_get_byte(req, i + 1) | 32) == 117 && (pe_get_byte(req, i + 2) | 32) == 116 && (pe_get_byte(req, i + 3) | 32) == 104 && pe_get_byte(req, i + 13) == 58 {
+                int64 p = i + 14;
+                cycle p < he && pe_get_byte(req, p) == 32 { p = p + 1; }
+                when p + 7 < he && (pe_get_byte(req, p) | 32) == 98 && (pe_get_byte(req, p + 5) | 32) == 114 && pe_get_byte(req, p + 6) == 32 {
+                    p = p + 7;
+                    int64 k = 0;
+                    cycle p < he && pe_get_byte(req, p) != 13 && pe_get_byte(req, p) != 10 && k < cap - 1 {
+                        pe_set_byte(tok_out, k, pe_get_byte(req, p));
+                        k = k + 1; p = p + 1;
+                    }
+                    pe_set_byte(tok_out, k, 0);
+                    yield k;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    pe_set_byte(tok_out, 0, 0);
+    yield -1;
+}
+
+process _qr_send_http_resp(int64 csock, int64 code, int64 ctype, int64 body, int64 blen) -> int64 {
+    int64 hdr = VirtualAlloc(0, 512, 12288, 4);
+    int64 p = _qr_cat(hdr, 0, "HTTP/1.1 ");
+    p = _qr_cat_u64(hdr, p, code);
+    when code == 200 { p = _qr_cat(hdr, p, " OK\r\nContent-Type: "); }
+    otherwise {
+        when code == 401 { p = _qr_cat(hdr, p, " Unauthorized\r\nContent-Type: "); }
+        otherwise {
+            when code == 404 { p = _qr_cat(hdr, p, " Not Found\r\nContent-Type: "); }
+            otherwise { p = _qr_cat(hdr, p, " Bad Request\r\nContent-Type: "); }
+        }
+    }
+    p = _qr_cat(hdr, p, ctype);
+    p = _qr_cat(hdr, p, "\r\nContent-Length: ");
+    p = _qr_cat_u64(hdr, p, blen);
+    p = _qr_cat(hdr, p, "\r\nConnection: close\r\n\r\n");
+    int64 rc = http_send_all(csock, hdr, p);
+    when rc == p && blen > 0 { rc = http_send_all(csock, body, blen); }
+    VirtualFree(hdr, 0, 32768);
+    yield 0;
+}
+
+process _qr_handle_publish_post(int64 csock, int64 req, int64 he, int64 rlen, int64 auth_token) -> int64 {
+    int64 tok = VirtualAlloc(0, 256, 12288, 4);
+    int64 tlen = _qr_extract_bearer(req, he, tok, 256);
+    when auth_token == 0 || _qr_slen(auth_token) == 0 || tlen <= 0 || _qr_cstr_eq(tok, auth_token) == 0 {
+        VirtualFree(tok, 0, 32768);
+        _qr_send_http_resp(csock, 401, "text/plain", "ERR_UNAUTHORIZED", 16);
+        yield 401;
+    }
+    VirtualFree(tok, 0, 32768);
+
+    int64 body = req + he;
+    int64 blen = rlen - he;
+    // Locate double newline separating QPK-PUBLISH-V1 header block from raw binary payloads
+    int64 sep = -1;
+    int64 si = 0;
+    cycle si + 1 < blen {
+        when pe_get_byte(body, si) == 10 && pe_get_byte(body, si + 1) == 10 { sep = si + 2; break; }
+        si = si + 1;
+    }
+    when sep < 10 { _qr_send_http_resp(csock, 400, "text/plain", "ERR_BAD_PUBLISH_HDR", 19); yield 400; }
+
+    int64 pname = VirtualAlloc(0, 128, 12288, 4);
+    int64 pver = VirtualAlloc(0, 128, 12288, 4);
+    int64 psha = VirtualAlloc(0, 128, 12288, 4);
+    int64 pdeps = VirtualAlloc(0, 1024, 12288, 4);
+    int64 ppub = VirtualAlloc(0, 128, 12288, 4);
+    int64 ppk = VirtualAlloc(0, 128, 12288, 4);
+    int64 psig = VirtualAlloc(0, 256, 12288, 4);
+    int64 s_n = VirtualAlloc(0, 64, 12288, 4);
+    int64 s_m = VirtualAlloc(0, 64, 12288, 4);
+    int64 s_s = VirtualAlloc(0, 64, 12288, 4);
+
+    qt_parse_kv(body, sep, "pkg", pname, 128);
+    qt_parse_kv(body, sep, "ver", pver, 128);
+    qt_parse_kv(body, sep, "sha3", psha, 128);
+    when qt_parse_kv(body, sep, "deps", pdeps, 1024) < 0 { pe_set_byte(pdeps, 0, 0); }
+    when qt_parse_kv(body, sep, "pub", ppub, 128) < 0 { pe_set_byte(ppub, 0, 0); }
+    when qt_parse_kv(body, sep, "pk", ppk, 128) < 0 { pe_set_byte(ppk, 0, 0); }
+    when qt_parse_kv(body, sep, "sig", psig, 256) < 0 { pe_set_byte(psig, 0, 0); }
+    qt_parse_kv(body, sep, "pkg_len", s_n, 64);
+    qt_parse_kv(body, sep, "mod_len", s_m, 64);
+    qt_parse_kv(body, sep, "sig_len", s_s, 64);
+
+    int64 n_b = _qr_parse_u64_dec(s_n);
+    int64 m_b = _qr_parse_u64_dec(s_m);
+    int64 s_b = _qr_parse_u64_dec(s_s);
+    int64 code = 200;
+
+    when qt_safe_id(pname) == 0 || qr_safe_ver(pver) == 0 || _qr_slen(psha) != 64 || n_b <= 0 || m_b <= 0 || s_b < 0 || sep + n_b + m_b + s_b != blen {
+        code = 400;
+    }
+
+    int64 calc_sha = VirtualAlloc(0, 128, 12288, 4);
+    when code == 200 {
+        _qr_sha3_pair_mem(body + sep, n_b, body + sep + n_b, m_b, calc_sha);
+        when _qr_mem_eq(calc_sha, 64, psha, 64) == 0 { code = 400; }
+    }
+    // If signature supplied, verify Ed25519 signature over canonical metadata preimage
+    when code == 200 && s_b > 0 {
+        int64 pre = VirtualAlloc(0, 4096, 12288, 4);
+        int64 pk32 = VirtualAlloc(0, 64, 12288, 4);
+        int64 sig64 = VirtualAlloc(0, 128, 12288, 4);
+        int64 plen = qt_build_sig_preimage(ppub, pname, pver, psha, pdeps, ppk, pre);
+        when plen <= 0 || ed25519_from_hex(ppk, pk32, 32) != 0 || ed25519_from_hex(psig, sig64, 64) != 0 {
+            code = 400;
+        } otherwise {
+            when ed25519_verify(pre, plen, pk32, sig64) != 1 { code = 403; }
+        }
+        VirtualFree(pre, 0, 32768); VirtualFree(pk32, 0, 32768); VirtualFree(sig64, 0, 32768);
+    }
+
+    int64 ib = VirtualAlloc(0, 131072, 12288, 4);
+    int64 isz = 0;
+    when code == 200 {
+        isz = _qt_read_all(".qpk_registry\\index.db", ib, 130000);
+        when isz < 0 { isz = _qr_cat(ib, 0, "# QPK_REGISTRY_INDEX_V1\n"); }
+        int64 needle = VirtualAlloc(0, 256, 12288, 4);
+        int64 np = _qr_cat(needle, 0, "PKG|");
+        np = _qr_cat(needle, np, pname); np = _qr_cat(needle, np, "|");
+        np = _qr_cat(needle, np, pver); np = _qr_cat(needle, np, "|");
+        int64 j = 0;
+        cycle j + np <= isz {
+            when _qr_mem_eq(ib + j, np, needle, np) == 1 && (j == 0 || pe_get_byte(ib, j - 1) == 10) {
+                code = 409; break;
+            }
+            j = j + 1;
+        }
+        VirtualFree(needle, 0, 32768);
+    }
+
+    when code == 200 {
+        CreateDirectoryA(".qpk_registry", 0);
+        CreateDirectoryA(".qpk_registry\\store", 0);
+        int64 dir = VirtualAlloc(0, 512, 12288, 4);
+        int64 dp = _qr_cat(dir, 0, ".qpk_registry\\store\\");
+        dp = _qr_cat(dir, dp, pname); dp = _qr_cat(dir, dp, "-"); _qr_cat(dir, dp, pver);
+        CreateDirectoryA(dir, 0);
+
+        int64 fp = VirtualAlloc(0, 512, 12288, 4);
+        dp = _qr_cat(fp, 0, dir); _qr_cat(fp, dp, "\\qadav.pkg");
+        _qt_write_all(fp, body + sep, n_b);
+
+        dp = _qr_cat(fp, 0, dir); dp = _qr_cat(fp, dp, "\\"); dp = _qr_cat(fp, dp, pname); _qr_cat(fp, dp, ".ydv");
+        _qt_write_all(fp, body + sep + n_b, m_b);
+
+        when s_b > 0 {
+            dp = _qr_cat(fp, 0, dir); _qr_cat(fp, dp, "\\qadav.sig");
+            _qt_write_all(fp, body + sep + n_b + m_b, s_b);
+        }
+
+        when isz > 0 && pe_get_byte(ib, isz - 1) != 10 { pe_set_byte(ib, isz, 10); isz = isz + 1; }
+        isz = _qr_cat(ib, isz, "PKG|");
+        isz = _qr_cat(ib, isz, pname); isz = _qr_cat(ib, isz, "|");
+        isz = _qr_cat(ib, isz, pver); isz = _qr_cat(ib, isz, "|");
+        isz = _qr_cat(ib, isz, psha); isz = _qr_cat(ib, isz, "|");
+        isz = _qr_cat(ib, isz, pdeps);
+        when s_b > 0 {
+            isz = _qr_cat(ib, isz, "|"); isz = _qr_cat(ib, isz, ppub);
+            isz = _qr_cat(ib, isz, "|"); isz = _qr_cat(ib, isz, ppk);
+            isz = _qr_cat(ib, isz, "|"); isz = _qr_cat(ib, isz, psig);
+        }
+        pe_set_byte(ib, isz, 10); isz = isz + 1;
+        _qt_write_all(".qpk_registry\\index.db", ib, isz);
+
+        VirtualFree(dir, 0, 32768); VirtualFree(fp, 0, 32768);
+        _qr_send_http_resp(csock, 200, "text/plain", "PUBLISHED", 9);
+    } otherwise {
+        when code == 403 { _qr_send_http_resp(csock, 403, "text/plain", "ERR_BAD_SIG", 11); }
+        otherwise {
+            when code == 409 { _qr_send_http_resp(csock, 409, "text/plain", "ERR_EXISTS", 10); }
+            otherwise { _qr_send_http_resp(csock, 400, "text/plain", "ERR_BAD_PKG", 11); }
+        }
+    }
+
+    VirtualFree(pname, 0, 32768); VirtualFree(pver, 0, 32768); VirtualFree(psha, 0, 32768);
+    VirtualFree(pdeps, 0, 32768); VirtualFree(ppub, 0, 32768); VirtualFree(ppk, 0, 32768);
+    VirtualFree(psig, 0, 32768); VirtualFree(s_n, 0, 32768); VirtualFree(s_m, 0, 32768);
+    VirtualFree(s_s, 0, 32768); VirtualFree(calc_sha, 0, 32768); VirtualFree(ib, 0, 32768);
+    yield code;
+}
+
+process _qr_serve_one_conn(int64 csock, int64 auth_token) -> int64 {
+    _qr_set_socket_timeouts(csock, 5000);
+    int64 cap = 262144;
+    int64 req = VirtualAlloc(0, cap, 12288, 4);
+    int64 rlen = _qr_tcp_recv_http(csock, req, cap, 1);
+    when rlen <= 0 { VirtualFree(req, 0, 32768); yield -1; }
+    int64 he = http_find_header_end(req, rlen);
+    when he < 10 { VirtualFree(req, 0, 32768); yield -1; }
+
+    // Parse request method & path
+    int64 sp1 = 0;
+    cycle sp1 < he && pe_get_byte(req, sp1) != 32 { sp1 = sp1 + 1; }
+    int64 sp2 = sp1 + 1;
+    cycle sp2 < he && pe_get_byte(req, sp2) != 32 { sp2 = sp2 + 1; }
+
+    int64 path = VirtualAlloc(0, 512, 12288, 4);
+    int64 plen = sp2 - (sp1 + 1);
+    when plen > 0 && plen < 500 { _qr_cats(path, 0, req + sp1 + 1, plen); }
+    otherwise { pe_set_byte(path, 0, 0); }
+
+    int64 handled = 0;
+    when sp1 == 4 && _qr_mem_eq(req, 4, "POST", 4) == 1 && _qr_cstr_eq(path, "/v1/publish") == 1 {
+        _qr_handle_publish_post(csock, req, he, rlen, auth_token);
+        handled = 1;
+    }
+    when handled == 0 && sp1 == 3 && _qr_mem_eq(req, 3, "GET", 3) == 1 {
+        when _qr_cstr_eq(path, "/v1/health") == 1 {
+            _qr_send_http_resp(csock, 200, "application/json", "{\"ok\":true}", 11);
+            handled = 1;
+        }
+        when handled == 0 && _qr_cstr_eq(path, "/v1/index") == 1 {
+            int64 ib = VirtualAlloc(0, 131072, 12288, 4);
+            int64 isz = _qt_read_all(".qpk_registry\\index.db", ib, 130000);
+            when isz < 0 { _qr_send_http_resp(csock, 404, "text/plain", "ERR_NO_INDEX", 12); }
+            otherwise { _qr_send_http_resp(csock, 200, "text/plain", ib, isz); }
+            VirtualFree(ib, 0, 32768);
+            handled = 1;
+        }
+        when handled == 0 && plen > 13 && _qr_mem_eq(path, 13, "/v1/packages/", 13) == 1 && _qr_no_ctl_or_dotdot(path) == 1 {
+            // /v1/packages/<name>/<ver>/<kind>
+            int64 q = 13;
+            int64 s1 = q;
+            cycle q < plen && pe_get_byte(path, q) != 47 { q = q + 1; }
+            int64 nm = VirtualAlloc(0, 128, 12288, 4);
+            _qr_cats(nm, 0, path + s1, q - s1);
+            int64 vr = VirtualAlloc(0, 128, 12288, 4);
+            int64 kd = VirtualAlloc(0, 64, 12288, 4);
+            pe_set_byte(vr, 0, 0); pe_set_byte(kd, 0, 0);
+            when q < plen && pe_get_byte(path, q) == 47 {
+                q = q + 1; int64 s2 = q;
+                cycle q < plen && pe_get_byte(path, q) != 47 { q = q + 1; }
+                _qr_cats(vr, 0, path + s2, q - s2);
+                when q < plen && pe_get_byte(path, q) == 47 {
+                    _qr_cats(kd, 0, path + q + 1, plen - (q + 1));
+                }
+            }
+            when qt_safe_id(nm) == 1 && qr_safe_ver(vr) == 1 {
+                int64 fpath = VirtualAlloc(0, 512, 12288, 4);
+                int64 fp = _qr_cat(fpath, 0, ".qpk_registry\\store\\");
+                fp = _qr_cat(fpath, fp, nm); fp = _qr_cat(fpath, fp, "-");
+                fp = _qr_cat(fpath, fp, vr); fp = _qr_cat(fpath, fp, "\\");
+                int64 ok_k = 1;
+                when _qr_cstr_eq(kd, "meta") == 1 { _qr_cat(fpath, fp, "qadav.pkg"); }
+                otherwise {
+                    when _qr_cstr_eq(kd, "module") == 1 {
+                        fp = _qr_cat(fpath, fp, nm); _qr_cat(fpath, fp, ".ydv");
+                    } otherwise {
+                        when _qr_cstr_eq(kd, "sig") == 1 { _qr_cat(fpath, fp, "qadav.sig"); }
+                        otherwise { ok_k = 0; }
+                    }
+                }
+                when ok_k == 1 {
+                    int64 fb = VirtualAlloc(0, 131072, 12288, 4);
+                    int64 fsz = _qt_read_all(fpath, fb, 130000);
+                    when fsz < 0 { _qr_send_http_resp(csock, 404, "text/plain", "ERR_NOT_FOUND", 13); }
+                    otherwise { _qr_send_http_resp(csock, 200, "application/octet-stream", fb, fsz); }
+                    VirtualFree(fb, 0, 32768);
+                } otherwise {
+                    _qr_send_http_resp(csock, 404, "text/plain", "ERR_NOT_FOUND", 13);
+                }
+                VirtualFree(fpath, 0, 32768);
+            } otherwise {
+                _qr_send_http_resp(csock, 400, "text/plain", "ERR_BAD_NAME", 12);
+            }
+            VirtualFree(nm, 0, 32768); VirtualFree(vr, 0, 32768); VirtualFree(kd, 0, 32768);
+            handled = 1;
+        }
+    }
+    when handled == 0 {
+        _qr_send_http_resp(csock, 404, "text/plain", "ERR_NOT_FOUND", 13);
+    }
+
+    VirtualFree(path, 0, 32768);
+    VirtualFree(req, 0, 32768);
+    yield 0;
+}
+
+process qr_serve_loop(int64 port, int64 auth_token, int64 max_reqs, int64 ready_file) -> int64 {
+    int64 wsa = VirtualAlloc(0, 512, 12288, 4);
+    when WSAStartup(514, wsa) != 0 { VirtualFree(wsa, 0, 32768); yield -1; }
+    VirtualFree(wsa, 0, 32768);
+
+    int64 lsock = socket(2, 1, 6);
+    when lsock < 0 { yield -2; }
+    int64 sa = VirtualAlloc(0, 32, 12288, 4);
+    http_fill_sockaddr_ipv4(sa, port, 127, 0, 0, 1);
+    when bind(lsock, sa, 16) != 0 {
+        closesocket(lsock); VirtualFree(sa, 0, 32768); yield -3;
+    }
+    int64 bound_port = port;
+    when bound_port == 0 {
+        int64 hw = LoadLibraryA("ws2_32.dll");
+        int64 p_gsn = GetProcAddress(hw, "getsockname");
+        int64 nlen_b = VirtualAlloc(0, 16, 12288, 4);
+        pe_set_u32(nlen_b, 0, 16);
+        when p_gsn != 0 && call_ptr(p_gsn, lsock, sa, nlen_b, 0, 0, 0, 0, 0) == 0 {
+            bound_port = (pe_get_byte(sa, 2) * 256) + pe_get_byte(sa, 3);
+        }
+        VirtualFree(nlen_b, 0, 32768);
+    }
+    VirtualFree(sa, 0, 32768);
+    when listen(lsock, 8) != 0 { closesocket(lsock); yield -4; }
+
+    when ready_file != 0 && _qr_slen(ready_file) > 0 {
+        int64 pb = VirtualAlloc(0, 32, 12288, 4);
+        int64 pl = _qr_cat_u64(pb, 0, bound_port);
+        _qt_write_all(ready_file, pb, pl);
+        VirtualFree(pb, 0, 32768);
+    }
+
+    int64 served = 0;
+    cycle max_reqs == 0 || served < max_reqs {
+        int64 csock = accept(lsock, 0, 0);
+        when csock < 0 { break; }
+        _qr_serve_one_conn(csock, auth_token);
+        closesocket(csock);
+        served = served + 1;
+    }
+    closesocket(lsock);
+    WSACleanup();
+    yield 0;
+}

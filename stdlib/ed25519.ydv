@@ -1,0 +1,1165 @@
+// stdlib/ed25519.ydv
+// Qadav Standard Library: Pure-Qadav RFC 8032 Ed25519 Digital Signatures + FIPS 180-4 SHA-512
+// Zero C, Zero Go, Zero Python; uses OS BCryptGenRandom only for optional CSPRNG key generation.
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @LoadLibraryA(i64)
+declare i64 @GetProcAddress(i64, i64)
+declare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+// ============================================================================
+// 1. 64-bit Unsigned Bitwise Helpers & FIPS 180-4 SHA-512
+// ============================================================================
+
+process _ed_ushr64⦅int64 x ⸴ int64 n⦆ → int64 ⟦
+    when n ≼ 0 ⟦ yield x · ⟧
+    when n ≽ 64 ⟦ yield 0 · ⟧
+    yield x >> n ·
+⟧
+
+process _ed_sar64⦅int64 x ⸴ int64 n⦆ → int64 ⟦
+    when n ≼ 0 ⟦ yield x · ⟧
+    when n ≽ 64 ⟦ yield 0 ⊖ ((x >> 63) & 1) · ⟧
+    int64 sm ↦ 0 ⊖ ((x >> 63) & 1) ·
+    yield ((x ^ sm) >> n) ^ sm ·
+⟧
+
+process _ed_rotr64⦅int64 x ⸴ int64 n⦆ → int64 ⟦
+    yield (x << (64 ⊖ n)) | _ed_ushr64⦅x ⸴ n⦆ ·
+⟧
+
+process _ed_load_be64⦅int64 p ⸴ int64 off⦆ → int64 ⟦
+    int64 hi ↦ (pe_get_byte⦅p ⸴ off⦆ << 24) | (pe_get_byte⦅p ⸴ off ⊕ 1⦆ << 16) | (pe_get_byte⦅p ⸴ off ⊕ 2⦆ << 8) | pe_get_byte⦅p ⸴ off ⊕ 3⦆ ·
+    int64 lo ↦ (pe_get_byte⦅p ⸴ off ⊕ 4⦆ << 24) | (pe_get_byte⦅p ⸴ off ⊕ 5⦆ << 16) | (pe_get_byte⦅p ⸴ off ⊕ 6⦆ << 8) | pe_get_byte⦅p ⸴ off ⊕ 7⦆ ·
+    yield (hi << 32) | (lo & 4294967295) ·
+⟧
+
+process _ed_store_be64⦅int64 p ⸴ int64 off ⸴ int64 v⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ 8 ⟦
+        int64 sh ↦ (7 ⊖ i) ⊗ 8 ·
+        pe_set_byte⦅p ⸴ off ⊕ i ⸴ _ed_ushr64⦅v ⸴ sh⦆ & 255⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process _ed_sha512_k_lo⦅int64 kbuf⦆ → int64 ⟦
+    pe_set_u64⦅kbuf ⸴ 0 ⸴ 4794697086780616226⦆ · pe_set_u64⦅kbuf ⸴ 8 ⸴ 8158064640168781261⦆ ·
+    pe_set_u64⦅kbuf ⸴ 16 ⸴ (0 ⊖ 5349999486874862801)⦆ · pe_set_u64⦅kbuf ⸴ 24 ⸴ (0 ⊖ 1606136188198331460)⦆ ·
+    pe_set_u64⦅kbuf ⸴ 32 ⸴ 4131703408338449720⦆ · pe_set_u64⦅kbuf ⸴ 40 ⸴ 6480981068601479193⦆ ·
+    pe_set_u64⦅kbuf ⸴ 48 ⸴ (0 ⊖ 7908458776815382629)⦆ · pe_set_u64⦅kbuf ⸴ 56 ⸴ (0 ⊖ 6116909921290321640)⦆ ·
+    pe_set_u64⦅kbuf ⸴ 64 ⸴ (0 ⊖ 2880145864133508542)⦆ · pe_set_u64⦅kbuf ⸴ 72 ⸴ 1334009975649890238⦆ ·
+    pe_set_u64⦅kbuf ⸴ 80 ⸴ 2608012711638119052⦆ · pe_set_u64⦅kbuf ⸴ 88 ⸴ 6128411473006802146⦆ ·
+    pe_set_u64⦅kbuf ⸴ 96 ⸴ 8268148722764581231⦆ · pe_set_u64⦅kbuf ⸴ 104 ⸴ (0 ⊖ 9160688886553864527)⦆ ·
+    pe_set_u64⦅kbuf ⸴ 112 ⸴ (0 ⊖ 7215885187991268811)⦆ · pe_set_u64⦅kbuf ⸴ 120 ⸴ (0 ⊖ 4495734319001033068)⦆ ·
+    pe_set_u64⦅kbuf ⸴ 128 ⸴ (0 ⊖ 1973867731355612462)⦆ · pe_set_u64⦅kbuf ⸴ 136 ⸴ (0 ⊖ 1171420211273849373)⦆ ·
+    pe_set_u64⦅kbuf ⸴ 144 ⸴ 1135362057144423861⦆ · pe_set_u64⦅kbuf ⸴ 152 ⸴ 2597628984639134821⦆ ·
+    pe_set_u64⦅kbuf ⸴ 160 ⸴ 3308224258029322869⦆ · pe_set_u64⦅kbuf ⸴ 168 ⸴ 5365058923640841347⦆ ·
+    pe_set_u64⦅kbuf ⸴ 176 ⸴ 6679025012923562964⦆ · pe_set_u64⦅kbuf ⸴ 184 ⸴ 8573033837759648693⦆ ·
+    pe_set_u64⦅kbuf ⸴ 192 ⸴ (0 ⊖ 7476448914759557205)⦆ · pe_set_u64⦅kbuf ⸴ 200 ⸴ (0 ⊖ 6327057829258317296)⦆ ·
+    pe_set_u64⦅kbuf ⸴ 208 ⸴ (0 ⊖ 5763719355590565569)⦆ · pe_set_u64⦅kbuf ⸴ 216 ⸴ (0 ⊖ 4658551843659510044)⦆ ·
+    pe_set_u64⦅kbuf ⸴ 224 ⸴ (0 ⊖ 4116276920077217854)⦆ · pe_set_u64⦅kbuf ⸴ 232 ⸴ (0 ⊖ 3051310485924567259)⦆ ·
+    pe_set_u64⦅kbuf ⸴ 240 ⸴ 489312712824947311⦆ · pe_set_u64⦅kbuf ⸴ 248 ⸴ 1452737877330783856⦆ ·
+    pe_set_u64⦅kbuf ⸴ 256 ⸴ 2861767655752347644⦆ · pe_set_u64⦅kbuf ⸴ 264 ⸴ 3322285676063803686⦆ ·
+    pe_set_u64⦅kbuf ⸴ 272 ⸴ 5560940570517711597⦆ · pe_set_u64⦅kbuf ⸴ 280 ⸴ 5996557281743188959⦆ ·
+    pe_set_u64⦅kbuf ⸴ 288 ⸴ 7280758554555802590⦆ · pe_set_u64⦅kbuf ⸴ 296 ⸴ 8532644243296465576⦆ ·
+    pe_set_u64⦅kbuf ⸴ 304 ⸴ (0 ⊖ 9096487096722542874)⦆ · pe_set_u64⦅kbuf ⸴ 312 ⸴ (0 ⊖ 7894198246740708037)⦆ ·
+    yield 0 ·
+⟧
+
+process _ed_sha512_k_hi⦅int64 kbuf⦆ → int64 ⟦
+    pe_set_u64⦅kbuf ⸴ 320 ⸴ (0 ⊖ 6719396339535248540)⦆ · pe_set_u64⦅kbuf ⸴ 328 ⸴ (0 ⊖ 6333637450476146687)⦆ ·
+    pe_set_u64⦅kbuf ⸴ 336 ⸴ (0 ⊖ 4446306890439682159)⦆ · pe_set_u64⦅kbuf ⸴ 344 ⸴ (0 ⊖ 4076793802049405392)⦆ ·
+    pe_set_u64⦅kbuf ⸴ 352 ⸴ (0 ⊖ 3345356375505022440)⦆ · pe_set_u64⦅kbuf ⸴ 360 ⸴ (0 ⊖ 2983346525034927856)⦆ ·
+    pe_set_u64⦅kbuf ⸴ 368 ⸴ (0 ⊖ 860691631967231958)⦆ · pe_set_u64⦅kbuf ⸴ 376 ⸴ 1182934255886127544⦆ ·
+    pe_set_u64⦅kbuf ⸴ 384 ⸴ 1847814050463011016⦆ · pe_set_u64⦅kbuf ⸴ 392 ⸴ 2177327727835720531⦆ ·
+    pe_set_u64⦅kbuf ⸴ 400 ⸴ 2830643537854262169⦆ · pe_set_u64⦅kbuf ⸴ 408 ⸴ 3796741975233480872⦆ ·
+    pe_set_u64⦅kbuf ⸴ 416 ⸴ 4115178125766777443⦆ · pe_set_u64⦅kbuf ⸴ 424 ⸴ 5681478168544905931⦆ ·
+    pe_set_u64⦅kbuf ⸴ 432 ⸴ 6601373596472566643⦆ · pe_set_u64⦅kbuf ⸴ 440 ⸴ 7507060721942968483⦆ ·
+    pe_set_u64⦅kbuf ⸴ 448 ⸴ 8399075790359081724⦆ · pe_set_u64⦅kbuf ⸴ 456 ⸴ 8693463985226723168⦆ ·
+    pe_set_u64⦅kbuf ⸴ 464 ⸴ (0 ⊖ 8878714635349349518)⦆ · pe_set_u64⦅kbuf ⸴ 472 ⸴ (0 ⊖ 8302665154208450068)⦆ ·
+    pe_set_u64⦅kbuf ⸴ 480 ⸴ (0 ⊖ 8016688836872298968)⦆ · pe_set_u64⦅kbuf ⸴ 488 ⸴ (0 ⊖ 6606660893046293015)⦆ ·
+    pe_set_u64⦅kbuf ⸴ 496 ⸴ (0 ⊖ 4685533653050689259)⦆ · pe_set_u64⦅kbuf ⸴ 504 ⸴ (0 ⊖ 4147400797238176981)⦆ ·
+    pe_set_u64⦅kbuf ⸴ 512 ⸴ (0 ⊖ 3880063495543823972)⦆ · pe_set_u64⦅kbuf ⸴ 520 ⸴ (0 ⊖ 3348786107499101689)⦆ ·
+    pe_set_u64⦅kbuf ⸴ 528 ⸴ (0 ⊖ 1523767162380948706)⦆ · pe_set_u64⦅kbuf ⸴ 536 ⸴ (0 ⊖ 757361751448694408)⦆ ·
+    pe_set_u64⦅kbuf ⸴ 544 ⸴ 500013540394364858⦆ · pe_set_u64⦅kbuf ⸴ 552 ⸴ 748580250866718886⦆ ·
+    pe_set_u64⦅kbuf ⸴ 560 ⸴ 1242879168328830382⦆ · pe_set_u64⦅kbuf ⸴ 568 ⸴ 1977374033974150939⦆ ·
+    pe_set_u64⦅kbuf ⸴ 576 ⸴ 2944078676154940804⦆ · pe_set_u64⦅kbuf ⸴ 584 ⸴ 3659926193048069267⦆ ·
+    pe_set_u64⦅kbuf ⸴ 592 ⸴ 4368137639120453308⦆ · pe_set_u64⦅kbuf ⸴ 600 ⸴ 4836135668995329356⦆ ·
+    pe_set_u64⦅kbuf ⸴ 608 ⸴ 5532061633213252278⦆ · pe_set_u64⦅kbuf ⸴ 616 ⸴ 6448918945643986474⦆ ·
+    pe_set_u64⦅kbuf ⸴ 624 ⸴ 6902733635092675308⦆ · pe_set_u64⦅kbuf ⸴ 632 ⸴ 7801388544844847127⦆ ·
+    yield 0 ·
+⟧
+
+process _ed_sha512_compress⦅int64 st ⸴ int64 blk ⸴ int64 kbuf ⸴ int64 wbuf⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ 16 ⟦
+        pe_set_u64⦅wbuf ⸴ i << 3 ⸴ _ed_load_be64⦅blk ⸴ i << 3⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    cycle i ≺ 80 ⟦
+        int64 wm2 ↦ pe_get_u64⦅wbuf ⸴ (i ⊖ 2) << 3⦆ ·
+        int64 wm15 ↦ pe_get_u64⦅wbuf ⸴ (i ⊖ 15) << 3⦆ ·
+        int64 s0 ↦ _ed_rotr64⦅wm15 ⸴ 1⦆ ^ _ed_rotr64⦅wm15 ⸴ 8⦆ ^ _ed_ushr64⦅wm15 ⸴ 7⦆ ·
+        int64 s1 ↦ _ed_rotr64⦅wm2 ⸴ 19⦆ ^ _ed_rotr64⦅wm2 ⸴ 61⦆ ^ _ed_ushr64⦅wm2 ⸴ 6⦆ ·
+        int64 wv ↦ pe_get_u64⦅wbuf ⸴ (i ⊖ 16) << 3⦆ ⊕ s0 ⊕ pe_get_u64⦅wbuf ⸴ (i ⊖ 7) << 3⦆ ⊕ s1 ·
+        pe_set_u64⦅wbuf ⸴ i << 3 ⸴ wv⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    int64 a ↦ pe_get_u64⦅st ⸴ 0⦆ · int64 b ↦ pe_get_u64⦅st ⸴ 8⦆ ·
+    int64 c ↦ pe_get_u64⦅st ⸴ 16⦆ · int64 d ↦ pe_get_u64⦅st ⸴ 24⦆ ·
+    int64 e ↦ pe_get_u64⦅st ⸴ 32⦆ · int64 f ↦ pe_get_u64⦅st ⸴ 40⦆ ·
+    int64 g ↦ pe_get_u64⦅st ⸴ 48⦆ · int64 h ↦ pe_get_u64⦅st ⸴ 56⦆ ·
+    i ← 0 ·
+    cycle i ≺ 80 ⟦
+        int64 S1 ↦ _ed_rotr64⦅e ⸴ 14⦆ ^ _ed_rotr64⦅e ⸴ 18⦆ ^ _ed_rotr64⦅e ⸴ 41⦆ ·
+        int64 ch ↦ (e & f) ^ ((e ^ (0 ⊖ 1)) & g) ·
+        int64 t1 ↦ h ⊕ S1 ⊕ ch ⊕ pe_get_u64⦅kbuf ⸴ i << 3⦆ ⊕ pe_get_u64⦅wbuf ⸴ i << 3⦆ ·
+        int64 S0 ↦ _ed_rotr64⦅a ⸴ 28⦆ ^ _ed_rotr64⦅a ⸴ 34⦆ ^ _ed_rotr64⦅a ⸴ 39⦆ ·
+        int64 maj ↦ (a & b) ^ (a & c) ^ (b & c) ·
+        int64 t2 ↦ S0 ⊕ maj ·
+        h ← g · g ← f · f ← e · e ← d ⊕ t1 ·
+        d ← c · c ← b · b ← a · a ← t1 ⊕ t2 ·
+        i ← i ⊕ 1 ·
+    ⟧
+    pe_set_u64⦅st ⸴ 0 ⸴ pe_get_u64⦅st ⸴ 0⦆ ⊕ a⦆ · pe_set_u64⦅st ⸴ 8 ⸴ pe_get_u64⦅st ⸴ 8⦆ ⊕ b⦆ ·
+    pe_set_u64⦅st ⸴ 16 ⸴ pe_get_u64⦅st ⸴ 16⦆ ⊕ c⦆ · pe_set_u64⦅st ⸴ 24 ⸴ pe_get_u64⦅st ⸴ 24⦆ ⊕ d⦆ ·
+    pe_set_u64⦅st ⸴ 32 ⸴ pe_get_u64⦅st ⸴ 32⦆ ⊕ e⦆ · pe_set_u64⦅st ⸴ 40 ⸴ pe_get_u64⦅st ⸴ 40⦆ ⊕ f⦆ ·
+    pe_set_u64⦅st ⸴ 48 ⸴ pe_get_u64⦅st ⸴ 48⦆ ⊕ g⦆ · pe_set_u64⦅st ⸴ 56 ⸴ pe_get_u64⦅st ⸴ 56⦆ ⊕ h⦆ ·
+    yield 0 ·
+⟧
+
+process sha512_bytes⦅int64 msg ⸴ int64 len ⸴ int64 out64⦆ → int64 ⟦
+    when len ≺ 0 ∨ out64 ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when len ≻ 0 ∧ msg ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 scratch ↦ VirtualAlloc⦅0 ⸴ 2048 ⸴ 12288 ⸴ 4⦆ ·
+    when scratch ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 st ↦ scratch ·
+    int64 blk ↦ scratch ⊕ 64 ·
+    int64 kbuf ↦ scratch ⊕ 256 ·
+    int64 wbuf ↦ scratch ⊕ 960 ·
+    _ed_sha512_k_lo⦅kbuf⦆ ·
+    _ed_sha512_k_hi⦅kbuf⦆ ·
+    pe_set_u64⦅st ⸴ 0 ⸴ 7640891576956012808⦆ ·
+    pe_set_u64⦅st ⸴ 8 ⸴ (0 ⊖ 4942790177534073029)⦆ ·
+    pe_set_u64⦅st ⸴ 16 ⸴ 4354685564936845355⦆ ·
+    pe_set_u64⦅st ⸴ 24 ⸴ (0 ⊖ 6534734903238641935)⦆ ·
+    pe_set_u64⦅st ⸴ 32 ⸴ 5840696475078001361⦆ ·
+    pe_set_u64⦅st ⸴ 40 ⸴ (0 ⊖ 7276294671716946913)⦆ ·
+    pe_set_u64⦅st ⸴ 48 ⸴ 2270897969802886507⦆ ·
+    pe_set_u64⦅st ⸴ 56 ⸴ 6620516959819538809⦆ ·
+
+    int64 pos ↦ 0 ·
+    cycle (pos ⊕ 128) ≼ len ⟦
+        _ed_sha512_compress⦅st ⸴ msg ⊕ pos ⸴ kbuf ⸴ wbuf⦆ ·
+        pos ← pos ⊕ 128 ·
+    ⟧
+    int64 rem ↦ len ⊖ pos ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 128 ⟦ pe_set_byte⦅blk ⸴ i ⸴ 0⦆ · i ← i ⊕ 1 · ⟧
+    i ← 0 ·
+    cycle i ≺ rem ⟦ pe_set_byte⦅blk ⸴ i ⸴ pe_get_byte⦅msg ⸴ pos ⊕ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    pe_set_byte⦅blk ⸴ rem ⸴ 128⦆ ·
+    when rem ≽ 112 ⟦
+        _ed_sha512_compress⦅st ⸴ blk ⸴ kbuf ⸴ wbuf⦆ ·
+        i ← 0 ·
+        cycle i ≺ 128 ⟦ pe_set_byte⦅blk ⸴ i ⸴ 0⦆ · i ← i ⊕ 1 · ⟧
+    ⟧
+    _ed_store_be64⦅blk ⸴ 112 ⸴ 0⦆ ·
+    _ed_store_be64⦅blk ⸴ 120 ⸴ len ⊗ 8⦆ ·
+    _ed_sha512_compress⦅st ⸴ blk ⸴ kbuf ⸴ wbuf⦆ ·
+
+    i ← 0 ·
+    cycle i ≺ 8 ⟦
+        _ed_store_be64⦅out64 ⸴ i << 3 ⸴ pe_get_u64⦅st ⸴ i << 3⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    VirtualFree⦅scratch ⸴ 0 ⸴ 32768⦆ ·
+    yield 0 ·
+⟧
+
+// ============================================================================
+// 2. GF(2^255 - 19) Field Arithmetic (10 signed int64 limbs = 80 bytes)
+// ============================================================================
+
+process _fe_0⦅int64 h⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ 10 ⟦ pe_set_u64⦅h ⸴ i << 3 ⸴ 0⦆ · i ← i ⊕ 1 · ⟧
+    yield 0 ·
+⟧
+
+process _fe_1⦅int64 h⦆ → int64 ⟦
+    _fe_0⦅h⦆ ·
+    pe_set_u64⦅h ⸴ 0 ⸴ 1⦆ ·
+    yield 0 ·
+⟧
+
+process _fe_copy⦅int64 h ⸴ int64 f⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ 10 ⟦ pe_set_u64⦅h ⸴ i << 3 ⸴ pe_get_u64⦅f ⸴ i << 3⦆⦆ · i ← i ⊕ 1 · ⟧
+    yield 0 ·
+⟧
+
+process _fe_cmov⦅int64 f ⸴ int64 g ⸴ int64 b⦆ → int64 ⟦
+    int64 mask ↦ 0 ⊖ b ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 10 ⟦
+        int64 fi ↦ pe_get_u64⦅f ⸴ i << 3⦆ ·
+        int64 gi ↦ pe_get_u64⦅g ⸴ i << 3⦆ ·
+        pe_set_u64⦅f ⸴ i << 3 ⸴ fi ^ ((fi ^ gi) & mask)⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process _fe_add⦅int64 h ⸴ int64 f ⸴ int64 g⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ 10 ⟦
+        pe_set_u64⦅h ⸴ i << 3 ⸴ pe_get_u64⦅f ⸴ i << 3⦆ ⊕ pe_get_u64⦅g ⸴ i << 3⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process _fe_sub⦅int64 h ⸴ int64 f ⸴ int64 g⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ 10 ⟦
+        pe_set_u64⦅h ⸴ i << 3 ⸴ pe_get_u64⦅f ⸴ i << 3⦆ ⊖ pe_get_u64⦅g ⸴ i << 3⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process _fe_neg⦅int64 h ⸴ int64 f⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ 10 ⟦
+        pe_set_u64⦅h ⸴ i << 3 ⸴ 0 ⊖ pe_get_u64⦅f ⸴ i << 3⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process _fe_load3⦅int64 p⦆ → int64 ⟦
+    yield pe_get_byte⦅p ⸴ 0⦆ | (pe_get_byte⦅p ⸴ 1⦆ << 8) | (pe_get_byte⦅p ⸴ 2⦆ << 16) ·
+⟧
+
+process _fe_load4⦅int64 p⦆ → int64 ⟦
+    yield pe_get_byte⦅p ⸴ 0⦆ | (pe_get_byte⦅p ⸴ 1⦆ << 8) | (pe_get_byte⦅p ⸴ 2⦆ << 16) | (pe_get_byte⦅p ⸴ 3⦆ << 24) ·
+⟧
+
+process _fe_carry⦅int64 f⦆ → int64 ⟦
+    int64 h0 ↦ pe_get_u64⦅f ⸴ 0⦆ · int64 h1 ↦ pe_get_u64⦅f ⸴ 8⦆ ·
+    int64 h2 ↦ pe_get_u64⦅f ⸴ 16⦆ · int64 h3 ↦ pe_get_u64⦅f ⸴ 24⦆ ·
+    int64 h4 ↦ pe_get_u64⦅f ⸴ 32⦆ · int64 h5 ↦ pe_get_u64⦅f ⸴ 40⦆ ·
+    int64 h6 ↦ pe_get_u64⦅f ⸴ 48⦆ · int64 h7 ↦ pe_get_u64⦅f ⸴ 56⦆ ·
+    int64 h8 ↦ pe_get_u64⦅f ⸴ 64⦆ · int64 h9 ↦ pe_get_u64⦅f ⸴ 72⦆ ·
+
+    int64 c0 ↦ _ed_sar64⦅h0 ⊕ 33554432 ⸴ 26⦆ · h1 ← h1 ⊕ c0 · h0 ← h0 ⊖ (c0 << 26) ·
+    int64 c4 ↦ _ed_sar64⦅h4 ⊕ 33554432 ⸴ 26⦆ · h5 ← h5 ⊕ c4 · h4 ← h4 ⊖ (c4 << 26) ·
+    int64 c1 ↦ _ed_sar64⦅h1 ⊕ 16777216 ⸴ 25⦆ · h2 ← h2 ⊕ c1 · h1 ← h1 ⊖ (c1 << 25) ·
+    int64 c5 ↦ _ed_sar64⦅h5 ⊕ 16777216 ⸴ 25⦆ · h6 ← h6 ⊕ c5 · h5 ← h5 ⊖ (c5 << 25) ·
+    int64 c2 ↦ _ed_sar64⦅h2 ⊕ 33554432 ⸴ 26⦆ · h3 ← h3 ⊕ c2 · h2 ← h2 ⊖ (c2 << 26) ·
+    int64 c6 ↦ _ed_sar64⦅h6 ⊕ 33554432 ⸴ 26⦆ · h7 ← h7 ⊕ c6 · h6 ← h6 ⊖ (c6 << 26) ·
+    int64 c3 ↦ _ed_sar64⦅h3 ⊕ 16777216 ⸴ 25⦆ · h4 ← h4 ⊕ c3 · h3 ← h3 ⊖ (c3 << 25) ·
+    int64 c7 ↦ _ed_sar64⦅h7 ⊕ 16777216 ⸴ 25⦆ · h8 ← h8 ⊕ c7 · h7 ← h7 ⊖ (c7 << 25) ·
+    int64 c4b ↦ _ed_sar64⦅h4 ⊕ 33554432 ⸴ 26⦆ · h5 ← h5 ⊕ c4b · h4 ← h4 ⊖ (c4b << 26) ·
+    int64 c8 ↦ _ed_sar64⦅h8 ⊕ 33554432 ⸴ 26⦆ · h9 ← h9 ⊕ c8 · h8 ← h8 ⊖ (c8 << 26) ·
+    int64 c9 ↦ _ed_sar64⦅h9 ⊕ 16777216 ⸴ 25⦆ · h0 ← h0 ⊕ (c9 ⊗ 19) · h9 ← h9 ⊖ (c9 << 25) ·
+    int64 c0b ↦ _ed_sar64⦅h0 ⊕ 33554432 ⸴ 26⦆ · h1 ← h1 ⊕ c0b · h0 ← h0 ⊖ (c0b << 26) ·
+
+    pe_set_u64⦅f ⸴ 0 ⸴ h0⦆ · pe_set_u64⦅f ⸴ 8 ⸴ h1⦆ ·
+    pe_set_u64⦅f ⸴ 16 ⸴ h2⦆ · pe_set_u64⦅f ⸴ 24 ⸴ h3⦆ ·
+    pe_set_u64⦅f ⸴ 32 ⸴ h4⦆ · pe_set_u64⦅f ⸴ 40 ⸴ h5⦆ ·
+    pe_set_u64⦅f ⸴ 48 ⸴ h6⦆ · pe_set_u64⦅f ⸴ 56 ⸴ h7⦆ ·
+    pe_set_u64⦅f ⸴ 64 ⸴ h8⦆ · pe_set_u64⦅f ⸴ 72 ⸴ h9⦆ ·
+    yield 0 ·
+⟧
+
+process _fe_frombytes⦅int64 h ⸴ int64 s⦆ → int64 ⟦
+    pe_set_u64⦅h ⸴ 0 ⸴ _fe_load4⦅s⦆⦆ ·
+    pe_set_u64⦅h ⸴ 8 ⸴ _fe_load3⦅s ⊕ 4⦆ << 6⦆ ·
+    pe_set_u64⦅h ⸴ 16 ⸴ _fe_load3⦅s ⊕ 7⦆ << 5⦆ ·
+    pe_set_u64⦅h ⸴ 24 ⸴ _fe_load3⦅s ⊕ 10⦆ << 3⦆ ·
+    pe_set_u64⦅h ⸴ 32 ⸴ _fe_load3⦅s ⊕ 13⦆ << 2⦆ ·
+    pe_set_u64⦅h ⸴ 40 ⸴ _fe_load4⦅s ⊕ 16⦆⦆ ·
+    pe_set_u64⦅h ⸴ 48 ⸴ _fe_load3⦅s ⊕ 20⦆ << 7⦆ ·
+    pe_set_u64⦅h ⸴ 56 ⸴ _fe_load3⦅s ⊕ 23⦆ << 5⦆ ·
+    pe_set_u64⦅h ⸴ 64 ⸴ _fe_load3⦅s ⊕ 26⦆ << 4⦆ ·
+    pe_set_u64⦅h ⸴ 72 ⸴ (_fe_load3⦅s ⊕ 29⦆ & 8388607) << 2⦆ ·
+    _fe_carry⦅h⦆ ·
+    yield 0 ·
+⟧
+
+process _fe_tobytes⦅int64 s ⸴ int64 h⦆ → int64 ⟦
+    int64 h0 ↦ pe_get_u64⦅h ⸴ 0⦆ · int64 h1 ↦ pe_get_u64⦅h ⸴ 8⦆ ·
+    int64 h2 ↦ pe_get_u64⦅h ⸴ 16⦆ · int64 h3 ↦ pe_get_u64⦅h ⸴ 24⦆ ·
+    int64 h4 ↦ pe_get_u64⦅h ⸴ 32⦆ · int64 h5 ↦ pe_get_u64⦅h ⸴ 40⦆ ·
+    int64 h6 ↦ pe_get_u64⦅h ⸴ 48⦆ · int64 h7 ↦ pe_get_u64⦅h ⸴ 56⦆ ·
+    int64 h8 ↦ pe_get_u64⦅h ⸴ 64⦆ · int64 h9 ↦ pe_get_u64⦅h ⸴ 72⦆ ·
+
+    // Sequential signed-floor carry pass 1 & 2 -> all limbs strictly in [0 .. radix-1]
+    int64 carry9 ↦ _ed_sar64⦅h9 ⸴ 25⦆ · h0 ← h0 ⊕ (carry9 ⊗ 19) · h9 ← h9 ⊖ (carry9 << 25) ·
+    int64 carry0 ↦ _ed_sar64⦅h0 ⸴ 26⦆ · h1 ← h1 ⊕ carry0 · h0 ← h0 ⊖ (carry0 << 26) ·
+    int64 carry1 ↦ _ed_sar64⦅h1 ⸴ 25⦆ · h2 ← h2 ⊕ carry1 · h1 ← h1 ⊖ (carry1 << 25) ·
+    int64 carry2 ↦ _ed_sar64⦅h2 ⸴ 26⦆ · h3 ← h3 ⊕ carry2 · h2 ← h2 ⊖ (carry2 << 26) ·
+    int64 carry3 ↦ _ed_sar64⦅h3 ⸴ 25⦆ · h4 ← h4 ⊕ carry3 · h3 ← h3 ⊖ (carry3 << 25) ·
+    int64 carry4 ↦ _ed_sar64⦅h4 ⸴ 26⦆ · h5 ← h5 ⊕ carry4 · h4 ← h4 ⊖ (carry4 << 26) ·
+    int64 carry5 ↦ _ed_sar64⦅h5 ⸴ 25⦆ · h6 ← h6 ⊕ carry5 · h5 ← h5 ⊖ (carry5 << 25) ·
+    int64 carry6 ↦ _ed_sar64⦅h6 ⸴ 26⦆ · h7 ← h7 ⊕ carry6 · h6 ← h6 ⊖ (carry6 << 26) ·
+    int64 carry7 ↦ _ed_sar64⦅h7 ⸴ 25⦆ · h8 ← h8 ⊕ carry7 · h7 ← h7 ⊖ (carry7 << 25) ·
+    int64 carry8 ↦ _ed_sar64⦅h8 ⸴ 26⦆ · h9 ← h9 ⊕ carry8 · h8 ← h8 ⊖ (carry8 << 26) ·
+    int64 c9b ↦ _ed_sar64⦅h9 ⸴ 25⦆ · h0 ← h0 ⊕ (c9b ⊗ 19) · h9 ← h9 ⊖ (c9b << 25) ·
+    int64 c0b ↦ _ed_sar64⦅h0 ⸴ 26⦆ · h1 ← h1 ⊕ c0b · h0 ← h0 ⊖ (c0b << 26) ·
+    carry1 ← _ed_sar64⦅h1 ⸴ 25⦆ · h2 ← h2 ⊕ carry1 · h1 ← h1 ⊖ (carry1 << 25) ·
+    carry2 ← _ed_sar64⦅h2 ⸴ 26⦆ · h3 ← h3 ⊕ carry2 · h2 ← h2 ⊖ (carry2 << 26) ·
+    carry3 ← _ed_sar64⦅h3 ⸴ 25⦆ · h4 ← h4 ⊕ carry3 · h3 ← h3 ⊖ (carry3 << 25) ·
+    carry4 ← _ed_sar64⦅h4 ⸴ 26⦆ · h5 ← h5 ⊕ carry4 · h4 ← h4 ⊖ (carry4 << 26) ·
+    carry5 ← _ed_sar64⦅h5 ⸴ 25⦆ · h6 ← h6 ⊕ carry5 · h5 ← h5 ⊖ (carry5 << 25) ·
+    carry6 ← _ed_sar64⦅h6 ⸴ 26⦆ · h7 ← h7 ⊕ carry6 · h6 ← h6 ⊖ (carry6 << 26) ·
+    carry7 ← _ed_sar64⦅h7 ⸴ 25⦆ · h8 ← h8 ⊕ carry7 · h7 ← h7 ⊖ (carry7 << 25) ·
+    carry8 ← _ed_sar64⦅h8 ⸴ 26⦆ · h9 ← h9 ⊕ carry8 · h8 ← h8 ⊖ (carry8 << 26) ·
+    int64 q ↦ _ed_sar64⦅h0 ⊕ 19 ⸴ 26⦆ ·
+    q ← _ed_sar64⦅h1 ⊕ q ⸴ 25⦆ · q ← _ed_sar64⦅h2 ⊕ q ⸴ 26⦆ · q ← _ed_sar64⦅h3 ⊕ q ⸴ 25⦆ · q ← _ed_sar64⦅h4 ⊕ q ⸴ 26⦆ ·
+    q ← _ed_sar64⦅h5 ⊕ q ⸴ 25⦆ · q ← _ed_sar64⦅h6 ⊕ q ⸴ 26⦆ · q ← _ed_sar64⦅h7 ⊕ q ⸴ 25⦆ · q ← _ed_sar64⦅h8 ⊕ q ⸴ 26⦆ ·
+    q ← _ed_sar64⦅h9 ⊕ q ⸴ 25⦆ ·
+
+    h0 ← h0 ⊕ (19 ⊗ q) ·
+    carry0 ← _ed_sar64⦅h0 ⸴ 26⦆ · h1 ← h1 ⊕ carry0 · h0 ← h0 ⊖ (carry0 << 26) ·
+    carry1 ← _ed_sar64⦅h1 ⸴ 25⦆ · h2 ← h2 ⊕ carry1 · h1 ← h1 ⊖ (carry1 << 25) ·
+    carry2 ← _ed_sar64⦅h2 ⸴ 26⦆ · h3 ← h3 ⊕ carry2 · h2 ← h2 ⊖ (carry2 << 26) ·
+    carry3 ← _ed_sar64⦅h3 ⸴ 25⦆ · h4 ← h4 ⊕ carry3 · h3 ← h3 ⊖ (carry3 << 25) ·
+    carry4 ← _ed_sar64⦅h4 ⸴ 26⦆ · h5 ← h5 ⊕ carry4 · h4 ← h4 ⊖ (carry4 << 26) ·
+    carry5 ← _ed_sar64⦅h5 ⸴ 25⦆ · h6 ← h6 ⊕ carry5 · h5 ← h5 ⊖ (carry5 << 25) ·
+    carry6 ← _ed_sar64⦅h6 ⸴ 26⦆ · h7 ← h7 ⊕ carry6 · h6 ← h6 ⊖ (carry6 << 26) ·
+    carry7 ← _ed_sar64⦅h7 ⸴ 25⦆ · h8 ← h8 ⊕ carry7 · h7 ← h7 ⊖ (carry7 << 25) ·
+    carry8 ← _ed_sar64⦅h8 ⸴ 26⦆ · h9 ← h9 ⊕ carry8 · h8 ← h8 ⊖ (carry8 << 26) ·
+    h9 ← h9 ⊖ (q << 25) ·
+
+    pe_set_byte⦅s ⸴ 0 ⸴ h0 & 255⦆ · pe_set_byte⦅s ⸴ 1 ⸴ (h0 >> 8) & 255⦆ · pe_set_byte⦅s ⸴ 2 ⸴ (h0 >> 16) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 3 ⸴ ((h0 >> 24) | (h1 << 2)) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 4 ⸴ (h1 >> 6) & 255⦆ · pe_set_byte⦅s ⸴ 5 ⸴ (h1 >> 14) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 6 ⸴ ((h1 >> 22) | (h2 << 3)) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 7 ⸴ (h2 >> 5) & 255⦆ · pe_set_byte⦅s ⸴ 8 ⸴ (h2 >> 13) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 9 ⸴ ((h2 >> 21) | (h3 << 5)) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 10 ⸴ (h3 >> 3) & 255⦆ · pe_set_byte⦅s ⸴ 11 ⸴ (h3 >> 11) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 12 ⸴ ((h3 >> 19) | (h4 << 6)) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 13 ⸴ (h4 >> 2) & 255⦆ · pe_set_byte⦅s ⸴ 14 ⸴ (h4 >> 10) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 15 ⸴ (h4 >> 18) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 16 ⸴ h5 & 255⦆ · pe_set_byte⦅s ⸴ 17 ⸴ (h5 >> 8) & 255⦆ · pe_set_byte⦅s ⸴ 18 ⸴ (h5 >> 16) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 19 ⸴ ((h5 >> 24) | (h6 << 1)) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 20 ⸴ (h6 >> 7) & 255⦆ · pe_set_byte⦅s ⸴ 21 ⸴ (h6 >> 15) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 22 ⸴ ((h6 >> 23) | (h7 << 3)) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 23 ⸴ (h7 >> 5) & 255⦆ · pe_set_byte⦅s ⸴ 24 ⸴ (h7 >> 13) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 25 ⸴ ((h7 >> 21) | (h8 << 4)) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 26 ⸴ (h8 >> 4) & 255⦆ · pe_set_byte⦅s ⸴ 27 ⸴ (h8 >> 12) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 28 ⸴ ((h8 >> 20) | (h9 << 6)) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 29 ⸴ (h9 >> 2) & 255⦆ · pe_set_byte⦅s ⸴ 30 ⸴ (h9 >> 10) & 255⦆ ·
+    pe_set_byte⦅s ⸴ 31 ⸴ (h9 >> 18) & 255⦆ ·
+    yield 0 ·
+⟧
+
+// Wait: ref10 fe_mul kept compact via 2-step accumulator into outbuf
+process _fe_mul_lo⦅int64 t ⸴ int64 f ⸴ int64 g⦆ → int64 ⟦
+    int64 f0 ↦ pe_get_u64⦅f ⸴ 0⦆ · int64 f1 ↦ pe_get_u64⦅f ⸴ 8⦆ · int64 f2 ↦ pe_get_u64⦅f ⸴ 16⦆ ·
+    int64 f3 ↦ pe_get_u64⦅f ⸴ 24⦆ · int64 f4 ↦ pe_get_u64⦅f ⸴ 32⦆ · int64 f5 ↦ pe_get_u64⦅f ⸴ 40⦆ ·
+    int64 f6 ↦ pe_get_u64⦅f ⸴ 48⦆ · int64 f7 ↦ pe_get_u64⦅f ⸴ 56⦆ · int64 f8 ↦ pe_get_u64⦅f ⸴ 64⦆ · int64 f9 ↦ pe_get_u64⦅f ⸴ 72⦆ ·
+
+    int64 g0 ↦ pe_get_u64⦅g ⸴ 0⦆ · int64 g1 ↦ pe_get_u64⦅g ⸴ 8⦆ · int64 g2 ↦ pe_get_u64⦅g ⸴ 16⦆ ·
+    int64 g3 ↦ pe_get_u64⦅g ⸴ 24⦆ · int64 g4 ↦ pe_get_u64⦅g ⸴ 32⦆ · int64 g5 ↦ pe_get_u64⦅g ⸴ 40⦆ ·
+    int64 g6 ↦ pe_get_u64⦅g ⸴ 48⦆ · int64 g7 ↦ pe_get_u64⦅g ⸴ 56⦆ · int64 g8 ↦ pe_get_u64⦅g ⸴ 64⦆ · int64 g9 ↦ pe_get_u64⦅g ⸴ 72⦆ ·
+
+    int64 f1_2 ↦ 2 ⊗ f1 · int64 f3_2 ↦ 2 ⊗ f3 · int64 f5_2 ↦ 2 ⊗ f5 · int64 f7_2 ↦ 2 ⊗ f7 · int64 f9_2 ↦ 2 ⊗ f9 ·
+    int64 g1_19 ↦ 19 ⊗ g1 · int64 g2_19 ↦ 19 ⊗ g2 · int64 g3_19 ↦ 19 ⊗ g3 · int64 g4_19 ↦ 19 ⊗ g4 ·
+    int64 g5_19 ↦ 19 ⊗ g5 · int64 g6_19 ↦ 19 ⊗ g6 · int64 g7_19 ↦ 19 ⊗ g7 · int64 g8_19 ↦ 19 ⊗ g8 · int64 g9_19 ↦ 19 ⊗ g9 ·
+
+    int64 h0 ↦ (f0⊗g0) ⊕ (f1_2⊗g9_19) ⊕ (f2⊗g8_19) ⊕ (f3_2⊗g7_19) ⊕ (f4⊗g6_19) ⊕ (f5_2⊗g5_19) ⊕ (f6⊗g4_19) ⊕ (f7_2⊗g3_19) ⊕ (f8⊗g2_19) ⊕ (f9_2⊗g1_19) ·
+    int64 h1 ↦ (f0⊗g1) ⊕ (f1⊗g0) ⊕ (f2⊗g9_19) ⊕ (f3⊗g8_19) ⊕ (f4⊗g7_19) ⊕ (f5⊗g6_19) ⊕ (f6⊗g5_19) ⊕ (f7⊗g4_19) ⊕ (f8⊗g3_19) ⊕ (f9⊗g2_19) ·
+    int64 h2 ↦ (f0⊗g2) ⊕ (f1_2⊗g1) ⊕ (f2⊗g0) ⊕ (f3_2⊗g9_19) ⊕ (f4⊗g8_19) ⊕ (f5_2⊗g7_19) ⊕ (f6⊗g6_19) ⊕ (f7_2⊗g5_19) ⊕ (f8⊗g4_19) ⊕ (f9_2⊗g3_19) ·
+    int64 h3 ↦ (f0⊗g3) ⊕ (f1⊗g2) ⊕ (f2⊗g1) ⊕ (f3⊗g0) ⊕ (f4⊗g9_19) ⊕ (f5⊗g8_19) ⊕ (f6⊗g7_19) ⊕ (f7⊗g6_19) ⊕ (f8⊗g5_19) ⊕ (f9⊗g4_19) ·
+    int64 h4 ↦ (f0⊗g4) ⊕ (f1_2⊗g3) ⊕ (f2⊗g2) ⊕ (f3_2⊗g1) ⊕ (f4⊗g0) ⊕ (f5_2⊗g9_19) ⊕ (f6⊗g8_19) ⊕ (f7_2⊗g7_19) ⊕ (f8⊗g6_19) ⊕ (f9_2⊗g5_19) ·
+
+    pe_set_u64⦅t ⸴ 0 ⸴ h0⦆ · pe_set_u64⦅t ⸴ 8 ⸴ h1⦆ · pe_set_u64⦅t ⸴ 16 ⸴ h2⦆ · pe_set_u64⦅t ⸴ 24 ⸴ h3⦆ · pe_set_u64⦅t ⸴ 32 ⸴ h4⦆ ·
+    yield 0 ·
+⟧
+
+process _fe_mul_hi⦅int64 t ⸴ int64 f ⸴ int64 g⦆ → int64 ⟦
+    int64 f0 ↦ pe_get_u64⦅f ⸴ 0⦆ · int64 f1 ↦ pe_get_u64⦅f ⸴ 8⦆ · int64 f2 ↦ pe_get_u64⦅f ⸴ 16⦆ ·
+    int64 f3 ↦ pe_get_u64⦅f ⸴ 24⦆ · int64 f4 ↦ pe_get_u64⦅f ⸴ 32⦆ · int64 f5 ↦ pe_get_u64⦅f ⸴ 40⦆ ·
+    int64 f6 ↦ pe_get_u64⦅f ⸴ 48⦆ · int64 f7 ↦ pe_get_u64⦅f ⸴ 56⦆ · int64 f8 ↦ pe_get_u64⦅f ⸴ 64⦆ · int64 f9 ↦ pe_get_u64⦅f ⸴ 72⦆ ·
+
+    int64 g0 ↦ pe_get_u64⦅g ⸴ 0⦆ · int64 g1 ↦ pe_get_u64⦅g ⸴ 8⦆ · int64 g2 ↦ pe_get_u64⦅g ⸴ 16⦆ ·
+    int64 g3 ↦ pe_get_u64⦅g ⸴ 24⦆ · int64 g4 ↦ pe_get_u64⦅g ⸴ 32⦆ · int64 g5 ↦ pe_get_u64⦅g ⸴ 40⦆ ·
+    int64 g6 ↦ pe_get_u64⦅g ⸴ 48⦆ · int64 g7 ↦ pe_get_u64⦅g ⸴ 56⦆ · int64 g8 ↦ pe_get_u64⦅g ⸴ 64⦆ · int64 g9 ↦ pe_get_u64⦅g ⸴ 72⦆ ·
+
+    int64 f1_2 ↦ 2 ⊗ f1 · int64 f3_2 ↦ 2 ⊗ f3 · int64 f5_2 ↦ 2 ⊗ f5 · int64 f7_2 ↦ 2 ⊗ f7 · int64 f9_2 ↦ 2 ⊗ f9 ·
+    int64 g6_19 ↦ 19 ⊗ g6 · int64 g7_19 ↦ 19 ⊗ g7 · int64 g8_19 ↦ 19 ⊗ g8 · int64 g9_19 ↦ 19 ⊗ g9 ·
+
+    int64 h5 ↦ (f0⊗g5) ⊕ (f1⊗g4) ⊕ (f2⊗g3) ⊕ (f3⊗g2) ⊕ (f4⊗g1) ⊕ (f5⊗g0) ⊕ (f6⊗g9_19) ⊕ (f7⊗g8_19) ⊕ (f8⊗g7_19) ⊕ (f9⊗g6_19) ·
+    int64 h6 ↦ (f0⊗g6) ⊕ (f1_2⊗g5) ⊕ (f2⊗g4) ⊕ (f3_2⊗g3) ⊕ (f4⊗g2) ⊕ (f5_2⊗g1) ⊕ (f6⊗g0) ⊕ (f7_2⊗g9_19) ⊕ (f8⊗g8_19) ⊕ (f9_2⊗g7_19) ·
+    int64 h7 ↦ (f0⊗g7) ⊕ (f1⊗g6) ⊕ (f2⊗g5) ⊕ (f3⊗g4) ⊕ (f4⊗g3) ⊕ (f5⊗g2) ⊕ (f6⊗g1) ⊕ (f7⊗g0) ⊕ (f8⊗g9_19) ⊕ (f9⊗g8_19) ·
+    int64 h8 ↦ (f0⊗g8) ⊕ (f1_2⊗g7) ⊕ (f2⊗g6) ⊕ (f3_2⊗g5) ⊕ (f4⊗g4) ⊕ (f5_2⊗g3) ⊕ (f6⊗g2) ⊕ (f7_2⊗g1) ⊕ (f8⊗g0) ⊕ (f9_2⊗g9_19) ·
+    int64 h9 ↦ (f0⊗g9) ⊕ (f1⊗g8) ⊕ (f2⊗g7) ⊕ (f3⊗g6) ⊕ (f4⊗g5) ⊕ (f5⊗g4) ⊕ (f6⊗g3) ⊕ (f7⊗g2) ⊕ (f8⊗g1) ⊕ (f9⊗g0) ·
+
+    pe_set_u64⦅t ⸴ 40 ⸴ h5⦆ · pe_set_u64⦅t ⸴ 48 ⸴ h6⦆ · pe_set_u64⦅t ⸴ 56 ⸴ h7⦆ · pe_set_u64⦅t ⸴ 64 ⸴ h8⦆ · pe_set_u64⦅t ⸴ 72 ⸴ h9⦆ ·
+    yield 0 ·
+⟧
+
+process _fe_mul⦅int64 h ⸴ int64 f ⸴ int64 g ⸴ int64 tmp80⦆ → int64 ⟦
+    _fe_mul_lo⦅tmp80 ⸴ f ⸴ g⦆ ·
+    _fe_mul_hi⦅tmp80 ⸴ f ⸴ g⦆ ·
+    _fe_carry⦅tmp80⦆ ·
+    _fe_copy⦅h ⸴ tmp80⦆ ·
+    yield 0 ·
+⟧
+
+process _fe_sq⦅int64 h ⸴ int64 f ⸴ int64 tmp80⦆ → int64 ⟦
+    yield _fe_mul⦅h ⸴ f ⸴ f ⸴ tmp80⦆ ·
+⟧
+
+process _fe_sq2⦅int64 h ⸴ int64 f ⸴ int64 tmp80⦆ → int64 ⟦
+    _fe_mul⦅tmp80 ⸴ f ⸴ f ⸴ h⦆ ·
+    _fe_add⦅h ⸴ tmp80 ⸴ tmp80⦆ ·
+    _fe_carry⦅h⦆ ·
+    yield 0 ·
+⟧
+
+process _fe_sq_n⦅int64 h ⸴ int64 f ⸴ int64 n ⸴ int64 tmp80⦆ → int64 ⟦
+    _fe_copy⦅h ⸴ f⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        _fe_mul⦅h ⸴ h ⸴ h ⸴ tmp80⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// Compute out = z^((p - 5) / 8) = z^(2^252 - 3), and also returns z11 via scratch if needed
+process _fe_pow22523⦅int64 out ⸴ int64 z ⸴ int64 scr512⦆ → int64 ⟦
+    int64 t0 ↦ scr512 ·
+    int64 t1 ↦ scr512 ⊕ 80 ·
+    int64 t2 ↦ scr512 ⊕ 160 ·
+    int64 mul_t ↦ scr512 ⊕ 240 ·
+    _fe_sq⦅t0 ⸴ z ⸴ mul_t⦆ ·
+    _fe_sq_n⦅t1 ⸴ t0 ⸴ 2 ⸴ mul_t⦆ ·
+    _fe_mul⦅t1 ⸴ z ⸴ t1 ⸴ mul_t⦆ ·
+    _fe_mul⦅t0 ⸴ t0 ⸴ t1 ⸴ mul_t⦆ ·
+    _fe_sq⦅t0 ⸴ t0 ⸴ mul_t⦆ ·
+    _fe_mul⦅t0 ⸴ t1 ⸴ t0 ⸴ mul_t⦆ ·
+    _fe_sq_n⦅t1 ⸴ t0 ⸴ 5 ⸴ mul_t⦆ ·
+    _fe_mul⦅t0 ⸴ t1 ⸴ t0 ⸴ mul_t⦆ ·
+    _fe_sq_n⦅t1 ⸴ t0 ⸴ 10 ⸴ mul_t⦆ ·
+    _fe_mul⦅t1 ⸴ t1 ⸴ t0 ⸴ mul_t⦆ ·
+    _fe_sq_n⦅t2 ⸴ t1 ⸴ 20 ⸴ mul_t⦆ ·
+    _fe_mul⦅t1 ⸴ t2 ⸴ t1 ⸴ mul_t⦆ ·
+    _fe_sq_n⦅t1 ⸴ t1 ⸴ 10 ⸴ mul_t⦆ ·
+    _fe_mul⦅t0 ⸴ t1 ⸴ t0 ⸴ mul_t⦆ ·
+    _fe_sq_n⦅t1 ⸴ t0 ⸴ 50 ⸴ mul_t⦆ ·
+    _fe_mul⦅t1 ⸴ t1 ⸴ t0 ⸴ mul_t⦆ ·
+    _fe_sq_n⦅t2 ⸴ t1 ⸴ 100 ⸴ mul_t⦆ ·
+    _fe_mul⦅t1 ⸴ t2 ⸴ t1 ⸴ mul_t⦆ ·
+    _fe_sq_n⦅t1 ⸴ t1 ⸴ 50 ⸴ mul_t⦆ ·
+    _fe_mul⦅t0 ⸴ t1 ⸴ t0 ⸴ mul_t⦆ ·
+    _fe_sq_n⦅t0 ⸴ t0 ⸴ 2 ⸴ mul_t⦆ ·
+    _fe_mul⦅out ⸴ t0 ⸴ z ⸴ mul_t⦆ ·
+    yield 0 ·
+⟧
+
+process _fe_invert⦅int64 out ⸴ int64 z ⸴ int64 scr512⦆ → int64 ⟦
+    int64 t0 ↦ scr512 ·
+    int64 t1 ↦ scr512 ⊕ 80 ·
+    int64 t2 ↦ scr512 ⊕ 160 ·
+    int64 t3 ↦ scr512 ⊕ 240 ·
+    int64 mul_t ↦ scr512 ⊕ 320 ·
+    _fe_sq⦅t0 ⸴ z ⸴ mul_t⦆ ·
+    _fe_sq_n⦅t1 ⸴ t0 ⸴ 2 ⸴ mul_t⦆ ·
+    _fe_mul⦅t1 ⸴ z ⸴ t1 ⸴ mul_t⦆ ·
+    _fe_mul⦅t0 ⸴ t0 ⸴ t1 ⸴ mul_t⦆ ·
+    _fe_sq⦅t2 ⸴ t0 ⸴ mul_t⦆ ·
+    _fe_mul⦅t1 ⸴ t1 ⸴ t2 ⸴ mul_t⦆ ·
+    _fe_sq_n⦅t2 ⸴ t1 ⸴ 5 ⸴ mul_t⦆ ·
+    _fe_mul⦅t1 ⸴ t2 ⸴ t1 ⸴ mul_t⦆ ·
+    _fe_sq_n⦅t2 ⸴ t1 ⸴ 10 ⸴ mul_t⦆ ·
+    _fe_mul⦅t2 ⸴ t2 ⸴ t1 ⸴ mul_t⦆ ·
+    _fe_sq_n⦅t3 ⸴ t2 ⸴ 20 ⸴ mul_t⦆ ·
+    _fe_mul⦅t2 ⸴ t3 ⸴ t2 ⸴ mul_t⦆ ·
+    _fe_sq_n⦅t2 ⸴ t2 ⸴ 10 ⸴ mul_t⦆ ·
+    _fe_mul⦅t1 ⸴ t2 ⸴ t1 ⸴ mul_t⦆ ·
+    _fe_sq_n⦅t2 ⸴ t1 ⸴ 50 ⸴ mul_t⦆ ·
+    _fe_mul⦅t2 ⸴ t2 ⸴ t1 ⸴ mul_t⦆ ·
+    _fe_sq_n⦅t3 ⸴ t2 ⸴ 100 ⸴ mul_t⦆ ·
+    _fe_mul⦅t2 ⸴ t3 ⸴ t2 ⸴ mul_t⦆ ·
+    _fe_sq_n⦅t2 ⸴ t2 ⸴ 50 ⸴ mul_t⦆ ·
+    _fe_mul⦅t1 ⸴ t2 ⸴ t1 ⸴ mul_t⦆ ·
+    _fe_sq_n⦅t1 ⸴ t1 ⸴ 5 ⸴ mul_t⦆ ·
+    _fe_mul⦅out ⸴ t1 ⸴ t0 ⸴ mul_t⦆ ·
+    yield 0 ·
+⟧
+
+process _fe_isnonzero⦅int64 f ⸴ int64 tmp32⦆ → int64 ⟦
+    _fe_tobytes⦅tmp32 ⸴ f⦆ ·
+    int64 d ↦ 0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 32 ⟦ d ← d | pe_get_byte⦅tmp32 ⸴ i⦆ · i ← i ⊕ 1 · ⟧
+    when d ≠ 0 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process _fe_isnegative⦅int64 f ⸴ int64 tmp32⦆ → int64 ⟦
+    _fe_tobytes⦅tmp32 ⸴ f⦆ ·
+    yield pe_get_byte⦅tmp32 ⸴ 0⦆ & 1 ·
+⟧
+
+// ============================================================================
+// 3. Extended Twisted Edwards Point Arithmetic & Constants Context
+// ctx layout (2048B):
+//   +0..79:     fe_d
+//   +80..159:   fe_d2
+//   +160..239:  fe_sqrtm1
+//   +240..559:  ge_B (X, Y, Z, T = 320B)
+//   +560..639:  tmp_mul80
+//   +640..1151: scr512
+//   +1152..1791: ge_scr (640B)
+//   +1792..1919: tmp_bytes128
+// ============================================================================
+
+process _ed_set_c32_a⦅int64 b⦆ → int64 ⟦
+    // d bytes
+    pe_set_byte⦅b ⸴ 0 ⸴ 163⦆ · pe_set_byte⦅b ⸴ 1 ⸴ 120⦆ · pe_set_byte⦅b ⸴ 2 ⸴ 89⦆ · pe_set_byte⦅b ⸴ 3 ⸴ 19⦆ ·
+    pe_set_byte⦅b ⸴ 4 ⸴ 202⦆ · pe_set_byte⦅b ⸴ 5 ⸴ 77⦆ · pe_set_byte⦅b ⸴ 6 ⸴ 235⦆ · pe_set_byte⦅b ⸴ 7 ⸴ 117⦆ ·
+    pe_set_byte⦅b ⸴ 8 ⸴ 171⦆ · pe_set_byte⦅b ⸴ 9 ⸴ 216⦆ · pe_set_byte⦅b ⸴ 10 ⸴ 65⦆ · pe_set_byte⦅b ⸴ 11 ⸴ 65⦆ ·
+    pe_set_byte⦅b ⸴ 12 ⸴ 77⦆ · pe_set_byte⦅b ⸴ 13 ⸴ 10⦆ · pe_set_byte⦅b ⸴ 14 ⸴ 112⦆ · pe_set_byte⦅b ⸴ 15 ⸴ 0⦆ ·
+    pe_set_byte⦅b ⸴ 16 ⸴ 152⦆ · pe_set_byte⦅b ⸴ 17 ⸴ 232⦆ · pe_set_byte⦅b ⸴ 18 ⸴ 121⦆ · pe_set_byte⦅b ⸴ 19 ⸴ 119⦆ ·
+    pe_set_byte⦅b ⸴ 20 ⸴ 121⦆ · pe_set_byte⦅b ⸴ 21 ⸴ 64⦆ · pe_set_byte⦅b ⸴ 22 ⸴ 199⦆ · pe_set_byte⦅b ⸴ 23 ⸴ 140⦆ ·
+    pe_set_byte⦅b ⸴ 24 ⸴ 115⦆ · pe_set_byte⦅b ⸴ 25 ⸴ 254⦆ · pe_set_byte⦅b ⸴ 26 ⸴ 111⦆ · pe_set_byte⦅b ⸴ 27 ⸴ 43⦆ ·
+    pe_set_byte⦅b ⸴ 28 ⸴ 238⦆ · pe_set_byte⦅b ⸴ 29 ⸴ 108⦆ · pe_set_byte⦅b ⸴ 30 ⸴ 3⦆ · pe_set_byte⦅b ⸴ 31 ⸴ 82⦆ ·
+    // sqrtm1 at +32..63
+    pe_set_byte⦅b ⸴ 32 ⸴ 176⦆ · pe_set_byte⦅b ⸴ 33 ⸴ 160⦆ · pe_set_byte⦅b ⸴ 34 ⸴ 14⦆ · pe_set_byte⦅b ⸴ 35 ⸴ 74⦆ ·
+    pe_set_byte⦅b ⸴ 36 ⸴ 39⦆ · pe_set_byte⦅b ⸴ 37 ⸴ 27⦆ · pe_set_byte⦅b ⸴ 38 ⸴ 238⦆ · pe_set_byte⦅b ⸴ 39 ⸴ 196⦆ ·
+    pe_set_byte⦅b ⸴ 40 ⸴ 120⦆ · pe_set_byte⦅b ⸴ 41 ⸴ 228⦆ · pe_set_byte⦅b ⸴ 42 ⸴ 47⦆ · pe_set_byte⦅b ⸴ 43 ⸴ 173⦆ ·
+    pe_set_byte⦅b ⸴ 44 ⸴ 6⦆ · pe_set_byte⦅b ⸴ 45 ⸴ 24⦆ · pe_set_byte⦅b ⸴ 46 ⸴ 67⦆ · pe_set_byte⦅b ⸴ 47 ⸴ 47⦆ ·
+    pe_set_byte⦅b ⸴ 48 ⸴ 167⦆ · pe_set_byte⦅b ⸴ 49 ⸴ 215⦆ · pe_set_byte⦅b ⸴ 50 ⸴ 251⦆ · pe_set_byte⦅b ⸴ 51 ⸴ 61⦆ ·
+    pe_set_byte⦅b ⸴ 52 ⸴ 153⦆ · pe_set_byte⦅b ⸴ 53 ⸴ 0⦆ · pe_set_byte⦅b ⸴ 54 ⸴ 77⦆ · pe_set_byte⦅b ⸴ 55 ⸴ 43⦆ ·
+    pe_set_byte⦅b ⸴ 56 ⸴ 11⦆ · pe_set_byte⦅b ⸴ 57 ⸴ 223⦆ · pe_set_byte⦅b ⸴ 58 ⸴ 193⦆ · pe_set_byte⦅b ⸴ 59 ⸴ 79⦆ ·
+    pe_set_byte⦅b ⸴ 60 ⸴ 128⦆ · pe_set_byte⦅b ⸴ 61 ⸴ 36⦆ · pe_set_byte⦅b ⸴ 62 ⸴ 131⦆ · pe_set_byte⦅b ⸴ 63 ⸴ 43⦆ ·
+    yield 0 ·
+⟧
+
+process _ed_set_c32_b⦅int64 b⦆ → int64 ⟦
+    // Bx at +0..31
+    pe_set_byte⦅b ⸴ 0 ⸴ 26⦆ · pe_set_byte⦅b ⸴ 1 ⸴ 213⦆ · pe_set_byte⦅b ⸴ 2 ⸴ 37⦆ · pe_set_byte⦅b ⸴ 3 ⸴ 143⦆ ·
+    pe_set_byte⦅b ⸴ 4 ⸴ 96⦆ · pe_set_byte⦅b ⸴ 5 ⸴ 45⦆ · pe_set_byte⦅b ⸴ 6 ⸴ 86⦆ · pe_set_byte⦅b ⸴ 7 ⸴ 201⦆ ·
+    pe_set_byte⦅b ⸴ 8 ⸴ 178⦆ · pe_set_byte⦅b ⸴ 9 ⸴ 167⦆ · pe_set_byte⦅b ⸴ 10 ⸴ 37⦆ · pe_set_byte⦅b ⸴ 11 ⸴ 149⦆ ·
+    pe_set_byte⦅b ⸴ 12 ⸴ 96⦆ · pe_set_byte⦅b ⸴ 13 ⸴ 199⦆ · pe_set_byte⦅b ⸴ 14 ⸴ 44⦆ · pe_set_byte⦅b ⸴ 15 ⸴ 105⦆ ·
+    pe_set_byte⦅b ⸴ 16 ⸴ 92⦆ · pe_set_byte⦅b ⸴ 17 ⸴ 220⦆ · pe_set_byte⦅b ⸴ 18 ⸴ 214⦆ · pe_set_byte⦅b ⸴ 19 ⸴ 253⦆ ·
+    pe_set_byte⦅b ⸴ 20 ⸴ 49⦆ · pe_set_byte⦅b ⸴ 21 ⸴ 226⦆ · pe_set_byte⦅b ⸴ 22 ⸴ 164⦆ · pe_set_byte⦅b ⸴ 23 ⸴ 192⦆ ·
+    pe_set_byte⦅b ⸴ 24 ⸴ 254⦆ · pe_set_byte⦅b ⸴ 25 ⸴ 83⦆ · pe_set_byte⦅b ⸴ 26 ⸴ 110⦆ · pe_set_byte⦅b ⸴ 27 ⸴ 205⦆ ·
+    pe_set_byte⦅b ⸴ 28 ⸴ 211⦆ · pe_set_byte⦅b ⸴ 29 ⸴ 54⦆ · pe_set_byte⦅b ⸴ 30 ⸴ 105⦆ · pe_set_byte⦅b ⸴ 31 ⸴ 33⦆ ·
+    // By at +32..63
+    pe_set_byte⦅b ⸴ 32 ⸴ 88⦆ ·
+    int64 i ↦ 33 ·
+    cycle i ≺ 64 ⟦ pe_set_byte⦅b ⸴ i ⸴ 102⦆ · i ← i ⊕ 1 · ⟧
+    yield 0 ·
+⟧
+
+process _ed_init_ctx⦅⦆ → int64 ⟦
+    int64 ctx ↦ VirtualAlloc⦅0 ⸴ 2048 ⸴ 12288 ⸴ 4⦆ ·
+    when ctx ≡ 0 ⟦ yield 0 · ⟧
+    int64 tmpb ↦ ctx ⊕ 1792 ·
+    _ed_set_c32_a⦅tmpb⦆ ·
+    _fe_frombytes⦅ctx ⸴ tmpb⦆ ·
+    _fe_add⦅ctx ⊕ 80 ⸴ ctx ⸴ ctx⦆ ·
+    _fe_carry⦅ctx ⊕ 80⦆ ·
+    _fe_frombytes⦅ctx ⊕ 160 ⸴ tmpb ⊕ 32⦆ ·
+
+    _ed_set_c32_b⦅tmpb⦆ ·
+    int64 bp ↦ ctx ⊕ 240 ·
+    _fe_frombytes⦅bp ⸴ tmpb⦆ ·
+    _fe_frombytes⦅bp ⊕ 80 ⸴ tmpb ⊕ 32⦆ ·
+    _fe_1⦅bp ⊕ 160⦆ ·
+    _fe_mul⦅bp ⊕ 240 ⸴ bp ⸴ bp ⊕ 80 ⸴ ctx ⊕ 560⦆ ·
+    yield ctx ·
+⟧
+
+process _ge_p3_0⦅int64 h⦆ → int64 ⟦
+    _fe_0⦅h⦆ · _fe_1⦅h ⊕ 80⦆ · _fe_1⦅h ⊕ 160⦆ · _fe_0⦅h ⊕ 240⦆ ·
+    yield 0 ·
+⟧
+
+process _ge_p3_copy⦅int64 r ⸴ int64 p⦆ → int64 ⟦
+    _fe_copy⦅r ⸴ p⦆ · _fe_copy⦅r ⊕ 80 ⸴ p ⊕ 80⦆ ·
+    _fe_copy⦅r ⊕ 160 ⸴ p ⊕ 160⦆ · _fe_copy⦅r ⊕ 240 ⸴ p ⊕ 240⦆ ·
+    yield 0 ·
+⟧
+
+process _ge_p3_cmov⦅int64 r ⸴ int64 q ⸴ int64 b⦆ → int64 ⟦
+    _fe_cmov⦅r ⸴ q ⸴ b⦆ · _fe_cmov⦅r ⊕ 80 ⸴ q ⊕ 80 ⸴ b⦆ ·
+    _fe_cmov⦅r ⊕ 160 ⸴ q ⊕ 160 ⸴ b⦆ · _fe_cmov⦅r ⊕ 240 ⸴ q ⊕ 240 ⸴ b⦆ ·
+    yield 0 ·
+⟧
+
+// Unified extended addition (add-2008-hwcd for a = -1): safe when r aliases p or q
+process _ge_p3_add⦅int64 r ⸴ int64 p ⸴ int64 q ⸴ int64 ctx⦆ → int64 ⟦
+    int64 s ↦ ctx ⊕ 1152 ·
+    int64 mul_t ↦ ctx ⊕ 560 ·
+    int64 A ↦ s · int64 B ↦ s ⊕ 80 · int64 C ↦ s ⊕ 160 · int64 D ↦ s ⊕ 240 ·
+    int64 E ↦ s ⊕ 320 · int64 F ↦ s ⊕ 400 · int64 G ↦ s ⊕ 480 · int64 H ↦ s ⊕ 560 ·
+    // A = (Y1 - X1)*(Y2 - X2), B = (Y1 + X1)*(Y2 + X2)
+    _fe_sub⦅E ⸴ p ⊕ 80 ⸴ p⦆ ·
+    _fe_sub⦅F ⸴ q ⊕ 80 ⸴ q⦆ ·
+    _fe_mul⦅A ⸴ E ⸴ F ⸴ mul_t⦆ ·
+    _fe_add⦅E ⸴ p ⊕ 80 ⸴ p⦆ ·
+    _fe_add⦅F ⸴ q ⊕ 80 ⸴ q⦆ ·
+    _fe_mul⦅B ⸴ E ⸴ F ⸴ mul_t⦆ ·
+    // C = T1 * d2 * T2, D = 2 * Z1 * Z2
+    _fe_mul⦅E ⸴ p ⊕ 240 ⸴ ctx ⊕ 80 ⸴ mul_t⦆ ·
+    _fe_mul⦅C ⸴ E ⸴ q ⊕ 240 ⸴ mul_t⦆ ·
+    _fe_mul⦅E ⸴ p ⊕ 160 ⸴ q ⊕ 160 ⸴ mul_t⦆ ·
+    _fe_add⦅D ⸴ E ⸴ E⦆ ·
+    // E = B - A, F = D - C, G = D + C, H = B + A
+    _fe_sub⦅E ⸴ B ⸴ A⦆ ·
+    _fe_sub⦅F ⸴ D ⸴ C⦆ ·
+    _fe_add⦅G ⸴ D ⸴ C⦆ ·
+    _fe_add⦅H ⸴ B ⸴ A⦆ ·
+    // X3 = E*F, Y3 = G*H, Z3 = F*G, T3 = E*H
+    _fe_mul⦅r ⸴ E ⸴ F ⸴ mul_t⦆ ·
+    _fe_mul⦅r ⊕ 80 ⸴ G ⸴ H ⸴ mul_t⦆ ·
+    _fe_mul⦅r ⊕ 160 ⸴ F ⸴ G ⸴ mul_t⦆ ·
+    _fe_mul⦅r ⊕ 240 ⸴ E ⸴ H ⸴ mul_t⦆ ·
+    yield 0 ·
+⟧
+
+// Extended doubling (dbl-2008-hwcd for a = -1): safe when r aliases p
+process _ge_p3_dbl⦅int64 r ⸴ int64 p ⸴ int64 ctx⦆ → int64 ⟦
+    int64 s ↦ ctx ⊕ 1152 ·
+    int64 mul_t ↦ ctx ⊕ 560 ·
+    int64 A ↦ s · int64 B ↦ s ⊕ 80 · int64 C ↦ s ⊕ 160 · int64 D ↦ s ⊕ 240 ·
+    int64 E ↦ s ⊕ 320 · int64 F ↦ s ⊕ 400 · int64 G ↦ s ⊕ 480 · int64 H ↦ s ⊕ 560 ·
+    _fe_sq⦅A ⸴ p ⸴ mul_t⦆ ·
+    _fe_sq⦅B ⸴ p ⊕ 80 ⸴ mul_t⦆ ·
+    _fe_sq2⦅C ⸴ p ⊕ 160 ⸴ mul_t⦆ ·
+    _fe_neg⦅D ⸴ A⦆ ·
+    _fe_add⦅H ⸴ p ⸴ p ⊕ 80⦆ ·
+    _fe_sq⦅G ⸴ H ⸴ mul_t⦆ ·
+    _fe_sub⦅E ⸴ G ⸴ A⦆ ·
+    _fe_sub⦅E ⸴ E ⸴ B⦆ ·
+    _fe_add⦅G ⸴ D ⸴ B⦆ ·
+    _fe_sub⦅F ⸴ G ⸴ C⦆ ·
+    _fe_sub⦅H ⸴ D ⸴ B⦆ ·
+    _fe_mul⦅r ⸴ E ⸴ F ⸴ mul_t⦆ ·
+    _fe_mul⦅r ⊕ 80 ⸴ G ⸴ H ⸴ mul_t⦆ ·
+    _fe_mul⦅r ⊕ 160 ⸴ F ⸴ G ⸴ mul_t⦆ ·
+    _fe_mul⦅r ⊕ 240 ⸴ E ⸴ H ⸴ mul_t⦆ ·
+    yield 0 ·
+⟧
+
+process _ge_p3_tobytes⦅int64 s32 ⸴ int64 h ⸴ int64 ctx⦆ → int64 ⟦
+    int64 recip ↦ ctx ⊕ 1152 ·
+    int64 x ↦ ctx ⊕ 1232 ·
+    int64 y ↦ ctx ⊕ 1312 ·
+    int64 tmp32 ↦ ctx ⊕ 1792 ·
+    _fe_invert⦅recip ⸴ h ⊕ 160 ⸴ ctx ⊕ 640⦆ ·
+    _fe_mul⦅x ⸴ h ⸴ recip ⸴ ctx ⊕ 560⦆ ·
+    _fe_mul⦅y ⸴ h ⊕ 80 ⸴ recip ⸴ ctx ⊕ 560⦆ ·
+    _fe_tobytes⦅s32 ⸴ y⦆ ·
+    int64 sign ↦ _fe_isnegative⦅x ⸴ tmp32⦆ ·
+    pe_set_byte⦅s32 ⸴ 31 ⸴ (pe_get_byte⦅s32 ⸴ 31⦆ & 127) | (sign << 7)⦆ ·
+    yield 0 ·
+⟧
+
+// Check encoded y < p (2^255 - 19): reject non-canonical point encodings
+process _ed_is_canonical_fe_bytes⦅int64 s32⦆ → int64 ⟦
+    int64 b31 ↦ pe_get_byte⦅s32 ⸴ 31⦆ & 127 ·
+    when b31 ≺ 127 ⟦ yield 1 · ⟧
+    int64 i ↦ 1 ·
+    cycle i ≺ 31 ⟦
+        when pe_get_byte⦅s32 ⸴ i⦆ ≠ 255 ⟦ yield 1 · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    when pe_get_byte⦅s32 ⸴ 0⦆ ≺ 237 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process _ge_p3_frombytes⦅int64 h ⸴ int64 s32 ⸴ int64 ctx⦆ → int64 ⟦
+    when _ed_is_canonical_fe_bytes⦅s32⦆ ≡ 0 ⟦ yield 0 · ⟧
+    int64 u ↦ VirtualAlloc⦅0 ⸴ 640 ⸴ 12288 ⸴ 4⦆ ·
+    when u ≡ 0 ⟦ yield 0 · ⟧
+    int64 v ↦ u ⊕ 80 · int64 v3 ↦ u ⊕ 160 · int64 vxx ↦ u ⊕ 240 · int64 check ↦ u ⊕ 320 ·
+    int64 mul_t ↦ ctx ⊕ 560 ·
+    int64 tmp32 ↦ ctx ⊕ 1792 ·
+
+    _fe_frombytes⦅h ⊕ 80 ⸴ s32⦆ ·
+    _fe_1⦅h ⊕ 160⦆ ·
+    _fe_sq⦅u ⸴ h ⊕ 80 ⸴ mul_t⦆ ·
+    _fe_mul⦅v ⸴ u ⸴ ctx ⸴ mul_t⦆ · // d*y^2
+    _fe_sub⦅u ⸴ u ⸴ h ⊕ 160⦆ ·    // u = y^2 - 1
+    _fe_add⦅v ⸴ v ⸴ h ⊕ 160⦆ ·    // v = d*y^2 + 1
+
+    _fe_sq⦅v3 ⸴ v ⸴ mul_t⦆ ·
+    _fe_mul⦅v3 ⸴ v3 ⸴ v ⸴ mul_t⦆ · // v^3
+    _fe_sq⦅h ⸴ v3 ⸴ mul_t⦆ ·
+    _fe_mul⦅h ⸴ h ⸴ v ⸴ mul_t⦆ ·  // v^7
+    _fe_mul⦅h ⸴ h ⸴ u ⸴ mul_t⦆ ·  // u*v^7
+    _fe_pow22523⦅h ⸴ h ⸴ ctx ⊕ 640⦆ ·
+    _fe_mul⦅h ⸴ h ⸴ v3 ⸴ mul_t⦆ ·
+    _fe_mul⦅h ⸴ h ⸴ u ⸴ mul_t⦆ ·  // cand x
+
+    _fe_sq⦅vxx ⸴ h ⸴ mul_t⦆ ·
+    _fe_mul⦅vxx ⸴ vxx ⸴ v ⸴ mul_t⦆ ·
+    _fe_sub⦅check ⸴ vxx ⸴ u⦆ ·
+    when _fe_isnonzero⦅check ⸴ tmp32⦆ ≠ 0 ⟦
+        _fe_add⦅check ⸴ vxx ⸴ u⦆ ·
+        when _fe_isnonzero⦅check ⸴ tmp32⦆ ≠ 0 ⟦
+            VirtualFree⦅u ⸴ 0 ⸴ 32768⦆ ·
+            yield 0 ·
+        ⟧
+        _fe_mul⦅h ⸴ h ⸴ ctx ⊕ 160 ⸴ mul_t⦆ ·
+    ⟧
+    int64 want_sign ↦ (pe_get_byte⦅s32 ⸴ 31⦆ >> 7) & 1 ·
+    when _fe_isnonzero⦅h ⸴ tmp32⦆ ≡ 0 ∧ want_sign ≡ 1 ⟦
+        VirtualFree⦅u ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ·
+    ⟧
+    when _fe_isnegative⦅h ⸴ tmp32⦆ ≠ want_sign ⟦
+        _fe_neg⦅h ⸴ h⦆ ·
+    ⟧
+    _fe_mul⦅h ⊕ 240 ⸴ h ⸴ h ⊕ 80 ⸴ mul_t⦆ ·
+    VirtualFree⦅u ⸴ 0 ⸴ 32768⦆ ·
+    yield 1 ·
+⟧
+
+// Constant-time scalar multiplication r = [s32] * p
+process _ge_scalarmult⦅int64 r ⸴ int64 s32 ⸴ int64 p ⸴ int64 ctx⦆ → int64 ⟦
+    int64 tmp ↦ VirtualAlloc⦅0 ⸴ 640 ⸴ 12288 ⸴ 4⦆ ·
+    when tmp ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 q ↦ tmp ⊕ 320 ·
+    _ge_p3_0⦅r⦆ ·
+    int64 bit ↦ 255 ·
+    cycle bit ≽ 0 ⟦
+        _ge_p3_dbl⦅r ⸴ r ⸴ ctx⦆ ·
+        int64 b ↦ (pe_get_byte⦅s32 ⸴ bit >> 3⦆ >> (bit & 7)) & 1 ·
+        _ge_p3_add⦅tmp ⸴ r ⸴ p ⸴ ctx⦆ ·
+        _ge_p3_cmov⦅r ⸴ tmp ⸴ b⦆ ·
+        bit ← bit ⊖ 1 ·
+    ⟧
+    VirtualFree⦅tmp ⸴ 0 ⸴ 32768⦆ ·
+    yield 0 ·
+⟧
+
+// ============================================================================
+// 4. Scalar Arithmetic mod L = 2^252 + 27742317777372353535851937790883648493
+// ============================================================================
+
+process _sc_is_canonical⦅int64 s32⦆ → int64 ⟦
+    int64 L ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    when L ≡ 0 ⟦ yield 0 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ 32 ⟦ pe_set_byte⦅L ⸴ i ⸴ 0⦆ · i ← i ⊕ 1 · ⟧
+    pe_set_byte⦅L ⸴ 0 ⸴ 237⦆ · pe_set_byte⦅L ⸴ 1 ⸴ 211⦆ · pe_set_byte⦅L ⸴ 2 ⸴ 245⦆ · pe_set_byte⦅L ⸴ 3 ⸴ 92⦆ ·
+    pe_set_byte⦅L ⸴ 4 ⸴ 26⦆ · pe_set_byte⦅L ⸴ 5 ⸴ 99⦆ · pe_set_byte⦅L ⸴ 6 ⸴ 18⦆ · pe_set_byte⦅L ⸴ 7 ⸴ 88⦆ ·
+    pe_set_byte⦅L ⸴ 8 ⸴ 214⦆ · pe_set_byte⦅L ⸴ 9 ⸴ 156⦆ · pe_set_byte⦅L ⸴ 10 ⸴ 247⦆ · pe_set_byte⦅L ⸴ 11 ⸴ 162⦆ ·
+    pe_set_byte⦅L ⸴ 12 ⸴ 222⦆ · pe_set_byte⦅L ⸴ 13 ⸴ 249⦆ · pe_set_byte⦅L ⸴ 14 ⸴ 222⦆ · pe_set_byte⦅L ⸴ 15 ⸴ 20⦆ ·
+    pe_set_byte⦅L ⸴ 31 ⸴ 16⦆ ·
+    int64 res ↦ 0 ·
+    i ← 31 ·
+    cycle i ≽ 0 ⟦
+        int64 sb ↦ pe_get_byte⦅s32 ⸴ i⦆ ·
+        int64 lb ↦ pe_get_byte⦅L ⸴ i⦆ ·
+        when sb ≺ lb ⟦ res ← 1 · break · ⟧
+        when sb ≻ lb ⟦ res ← 0 · break · ⟧
+        i ← i ⊖ 1 ·
+    ⟧
+    VirtualFree⦅L ⸴ 0 ⸴ 32768⦆ ·
+    yield res ·
+⟧
+
+process _sc_reduce_part1⦅int64 sa ⸴ int64 s64⦆ → int64 ⟦
+    pe_set_u64⦅sa ⸴ 0 ⸴ 2097151 & _fe_load3⦅s64⦆⦆ ·
+    pe_set_u64⦅sa ⸴ 8 ⸴ 2097151 & (_fe_load4⦅s64 ⊕ 2⦆ >> 5)⦆ ·
+    pe_set_u64⦅sa ⸴ 16 ⸴ 2097151 & (_fe_load3⦅s64 ⊕ 5⦆ >> 2)⦆ ·
+    pe_set_u64⦅sa ⸴ 24 ⸴ 2097151 & (_fe_load4⦅s64 ⊕ 7⦆ >> 7)⦆ ·
+    pe_set_u64⦅sa ⸴ 32 ⸴ 2097151 & (_fe_load4⦅s64 ⊕ 10⦆ >> 4)⦆ ·
+    pe_set_u64⦅sa ⸴ 40 ⸴ 2097151 & (_fe_load3⦅s64 ⊕ 13⦆ >> 1)⦆ ·
+    pe_set_u64⦅sa ⸴ 48 ⸴ 2097151 & (_fe_load4⦅s64 ⊕ 15⦆ >> 6)⦆ ·
+    pe_set_u64⦅sa ⸴ 56 ⸴ 2097151 & (_fe_load3⦅s64 ⊕ 18⦆ >> 3)⦆ ·
+    pe_set_u64⦅sa ⸴ 64 ⸴ 2097151 & _fe_load3⦅s64 ⊕ 21⦆⦆ ·
+    pe_set_u64⦅sa ⸴ 72 ⸴ 2097151 & (_fe_load4⦅s64 ⊕ 23⦆ >> 5)⦆ ·
+    pe_set_u64⦅sa ⸴ 80 ⸴ 2097151 & (_fe_load3⦅s64 ⊕ 26⦆ >> 2)⦆ ·
+    pe_set_u64⦅sa ⸴ 88 ⸴ 2097151 & (_fe_load4⦅s64 ⊕ 28⦆ >> 7)⦆ ·
+    pe_set_u64⦅sa ⸴ 96 ⸴ 2097151 & (_fe_load4⦅s64 ⊕ 31⦆ >> 4)⦆ ·
+    pe_set_u64⦅sa ⸴ 104 ⸴ 2097151 & (_fe_load3⦅s64 ⊕ 34⦆ >> 1)⦆ ·
+    pe_set_u64⦅sa ⸴ 112 ⸴ 2097151 & (_fe_load4⦅s64 ⊕ 36⦆ >> 6)⦆ ·
+    pe_set_u64⦅sa ⸴ 120 ⸴ 2097151 & (_fe_load3⦅s64 ⊕ 39⦆ >> 3)⦆ ·
+    pe_set_u64⦅sa ⸴ 128 ⸴ 2097151 & _fe_load3⦅s64 ⊕ 42⦆⦆ ·
+    pe_set_u64⦅sa ⸴ 136 ⸴ 2097151 & (_fe_load4⦅s64 ⊕ 44⦆ >> 5)⦆ ·
+    pe_set_u64⦅sa ⸴ 144 ⸴ 2097151 & (_fe_load3⦅s64 ⊕ 47⦆ >> 2)⦆ ·
+    pe_set_u64⦅sa ⸴ 152 ⸴ 2097151 & (_fe_load4⦅s64 ⊕ 49⦆ >> 7)⦆ ·
+    pe_set_u64⦅sa ⸴ 160 ⸴ 2097151 & (_fe_load4⦅s64 ⊕ 52⦆ >> 4)⦆ ·
+    pe_set_u64⦅sa ⸴ 168 ⸴ 2097151 & (_fe_load3⦅s64 ⊕ 55⦆ >> 1)⦆ ·
+    pe_set_u64⦅sa ⸴ 176 ⸴ 2097151 & (_fe_load4⦅s64 ⊕ 57⦆ >> 6)⦆ ·
+    pe_set_u64⦅sa ⸴ 184 ⸴ _fe_load4⦅s64 ⊕ 60⦆ >> 3⦆ ·
+    yield 0 ·
+⟧
+
+process _sc_reduce_sub_l⦅int64 sa ⸴ int64 k ⸴ int64 idx_base⦆ → int64 ⟦
+    int64 L0 ↦ (0 ⊖ 666643) · int64 L1 ↦ (0 ⊖ 470296) · int64 L2 ↦ (0 ⊖ 654183) ·
+    int64 L3 ↦ 997805 · int64 L4 ↦ (0 ⊖ 136657) · int64 L5 ↦ 683901 ·
+    int64 j ↦ idx_base ·
+    pe_set_u64⦅sa ⸴ (j ⊕ 0) << 3 ⸴ pe_get_u64⦅sa ⸴ (j ⊕ 0) << 3⦆ ⊖ (k ⊗ L0)⦆ ·
+    pe_set_u64⦅sa ⸴ (j ⊕ 1) << 3 ⸴ pe_get_u64⦅sa ⸴ (j ⊕ 1) << 3⦆ ⊖ (k ⊗ L1)⦆ ·
+    pe_set_u64⦅sa ⸴ (j ⊕ 2) << 3 ⸴ pe_get_u64⦅sa ⸴ (j ⊕ 2) << 3⦆ ⊖ (k ⊗ L2)⦆ ·
+    pe_set_u64⦅sa ⸴ (j ⊕ 3) << 3 ⸴ pe_get_u64⦅sa ⸴ (j ⊕ 3) << 3⦆ ⊖ (k ⊗ L3)⦆ ·
+    pe_set_u64⦅sa ⸴ (j ⊕ 4) << 3 ⸴ pe_get_u64⦅sa ⸴ (j ⊕ 4) << 3⦆ ⊖ (k ⊗ L4)⦆ ·
+    pe_set_u64⦅sa ⸴ (j ⊕ 5) << 3 ⸴ pe_get_u64⦅sa ⸴ (j ⊕ 5) << 3⦆ ⊖ (k ⊗ L5)⦆ ·
+    yield 0 ·
+⟧
+
+process _sc_carry_range⦅int64 sa ⸴ int64 lo ⸴ int64 hi⦆ → int64 ⟦
+    int64 i ↦ lo ·
+    cycle i ≺ hi ⟦
+        int64 cur ↦ pe_get_u64⦅sa ⸴ i << 3⦆ ·
+        int64 c ↦ _ed_sar64⦅cur ⊕ 1048576 ⸴ 21⦆ ·
+        pe_set_u64⦅sa ⸴ (i ⊕ 1) << 3 ⸴ pe_get_u64⦅sa ⸴ (i ⊕ 1) << 3⦆ ⊕ c⦆ ·
+        pe_set_u64⦅sa ⸴ i << 3 ⸴ cur ⊖ (c << 21)⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process _sc_reduce⦅int64 s64⦆ → int64 ⟦
+    int64 sa ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
+    when sa ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    _sc_reduce_part1⦅sa ⸴ s64⦆ ·
+
+    _sc_carry_range⦅sa ⸴ 0 ⸴ 23⦆ ·
+    int64 idx ↦ 23 ·
+    cycle idx ≽ 12 ⟦
+        when idx ≡ 18 ⟦ _sc_carry_range⦅sa ⸴ 6 ⸴ 18⦆ · ⟧
+        int64 k ↦ pe_get_u64⦅sa ⸴ idx << 3⦆ ·
+        pe_set_u64⦅sa ⸴ idx << 3 ⸴ 0⦆ ·
+        _sc_reduce_sub_l⦅sa ⸴ k ⸴ idx ⊖ 12⦆ ·
+        idx ← idx ⊖ 1 ·
+    ⟧
+    _sc_carry_range⦅sa ⸴ 0 ⸴ 12⦆ ·
+    int64 k12 ↦ pe_get_u64⦅sa ⸴ 12 << 3⦆ ·
+    pe_set_u64⦅sa ⸴ 12 << 3 ⸴ 0⦆ ·
+    _sc_reduce_sub_l⦅sa ⸴ k12 ⸴ 0⦆ ·
+    _sc_carry_range⦅sa ⸴ 0 ⸴ 12⦆ ·
+
+    int64 i ↦ 0 ·
+    cycle i ≺ 12 ⟦
+        int64 v ↦ pe_get_u64⦅sa ⸴ i << 3⦆ ·
+        int64 cr ↦ _ed_sar64⦅v ⸴ 21⦆ ·
+        pe_set_u64⦅sa ⸴ i << 3 ⸴ v ⊖ (cr << 21)⦆ ·
+        pe_set_u64⦅sa ⸴ (i ⊕ 1) << 3 ⸴ pe_get_u64⦅sa ⸴ (i ⊕ 1) << 3⦆ ⊕ cr⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    int64 guard ↦ 0 ·
+    cycle pe_get_u64⦅sa ⸴ 12 << 3⦆ ≺ 0 ∧ guard ≺ 4 ⟦
+        _sc_reduce_sub_l⦅sa ⸴ 0 ⊖ 1 ⸴ 0⦆ ·
+        pe_set_u64⦅sa ⸴ 12 << 3 ⸴ pe_get_u64⦅sa ⸴ 12 << 3⦆ ⊕ 1⦆ ·
+        i ← 0 ·
+        cycle i ≺ 12 ⟦
+            int64 v2 ↦ pe_get_u64⦅sa ⸴ i << 3⦆ ·
+            int64 cr2 ↦ _ed_sar64⦅v2 ⸴ 21⦆ ·
+            pe_set_u64⦅sa ⸴ i << 3 ⸴ v2 ⊖ (cr2 << 21)⦆ ·
+            pe_set_u64⦅sa ⸴ (i ⊕ 1) << 3 ⸴ pe_get_u64⦅sa ⸴ (i ⊕ 1) << 3⦆ ⊕ cr2⦆ ·
+            i ← i ⊕ 1 ·
+        ⟧
+        guard ← guard ⊕ 1 ·
+    ⟧
+    guard ← 0 ·
+    cycle pe_get_u64⦅sa ⸴ 12 << 3⦆ ≻ 0 ∧ guard ≺ 4 ⟦
+        int64 kh ↦ pe_get_u64⦅sa ⸴ 12 << 3⦆ ·
+        pe_set_u64⦅sa ⸴ 12 << 3 ⸴ 0⦆ ·
+        _sc_reduce_sub_l⦅sa ⸴ kh ⸴ 0⦆ ·
+        i ← 0 ·
+        cycle i ≺ 12 ⟦
+            int64 v3 ↦ pe_get_u64⦅sa ⸴ i << 3⦆ ·
+            int64 cr3 ↦ _ed_sar64⦅v3 ⸴ 21⦆ ·
+            pe_set_u64⦅sa ⸴ i << 3 ⸴ v3 ⊖ (cr3 << 21)⦆ ·
+            pe_set_u64⦅sa ⸴ (i ⊕ 1) << 3 ⸴ pe_get_u64⦅sa ⸴ (i ⊕ 1) << 3⦆ ⊕ cr3⦆ ·
+            i ← i ⊕ 1 ·
+        ⟧
+        guard ← guard ⊕ 1 ·
+    ⟧
+    int64 s0 ↦ pe_get_u64⦅sa ⸴ 0⦆ · int64 s1 ↦ pe_get_u64⦅sa ⸴ 8⦆ ·
+    int64 s2 ↦ pe_get_u64⦅sa ⸴ 16⦆ · int64 s3 ↦ pe_get_u64⦅sa ⸴ 24⦆ ·
+    int64 s4 ↦ pe_get_u64⦅sa ⸴ 32⦆ · int64 s5 ↦ pe_get_u64⦅sa ⸴ 40⦆ ·
+    int64 s6 ↦ pe_get_u64⦅sa ⸴ 48⦆ · int64 s7 ↦ pe_get_u64⦅sa ⸴ 56⦆ ·
+    int64 s8 ↦ pe_get_u64⦅sa ⸴ 64⦆ · int64 s9 ↦ pe_get_u64⦅sa ⸴ 72⦆ ·
+    int64 s10 ↦ pe_get_u64⦅sa ⸴ 80⦆ · int64 s11 ↦ pe_get_u64⦅sa ⸴ 88⦆ ·
+
+    pe_set_byte⦅s64 ⸴ 0 ⸴ s0 & 255⦆ · pe_set_byte⦅s64 ⸴ 1 ⸴ (s0 >> 8) & 255⦆ ·
+    pe_set_byte⦅s64 ⸴ 2 ⸴ ((s0 >> 16) | (s1 << 5)) & 255⦆ · pe_set_byte⦅s64 ⸴ 3 ⸴ (s1 >> 3) & 255⦆ ·
+    pe_set_byte⦅s64 ⸴ 4 ⸴ (s1 >> 11) & 255⦆ · pe_set_byte⦅s64 ⸴ 5 ⸴ ((s1 >> 19) | (s2 << 2)) & 255⦆ ·
+    pe_set_byte⦅s64 ⸴ 6 ⸴ (s2 >> 6) & 255⦆ · pe_set_byte⦅s64 ⸴ 7 ⸴ ((s2 >> 14) | (s3 << 7)) & 255⦆ ·
+    pe_set_byte⦅s64 ⸴ 8 ⸴ (s3 >> 1) & 255⦆ · pe_set_byte⦅s64 ⸴ 9 ⸴ (s3 >> 9) & 255⦆ ·
+    pe_set_byte⦅s64 ⸴ 10 ⸴ ((s3 >> 17) | (s4 << 4)) & 255⦆ · pe_set_byte⦅s64 ⸴ 11 ⸴ (s4 >> 4) & 255⦆ ·
+    pe_set_byte⦅s64 ⸴ 12 ⸴ (s4 >> 12) & 255⦆ · pe_set_byte⦅s64 ⸴ 13 ⸴ ((s4 >> 20) | (s5 << 1)) & 255⦆ ·
+    pe_set_byte⦅s64 ⸴ 14 ⸴ (s5 >> 7) & 255⦆ · pe_set_byte⦅s64 ⸴ 15 ⸴ ((s5 >> 15) | (s6 << 6)) & 255⦆ ·
+    pe_set_byte⦅s64 ⸴ 16 ⸴ (s6 >> 2) & 255⦆ · pe_set_byte⦅s64 ⸴ 17 ⸴ (s6 >> 10) & 255⦆ ·
+    pe_set_byte⦅s64 ⸴ 18 ⸴ ((s6 >> 18) | (s7 << 3)) & 255⦆ · pe_set_byte⦅s64 ⸴ 19 ⸴ (s7 >> 5) & 255⦆ ·
+    pe_set_byte⦅s64 ⸴ 20 ⸴ (s7 >> 13) & 255⦆ · pe_set_byte⦅s64 ⸴ 21 ⸴ s8 & 255⦆ ·
+    pe_set_byte⦅s64 ⸴ 22 ⸴ (s8 >> 8) & 255⦆ · pe_set_byte⦅s64 ⸴ 23 ⸴ ((s8 >> 16) | (s9 << 5)) & 255⦆ ·
+    pe_set_byte⦅s64 ⸴ 24 ⸴ (s9 >> 3) & 255⦆ · pe_set_byte⦅s64 ⸴ 25 ⸴ (s9 >> 11) & 255⦆ ·
+    pe_set_byte⦅s64 ⸴ 26 ⸴ ((s9 >> 19) | (s10 << 2)) & 255⦆ · pe_set_byte⦅s64 ⸴ 27 ⸴ (s10 >> 6) & 255⦆ ·
+    pe_set_byte⦅s64 ⸴ 28 ⸴ ((s10 >> 14) | (s11 << 7)) & 255⦆ · pe_set_byte⦅s64 ⸴ 29 ⸴ (s11 >> 1) & 255⦆ ·
+    pe_set_byte⦅s64 ⸴ 30 ⸴ (s11 >> 9) & 255⦆ · pe_set_byte⦅s64 ⸴ 31 ⸴ (s11 >> 17) & 255⦆ ·
+    i ← 32 ·
+    cycle i ≺ 64 ⟦ pe_set_byte⦅s64 ⸴ i ⸴ 0⦆ · i ← i ⊕ 1 · ⟧
+
+    // If result >= L (rare edge case when k12 produced L), subtract L once
+    when _sc_is_canonical⦅s64⦆ ≡ 0 ⟦
+        int64 lb ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+        pe_set_byte⦅lb ⸴ 0 ⸴ 237⦆ · pe_set_byte⦅lb ⸴ 1 ⸴ 211⦆ · pe_set_byte⦅lb ⸴ 2 ⸴ 245⦆ · pe_set_byte⦅lb ⸴ 3 ⸴ 92⦆ ·
+        pe_set_byte⦅lb ⸴ 4 ⸴ 26⦆ · pe_set_byte⦅lb ⸴ 5 ⸴ 99⦆ · pe_set_byte⦅lb ⸴ 6 ⸴ 18⦆ · pe_set_byte⦅lb ⸴ 7 ⸴ 88⦆ ·
+        pe_set_byte⦅lb ⸴ 8 ⸴ 214⦆ · pe_set_byte⦅lb ⸴ 9 ⸴ 156⦆ · pe_set_byte⦅lb ⸴ 10 ⸴ 247⦆ · pe_set_byte⦅lb ⸴ 11 ⸴ 162⦆ ·
+        pe_set_byte⦅lb ⸴ 12 ⸴ 222⦆ · pe_set_byte⦅lb ⸴ 13 ⸴ 249⦆ · pe_set_byte⦅lb ⸴ 14 ⸴ 222⦆ · pe_set_byte⦅lb ⸴ 15 ⸴ 20⦆ ·
+        pe_set_byte⦅lb ⸴ 31 ⸴ 16⦆ ·
+        int64 bor ↦ 0 ·
+        i ← 0 ·
+        cycle i ≺ 32 ⟦
+            int64 df ↦ pe_get_byte⦅s64 ⸴ i⦆ ⊖ pe_get_byte⦅lb ⸴ i⦆ ⊖ bor ·
+            when df ≺ 0 ⟦ df ← df ⊕ 256 · bor ← 1 · ⟧ otherwise ⟦ bor ← 0 · ⟧
+            pe_set_byte⦅s64 ⸴ i ⸴ df⦆ ·
+            i ← i ⊕ 1 ·
+        ⟧
+        VirtualFree⦅lb ⸴ 0 ⸴ 32768⦆ ·
+    ⟧
+    VirtualFree⦅sa ⸴ 0 ⸴ 32768⦆ ·
+    yield 0 ·
+⟧
+
+process _sc_muladd⦅int64 s32 ⸴ int64 a32 ⸴ int64 b32 ⸴ int64 c32⦆ → int64 ⟦
+    int64 prod ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    when prod ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ 32 ⟦ pe_set_byte⦅prod ⸴ i ⸴ pe_get_byte⦅c32 ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    i ← 32 ·
+    cycle i ≺ 64 ⟦ pe_set_byte⦅prod ⸴ i ⸴ 0⦆ · i ← i ⊕ 1 · ⟧
+    i ← 0 ·
+    cycle i ≺ 32 ⟦
+        int64 ai ↦ pe_get_byte⦅a32 ⸴ i⦆ ·
+        int64 carry ↦ 0 ·
+        int64 j ↦ 0 ·
+        cycle j ≺ 32 ⟦
+            int64 cur ↦ pe_get_byte⦅prod ⸴ i ⊕ j⦆ ⊕ (ai ⊗ pe_get_byte⦅b32 ⸴ j⦆) ⊕ carry ·
+            pe_set_byte⦅prod ⸴ i ⊕ j ⸴ cur & 255⦆ ·
+            carry ← cur >> 8 ·
+            j ← j ⊕ 1 ·
+        ⟧
+        int64 k ↦ i ⊕ 32 ·
+        cycle carry ≻ 0 ∧ k ≺ 64 ⟦
+            int64 cur2 ↦ pe_get_byte⦅prod ⸴ k⦆ ⊕ carry ·
+            pe_set_byte⦅prod ⸴ k ⸴ cur2 & 255⦆ ·
+            carry ← cur2 >> 8 ·
+            k ← k ⊕ 1 ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    _sc_reduce⦅prod⦆ ·
+    i ← 0 ·
+    cycle i ≺ 32 ⟦ pe_set_byte⦅s32 ⸴ i ⸴ pe_get_byte⦅prod ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    VirtualFree⦅prod ⸴ 0 ⸴ 32768⦆ ·
+    yield 0 ·
+⟧
+
+// ============================================================================
+// 5. Public Ed25519 API (RFC 8032): Keygen, Sign, Verify
+// ============================================================================
+
+process ed25519_keygen_from_seed⦅int64 seed32 ⸴ int64 pk32 ⸴ int64 sk64⦆ → int64 ⟦
+    when seed32 ≡ 0 ∨ pk32 ≡ 0 ∨ sk64 ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 az ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    int64 pt ↦ VirtualAlloc⦅0 ⸴ 320 ⸴ 12288 ⸴ 4⦆ ·
+    int64 ctx ↦ _ed_init_ctx⦅⦆ ·
+    when az ≡ 0 ∨ pt ≡ 0 ∨ ctx ≡ 0 ⟦
+        when az ≠ 0 ⟦ VirtualFree⦅az ⸴ 0 ⸴ 32768⦆ · ⟧
+        when pt ≠ 0 ⟦ VirtualFree⦅pt ⸴ 0 ⸴ 32768⦆ · ⟧
+        when ctx ≠ 0 ⟦ VirtualFree⦅ctx ⸴ 0 ⸴ 32768⦆ · ⟧
+        yield 0 ⊖ 2 ·
+    ⟧
+    sha512_bytes⦅seed32 ⸴ 32 ⸴ az⦆ ·
+    pe_set_byte⦅az ⸴ 0 ⸴ pe_get_byte⦅az ⸴ 0⦆ & 248⦆ ·
+    pe_set_byte⦅az ⸴ 31 ⸴ (pe_get_byte⦅az ⸴ 31⦆ & 63) | 64⦆ ·
+    _ge_scalarmult⦅pt ⸴ az ⸴ ctx ⊕ 240 ⸴ ctx⦆ ·
+    _ge_p3_tobytes⦅pk32 ⸴ pt ⸴ ctx⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ 32 ⟦
+        pe_set_byte⦅sk64 ⸴ i ⸴ pe_get_byte⦅seed32 ⸴ i⦆⦆ ·
+        pe_set_byte⦅sk64 ⸴ i ⊕ 32 ⸴ pe_get_byte⦅pk32 ⸴ i⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    VirtualFree⦅az ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅pt ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅ctx ⸴ 0 ⸴ 32768⦆ ·
+    yield 0 ·
+⟧
+
+process ed25519_keygen_csprng⦅int64 pk32 ⸴ int64 sk64⦆ → int64 ⟦
+    when pk32 ≡ 0 ∨ sk64 ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 hb ↦ LoadLibraryA⦅"bcrypt.dll"⦆ ·
+    when hb ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 fn_rng ↦ GetProcAddress⦅hb ⸴ "BCryptGenRandom"⦆ ·
+    when fn_rng ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
+    int64 seed32 ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    when seed32 ≡ 0 ⟦ yield 0 ⊖ 4 · ⟧
+    // BCRYPT_USE_SYSTEM_PREFERRED_RNG = 2
+    int64 st ↦ call_ptr⦅fn_rng ⸴ 0 ⸴ seed32 ⸴ 32 ⸴ 2 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ ·
+    when st ≠ 0 ⟦
+        VirtualFree⦅seed32 ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ⊖ 5 ·
+    ⟧
+    int64 rc ↦ ed25519_keygen_from_seed⦅seed32 ⸴ pk32 ⸴ sk64⦆ ·
+    int64 z ↦ 0 ·
+    cycle z ≺ 32 ⟦ pe_set_byte⦅seed32 ⸴ z ⸴ 0⦆ · z ← z ⊕ 1 · ⟧
+    VirtualFree⦅seed32 ⸴ 0 ⸴ 32768⦆ ·
+    yield rc ·
+⟧
+
+process ed25519_sign⦅int64 msg ⸴ int64 msg_len ⸴ int64 sk64 ⸴ int64 sig64⦆ → int64 ⟦
+    when sk64 ≡ 0 ∨ sig64 ≡ 0 ∨ msg_len ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when msg_len ≻ 0 ∧ msg ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 az ↦ VirtualAlloc⦅0 ⸴ 128 ⸴ 12288 ⸴ 4⦆ ·
+    int64 nonce ↦ az ⊕ 64 ·
+    int64 pt ↦ VirtualAlloc⦅0 ⸴ 320 ⸴ 12288 ⸴ 4⦆ ·
+    int64 ctx ↦ _ed_init_ctx⦅⦆ ·
+    int64 hbuf ↦ VirtualAlloc⦅0 ⸴ msg_len ⊕ 128 ⸴ 12288 ⸴ 4⦆ ·
+    when az ≡ 0 ∨ pt ≡ 0 ∨ ctx ≡ 0 ∨ hbuf ≡ 0 ⟦
+        when az ≠ 0 ⟦ VirtualFree⦅az ⸴ 0 ⸴ 32768⦆ · ⟧
+        when pt ≠ 0 ⟦ VirtualFree⦅pt ⸴ 0 ⸴ 32768⦆ · ⟧
+        when ctx ≠ 0 ⟦ VirtualFree⦅ctx ⸴ 0 ⸴ 32768⦆ · ⟧
+        when hbuf ≠ 0 ⟦ VirtualFree⦅hbuf ⸴ 0 ⸴ 32768⦆ · ⟧
+        yield 0 ⊖ 2 ·
+    ⟧
+
+    sha512_bytes⦅sk64 ⸴ 32 ⸴ az⦆ ·
+    pe_set_byte⦅az ⸴ 0 ⸴ pe_get_byte⦅az ⸴ 0⦆ & 248⦆ ·
+    pe_set_byte⦅az ⸴ 31 ⸴ (pe_get_byte⦅az ⸴ 31⦆ & 63) | 64⦆ ·
+
+    int64 i ↦ 0 ·
+    cycle i ≺ 32 ⟦ pe_set_byte⦅hbuf ⸴ i ⸴ pe_get_byte⦅az ⸴ 32 ⊕ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    i ← 0 ·
+    cycle i ≺ msg_len ⟦ pe_set_byte⦅hbuf ⸴ 32 ⊕ i ⸴ pe_get_byte⦅msg ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    sha512_bytes⦅hbuf ⸴ 32 ⊕ msg_len ⸴ nonce⦆ ·
+    _sc_reduce⦅nonce⦆ ·
+
+    _ge_scalarmult⦅pt ⸴ nonce ⸴ ctx ⊕ 240 ⸴ ctx⦆ ·
+    _ge_p3_tobytes⦅sig64 ⸴ pt ⸴ ctx⦆ ·
+
+    i ← 0 ·
+    cycle i ≺ 32 ⟦ pe_set_byte⦅hbuf ⸴ i ⸴ pe_get_byte⦅sig64 ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    i ← 0 ·
+    cycle i ≺ 32 ⟦ pe_set_byte⦅hbuf ⸴ 32 ⊕ i ⸴ pe_get_byte⦅sk64 ⸴ 32 ⊕ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    i ← 0 ·
+    cycle i ≺ msg_len ⟦ pe_set_byte⦅hbuf ⸴ 64 ⊕ i ⸴ pe_get_byte⦅msg ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    int64 hram ↦ hbuf ·
+    sha512_bytes⦅hbuf ⸴ 64 ⊕ msg_len ⸴ hram⦆ ·
+    _sc_reduce⦅hram⦆ ·
+
+    _sc_muladd⦅sig64 ⊕ 32 ⸴ hram ⸴ az ⸴ nonce⦆ ·
+
+    VirtualFree⦅az ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅pt ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅ctx ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅hbuf ⸴ 0 ⸴ 32768⦆ ·
+    yield 0 ·
+⟧
+
+// Returns 1 if valid Ed25519 signature, 0 if invalid
+process ed25519_verify⦅int64 msg ⸴ int64 msg_len ⸴ int64 pk32 ⸴ int64 sig64⦆ → int64 ⟦
+    when pk32 ≡ 0 ∨ sig64 ≡ 0 ∨ msg_len ≺ 0 ⟦ yield 0 · ⟧
+    when msg_len ≻ 0 ∧ msg ≡ 0 ⟦ yield 0 · ⟧
+    when (pe_get_byte⦅sig64 ⸴ 63⦆ & 224) ≠ 0 ⟦ yield 0 · ⟧
+    when _sc_is_canonical⦅sig64 ⊕ 32⦆ ≡ 0 ⟦ yield 0 · ⟧
+
+    int64 ctx ↦ _ed_init_ctx⦅⦆ ·
+    int64 pts ↦ VirtualAlloc⦅0 ⸴ 1600 ⸴ 12288 ⸴ 4⦆ ·
+    int64 hbuf ↦ VirtualAlloc⦅0 ⸴ msg_len ⊕ 128 ⸴ 12288 ⸴ 4⦆ ·
+    when ctx ≡ 0 ∨ pts ≡ 0 ∨ hbuf ≡ 0 ⟦
+        when ctx ≠ 0 ⟦ VirtualFree⦅ctx ⸴ 0 ⸴ 32768⦆ · ⟧
+        when pts ≠ 0 ⟦ VirtualFree⦅pts ⸴ 0 ⸴ 32768⦆ · ⟧
+        when hbuf ≠ 0 ⟦ VirtualFree⦅hbuf ⸴ 0 ⸴ 32768⦆ · ⟧
+        yield 0 ·
+    ⟧
+    int64 ptA ↦ pts ·
+    int64 ptR ↦ pts ⊕ 320 ·
+    int64 ptLHS ↦ pts ⊕ 640 ·
+    int64 ptRHS ↦ pts ⊕ 960 ·
+    int64 ptHA ↦ pts ⊕ 1280 ·
+    int64 valid ↦ 0 ·
+
+    when _ge_p3_frombytes⦅ptA ⸴ pk32 ⸴ ctx⦆ ≡ 1 ∧ _ge_p3_frombytes⦅ptR ⸴ sig64 ⸴ ctx⦆ ≡ 1 ⟦
+        int64 i ↦ 0 ·
+        cycle i ≺ 32 ⟦ pe_set_byte⦅hbuf ⸴ i ⸴ pe_get_byte⦅sig64 ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+        i ← 0 ·
+        cycle i ≺ 32 ⟦ pe_set_byte⦅hbuf ⸴ 32 ⊕ i ⸴ pe_get_byte⦅pk32 ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+        i ← 0 ·
+        cycle i ≺ msg_len ⟦ pe_set_byte⦅hbuf ⸴ 64 ⊕ i ⸴ pe_get_byte⦅msg ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+        sha512_bytes⦅hbuf ⸴ 64 ⊕ msg_len ⸴ hbuf⦆ ·
+        _sc_reduce⦅hbuf⦆ ·
+
+        _ge_scalarmult⦅ptLHS ⸴ sig64 ⊕ 32 ⸴ ctx ⊕ 240 ⸴ ctx⦆ ·
+        _ge_scalarmult⦅ptHA ⸴ hbuf ⸴ ptA ⸴ ctx⦆ ·
+        _ge_p3_add⦅ptRHS ⸴ ptR ⸴ ptHA ⸴ ctx⦆ ·
+
+        _ge_p3_tobytes⦅hbuf ⸴ ptLHS ⸴ ctx⦆ ·
+        _ge_p3_tobytes⦅hbuf ⊕ 32 ⸴ ptRHS ⸴ ctx⦆ ·
+        int64 diff ↦ 0 ·
+        i ← 0 ·
+        cycle i ≺ 32 ⟦
+            diff ← diff | (pe_get_byte⦅hbuf ⸴ i⦆ ^ pe_get_byte⦅hbuf ⸴ 32 ⊕ i⦆) ·
+            i ← i ⊕ 1 ·
+        ⟧
+        when diff ≡ 0 ⟦ valid ← 1 · ⟧
+    ⟧
+
+    VirtualFree⦅ctx ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅pts ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅hbuf ⸴ 0 ⸴ 32768⦆ ·
+    yield valid ·
+⟧
+
+process ed25519_to_hex⦅int64 src ⸴ int64 nbytes ⸴ int64 out_hex⦆ → int64 ⟦
+    when src ≡ 0 ∨ out_hex ≡ 0 ∨ nbytes ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ nbytes ⟦
+        int64 b ↦ pe_get_byte⦅src ⸴ i⦆ ·
+        int64 hi ↦ (b >> 4) & 15 ·
+        int64 lo ↦ b & 15 ·
+        int64 ch ↦ 48 ⊕ hi · when hi ≽ 10 ⟦ ch ← 87 ⊕ hi · ⟧
+        int64 cl ↦ 48 ⊕ lo · when lo ≽ 10 ⟦ cl ← 87 ⊕ lo · ⟧
+        pe_set_byte⦅out_hex ⸴ i ⊗ 2 ⸴ ch⦆ ·
+        pe_set_byte⦅out_hex ⸴ (i ⊗ 2) ⊕ 1 ⸴ cl⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    pe_set_byte⦅out_hex ⸴ nbytes ⊗ 2 ⸴ 0⦆ ·
+    yield 0 ·
+⟧
+
+process ed25519_from_hex⦅int64 hex_in ⸴ int64 out_bytes ⸴ int64 nbytes⦆ → int64 ⟦
+    when hex_in ≡ 0 ∨ out_bytes ≡ 0 ∨ nbytes ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ nbytes ⟦
+        int64 c0 ↦ pe_get_byte⦅hex_in ⸴ i ⊗ 2⦆ ·
+        int64 c1 ↦ pe_get_byte⦅hex_in ⸴ (i ⊗ 2) ⊕ 1⦆ ·
+        int64 hi ↦ 0 ⊖ 1 ·
+        when c0 ≽ 48 ∧ c0 ≼ 57 ⟦ hi ← c0 ⊖ 48 · ⟧
+        when c0 ≽ 97 ∧ c0 ≼ 102 ⟦ hi ← c0 ⊖ 87 · ⟧
+        when c0 ≽ 65 ∧ c0 ≼ 70 ⟦ hi ← c0 ⊖ 55 · ⟧
+        int64 lo ↦ 0 ⊖ 1 ·
+        when c1 ≽ 48 ∧ c1 ≼ 57 ⟦ lo ← c1 ⊖ 48 · ⟧
+        when c1 ≽ 97 ∧ c1 ≼ 102 ⟦ lo ← c1 ⊖ 87 · ⟧
+        when c1 ≽ 65 ∧ c1 ≼ 70 ⟦ lo ← c1 ⊖ 55 · ⟧
+        when hi ≺ 0 ∨ lo ≺ 0 ⟦ yield 0 ⊖ 2 · ⟧
+        pe_set_byte⦅out_bytes ⸴ i ⸴ (hi << 4) | lo⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
