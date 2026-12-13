@@ -1,13 +1,13 @@
 # Qadav Final Regression Evidence (`ecosystem-hardening`)
 
-All results below were executed directly against the final post-edit workspace on branch `ecosystem-hardening` (base `e26a454`, commits `b068f95`..`0854e5c` + Stage 6 finalization) using pure Qadav native binaries.
+All results below were executed directly against the final post-edit workspace on branch `ecosystem-hardening` (base `e26a454`, commits `b068f95`..`7f97d0d` + Stage 7 pre-merge closure) using pure Qadav native binaries.
 
 ## Mandatory Release & Hardening Gate Results
 
 | # | Command / Suite | Exit Code(s) | Exact Observed Evidence |
 |---:|---|---|---|
-| 1 | `.\bin\qadav_boot.exe --self-host` | `0` | `BOOTSTRAP_MODE:STAGE0_INDEPENDENT`, `BOOTSTRAP_STAGE1_EQ_STAGE2_EQ_STAGE3_BYTES:1183232`, `SHA3_W0:220356904413447401` |
-| 2 | `.\bin\qadav_boot.exe --from-seed` | `0` | `BOOTSTRAP_SEED_SHA256_VERIFIED:1`, `BOOTSTRAP_STAGE2_EQ_STAGE3_BYTES:1183232`, same SHA3-256 fixed point |
+| 1 | `.\bin\qadav_boot.exe --self-host` | `0` | `BOOTSTRAP_MODE:STAGE0_INDEPENDENT`, `BOOTSTRAP_STAGE1_EQ_STAGE2_EQ_STAGE3_BYTES:1183744`, `SHA3_W0:-5217718009571908040` |
+| 2 | `.\bin\qadav_boot.exe --from-seed` | `0` | `BOOTSTRAP_SEED_SHA256_VERIFIED:1`, `BOOTSTRAP_STAGE2_EQ_STAGE3_BYTES:1183744`, same SHA3-256 fixed point |
 | 3 | `.\bin\qadav_ci_runner.exe` | `0` | `CI-01..CI-11` ALL PASS (`BENCH_INT50M_MS:63`, `QADAV_MED_INT50M_US:56627`, `QADAV_MED_ARRSUM_US:995`, `SCHANNEL_TLS_LOOPBACK_ROUNDTRIP=OK`, `VULKAN_API_VER=1.3.215`, `AVX2_VECTOR_CHECKSUM=1476370432`) |
 | 4 | `.\bin\qadav_stdlib_verify.exe` | `0` | `[PASS] ALL 12 STDLIB MODULES VERIFIED NATIVELY` |
 | 5 | `stdlib/*.ydv --check` (`48` files) | `0` | `STDLIB_CHK_TOTAL=48 FAIL=0` |
@@ -29,6 +29,6 @@ All results below were executed directly against the final post-edit workspace o
 | 21 | `tests\test_area_f_qpk_security.ydv` | `CMP=0 RUN=0` | `AREA_F_QPK_SECURITY_PASS` |
 | 22 | `examples\real_apps\app01..app13` | `13/13 CMP=0 RUN=0` | `APPS_TOTAL=13 APPS_FAIL=0` |
 | 23 | `tests\emit_cross_bins.ydv` & `internal\qadav_native\rsca.ydv` | `CMP=0 RUN=0` | Emitted ELF64 & Mach-O 64 + RSCA self-check |
-| 24 | `tools\qadav_release.ydv` build | `CMP=0` | Compiled `bin\qadav_release.exe` cleanly |
-| 25 | PE32+ ASLR Inspection (`bin\*.exe`) | `OK` | All 7 tools verified `DLLCHAR=0x8160` (`HIGH_ENTROPY_VA \| DYNAMIC_BASE \| NX_COMPAT`) |
+| 24 | `tools\qadav_release.ydv` build & staging | `CMP=0 RUN=0` | Built `bin\qadav_release.exe` (`33,280 B`), staged `dist/qadav-windows-x64/` (`MANIFEST_SHA3.txt`) |
+| 25 | PE32+ ASLR Inspection (`bin\*.exe`) | `OK` | All 8 rebuilt tools verified `DLLCHAR=0x8160` (`HIGH_ENTROPY_VA \| DYNAMIC_BASE \| NX_COMPAT`) |
 | 26 | Purity Check (`EXT_CORE_FILES`) | `0` | `EXT_CORE_FILES=0` (`0` C/C++/H/Go/Py/Rs/PS1 files in `compiler/`, `stdlib/`, `tools/`, `internal/`, `.github/`) |

@@ -14,9 +14,11 @@ Qadav introduces native, first-class neural network declarations and online trai
 
 ---
 
-## 2. Declaring a Network / नेटवर्क घोषणा
+## 2. Declaring a Network / नेटवर्क घोषणा *(Planned DSL Syntax — Use `stdlib/nn_native.ydv` / `stdlib/qnmf_v8.ydv` Today)*
 
-Networks are declared at the top level using the `network` keyword followed by the architecture definition in unicode blocks `⟦ ... ⟧`:
+> **Implementation Status Note:** The declarative `network`, `learn`, `confident<T>`, and `explore<T>` syntax shown in Sections 2–4 documents **planned high-level language design sketches** and is **not** parsed or compiled by the current `bin/qyn_native.exe --ir-backend` compiler. For runnable neural networks and QNMF inference/training today, use the verified pure-`.ydv` APIs in `stdlib/nn_native.ydv`, `stdlib/ai_ir.ydv`, `stdlib/qnmf_v6.ydv`, `stdlib/qnmf_v8.ydv`, and `stdlib/qnmf_agent.ydv` (see `examples/real_apps/app13_qnmf_ai_pipeline.ydv`).
+
+Networks are planned at the top level using the `network` keyword followed by the architecture definition in unicode blocks `⟦ ... ⟧`:
 
 नेटवर्क को `network` कीवर्ड और यूनिकोड ब्लॉक `⟦ ... ⟧` के साथ शीर्ष स्तर पर घोषित किया जाता है:
 

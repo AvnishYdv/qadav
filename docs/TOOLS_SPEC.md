@@ -15,13 +15,13 @@ Every component of the Qadav toolchain is implemented purely in Qadav (`.ydv`) i
 | `tools/qadav_lsp.ydv` | `bin/qadav_lsp.exe` | JSON-RPC 2.0 stdio server (`textDocumentSync: 2` incremental + full `didChange`, UTF-16 positions, Unicode `⟦ ⟧` & `/* */` aware formatter/spans, `documentSymbol`, `workspace/symbol`, `hover`, `definition`, `references`, `rename`, `codeAction`, multi-diagnostic compiler checks, safe `>64KB` frame drain) |
 | `tools/qadav_dbg.ydv` | `bin/qadav_dbg.exe` | Win32 `DEBUG_ONLY_THIS_PROCESS` hardware INT3 (`0xCC`) / TF (`0x100`) debugger reading `.qdbg v2` & dynamic PE `.text` bounds; commands `b`, `bl`/`list`, `del`/`d`, `clear`, `c`, `s`, `n` (frame-RBP recursive safe), `finish`, `bt`, `locals`, `p`, `q` |
 | `tools/qpk_cli.ydv` | `bin/qpk.exe` | Package manager with SemVer 2.0 (`stdlib/semver.ydv`), DAG cycle/conflict detection, RFC 8032 Ed25519 keyring (`key trust`/`rotate`/`revoke` with case-insensitive hex & rotated-key resurrection block), domain+length-framed `QPK2` SHA3-256 lockfile, `--require-signed` downgrade prevention, atomic staging/rollback/recover, and Schannel TLS (`Secur32.dll`) |
-| `tools/qadav_release.ydv` | `bin/qadav_release.exe` | Standalone Windows x64 SDK packager with FIPS-202 SHA3-256 `MANIFEST_SHA3.txt` |
+| `tools/qadav_release.ydv` | `bin/qadav_release.exe` | Standalone Windows x64 SDK packager staging `dist/qadav-windows-x64/` with FIPS-202 SHA3-256 `MANIFEST_SHA3.txt` |
 
 ---
 
-## 2. Language-Level Safe Tool Orchestration (`tool_register` / `tool_call`)
+## 2. Language-Level Safe Tool Orchestration (`tool_register` / `tool_call`) *(Design Pattern + Runtime `patents_ext` API)*
 
-Qadav source syntax provides native permission-bounded tool invocation contracts:
+The Qadav design specifies native permission-bounded tool invocation contracts:
 
 ```qadav
 tool_register file_scanner with tool_auth pre ⟦ 1 ⟧ post ⟦ 1 ⟧ ·
@@ -29,6 +29,5 @@ tool_call file_scanner⦅"app.log"⦆ audit audit_ledger ·
 verify_chain audit_ledger ·
 ```
 
-- **Pre/Post-Condition Checks:** Tool arguments and return state are validated against bounds before committing to the audit ledger.
-- **QERA Attestation (`stdlib/patents_ext.ydv`):** Attested reasoning steps link SHA3-256 hardware commitments (`op=42 keccak_f1600_hw`) over step IDs, state hashes, and calibrated confidence, failing closed on tamper (`0xDEADBEEF`).
-- **Verification Gates:** Verified by `tests/test_25_patents_full.ydv`, `tests/qadav_zero_loophole_audit.ydv`, and `tests/test_area_de_lsp_dbg.ydv` / `tests/test_area_f_qpk_security.ydv` using pure Qadav native executables (zero C/Go/Python/LLVM dependencies).
+- **Pre/Post-Condition & Attestation Primitives:** In the current Unified IR runtime, bounded capability minting (`qesi_mint_cap`/`qesi_check_cap`), type-tagged proof witnesses (`ttpcr_mint_witness`/`ttpcr_verify_witness`), and QERA SHA3-256 step chaining (`stdlib/qnmf_agent.ydv` + `stdlib/patents_ext.ydv`) are compiled and executed natively via `op=42 keccak_f1600_hw`, failing closed on tamper (`0xDEADBEEF`).
+- **Verification Gates:** Verified by `tests/test_qnmf_agent_e2e.ydv`, `tests/test_25_patents_full.ydv`, `tests/qadav_zero_loophole_audit.ydv`, `tests/test_area_de_lsp_dbg.ydv`, and `tests/test_area_f_qpk_security.ydv` using pure Qadav native executables (zero C/Go/Python/LLVM dependencies).

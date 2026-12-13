@@ -173,6 +173,24 @@ process main⦅⦆ → int64 ⟦
         fails ← fails ⊕ _area_a_expect_reject⦅"unexpected_token" ⸴ "process main() -> int64 { ) ; yield 0; }\n" ⸴ 2⦆ ·
     ⟧
 
+    // 7. Regression F-01: Float literals with >=19 fractional leading zeros, all-zeros, and >19 integer digits (no hang/overflow)
+    float64 tiny_f ↦ 0.00000000000000000001 ·
+    float64 zero_f ↦ 0.0000000000000000000000 ·
+    float64 huge_f ↦ 100000000000000000000.0 ·
+    when tiny_f ≼ 0.0 ∨ tiny_f ≻ 0.000000000000000001 ⟦ emit "FAIL_F01_TINY\n" · fails ← fails ⊕ 1 · ⟧
+    when zero_f ≠ 0.0 ⟦ emit "FAIL_F01_ZERO\n" · fails ← fails ⊕ 1 · ⟧
+    when huge_f ≺ 1000000000000000000.0 ⟦ emit "FAIL_F01_HUGE\n" · fails ← fails ⊕ 1 · ⟧
+
+    // 8. Verify stdlib/qadav_dll_exports.ydv compiles cleanly via --dll --ir-backend when compiler present
+    when h_comp ≠ (0 ⊖ 1) ⟦
+        int64 dll_out ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
+        int64 drc ↦ _area_a_run_cmd_capture⦅"bin\\qyn_native.exe stdlib\\qadav_dll_exports.ydv -I stdlib -I internal\\qadav_native --ir-backend --dll -o area_a_exports.dll" ⸴ dll_out ⸴ 1024⦆ ·
+        DeleteFileA⦅"area_a_exports.dll"⦆ ·
+        DeleteFileA⦅"area_a_exports.dll.obj"⦆ ·
+        VirtualFree⦅dll_out ⸴ 0 ⸴ 32768⦆ ·
+        when drc ≠ 0 ⟦ emit "FAIL_DLL_EXPORTS\n" · fails ← fails ⊕ 1 · ⟧
+    ⟧
+
     when fails ≡ 0 ⟦
         emit "AREA_A_COMPILER_HARDENING_PASS\n" ·
         yield 0 ·

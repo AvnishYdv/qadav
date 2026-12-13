@@ -19,6 +19,9 @@ import sha3 ·
 import wots ·
 import qnmf_v6 ·
 import qnmf_v8 ·
+import qnmf_v4 ·
+import nn_native ·
+import qnmf_cognition ·
 
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
@@ -218,6 +221,25 @@ process main() -> int64 {
     QnmfV8DeepStack ds = qv8_deep_new(8, 16, 2, 16, 8, 2, 42);
     when ds.n_layers != 2 { emit "FAIL_DEEP_NEW\n"; fails = fails + 1; }
     qv8_deep_free(ds);
+
+    // 10. Coverage of stdlib/qnmf_cognition.ydv (nn_adaptive_infer, qnmf_multiscale_recall, skill_compose_macro)
+    NativeMLP c_mlp = mlp_new(4, 4, 2, 123);
+    array<float64> c_x = [0.1, 0.2, 0.3, 0.4];
+    when nn_adaptive_infer(c_mlp, c_x, 999.0) != -1 { emit "FAIL_COG_ABSTAIN\n"; fails = fails + 1; }
+    int64 c_cls = nn_adaptive_infer(c_mlp, c_x, 0.0);
+    when c_cls != 0 && c_cls != 1 { emit "FAIL_COG_CLS\n"; fails = fails + 1; }
+    QnmfV4Fabric c_fab = qnmf_v4_new(4, 4);
+    array<float64> c_keys = [1.0, 0.0, 0.0, 0.0,  0.0, 1.0, 0.0, 0.0,  0.0, 0.0, 1.0, 0.0,  0.0, 0.0, 0.0, 1.0];
+    array<float64> c_k0 = [1.0, 0.0, 0.0, 0.0];
+    array<float64> c_k1 = [0.0, 1.0, 0.0, 0.0];
+    array<float64> c_k2 = [0.0, 0.0, 1.0, 0.0];
+    array<float64> c_out = [0.0, 0.0, 0.0, 0.0];
+    qnmf_v4_store(c_fab, 0, c_k0, c_k1);
+    qnmf_v4_store(c_fab, 1, c_k1, c_k2);
+    when qnmf_multiscale_recall(c_fab, c_keys, c_k0, c_out) != 0 || _ac_absf(c_out[1] - 1.0) > 0.1 {
+        emit "FAIL_COG_MS_RECALL\n"; fails = fails + 1;
+    }
+    when skill_compose_macro(c_fab, 0, 1, c_k0, 2) != 2 { emit "FAIL_COG_COMPOSE\n"; fails = fails + 1; }
 
     when fails == 0 {
         emit "AREA_C_STDLIB_HARDENING_PASS\n";

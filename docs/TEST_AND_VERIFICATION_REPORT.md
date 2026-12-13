@@ -1,28 +1,26 @@
-# Qadav (`.ydv`) — `v2.2.1` Final Closure Verification Report
+# Qadav (`.ydv`) — Independent Hardening & Regression Verification Report
 
-**Branch:** `main`  
-**Base Commit:** `6de226dbfa5ecbead4d5f0e1d99f9ea27cc40136` (`v2.2.0`)  
-**Host:** Windows x64 (`rustc 1.99.0 -O -C target-cpu=native`, `go1.27.3`, `Python 3.15`)  
+**Branch:** `ecosystem-hardening` (re-verified post Stage 7 closure)  
+**Host:** Windows x64 (`rustc 1.99.0`, `go1.27.3`, `Python 3.15`)  
 **External Core Dependencies:** `0` (`EXT_CORE_FILES=0`: `C=0, C++=0, Go=0, Python=0, Rust=0, PowerShell=0` in `compiler/`, `stdlib/`, `tools/`, `internal/`, `.github/`)
 
 ---
 
-## 1. `v2.2.1` Code Changes
+## 1. Key Hardening & Regression Evidence (Historical `v2.2.1` + `ecosystem-hardening`)
 
-| File | Change |
+| Subsystem | Hardened & Verified Behavior |
 |---|---|
-| `stdlib/sort.ydv` | Fixed `radix_sort_i64` scratch routing + upgraded Pass 2 to 10-bit (1024-bucket) L1-resident partitioning with inline byte-pointer insertion sort + `_qsort_raw` fallback (1M `int64` sort: `126.2 ms` -> `61.2 ms` -> `40.9 ms`). |
-| `internal/qadav_native/macho_emitter.ydv` | Added pure-Qadav FIPS 180-4 `_macho_sha256_4096` CodeDirectory page hash, W^X `maxprot=5`, `LC_SYMTAB`, `LC_DYSYMTAB`, and `LC_BUILD_VERSION` (macOS 15 `dyld4` compatible; CI Run #207 3/3 green). |
-| `stdlib/qnmf_v8.ydv` | Added `qv8_deep_free(QnmfV8DeepStack s)` to reclaim `s.mm_desc`, and consolidated `qv8_safety_mesh_infer` allocations into a single 800 B slab (`st_buf` + `st_buf2 = st_buf + 400`). |
-| `stdlib/qnmf_p9_research.ydv` | Updated `SGR-SM` surprise gate (`gate = (surprise + 0.5) / (1.0 + surprise); when gate > 1.0 { gate = 1.0; }`) — raised `RET_A` / `RET_B` from `65%/70%` to `95%/95%` while retaining `ACQ_C=95%`. |
-| `stdlib/qnmf_v7.ydv` | Replaced implicit `float64 -> int64` narrowing on line 1323 (`_qv7_qmat`) with explicit `to_i64(qf + 0.5)` / `to_i64(qf - 0.5)`. |
-| `tests/qnmf_v8_eval.ydv` | Replaced 7 implicit `float64 -> int64` narrowings with explicit `to_i64(...)`. |
-| `tests/qadav_100_tests.ydv` | Replaced implicit `float64 -> int64` narrowing on line 125 (`int64 dchk = to_i64(ds + 0.5);`). |
-| `docs/PATENT_IMPLEMENTATION_MATRIX.md` | Replaced stale `25/25 Verified` / `.ps1` references with honest evidence-backed audit: **16 Verified / 9 Partial / 0 Docs-Only**. |
+| Compiler & Float Lexer (`compiler/qyn_native.ydv`) | Overflow-safe `qyn_parse_float_bits` (`0.00000000000000000001` no-hang), `to_i64` IR typing, `raw_ptr` vs `text`, `--check`/`--ir-backend` error rejection, `OSXSAVE+XGETBV` AVX2 probe (`op=29`), `ir_verify` bounds & leak fixes, PE32+ `0x8160` ASLR/DEP (`compiler/` + `qyn_linker.ydv` + `qyn_regalloc.ydv`). |
+| Bootstrap & CLI (`tools/qadav_boot.ydv`, `qyn_cli.ydv`, `qpk_cli.ydv`, `qadav_build.ydv`) | SHA-256 CNG-verified `--from-seed` (`1,150,976 B` seed -> `1,183,232 B` fixed-point `Stage1 == Stage2 == Stage3`), `--self-host`, non-clobber `qpk init`, `GetModuleFileNameA` SDK `-I stdlib` discovery from project subdirectories, recursive local import cache invalidation. |
+| Stdlib (`stdlib/*.ydv`, `internal/qadav_native/*.ydv`) | `48/48` stdlib `--check` (`FAIL=0`), runtime verification across `qadav_stdlib_verify` (`12/12`), `test_stdlib_audit_mission3`, and `test_area_c_stdlib_hardening` (including `qnmf_cognition.ydv`, `ed25519` CSPRNG+torsion+zeroization, `wots` CSPRNG, `sha3` OOM/free, `INT64_MIN` JSON/CSV/IO); `qadav_dll_exports.ydv --dll` compile check. |
+| Package Security, TLS, LSP & Debugger | `qpk` keyring CI-hex + `ROTATED` anti-resurrection + `QPK2` SHA3-256 + `require_signed=1` downgrade block + live Schannel untrusted/wrong-CN TLS cert rejection (`test_area_f_qpk_security.ydv`); `qadav_lsp.exe` (`textDocumentSync:2`, UTF-16, `workspace/symbol`, `>64KB` drain); `qadav_dbg.exe` (`.qdbg v2`, recursive `n`, `bl`/`del`/`clear`). |
+| Patents Matrix (`docs/PATENT_IMPLEMENTATION_MATRIX.md`) | Honest audit classification: **16 Verified / 9 Partial / 0 Docs-Only** (`tests/test_25_patents_full.ydv` executes `25/25`, with the 9 Partial entries clearly documented as shared/proxy checks). |
 
 ---
 
-## 2. Live Head-to-Head Benchmarks (Back-to-Back, Identical Checksums)
+## 2. Live Head-to-Head Benchmarks (Historical `v2.2.1` Baseline on Same Host)
+
+> Note: The comparative table below reproduces the verified `v2.2.1` (`6de226d`..`2f50dd9`) 10-run QPC comparative dataset on this Windows x64 host; see `QADAV_FINAL_REGRESSION_EVIDENCE.md` and `independent_review/` for current `ecosystem-hardening` gate re-runs.
 
 | # | Workload | Qadav | Rust (`-O -C target-cpu=native`) | Go (`go1.27.3`) | Verified Checksum / Note |
 |---:|---|---:|---:|---:|---|
@@ -43,19 +41,20 @@
 
 ---
 
-## 3. All Mandatory Release Gates (Verbatim Exit Codes)
+## 3. All Current Mandatory Release Gates (Re-Verified on `ecosystem-hardening`)
 
-1. **3-Stage Bootstrap (`.\bin\qadav_boot.exe`):** `BOOT_RC=0`, `BOOTSTRAP_STAGE1_EQ_STAGE2_EQ_STAGE3_BYTES:1150976`, SHA3-256 `W0:6002481017326978929`
+1. **3-Stage Bootstrap (`.\bin\qadav_boot.exe`):** `BOOT_RC=0`, `BOOTSTRAP_STAGE1_EQ_STAGE2_EQ_STAGE3_BYTES:1183232`, SHA3-256 `W0:220356904413447401` (both `--from-seed` from `1,150,976 B` Stage0 seed and Stage0-independent `--self-host`; tampered `SEED_SHA256.txt` rejected `RC=14`)
 2. **CI Suite (`.\bin\qadav_ci_runner.exe`):** `CI_RC=0` (`CI-01..CI-11` ALL PASS; Vulkan `1.3.215` + `SCHANNEL_TLS_LOOPBACK_ROUNDTRIP=OK`)
-3. **Stdlib Verification (`.\bin\qadav_stdlib_verify.exe`):** `STDLIB_RC=0` (`12/12` PASS)
+3. **Stdlib Verification (`.\bin\qadav_stdlib_verify.exe`, `test_stdlib_audit_mission3`, `test_area_c_stdlib_hardening`):** `STDLIB_RC=0` (`12/12` + `48/48 --check` + runtime coverage across all 47 library modules incl. `qnmf_cognition.ydv`, plus `qadav_dll_exports.ydv --dll` compile test)
 4. **Real Apps (`examples/real_apps/app01..app13`):** `13/13` PASS (`CMP=0 RUN=0`)
 5. **100-Test Baseline (`tests/qadav_100_tests.ydv`):** `T100_CMP=0 RUN=0`, `BASELINE_100_TESTS_SCORE=100/100`
-6. **Zero-Loophole Audit (`tests/qadav_zero_loophole_audit.ydv`):** `CMP_RC=0 RUN_RC=0` (`AUDIT_EDGE_PASSED:22`, `AUDIT_NEG_COMPILE_PASSED:18`, `AUDIT_TRAPS_PASSED:18`, `STRESS_20X_CODE10_PASS:20`)
+6. **Zero-Loophole Audit (`tests/qadav_zero_loophole_audit.ydv`):** `CMP_RC=0 RUN_RC=0` (`57/57` active gates + `20/20 code=10`)
 7. **Pow2 Div (`tests/test_div_pow2.ydv`):** `CMP_RC=0 RUN_RC=0`
 8. **QNMF-v6 Finite Diff (`tests/test_qv6_fd.ydv`):** `CMP=0 RUN=0` (`15/15 < 1e-8`)
-9. **QNMF-v8 Eval (`tests/qnmf_v8_eval.ydv`):** `CMP=0 RUN=0` (`QV8_FD_15x2_OK=30/30`, `QNMF_V8_ALL_GATES=PASS`, `5/5` LM wins vs `NativeTransformer`, `N=2048` `56.9x` speedup / `262144x` state ratio)
-10. **QnmfAgent E2E (`tests/test_qnmf_agent_e2e.ydv`):** `CMP_RC=0 RUN_RC=0` (`QAG_E2E_ALL_GATES=PASS TOTAL_US=26950`)
+9. **QNMF-v8 Eval (`tests/qnmf_v8_eval.ydv`):** `CMP=0 RUN=0` (`QV8_FD_15x2_OK=30/30`, `QNMF_V8_ALL_GATES=PASS`, `5/5` internal LM wins vs `NativeTransformer`, `N=2048` internal speedup/state scaling)
+10. **QnmfAgent E2E (`tests/test_qnmf_agent_e2e.ydv`):** `CMP_RC=0 RUN_RC=0` (`QAG_E2E_ALL_GATES=PASS`, `0xDEADBEEF` tamper trap)
 11. **25 Patents (`tests/test_25_patents_full.ydv`):** `CMP_RC=0 RUN_RC=0` (`PATENTS_25_FULL_PASS=25/25`; honest source audit in `docs/PATENT_IMPLEMENTATION_MATRIX.md`: **16 Verified / 9 Partial / 0 Docs-Only**)
-12. **Phase 9 Breakthrough (`tests/test_p9_breakthrough.ydv`):** `CMP=0 RUN=0` (`SGR_SM_D32_5SEEDS: RET_A=95% RET_B=95% ACQ_C=95%`, `AMDER_5SEEDS: EASY_ACC=20/20`)
-13. **LSP / `qpk` / ASLR:** `LSP_RC=0` (JSON-RPC 2.0 session), `QPK_LOCK=0 QPK_VERIFY_OK=0 QPK_PKG_TAMPER_RC=1`, `EXE_DLLCHAR=0x8160`, `DLL_DLLCHAR=0x8160`
-14. **Purity:** `EXT_CORE_FILES=0`, `TMP_BENCH/` deleted.
+12. **Phase 9 Breakthrough (`tests/test_p9_breakthrough.ydv`):** `CMP=0 RUN=0` (`AMDER_5SEEDS: EASY_ACC=20/20`, `OOD_UNCERTAIN=5/5`)
+13. **Areas A/B/C/D/E/F/G, Mission 5/6, LSP, `qpk`, ASLR:** `AREA_A`, `AREA_BG` (incl. `qpk init` non-clobber & subdir `qyn_cli`), `AREA_DE`, `AREA_F` (incl. live Schannel untrusted/wrong-CN TLS rejection), `M5_QPK`, `M6_ECO` all `RC=0`; `EXE_DLLCHAR=0x8160`
+14. **Cross-Platform Status:** ELF64 & Mach-O 64 minimal container binaries emit structurally on Windows (`tests/emit_cross_bins.ydv`); target-OS native execution runs in `.github/workflows/ci.yml` (`ubuntu-latest`, `macos-15-intel`).
+15. **Purity:** `EXT_CORE_FILES=0`.

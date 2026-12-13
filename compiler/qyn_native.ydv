@@ -6301,13 +6301,13 @@ process qyn_emit_arr_slice_stub⦅int64 buf ⸴ int64 p ⸴ int64 trap_off⦆ �
     yield p ⊕ 15 ·
 ⟧
 
-// Gate P5-D: Parse decimal float literal token into exact IEEE-754 float64 bit pattern
+// Gate P5-D: Parse decimal float literal token into IEEE-754 float64 bit pattern (overflow-safe)
 process qyn_parse_float_bits⦅int64 ctx ⸴ int64 tok_idx⦆ → int64 ⟦
     int64 src ↦ ctx_get_u64⦅ctx ⸴ 0⦆ ·
     int64 off ↦ ctx_tok_soff⦅ctx ⸴ tok_idx⦆ ·
     int64 len ↦ ctx_tok_slen⦅ctx ⸴ tok_idx⦆ ·
     int64 num ↦ 0 ·
-    int64 den ↦ 1 ·
+    int64 dec_exp ↦ 0 ·
     int64 in_frac ↦ 0 ·
     int64 sig ↦ 0 ·
     int64 i ↦ 0 ·
@@ -6317,41 +6317,68 @@ process qyn_parse_float_bits⦅int64 ctx ⸴ int64 tok_idx⦆ → int64 ⟦
             in_frac ← 1 ·
         ⟧ otherwise ⟦
             when sig ≺ 15 ⟦
-                num ← (num ⊗ 10) ⊕ (ch ⊖ 48) ·
-                when in_frac ≡ 1 ⟦ den ← den ⊗ 10 · ⟧
+                int64 dig ↦ ch ⊖ 48 ·
+                num ← (num ⊗ 10) ⊕ dig ·
                 when num ≻ 0 ⟦ sig ← sig ⊕ 1 · ⟧
+                when in_frac ≡ 1 ⟦ dec_exp ← dec_exp ⊖ 1 · ⟧
             ⟧ otherwise ⟦
-                when in_frac ≡ 0 ⟦ num ← num ⊗ 10 · ⟧
+                when in_frac ≡ 0 ⟦ dec_exp ← dec_exp ⊕ 1 · ⟧
             ⟧
         ⟧
         i ← i ⊕ 1 ·
     ⟧
     when num ≡ 0 ⟦ yield 0 · ⟧
+    when dec_exp ≻ 320 ⟦ yield 9218868437227405312 · ⟧
+    when dec_exp ≺ (0 ⊖ 350) ⟦ yield 0 · ⟧
+
     int64 shift ↦ 0 ·
-    cycle num ≺ den ⟦
+    int64 hi_lim ↦ 144115188075855872 ·   // 2^57 (<< 2^63 / 5)
+    int64 lo_lim ↦ 1152921504606846976 ·  // 2^60 (div 5 retains >= 57 bits)
+    int64 m52 ↦ 4503599627370496 ·        // 2^52
+    int64 m53 ↦ 9007199254740992 ·        // 2^53
+
+    cycle dec_exp ≻ 0 ⟦
+        cycle num ≽ hi_lim ⟦
+            int64 rb_p ↦ num & 1 ·
+            num ← (num ⊘ 2) ⊕ rb_p ·
+            shift ← shift ⊕ 1 ·
+        ⟧
+        num ← num ⊗ 5 ·
+        shift ← shift ⊕ 1 ·
+        dec_exp ← dec_exp ⊖ 1 ·
+    ⟧
+    cycle dec_exp ≺ 0 ⟦
+        cycle num ≺ lo_lim ⟦
+            num ← num ⊗ 2 ·
+            shift ← shift ⊖ 1 ·
+        ⟧
+        num ← (num ⊕ 2) ⊘ 5 ·
+        shift ← shift ⊖ 1 ·
+        dec_exp ← dec_exp ⊕ 1 ·
+    ⟧
+
+    cycle num ≺ m52 ⟦
         num ← num ⊗ 2 ·
         shift ← shift ⊖ 1 ·
     ⟧
-    cycle num ≽ (den ⊗ 2) ⟦
-        den ← den ⊗ 2 ·
+    int64 round_b ↦ 0 ·
+    cycle num ≽ m53 ⟦
+        round_b ← num & 1 ·
+        num ← num ⊘ 2 ·
         shift ← shift ⊕ 1 ·
     ⟧
-    int64 exp ↦ 1023 ⊕ shift ·
-    num ← num ⊖ den ·
-    int64 mant ↦ 0 ·
-    int64 bi ↦ 0 ·
-    cycle bi ≺ 52 ⟦
-        num ← num ⊗ 2 ·
-        mant ← mant ⊗ 2 ·
-        when num ≽ den ⟦
-            num ← num ⊖ den ·
-            mant ← mant ⊕ 1 ·
+    when round_b ≠ 0 ⟦
+        num ← num ⊕ 1 ·
+        when num ≽ m53 ⟦
+            num ← num ⊘ 2 ·
+            shift ← shift ⊕ 1 ·
         ⟧
-        bi ← bi ⊕ 1 ·
     ⟧
-    num ← num ⊗ 2 ·
-    when num ≽ den ⟦ mant ← mant ⊕ 1 · ⟧
-    yield (exp ⊗ 4503599627370496) ⊕ mant ·
+    int64 exp ↦ 1075 ⊕ shift ·
+    when exp ≼ 0 ⟦ yield 0 · ⟧
+    when exp ≽ 2047 ⟦ yield 9218868437227405312 · ⟧
+    int64 mant ↦ num ⊖ m52 ·
+    yield (exp ⊗ m52) ⊕ mant ·
 ⟧
 
 // Gate P5-D + P7: Emit SSE2 float64 binop with optional int64->float64 promotion (conv_mask: bit0=lhs_int, bit1=rhs_int)

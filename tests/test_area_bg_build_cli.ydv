@@ -85,6 +85,14 @@ process _bg_cleanup() -> int64 {
     DeleteFileA("qyn_out.exe");
     DeleteFileA("qyn_out.exe.obj");
     DeleteFileA("qyn_out.obj");
+    DeleteFileA("_bg_sub_app\\qadav.pkg");
+    DeleteFileA("_bg_sub_app\\sub.exe");
+    DeleteFileA("_bg_sub_app\\sub.exe.obj");
+    DeleteFileA("_bg_sub_app\\src\\main.ydv");
+    _bg_rmdir("_bg_sub_app\\src");
+    _bg_rmdir("_bg_sub_app\\.qpk\\deps");
+    _bg_rmdir("_bg_sub_app\\.qpk");
+    _bg_rmdir("_bg_sub_app");
     _bg_rmdir("_bg_ws_tmp\\src");
     _bg_rmdir("_bg_ws_tmp");
     yield 0;
@@ -134,6 +142,79 @@ process main() -> int64 {
     _bg_write("_bg_ws_tmp\\src\\helper.ydv", "process h_val() -> int64 { yield 99; }\n");
     when _bg_exec("bin\\qadav_build.exe qadav.toml --check-only", ws_cstr) != 10 {
         emit "FAIL_BLD_LOCAL_IMPORT_INVAL\n"; fails = fails + 1;
+    }
+
+    // Regression F-02: Quickstart subdir flow (qyn_cli new -> qpk init non-clobber -> subdir qyn_cli build import io)
+    when _bg_exec("bin\\qyn_cli.exe new _bg_sub_app", 0) != 0 {
+        emit "FAIL_CLI_NEW_SUB\n"; fails = fails + 1;
+    } otherwise {
+        int64 sub_cwd = to_i64("_bg_sub_app");
+        int64 h_k32_g = LoadLibraryA("kernel32.dll");
+        int64 fn_gcd = GetProcAddress(h_k32_g, "GetCurrentDirectoryA");
+        int64 fn_rf = GetProcAddress(h_k32_g, "ReadFile");
+        int64 fn_fl_g = GetProcAddress(h_k32_g, "FreeLibrary");
+        int64 root_dir = VirtualAlloc(0, 512, 12288, 4);
+        int64 rdl = call_ptr(fn_gcd, 500, root_dir, 0, 0, 0, 0, 0, 0);
+        int64 sub_cmd = VirtualAlloc(0, 1024, 12288, 4);
+        int64 p = 0;
+        // helper inline copy helper for command prefix "<root_dir>\\bin\\"
+        cycle p < rdl { pe_set_byte(sub_cmd, p, pe_get_byte(root_dir, p)); p = p + 1; }
+        text p_qpk = "\\bin\\qpk.exe init";
+        int64 k = 0;
+        cycle pe_get_byte(p_qpk, k) != 0 { pe_set_byte(sub_cmd, p + k, pe_get_byte(p_qpk, k)); k = k + 1; }
+        pe_set_byte(sub_cmd, p + k, 0);
+        when _bg_exec(sub_cmd, sub_cwd) != 0 {
+            emit "FAIL_SUB_QPK_INIT\n"; fails = fails + 1;
+        }
+        // Check _bg_sub_app\qadav.pkg was NOT clobbered to "my_qadav_app"
+        int64 hp = CreateFileA("_bg_sub_app\\qadav.pkg", 0 - 2147483648, 1, 0, 3, 128, 0);
+        when hp == (0 - 1) || hp == 0 {
+            emit "FAIL_SUB_PKG_MISSING\n"; fails = fails + 1;
+        } otherwise {
+            int64 pb = VirtualAlloc(0, 512, 12288, 4);
+            int64 nr = VirtualAlloc(0, 16, 12288, 4);
+            call_ptr(fn_rf, hp, pb, 500, nr, 0, 0, 0, 0);
+            CloseHandle(hp);
+            int64 plen = pe_get_u64(nr, 0) & 65535;
+            VirtualFree(nr, 0, 32768);
+            int64 found_nm = 0;
+            text want_nm = "_bg_sub_app";
+            int64 pi2 = 0;
+            cycle pi2 + 11 <= plen {
+                int64 okm = 1; int64 mi = 0;
+                cycle mi < 11 { when pe_get_byte(pb, pi2 + mi) != pe_get_byte(want_nm, mi) { okm = 0; break; } mi = mi + 1; }
+                when okm == 1 { found_nm = 1; break; }
+                pi2 = pi2 + 1;
+            }
+            VirtualFree(pb, 0, 32768);
+            when found_nm != 1 { emit "FAIL_QPK_INIT_CLOBBERED_PKG\n"; fails = fails + 1; }
+        }
+        _bg_write("_bg_sub_app\\src\\main.ydv", "import io;\nprocess main() -> int64 { emit_int_val(77); yield 0; }\n");
+
+        text p_chk = "\\bin\\qyn_cli.exe check src\\main.ydv";
+        k = 0; cycle pe_get_byte(p_chk, k) != 0 { pe_set_byte(sub_cmd, p + k, pe_get_byte(p_chk, k)); k = k + 1; }
+        pe_set_byte(sub_cmd, p + k, 0);
+        when _bg_exec(sub_cmd, sub_cwd) != 0 {
+            emit "FAIL_SUB_CLI_CHECK_STDLIB\n"; fails = fails + 1;
+        }
+        text p_bld = "\\bin\\qyn_cli.exe build src\\main.ydv -o sub.exe";
+        k = 0; cycle pe_get_byte(p_bld, k) != 0 { pe_set_byte(sub_cmd, p + k, pe_get_byte(p_bld, k)); k = k + 1; }
+        pe_set_byte(sub_cmd, p + k, 0);
+        when _bg_exec(sub_cmd, sub_cwd) != 0 || _bg_exists("_bg_sub_app\\sub.exe") != 1 {
+            emit "FAIL_SUB_CLI_BUILD_STDLIB\n"; fails = fails + 1;
+        }
+        text p_doc = "\\bin\\qyn_cli.exe doctor";
+        k = 0; cycle pe_get_byte(p_doc, k) != 0 { pe_set_byte(sub_cmd, p + k, pe_get_byte(p_doc, k)); k = k + 1; }
+        pe_set_byte(sub_cmd, p + k, 0);
+        when _bg_exec(sub_cmd, sub_cwd) != 0 {
+            emit "FAIL_SUB_CLI_DOCTOR\n"; fails = fails + 1;
+        }
+        when _bg_exec("_bg_sub_app\\sub.exe", 0) != 0 {
+            emit "FAIL_SUB_EXE_RUN\n"; fails = fails + 1;
+        }
+        when fn_fl_g != 0 { call_ptr(fn_fl_g, h_k32_g, 0, 0, 0, 0, 0, 0, 0); }
+        VirtualFree(root_dir, 0, 32768);
+        VirtualFree(sub_cmd, 0, 32768);
     }
 
     _bg_cleanup();

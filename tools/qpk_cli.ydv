@@ -1675,18 +1675,36 @@ process main() -> int64 {
     when _qpk_cstr_eq(sub, "verify") == 1 { yield _qpk_cmd_verify(cli); }
 
     when _qpk_cstr_eq(sub, "init") == 1 {
+        CreateDirectoryA(".qpk", 0);
+        CreateDirectoryA(".qpk\\deps", 0);
+        int64 h_ex_pkg = CreateFileA("qadav.pkg", 0 - 2147483648, 1, 0, 3, 128, 0);
+        when h_ex_pkg != (0 - 1) && h_ex_pkg != 0 {
+            CloseHandle(h_ex_pkg);
+            VirtualFree(wr, 0, 32768);
+            emit "[qpk] Preserved existing qadav.pkg (use existing manifest or edit directly)\n";
+            yield 0;
+        }
         int64 pkg_n = VirtualAlloc(0, 256, 12288, 4);
         when arg2 == 0 { _qpk_append_cstr(pkg_n, 0, "my_qadav_app"); }
         otherwise { _qpk_append_cstr(pkg_n, 0, arg2); }
-        when _qpk_safe_pkg_name(pkg_n) == 0 { emit "[qpk] SECURITY ERROR: Invalid package name\n"; yield 4; }
+        when _qpk_safe_pkg_name(pkg_n) == 0 {
+            VirtualFree(pkg_n, 0, 32768); VirtualFree(wr, 0, 32768);
+            emit "[qpk] SECURITY ERROR: Invalid package name\n"; yield 4;
+        }
         CreateDirectoryA("src", 0);
         int64 man = VirtualAlloc(0, 1024, 12288, 4);
         int64 p = _qpk_append_cstr(man, 0, "name = \"");
         p = _qpk_append_cstr(man, p, pkg_n);
         p = _qpk_append_cstr(man, p, "\"\nversion = \"0.1.0\"\nentry = \"src/main.ydv\"\n");
         _qpk_write_file_all("qadav.pkg", man, p);
-        text msrc = "process main() -> int64 {\n    emit \"Hello from Qadav Package!\\n\";\n    yield 0;\n}\n";
-        _qpk_write_file_all("src/main.ydv", msrc, _qpk_cstr_len(msrc));
+        int64 h_ex_main = CreateFileA("src\\main.ydv", 0 - 2147483648, 1, 0, 3, 128, 0);
+        when h_ex_main != (0 - 1) && h_ex_main != 0 {
+            CloseHandle(h_ex_main);
+        } otherwise {
+            text msrc = "process main() -> int64 {\n    emit \"Hello from Qadav Package!\\n\";\n    yield 0;\n}\n";
+            _qpk_write_file_all("src\\main.ydv", msrc, _qpk_cstr_len(msrc));
+        }
+        VirtualFree(pkg_n, 0, 32768); VirtualFree(man, 0, 32768); VirtualFree(wr, 0, 32768);
         emit "[qpk] Initialized qadav.pkg and src/main.ydv\n";
         yield 0;
     }

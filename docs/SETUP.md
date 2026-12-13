@@ -59,7 +59,7 @@ bin\qyn_native.exe tools\qpk_cli.ydv -I stdlib -I tools --ir-backend -o bin\qpk.
 
 ## 4. Cross-Platform Binary Emission & CI Verification (Linux ELF64 / macOS Mach-O 64)
 
-On Windows x64, Qadav emits standalone Linux x64 ELF64 (`internal\qadav_native\elf_emitter.ydv`) and macOS x64 Mach-O 64 (`internal\qadav_native\macho_emitter.ydv`, including `LC_CODE_SIGNATURE` ad-hoc page hashes and `dyld4` `LC_BUILD_VERSION`) executables natively without installing Linux or macOS toolchains locally:
+On Windows x64, `internal\qadav_native\elf_emitter.ydv` and `internal\qadav_native\macho_emitter.ydv` (Mach-O single-page payload capped at `<= 3,456 B`) emit minimal freestanding Linux x64 ELF64 and macOS x64 Mach-O 64 binary containers verified structurally on Windows (`tests\emit_cross_bins.ydv`); they are not full `--target` `.ydv` compiler backends, and Windows x64 PE32+ is the locally verified compiler target:
 
 ```cmd
 bin\qyn_native.exe tests\emit_cross_bins.ydv -I stdlib -I internal\qadav_native --ir-backend -o bin\emit_cross.exe

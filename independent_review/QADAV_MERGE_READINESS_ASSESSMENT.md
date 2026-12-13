@@ -39,3 +39,12 @@ Only after the blockers above are patched and committed on `ecosystem-hardening`
 2. Re-run `bin\qadav_boot.exe --from-seed` and `--self-host` (proving `Stage1 == Stage2 == Stage3`).
 3. Re-run full 23-suite Windows test matrix + new regression tests for `F-01` and `F-02`.
 4. Confirm GitHub Actions `windows-latest`, `ubuntu-latest`, and `macos-15-intel` jobs all report green on the final SHA before fast-forward/merging to `main`.
+
+---
+
+## 4. Stage 7 Post-Approval Remediation Status (`apprve`)
+
+Following explicit user approval (`apprve`), local blockers `F-01`, `F-02`, `F-04` (live Schannel untrusted/wrong-CN cert rejection test), `F-05`..`F-07`, `F-09` (`qnmf_cognition` runtime coverage), and `F-11` were implemented on `ecosystem-hardening` and re-verified (`Stage1 == Stage2 == Stage3 = 1,183,744 B`, `SHA3_W0:-5217718009571908040`, all Windows test suites passing).
+
+**Remaining Remote Action Before Merge to `main`:** Commit/push `ecosystem-hardening` and verify `.github/workflows/ci.yml` passes all 3 OS jobs (`windows-latest`, `ubuntu-latest`, `macos-15-intel`).
+

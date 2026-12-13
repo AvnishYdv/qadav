@@ -1,7 +1,7 @@
 # Qadav Standard Library Completeness Report
 
-**Inventory Scope:** `stdlib/*.ydv` (**48 modules**) and `internal/qadav_native/*.ydv`
-**Type-Check Verification:** `48/48` modules in `stdlib/*.ydv` passed `bin\qyn_native.exe --check -I stdlib -I internal\qadav_native` (`FAIL=0`).
+**Inventory Scope:** `stdlib/*.ydv` (**48 modules**) and `internal/qadav_native/*.ydv`  
+**Type-Check & Runtime Coverage:** `48/48` modules in `stdlib/*.ydv` passed `bin\qyn_native.exe --check -I stdlib -I internal\qadav_native` (`FAIL=0`), and all `47/47` library modules are exercised at runtime across the suites below (including Stage 7 `qnmf_cognition.ydv` runtime tests in `test_area_c_stdlib_hardening.ydv`), while `stdlib/qadav_dll_exports.ydv` is `--dll --ir-backend` compile-verified in `test_area_a_compiler_hardening.ydv`.
 
 ## Verification Gates Passed After Stage 2 & Stage 6 Fixes
 

@@ -19,6 +19,8 @@ declare i64 @DeleteFileA(i64)
 declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
 declare i64 @WaitForSingleObject(i64, i64)
 declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @Sleep(i64)
+declare i64 @AcceptSecurityContext(i64, i64, i64, i64, i64, i64, i64, i64, i64)
 declare i64 @LoadLibraryA(i64)
 declare i64 @GetProcAddress(i64, i64)
 declare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64, i64, i64)
@@ -120,6 +122,62 @@ process qt_cat_cstr_helper(int64 dst, int64 src) -> int64 {
     cycle pe_get_byte(src, i) != 0 { pe_set_byte(dst, i, pe_get_byte(src, i)); i = i + 1; }
     pe_set_byte(dst, i, 0);
     yield i;
+}
+
+process _af_tls_srv_thread(int64 tctx) -> int64 {
+    int64 lsock = pe_get_u64(tctx, 0);
+    int64 h_srv_cred = pe_get_u64(tctx, 8);
+    int64 csock = accept(lsock, 0, 0);
+    when csock < 0 { yield 1; }
+    int64 wire = VirtualAlloc(0, 65536, 12288, 4);
+    int64 h_ctx = VirtualAlloc(0, 32, 12288, 4);
+    int64 in_desc = VirtualAlloc(0, 16, 12288, 4);
+    int64 in_bufs = VirtualAlloc(0, 64, 12288, 4);
+    int64 out_desc = VirtualAlloc(0, 16, 12288, 4);
+    int64 out_buf = VirtualAlloc(0, 32, 12288, 4);
+    int64 attr = VirtualAlloc(0, 16, 12288, 4);
+    int64 ts_e = VirtualAlloc(0, 16, 12288, 4);
+    int64 wlen = 0;
+    int64 has_c = 0;
+    int64 step = 0;
+    cycle step < 16 {
+        step = step + 1;
+        when wlen == 0 {
+            int64 rn = recv(csock, wire, 65000, 0);
+            when rn <= 0 { break; }
+            wlen = rn;
+        }
+        pe_set_u32(in_bufs, 0, wlen); pe_set_u32(in_bufs, 4, 2); pe_set_u64(in_bufs, 8, wire);
+        pe_set_u32(in_bufs, 16, 0); pe_set_u32(in_bufs, 20, 0); pe_set_u64(in_bufs, 24, 0);
+        pe_set_u32(in_desc, 0, 0); pe_set_u32(in_desc, 4, 2); pe_set_u64(in_desc, 8, in_bufs);
+        pe_set_u32(out_buf, 0, 0); pe_set_u32(out_buf, 4, 2); pe_set_u64(out_buf, 8, 0);
+        pe_set_u32(out_desc, 0, 0); pe_set_u32(out_desc, 4, 1); pe_set_u64(out_desc, 8, out_buf);
+        int64 p_old = 0; when has_c != 0 { p_old = h_ctx; }
+        int64 arc = AcceptSecurityContext(h_srv_cred, p_old, in_desc, 33052, 16, h_ctx, out_desc, attr, ts_e);
+        has_c = 1;
+        wlen = 0;
+        int64 olen = _qr_u32_at(out_buf, 0);
+        int64 optr = _qr_u64_at(out_buf, 8);
+        when olen > 0 && optr != 0 {
+            http_send_all(csock, optr, olen);
+            FreeContextBuffer(optr);
+        }
+        int64 au32 = arc & 4294967295;
+        when au32 == 2148074264 { // SEC_E_INCOMPLETE_MESSAGE
+            int64 rn2 = recv(csock, wire + wlen, 65000 - wlen, 0);
+            when rn2 <= 0 { break; }
+            wlen = wlen + rn2;
+        } otherwise {
+            when au32 != 590610 { break; }
+        }
+    }
+    when has_c != 0 { DeleteSecurityContext(h_ctx); }
+    closesocket(csock);
+    VirtualFree(wire, 0, 32768); VirtualFree(h_ctx, 0, 32768);
+    VirtualFree(in_desc, 0, 32768); VirtualFree(in_bufs, 0, 32768);
+    VirtualFree(out_desc, 0, 32768); VirtualFree(out_buf, 0, 32768);
+    VirtualFree(attr, 0, 32768); VirtualFree(ts_e, 0, 32768);
+    yield 0;
 }
 
 process main() -> int64 {
@@ -233,6 +291,65 @@ process main() -> int64 {
     when fn_flc != 0 { call_ptr(fn_flc, hk_cwd, 0, 0, 0, 0, 0, 0, 0); }
     VirtualFree(orig_cwd, 0, 32768);
     _af_rmdir_tree(to_i64("_af_ws"), 0);
+
+    // 4. Regression F-04: Live Schannel TLS handshake MUST reject untrusted self-signed / wrong-CN cert ("CN=wrong.qpk.test" vs 127.0.0.1)
+    int64 wsa_t = VirtualAlloc(0, 512, 12288, 4);
+    WSAStartup(514, wsa_t);
+    int64 h_c32 = LoadLibraryA("Crypt32.dll");
+    int64 fn_stn = GetProcAddress(h_c32, "CertStrToNameA");
+    int64 fn_ssc = GetProcAddress(h_c32, "CertCreateSelfSignCertificate");
+    int64 fn_cfc = GetProcAddress(h_c32, "CertFreeCertificateContext");
+    when h_c32 == 0 || fn_stn == 0 || fn_ssc == 0 || fn_cfc == 0 {
+        emit "FAIL_AF_CRYPT32\n"; fails = fails + 1;
+    } otherwise {
+        int64 cbn = VirtualAlloc(0, 16, 12288, 4);
+        call_ptr(fn_stn, 1, "CN=wrong.qpk.test", 3, 0, 0, cbn, 0, 0);
+        int64 nlen_t = _qr_u32_at(cbn, 0);
+        int64 pbn = VirtualAlloc(0, nlen_t + 16, 12288, 4);
+        call_ptr(fn_stn, 1, "CN=wrong.qpk.test", 3, 0, pbn, cbn, 0, 0);
+        int64 sblob = VirtualAlloc(0, 32, 12288, 4);
+        pe_set_u32(sblob, 0, nlen_t); pe_set_u64(sblob, 8, pbn);
+        int64 p_cert = call_ptr(fn_ssc, 0, sblob, 0, 0, 0, 0, 0, 0);
+        when p_cert == 0 {
+            emit "FAIL_AF_CERT\n"; fails = fails + 1;
+        } otherwise {
+            int64 pac = VirtualAlloc(0, 16, 12288, 4);
+            pe_set_u64(pac, 0, p_cert);
+            int64 scfg = VirtualAlloc(0, 128, 12288, 4);
+            pe_set_u32(scfg, 0, 4); pe_set_u32(scfg, 4, 1); pe_set_u64(scfg, 8, pac); pe_set_u32(scfg, 72, 16);
+            int64 h_sc = VirtualAlloc(0, 32, 12288, 4);
+            int64 ts_s = VirtualAlloc(0, 16, 12288, 4);
+            int64 acq_s = AcquireCredentialsHandleA(0, "Microsoft Unified Security Protocol Provider", 1, 0, scfg, 0, 0, h_sc, ts_s);
+            int64 ls_t = socket(2, 1, 6);
+            int64 sa_t = VirtualAlloc(0, 32, 12288, 4);
+            http_fill_sockaddr_ipv4(sa_t, 18956, 127, 0, 0, 1);
+            when acq_s != 0 || ls_t < 0 || bind(ls_t, sa_t, 16) != 0 || listen(ls_t, 2) != 0 {
+                emit "FAIL_AF_TLS_BIND\n"; fails = fails + 1;
+            } otherwise {
+                int64 tctx = VirtualAlloc(0, 32, 12288, 4);
+                pe_set_u64(tctx, 0, ls_t); pe_set_u64(tctx, 8, h_sc);
+                int64 th_tls = CreateThread(0, 0, fn_addr(_af_tls_srv_thread), tctx, 0, 0);
+                Sleep(30);
+                int64 rbuf_t = VirtualAlloc(0, 4096, 12288, 4);
+                int64 st_t = VirtualAlloc(0, 16, 12288, 4);
+                int64 rl_t = VirtualAlloc(0, 16, 12288, 4);
+                int64 tls_rc = qr_http_request("https://127.0.0.1:18956", "GET", "/v1/index", 0, 0, 0, rbuf_t, 4000, st_t, rl_t);
+                when tls_rc >= 0 { emit "FAIL_AF_UNTRUSTED_TLS_ACCEPTED\n"; fails = fails + 1; }
+                WaitForSingleObject(th_tls, 4000);
+                CloseHandle(th_tls);
+                VirtualFree(tctx, 0, 32768); VirtualFree(rbuf_t, 0, 32768);
+                VirtualFree(st_t, 0, 32768); VirtualFree(rl_t, 0, 32768);
+            }
+            when ls_t >= 0 { closesocket(ls_t); }
+            FreeCredentialsHandle(h_sc);
+            VirtualFree(sa_t, 0, 32768); VirtualFree(pac, 0, 32768);
+            VirtualFree(scfg, 0, 32768); VirtualFree(h_sc, 0, 32768); VirtualFree(ts_s, 0, 32768);
+            call_ptr(fn_cfc, p_cert, 0, 0, 0, 0, 0, 0, 0);
+        }
+        VirtualFree(cbn, 0, 32768); VirtualFree(pbn, 0, 32768); VirtualFree(sblob, 0, 32768);
+    }
+    WSACleanup();
+    VirtualFree(wsa_t, 0, 32768);
 
     when fails == 0 {
         emit "AREA_F_QPK_SECURITY_PASS\n";

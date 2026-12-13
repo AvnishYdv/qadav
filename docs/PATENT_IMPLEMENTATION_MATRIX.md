@@ -1,15 +1,15 @@
 # Qadav (.ydv) — Existing 25-Patent Implementation Matrix
 
-**Honest Audit Status (v2.2.1):** **16 Verified (dedicated `.ydv` impl + pos/neg test)**, **9 Partial (implemented or enforced elsewhere, proxy check in `test_25_patents_full.ydv`)**, **0 Docs-Only**.  
-Every row below reflects the actual `.ydv` source and test evidence in this repository (no stale `.ps1` references, no overstated claims).
+**Honest Audit Status:** **16 Verified (dedicated `.ydv` impl + pos/neg test)**, **9 Partial (documented specs in `docs/`; implemented via shared/proxy primitives or compiler/CI invariants rather than standalone syntax/feature tests)**, **0 Docs-Only**.  
+Every row below reflects the actual `.ydv` source and test evidence in this repository (note: `tests/test_25_patents_full.ydv` prints `25/25`, where the 9 Partial rows exercise proxy/witness checks as disclosed below).
 
 **Note:** This matrix tracks the **25 existing defensive/patent-pending inventions** in [docs/PATENTS.md](PATENTS.md). They are strictly separate from M105's computational innovations ([M105_IMPLEMENTATION_MATRIX.md](../M105_IMPLEMENTATION_MATRIX.md)).
 
-| # | Patent Title (`docs/PATENTS.md`) | Primary Location | Current Status (v2.2.1 Audit) |
+| # | Patent Title (`docs/PATENTS.md`) | Primary Location | Current Status (Verified Audit) |
 |---:|---|---|---|
 | 1 | Zero-Libc Neural Network & Tensor Runtime | `stdlib/nn_native.ydv`, `stdlib/ai_ir.ydv`, `stdlib/tensor_ir.ydv` | **Verified** (`test_25_patents_full.ydv` P1: `ai_fused_linear_relu_into` pos + bad-dim neg) |
-| 2 | Prime-Symbolic Knowledge Engine | `compiler/qyn_native.ydv` (`concept`, `decompose`) | **Partial** (syntax in compiler; P2 only checks `2*3*5 == 30`, no dedicated compiler e2e test) |
-| 3 | Quasinary Computing & Topological Energy Minimization | `compiler/qyn_native.ydv` (`quasi`, `◄/〇/►`) | **Partial** (syntax in compiler; P3 only checks `-1+1==0`, no dedicated energy-min solver test) |
+| 2 | Prime-Symbolic Knowledge Engine | `docs/PATENTS.md` (design spec; `0` dedicated syntax tokens in `compiler/`) | **Partial** (P2 in `test_25_patents_full.ydv` checks `2*3*5 == 30` arithmetic only; no compiler `concept`/`decompose` parser) |
+| 3 | Quasinary Computing & Topological Energy Minimization | `docs/PATENTS.md` (design spec; `0` dedicated syntax tokens in `compiler/`) | **Partial** (P3 checks `-1+1==0` ternary identity only; no compiler `quasi` keyword or energy-min solver test) |
 | 4 | Full Cognitive Intermediate Representation (CIR) & AGI Native Types | `docs/CIR_SPEC.md`, `stdlib/qnmf_v8.ydv` | **Partial** (runtime model tested in P4 `qv8_new`; full CIR type-level verification not standalone-tested) |
 | 5 | Self-Validating Post-Quantum Binary Integrity & Code Nullification | `internal/qadav_native/sha3.ydv`, `stdlib/patents_ext.ydv` | **Verified** (`test_25_patents_full.ydv` P5: FIPS-202 `sha3_test_entry()` KAT + 1-bit tamper) |
 | 6 | Quantum-Entangled Ethical Hamiltonian (QEEH) | `docs/QEEH_SPEC.md`, `stdlib/patents_ext.ydv` | **Partial** (P6 delegates to `eea_clamp_envelope` #21; no standalone Hamiltonian solver) |

@@ -1,9 +1,9 @@
 name: Native CI
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, ecosystem-hardening]
   pull_request:
-    branches: [main]
+    branches: [main, ecosystem-hardening]
   workflow_dispatch:
 
 jobs:
@@ -41,6 +41,31 @@ jobs:
           if errorlevel 1 exit /b %errorlevel%
           bin\qadav_stdlib_verify.exe
           if errorlevel 1 exit /b %errorlevel%
+
+      - name: Pure-Qadav Tools, Baseline, Security & Area Hardening Suites
+        shell: cmd
+        run: |
+          bin\qyn_native.exe tools\qadav_build.ydv -I stdlib --ir-backend -o bin\qadav_build.exe || exit /b 1
+          bin\qyn_native.exe tools\qyn_cli.ydv --ir-backend -o bin\qyn_cli.exe || exit /b 1
+          bin\qyn_native.exe tools\qadav_lsp.ydv -I stdlib --ir-backend -o bin\qadav_lsp.exe || exit /b 1
+          bin\qyn_native.exe tools\qadav_dbg.ydv -I stdlib --ir-backend -o bin\qadav_dbg.exe || exit /b 1
+          bin\qyn_native.exe tools\qpk_cli.ydv -I stdlib -I tools --ir-backend -o bin\qpk.exe || exit /b 1
+          bin\qyn_native.exe tests\qadav_100_tests.ydv -I stdlib -I internal\qadav_native --ir-backend -o bin\_ci_t100.exe || exit /b 1
+          bin\_ci_t100.exe || exit /b 1
+          bin\qyn_native.exe tests\qadav_zero_loophole_audit.ydv -I stdlib -I internal\qadav_native --ir-backend -o bin\_ci_zla.exe || exit /b 1
+          bin\_ci_zla.exe || exit /b 1
+          bin\qyn_native.exe tests\test_area_a_compiler_hardening.ydv -I stdlib -I internal\qadav_native --ir-backend -o bin\_ci_aa.exe || exit /b 1
+          bin\_ci_aa.exe || exit /b 1
+          bin\qyn_native.exe tests\test_area_bg_build_cli.ydv --ir-backend -o bin\_ci_abg.exe || exit /b 1
+          bin\_ci_abg.exe || exit /b 1
+          bin\qyn_native.exe tests\test_area_c_stdlib_hardening.ydv -I stdlib -I internal\qadav_native --ir-backend -o bin\_ci_ac.exe || exit /b 1
+          bin\_ci_ac.exe || exit /b 1
+          bin\qyn_native.exe tests\test_area_de_lsp_dbg.ydv --ir-backend -o bin\_ci_ade.exe || exit /b 1
+          bin\_ci_ade.exe || exit /b 1
+          bin\qyn_native.exe tests\test_area_f_qpk_security.ydv -I stdlib -I tools --ir-backend -o bin\_ci_af.exe || exit /b 1
+          bin\_ci_af.exe || exit /b 1
+          bin\qyn_native.exe tests\qnmf_v8_eval.ydv -I stdlib -I internal\qadav_native --ir-backend -o bin\_ci_qv8.exe || exit /b 1
+          bin\_ci_qv8.exe || exit /b 1
 
       - name: Emit Cross-Platform ELF64 and Mach-O 64 Binaries
         shell: cmd
