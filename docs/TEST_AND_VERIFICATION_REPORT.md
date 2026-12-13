@@ -11,7 +11,7 @@
 | Subsystem | Hardened & Verified Behavior |
 |---|---|
 | Compiler & Float Lexer (`compiler/qyn_native.ydv`) | Overflow-safe `qyn_parse_float_bits` (`0.00000000000000000001` no-hang), `to_i64` IR typing, `raw_ptr` vs `text`, `--check`/`--ir-backend` error rejection, `OSXSAVE+XGETBV` AVX2 probe (`op=29`), `ir_verify` bounds & leak fixes, PE32+ `0x8160` ASLR/DEP (`compiler/` + `qyn_linker.ydv` + `qyn_regalloc.ydv`). |
-| Bootstrap & CLI (`tools/qadav_boot.ydv`, `qyn_cli.ydv`, `qpk_cli.ydv`, `qadav_build.ydv`) | SHA-256 CNG-verified `--from-seed` (`1,150,976 B` seed -> `1,183,232 B` fixed-point `Stage1 == Stage2 == Stage3`), `--self-host`, non-clobber `qpk init`, `GetModuleFileNameA` SDK `-I stdlib` discovery from project subdirectories, recursive local import cache invalidation. |
+| Bootstrap & CLI (`tools/qadav_boot.ydv`, `qyn_cli.ydv`, `qpk_cli.ydv`, `qadav_build.ydv`) | SHA-256 CNG-verified `--from-seed` (`1,150,976 B` seed -> `1,185,792 B` fixed-point `Stage1 == Stage2 == Stage3`), `--self-host`, non-clobber `qpk init`, `GetModuleFileNameA` SDK `-I stdlib` discovery from project subdirectories, recursive local import cache invalidation. |
 | Stdlib (`stdlib/*.ydv`, `internal/qadav_native/*.ydv`) | `48/48` stdlib `--check` (`FAIL=0`), runtime verification across `qadav_stdlib_verify` (`12/12`), `test_stdlib_audit_mission3`, and `test_area_c_stdlib_hardening` (including `qnmf_cognition.ydv`, `ed25519` CSPRNG+torsion+zeroization, `wots` CSPRNG, `sha3` OOM/free, `INT64_MIN` JSON/CSV/IO); `qadav_dll_exports.ydv --dll` compile check. |
 | Package Security, TLS, LSP & Debugger | `qpk` keyring CI-hex + `ROTATED` anti-resurrection + `QPK2` SHA3-256 + `require_signed=1` downgrade block + live Schannel untrusted/wrong-CN TLS cert rejection (`test_area_f_qpk_security.ydv`); `qadav_lsp.exe` (`textDocumentSync:2`, UTF-16, `workspace/symbol`, `>64KB` drain); `qadav_dbg.exe` (`.qdbg v2`, recursive `n`, `bl`/`del`/`clear`). |
 | Patents Matrix (`docs/PATENT_IMPLEMENTATION_MATRIX.md`) | Honest audit classification: **16 Verified / 9 Partial / 0 Docs-Only** (`tests/test_25_patents_full.ydv` executes `25/25`, with the 9 Partial entries clearly documented as shared/proxy checks). |
@@ -43,7 +43,7 @@
 
 ## 3. All Current Mandatory Release Gates (Re-Verified on `ecosystem-hardening`)
 
-1. **3-Stage Bootstrap (`.\bin\qadav_boot.exe`):** `BOOT_RC=0`, `BOOTSTRAP_STAGE1_EQ_STAGE2_EQ_STAGE3_BYTES:1183232`, SHA3-256 `W0:220356904413447401` (both `--from-seed` from `1,150,976 B` Stage0 seed and Stage0-independent `--self-host`; tampered `SEED_SHA256.txt` rejected `RC=14`)
+1. **3-Stage Bootstrap (`.\bin\qadav_boot.exe`):** `BOOT_RC=0`, `BOOTSTRAP_STAGE1_EQ_STAGE2_EQ_STAGE3_BYTES:1185792`, SHA3-256 `W0:2212381742745422080` (both `--from-seed` from `1,150,976 B` Stage0 seed and Stage0-independent `--self-host`; tampered `SEED_SHA256.txt` rejected `RC=14`)
 2. **CI Suite (`.\bin\qadav_ci_runner.exe`):** `CI_RC=0` (`CI-01..CI-11` ALL PASS; Vulkan `1.3.215` + `SCHANNEL_TLS_LOOPBACK_ROUNDTRIP=OK`)
 3. **Stdlib Verification (`.\bin\qadav_stdlib_verify.exe`, `test_stdlib_audit_mission3`, `test_area_c_stdlib_hardening`):** `STDLIB_RC=0` (`12/12` + `48/48 --check` + runtime coverage across all 47 library modules incl. `qnmf_cognition.ydv`, plus `qadav_dll_exports.ydv --dll` compile test)
 4. **Real Apps (`examples/real_apps/app01..app13`):** `13/13` PASS (`CMP=0 RUN=0`)

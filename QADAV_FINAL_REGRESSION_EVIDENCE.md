@@ -6,9 +6,9 @@ All results below were executed directly against the final post-edit workspace o
 
 | # | Command / Suite | Exit Code(s) | Exact Observed Evidence |
 |---:|---|---|---|
-| 1 | `.\bin\qadav_boot.exe --self-host` | `0` | `BOOTSTRAP_MODE:STAGE0_INDEPENDENT`, `BOOTSTRAP_STAGE1_EQ_STAGE2_EQ_STAGE3_BYTES:1183744`, `SHA3_W0:-5217718009571908040` |
-| 2 | `.\bin\qadav_boot.exe --from-seed` | `0` | `BOOTSTRAP_SEED_SHA256_VERIFIED:1`, `BOOTSTRAP_STAGE2_EQ_STAGE3_BYTES:1183744`, same SHA3-256 fixed point |
-| 3 | `.\bin\qadav_ci_runner.exe` | `0` | `CI-01..CI-11` ALL PASS (`BENCH_INT50M_MS:63`, `QADAV_MED_INT50M_US:56627`, `QADAV_MED_ARRSUM_US:995`, `SCHANNEL_TLS_LOOPBACK_ROUNDTRIP=OK`, `VULKAN_API_VER=1.3.215`, `AVX2_VECTOR_CHECKSUM=1476370432`) |
+| 1 | `.\bin\qadav_boot.exe --self-host` | `0` | `BOOTSTRAP_MODE:STAGE0_INDEPENDENT`, `BOOTSTRAP_STAGE1_EQ_STAGE2_EQ_STAGE3_BYTES:1185792`, `SHA3_W0:2212381742745422080` |
+| 2 | `.\bin\qadav_boot.exe --from-seed` | `0` | `BOOTSTRAP_SEED_SHA256_VERIFIED:1`, `BOOTSTRAP_STAGE2_EQ_STAGE3_BYTES:1185792`, same SHA3-256 fixed point |
+| 3 | `.\bin\qadav_ci_runner.exe` | `0` | `CI-01..CI-11` ALL PASS (`BENCH_INT50M_MS:62`, `QADAV_MED_INT50M_US:56672`, `QADAV_MED_ARRSUM_US:1036`, `SCHANNEL_TLS_LOOPBACK_ROUNDTRIP=OK`, `VULKAN_API_VER=1.3.215`, `AVX2_VECTOR_CHECKSUM=1476370432`) |
 | 4 | `.\bin\qadav_stdlib_verify.exe` | `0` | `[PASS] ALL 12 STDLIB MODULES VERIFIED NATIVELY` |
 | 5 | `stdlib/*.ydv --check` (`48` files) | `0` | `STDLIB_CHK_TOTAL=48 FAIL=0` |
 | 6 | `tests\test_stdlib_audit_mission3.ydv` | `CMP=0 RUN=0` | `STDLIB_MISSION3_AUDIT_PASS=ALL_SECTIONS` |

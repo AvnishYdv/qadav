@@ -1,0 +1,40 @@
+# Qadav (`.ydv`) — Remaining Defects & Risk Register
+
+**Audit Date Baseline:** Post-remediation on branch `ecosystem-hardening`  
+**Classification Key (Category A–F):**  
+- `A` = Compiler / Type Checker Defect  
+- `B` = Language Spec / Runtime Completeness Gap  
+- `C` = Cross-Platform Compiler / Linker Limitation  
+- `D` = QNMF / AI Experimental Limitation  
+- `E` = Security / Trust Boundary Risk  
+- `F` = Tooling / CI / Documentation / Hygiene Debt  
+
+---
+
+## Open Defects & Risks (Ordered by Severity)
+
+| ID | Category | Severity | Affected Files & Lines | Exact Symptom & Reproduction | Status | Recommended Fix |
+|---|---|---|---|---|---|---|
+| **REM-01** | **A / E** | **High** | `compiler/qyn_native.ydv:7964` (`_ir_be_type_compat`) | `text` aliases `int64` (`vty=1` allowed when `dty=4`). Repro: `text s = "abc"; s = 123; emit s;` passes `--check` (`rc=0`), compiles (`rc=0`), and crashes at runtime (`0xC0000005` / `-1073741819`). Similarly `text t = 123;` exits `0`. | **Open (Documented)** | Introduce distinct `raw_ptr` (`vty=3`) vs `int64` scalar (`vty=1`), migrate Win32 FFI (`VirtualAlloc` / `GetCommandLineA`) declarations to `ptr`, and reject `int64` -> `text` implicit assignment. |
+| **REM-02** | **C** | **High** | `internal/qadav_native/elf_emitter.ydv`, `internal/qadav_native/macho_emitter.ydv` | Neither file compiles arbitrary `.ydv` AST/IR to ELF64 or Mach-O 64. `elf_emitter.ydv` (`111` lines) & `macho_emitter.ydv` (`338` lines, `<= 3456 B` code limit) only wrap raw machine-code buffers (`emit_cross_bins.ydv` emits a 12-byte `exit(42)` stub). Cross-OS compilation of real Qadav programs/stdlib (`Win32` APIs in `stdlib/`) is unsupported. | **Open (`PARTIAL`)** | Implement POSIX syscall/libc FFI abstraction layer + IR/RegAlloc `--target linux-x64` / `--target darwin-x64` codegen backends replacing container-only stubs. |
+| **REM-03** | **A / B** | **Medium** | `compiler/qyn_native.ydv:10173`, `tools/qyn_cli.ydv:477` | `--check` without `--ir-backend` returns `0` cleanly on legacy-only files where `_qyn_is_ir_compatible == 0` (repro: `internal/qadav_native/agke.ydv` & `pcc.ydv`: `--check` `rc=0` vs `--check --ir-backend` `rc=24`). `qyn_cli check` omits `--ir-backend`. | **Open** | Make `--ir-backend` mandatory or emit explicit legacy-fallback diagnostic warning on `--check` when `ir_compat == 0`, and pass `--ir-backend` in `qyn_cli check`. |
+| **REM-04** | **B** | **Medium** | `compiler/qyn_native.ydv` (`qyn_lex`), `compiler/qyn_regalloc.ydv` | Arithmetic/literal edge gaps: (1) Leading-dot (`.5`), trailing-dot (`1.`), and hex (`0x..`) literals fail lexing (`Syntax Error` / `Error`). (2) `INT64_MIN / -1` raises hardware `0xC0000095`; `x / 0` raises `0xC0000094`. (3) `1 << 64` masks shift count mod 64 (`1`). (4) 15-digit decimal truncation in `qyn_parse_float_bits`. | **Open** | Document `idiv`/shift hardware rules strictly in spec or emit guarded shift/div helpers; add hex (`0x`) literal support cleanly. |
+| **REM-05** | **D** | **Medium** | `stdlib/qnmf_v7.ydv`, `tests/qnmf_v7_supremacy.ydv`, `tests/qnmf_v8_eval.ydv` | On matched-parameter Causal LM (`tests/qnmf_v7_supremacy.ydv`), `NativeTransformer` beats `QNMF-v7` on `BENCH_A` (`39.69 +/- 1.59%` vs `35.94 +/- 0.00%`) and `BENCH_B` (`4.77 +/- 1.03%`, PPL `37.07` vs `4.22 +/- 0.80%`, PPL `38.84`); ablation `NO_FWHT` (`4.92%`) outperforms `QNMF_V7_FULL` (`4.22%`). Benchmarks use small synthetic token streams; `qnmf_v7_supremacy.exe` hits `159 MB` peak RAM & `>4m` CPU due to repeated unfreed test allocations. | **Open (Research)** | Evaluate QNMF on real NLP datasets, fix FWHT scaling/conditioning or remove harmful mixing layers, add explicit `qv7_free`/`qv8_free` in test harnesses. |
+| **REM-06** | **B / F** | **Medium** | `internal/qadav_native/*.ydv` | `37+` historical files under `internal/qadav_native/` (`aad.ydv`, `agi.ydv`, `prime.ydv`, `quasinary.ydv`, `tensor.ydv`, etc.) fail standalone `qyn_native --check` (`rc=2/6/24/100`), creating confusion with active verified modules (`sha3.ydv`, `vulkan_gpu.ydv`, `wots.ydv`, `rsca.ydv`). | **Open** | Archive or port unmaintained legacy `internal/qadav_native/` modules to current `.ydv` syntax with CI compile gates. |
+| **REM-07** | **B / D** | **Medium** | `tests/test_25_patents_full.ydv`, `stdlib/patents_ext.ydv` | `9` of `25` patent areas remain `Partial`: `#2` Prime (`2*3*5==30`) and `#3` Quasinary (`-1+1==0`) only verify scalar identities in test `main`; `#6`, `#11`, `#14`, `#23`, `#24`, `#25` reuse `#21`/`#15`/`#16` witness primitives instead of dedicated compiler/Hamiltonian algorithms; `#4` CIR lacks standalone IR verifier coverage. | **Open** | Build dedicated solver/compiler implementations + standalone positive/negative tests for `#2`, `#3`, `#4`, `#6`, `#14`, `#24`, `#25`. |
+| **REM-08** | **B / C** | **Medium** | `stdlib/filesystem.ydv`, `stdlib/http.ydv`, `stdlib/time.ydv`, `stdlib/concurrency.ydv` | All OS-facing stdlib modules directly bind Win32 APIs (`CreateFileA`, `WS2_32`, `Secur32`, `QueryPerformanceCounter`, `CreateThread`). Zero POSIX/macOS syscalls exist outside stubs in `internal/qadav_native/rt_linux.ydv` (which fails `--check`). | **Open** | Introduce a cross-OS `stdlib/pal_*.ydv` platform abstraction layer once Linux/macOS IR backends exist. |
+| **REM-09** | **C / E** | **Low** | `compiler/qyn_regalloc.ydv:2409`, `qyn_linker.ydv` | Pure RIP-relative EXEs set `DllCharacteristics=0x8160` (`DYNAMIC_BASE | HIGH_ENTROPY_VA | NX_COMPAT`) with `BaseRelocDir=0x0(0)`. Works while code avoids absolute embedded VAs; `--dll` emits an 8-byte base reloc directory (`0x5000`). Direct PE binaries with embedded absolute relocations would require populated `.reloc` entries. | **Open** | Emit minimal 8-byte empty `.reloc` block or populate dynamic `.reloc` fixups for EXEs when non-RIP VA constants are emitted. |
+| **REM-10** | **E / F** | **Low** | `tests/qadav_tcp_tls_test.ydv`, `tests/test_area_f_qpk_security.ydv` | TLS validation (`SCH_CRED_AUTO_CRED_VALIDATION`) is verified on loopback + untrusted/wrong-CN rejection locally, while public internet HTTPS registry endpoints are not exercised in offline CI. | **Open (Env-Bound)** | Add optional integration test job against a reproducible pinned local CA + test HTTPS server if internet CI remains offline. |
+| **REM-11** | **F** | **Low** | `tools/qadav_build.ydv:96`, `tools/qyn_cli.ydv:53` | `qadav_build` caps recursive local import file reads at `260 KB` (`_qb_hash_local_imports`); `qyn_cli` argument parser ignores extra `-I <dir>` tokens (`next_is_i` clears flag without appending user include dir). | **Open** | Stream import scanning instead of `260 KB` read buffer; forward `-I <dir>` flags cleanly in `qyn_cli`. |
+
+---
+
+## Recently Remediated Defects (Verified Closed in This Audit)
+
+| Old ID | Subsystem | Fix & Post-Fix Verification |
+|---|---|---|
+| **C-01** | `compiler/qyn_native.ydv` (`qyn_lex` + `qyn_parse_float_bits`) | Added unambiguous scientific notation float literal parsing (`1e-20`, `2.5E+2`, `1e309`). Verified via 3-stage bootstrap (`1,185,792 B`) and `tests/test_area_a_compiler_hardening.ydv` (`rc=0`). |
+| **C-02** | `compiler/qyn_native.ydv` (`_qyn_is_ir_compatible`) | Whitelisted `@fn_addr`. Verified `declare i64 @fn_addr(...)` now exits `0` on `--check --ir-backend` and produces exact Win64 mixed-arg result `mix7=116`. |
+| **CI-01** | `.github/workflows/ci.yml:123` | Removed `|| true` from `codesign --verify --verbose=4 bin/qadav_macos_hello`. |
+| **CI-02** | `.github/workflows/ci.yml` | Added 10 missing suites (`test_div_pow2`, `test_semver`, `test_qv6_fd`, `test_qnmf_agent_e2e`, `test_p9_breakthrough`, `test_25_patents_full`, `test_stdlib_audit_mission3`, `test_qpk_security_mission5`, `test_ecosystem_closure_mission6`), `48/48` stdlib `--check --ir-backend`, and `13/13` real apps. |
+| **DOC-01** | Root & `docs/` verification reports | Synchronized all stale `1,165,824 B` / `1,183,232 B` / `55/55` / `ecosystem-closure` claims with live `1,185,792 B` + `57/57` post-rebuild results. |

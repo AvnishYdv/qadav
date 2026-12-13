@@ -15,4 +15,4 @@
 | **Runtime Bounds & Fault Injection** | Implicit array bounds traps (`ExitProcess(99)`), `--mem-debug` guard pages, `1 MiB` stack overflow fail-stop | `CI-04` (`rc=99`), `qadav_zero_loophole_audit.ydv` (`AUDIT_TRAPS_PASSED:18`) |
 
 ## Known Compiler Constraints
-- Float literals truncate precision at 15 significant decimal digits (overflow-safe up to +/-300 decimal exponent; `>=19` fractional leading zeros no longer hang after Stage 7 `qyn_parse_float_bits` fix); scientific notation (`1e-5`) is not lexed in `qyn_lex` (`stdlib/math.ydv` uses exact IEEE-754 bit helpers).
+- Float literals truncate precision at 15 significant decimal digits (overflow-safe up to +/-300 decimal exponent; scientific notation e.g. `1e-20`, `2.5E+2`, `1e309` supported; `.5`/`1.`/`0x` remain unsupported). See [`QADAV_REMAINING_DEFECTS_AND_RISKS.md`](QADAV_REMAINING_DEFECTS_AND_RISKS.md) for open type-aliasing (`text`/`int64`) and legacy `--check` constraints.

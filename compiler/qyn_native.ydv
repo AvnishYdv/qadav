@@ -1461,6 +1461,24 @@ process qyn_lex⦅int64 ctx⦆ → int64 ⟦
                 nlen ← i ⊖ nstart ·
                 k_int ← 4 ·
             ⟧
+            when (i ⊕ 1) ≺ slen ∧ (pe_get_byte⦅src ⸴ i⦆ ≡ 101 ∨ pe_get_byte⦅src ⸴ i⦆ ≡ 69) ⟦
+                int64 ei_p ↦ i ⊕ 1 ·
+                int64 eb_p ↦ pe_get_byte⦅src ⸴ ei_p⦆ ·
+                when (eb_p ≡ 43 ∨ eb_p ≡ 45) ∧ (ei_p ⊕ 1) ≺ slen ⟦
+                    ei_p ← ei_p ⊕ 1 ·
+                    eb_p ← pe_get_byte⦅src ⸴ ei_p⦆ ·
+                ⟧
+                when ctx_is_digit⦅eb_p⦆ ≡ 1 ⟦
+                    col ← col ⊕ (ei_p ⊖ i) ·
+                    i ← ei_p ·
+                    cycle i ≺ slen ∧ ctx_is_digit⦅pe_get_byte⦅src ⸴ i⦆⦆ ≡ 1 ⟦
+                        i ← i ⊕ 1 ·
+                        col ← col ⊕ 1 ·
+                    ⟧
+                    nlen ← i ⊖ nstart ·
+                    k_int ← 4 ·
+                ⟧
+            ⟧
             int64 lc_num ↦ (line ⊗ 65536) ⊕ ncol ·
             int64 n_idx ↦ ctx_emit_tok⦅ctx ⸴ k_int ⸴ nstart ⸴ nlen ⸴ lc_num⦆ ·
             done ← 1 ·
@@ -6310,10 +6328,23 @@ process qyn_parse_float_bits⦅int64 ctx ⸴ int64 tok_idx⦆ → int64 ⟦
     int64 dec_exp ↦ 0 ·
     int64 in_frac ↦ 0 ·
     int64 sig ↦ 0 ·
+    int64 in_exp ↦ 0 ·
+    int64 exp_sign ↦ 1 ·
+    int64 exp_val ↦ 0 ·
     int64 i ↦ 0 ·
     cycle i ≺ len ⟦
         int64 ch ↦ pe_get_byte⦅src ⸴ off ⊕ i⦆ ·
-        when ch ≡ 46 ⟦
+        when ch ≡ 101 ∨ ch ≡ 69 ⟦
+            in_exp ← 1 ·
+        ⟧ otherwise ⟦ when in_exp ≡ 1 ⟦
+            when ch ≡ 45 ⟦
+                exp_sign ← 0 ⊖ 1 ·
+            ⟧ otherwise ⟦ when ch ≠ 43 ⟦
+                when exp_val ≺ 10000 ⟦
+                    exp_val ← (exp_val ⊗ 10) ⊕ (ch ⊖ 48) ·
+                ⟧
+            ⟧ ⟧
+        ⟧ otherwise ⟦ when ch ≡ 46 ⟦
             in_frac ← 1 ·
         ⟧ otherwise ⟦
             when sig ≺ 15 ⟦
@@ -6324,9 +6355,10 @@ process qyn_parse_float_bits⦅int64 ctx ⸴ int64 tok_idx⦆ → int64 ⟦
             ⟧ otherwise ⟦
                 when in_frac ≡ 0 ⟦ dec_exp ← dec_exp ⊕ 1 · ⟧
             ⟧
-        ⟧
+        ⟧ ⟧ ⟧
         i ← i ⊕ 1 ·
     ⟧
+    when in_exp ≡ 1 ⟦ dec_exp ← dec_exp ⊕ (exp_sign ⊗ exp_val) · ⟧
     when num ≡ 0 ⟦ yield 0 · ⟧
     when dec_exp ≻ 320 ⟦ yield 9218868437227405312 · ⟧
     when dec_exp ≺ (0 ⊖ 350) ⟦ yield 0 · ⟧
@@ -9002,7 +9034,7 @@ process _qyn_is_ir_compatible⦅int64 ctx⦆ → int64 ⟦
             when at_l ≡ 11 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 11 ⸴ "VirtualFree" ⸴ 11⦆ ≡ 1 ⟦ at_ok ← 1 · has_vfree ← 1 · ⟧
             when (at_l ≡ 14 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 14 ⸴ "CreateProcessA" ⸴ 14⦆ ≡ 1) ∨ (at_l ≡ 19 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 19 ⸴ "WaitForSingleObject" ⸴ 19⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
             when (at_l ≡ 18 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 18 ⸴ "GetExitCodeProcess" ⸴ 18⦆ ≡ 1) ∨ (at_l ≡ 16 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 16 ⸴ "CreateDirectoryA" ⸴ 16⦆ ≡ 1) ∨ (at_l ≡ 12 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 12 ⸴ "CreateThread" ⸴ 12⦆ ≡ 1) ∨ (at_l ≡ 17 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 17 ⸴ "GetExitCodeThread" ⸴ 17⦆ ≡ 1) ∨ (at_l ≡ 12 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 12 ⸴ "atomic_add64" ⸴ 12⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
-            when (at_l ≡ 12 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 12 ⸴ "atomic_cas64" ⸴ 12⦆ ≡ 1) ∨ (at_l ≡ 9 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 9 ⸴ "cpu_pause" ⸴ 9⦆ ≡ 1) ∨ (at_l ≡ 12 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 12 ⸴ "LoadLibraryA" ⸴ 12⦆ ≡ 1) ∨ (at_l ≡ 14 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 14 ⸴ "GetProcAddress" ⸴ 14⦆ ≡ 1) ∨ (at_l ≡ 16 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 16 ⸴ "TerminateProcess" ⸴ 16⦆ ≡ 1) ∨ (at_l ≡ 8 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 8 ⸴ "call_ptr" ⸴ 8⦆ ≡ 1) ∨ (at_l ≡ 23 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 23 ⸴ "QueryPerformanceCounter" ⸴ 23⦆ ≡ 1) ∨ (at_l ≡ 25 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 25 ⸴ "QueryPerformanceFrequency" ⸴ 25⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
+            when (at_l ≡ 12 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 12 ⸴ "atomic_cas64" ⸴ 12⦆ ≡ 1) ∨ (at_l ≡ 9 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 9 ⸴ "cpu_pause" ⸴ 9⦆ ≡ 1) ∨ (at_l ≡ 12 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 12 ⸴ "LoadLibraryA" ⸴ 12⦆ ≡ 1) ∨ (at_l ≡ 14 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 14 ⸴ "GetProcAddress" ⸴ 14⦆ ≡ 1) ∨ (at_l ≡ 16 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 16 ⸴ "TerminateProcess" ⸴ 16⦆ ≡ 1) ∨ (at_l ≡ 8 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 8 ⸴ "call_ptr" ⸴ 8⦆ ≡ 1) ∨ (at_l ≡ 7 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 7 ⸴ "fn_addr" ⸴ 7⦆ ≡ 1) ∨ (at_l ≡ 23 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 23 ⸴ "QueryPerformanceCounter" ⸴ 23⦆ ≡ 1) ∨ (at_l ≡ 25 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 25 ⸴ "QueryPerformanceFrequency" ⸴ 25⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
             when (at_l ≡ 10 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 10 ⸴ "WSAStartup" ⸴ 10⦆ ≡ 1) ∨ (at_l ≡ 6 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 6 ⸴ "socket" ⸴ 6⦆ ≡ 1) ∨ (at_l ≡ 4 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 4 ⸴ "bind" ⸴ 4⦆ ≡ 1) ∨ (at_l ≡ 6 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 6 ⸴ "listen" ⸴ 6⦆ ≡ 1) ∨ (at_l ≡ 6 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 6 ⸴ "accept" ⸴ 6⦆ ≡ 1) ∨ (at_l ≡ 7 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 7 ⸴ "connect" ⸴ 7⦆ ≡ 1) ∨ (at_l ≡ 4 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 4 ⸴ "send" ⸴ 4⦆ ≡ 1) ∨ (at_l ≡ 4 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 4 ⸴ "recv" ⸴ 4⦆ ≡ 1) ∨ (at_l ≡ 11 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 11 ⸴ "closesocket" ⸴ 11⦆ ≡ 1) ∨ (at_l ≡ 10 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 10 ⸴ "WSACleanup" ⸴ 10⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
             when (at_l ≡ 25 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 25 ⸴ "AcquireCredentialsHandleA" ⸴ 25⦆ ≡ 1) ∨ (at_l ≡ 26 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 26 ⸴ "InitializeSecurityContextA" ⸴ 26⦆ ≡ 1) ∨ (at_l ≡ 14 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 14 ⸴ "EncryptMessage" ⸴ 14⦆ ≡ 1) ∨ (at_l ≡ 14 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 14 ⸴ "DecryptMessage" ⸴ 14⦆ ≡ 1) ∨ (at_l ≡ 17 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 17 ⸴ "FreeContextBuffer" ⸴ 17⦆ ≡ 1) ∨ (at_l ≡ 21 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 21 ⸴ "DeleteSecurityContext" ⸴ 21⦆ ≡ 1) ∨ (at_l ≡ 21 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 21 ⸴ "FreeCredentialsHandle" ⸴ 21⦆ ≡ 1) ∨ (at_l ≡ 23 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 23 ⸴ "QueryContextAttributesA" ⸴ 23⦆ ≡ 1) ∨ (at_l ≡ 21 ∧ ctx_bytes_eq⦅src ⊕ at_o ⸴ 21 ⸴ "AcceptSecurityContext" ⸴ 21⦆ ≡ 1) ⟦ at_ok ← 1 · ⟧
             when at_ok ≡ 0 ⟦ yield 0 · ⟧

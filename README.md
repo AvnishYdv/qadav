@@ -3,7 +3,7 @@
 **Qadav** is an independent, self-hosted, zero-libc, security-focused systems and AI programming language compiling directly to native Windows x64 PE32+ executables (plus freestanding Linux ELF64 / macOS Mach-O 64 payload container emitters) via its Unified IR backend (`--ir-backend`).
 
 - **Zero External Core Dependencies:** `compiler/`, `stdlib/`, `tools/`, `internal/`, and `.github/` contain **0** C, C++, Go, Python, or PowerShell source dependencies.
-- **Self-Hosting Fixed-Point Verified:** 3-stage bootstrap (`Stage1 == Stage2 == Stage3`, `1,183,744 B`, SHA3-256 verified, both `--self-host` and SHA-256-verified `--from-seed`).
+- **Self-Hosting Fixed-Point Verified:** 3-stage bootstrap (`Stage1 == Stage2 == Stage3`, `1,185,792 B`, SHA3-256 verified, both `--self-host` and SHA-256-verified `--from-seed`).
 - **Memory-Safe & Security-Hardened:** Compile-time ownership/borrow/escape checks (`code=16, 17, 19, 25, 26`) + runtime bounds traps (`rc=99`), `--mem-debug` guard pages, `QRegion` arena, `QSlab` generation-tagged slab pool, `SafeBuffer`, `MemTracker` + `ProvPtr`, `AutoHeap` tracing/RC GC, and PE32+ `HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT` (`0x8160`).
 - **Native AI & Cryptography:** Built-in `QNMF-v8+` (`SGR-SM` continual memory, `AMDER` adaptive depth, `ECRA` OOD abstention, `QERA` hardware SHA3-256 step attestation), AVX2/FMA kernels, RFC 8032 Ed25519 (`BCryptGenRandom` CSPRNG + secret zeroization), and NIST FIPS-202 hardware-rotated SHA3-256.
 
