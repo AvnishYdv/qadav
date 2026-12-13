@@ -220,13 +220,13 @@ process qt_build_sig_preimage(int64 pub, int64 pkg, int64 ver, int64 sha3_hex, i
         yield -1;
     }
     when _qt_slen(sha3_hex) != 64 || _qt_slen(pk_hex) != 64 { yield -2; }
-    int64 p = _qt_cat(out_buf, 0, "QPK-PKG-SIG-V1|pub=");
+    int64 p = _qt_cat(out_buf, 0, to_i64("QPK-PKG-SIG-V1|pub="));
     p = _qt_cat(out_buf, p, pub);
-    p = _qt_cat(out_buf, p, "|pkg="); p = _qt_cat(out_buf, p, pkg);
-    p = _qt_cat(out_buf, p, "|ver="); p = _qt_cat(out_buf, p, ver);
-    p = _qt_cat(out_buf, p, "|sha3="); p = _qt_cat(out_buf, p, sha3_hex);
-    p = _qt_cat(out_buf, p, "|deps="); p = _qt_cat(out_buf, p, deps_csv);
-    p = _qt_cat(out_buf, p, "|pk="); p = _qt_cat(out_buf, p, pk_hex);
+    p = _qt_cat(out_buf, p, to_i64("|pkg=")); p = _qt_cat(out_buf, p, pkg);
+    p = _qt_cat(out_buf, p, to_i64("|ver=")); p = _qt_cat(out_buf, p, ver);
+    p = _qt_cat(out_buf, p, to_i64("|sha3=")); p = _qt_cat(out_buf, p, sha3_hex);
+    p = _qt_cat(out_buf, p, to_i64("|deps=")); p = _qt_cat(out_buf, p, deps_csv);
+    p = _qt_cat(out_buf, p, to_i64("|pk=")); p = _qt_cat(out_buf, p, pk_hex);
     yield p;
 }
 
@@ -235,7 +235,7 @@ process qt_build_sig_preimage(int64 pub, int64 pkg, int64 ver, int64 sha3_hex, i
 process qt_keyring_check(int64 pub, int64 pk_hex) -> int64 {
     when qt_safe_id(pub) == 0 || _qt_slen(pk_hex) != 64 { yield 0; }
     int64 kb = VirtualAlloc(0, 262144, 12288, 4);
-    int64 ksz = _qt_read_all(".qpk\\keyring.db", kb, 260000);
+    int64 ksz = _qt_read_all(to_i64(".qpk\\keyring.db"), kb, 260000);
     when ksz <= 0 || ksz >= 256000 { VirtualFree(kb, 0, 32768); yield 0; }
 
     int64 f_pub = VirtualAlloc(0, 256, 12288, 4);
@@ -251,14 +251,14 @@ process qt_keyring_check(int64 pub, int64 pk_hex) -> int64 {
         cycle i < ksz && pe_get_byte(kb, i) != 10 { i = i + 1; }
         int64 le = i; when i < ksz { i = i + 1; }
         when le > ls && pe_get_byte(kb, le - 1) == 13 { le = le - 1; }
-        when le - ls > 4 && _qt_mem_eq(kb + ls, 4, "KEY|", 4) == 1 {
+        when le - ls > 4 && _qt_mem_eq(kb + ls, 4, to_i64("KEY|"), 4) == 1 {
             _qt_parse_pipe(kb, ls, le, 1, f_pub, 256);
             _qt_parse_pipe(kb, ls, le, 2, f_pk, 256);
             _qt_parse_pipe(kb, ls, le, 3, f_st, 64);
             when _qt_cstr_eq(f_pub, pub) == 1 && _qt_cstr_eq_ci(f_pk, pk_hex) == 1 {
-                when _qt_cstr_eq(f_st, "REVOKED") == 1 { seen_revoked = 1; }
-                when _qt_cstr_eq(f_st, "ROTATED") == 1 { seen_rotated = 1; }
-                when _qt_cstr_eq(f_st, "ACTIVE") == 1 { seen_active = 1; }
+                when _qt_cstr_eq(f_st, to_i64("REVOKED")) == 1 { seen_revoked = 1; }
+                when _qt_cstr_eq(f_st, to_i64("ROTATED")) == 1 { seen_rotated = 1; }
+                when _qt_cstr_eq(f_st, to_i64("ACTIVE")) == 1 { seen_active = 1; }
             }
         }
     }
@@ -287,14 +287,14 @@ process qt_keyring_trust(int64 pub, int64 pk_hex, int64 is_rotate) -> int64 {
     CreateDirectoryA(".qpk", 0);
     int64 kb = VirtualAlloc(0, 262144, 12288, 4);
     int64 ob = VirtualAlloc(0, 262144, 12288, 4);
-    int64 ksz = _qt_read_all(".qpk\\keyring.db", kb, 260000);
+    int64 ksz = _qt_read_all(to_i64(".qpk\\keyring.db"), kb, 260000);
     when ksz >= 250000 {
         VirtualFree(kb, 0, 32768); VirtualFree(ob, 0, 32768); VirtualFree(pk_norm, 0, 32768);
         yield -8;
     }
     int64 op = 0;
     when ksz <= 0 {
-        op = _qt_cat(ob, 0, "# QPK_KEYRING_V1\n");
+        op = _qt_cat(ob, 0, to_i64("# QPK_KEYRING_V1\n"));
         ksz = 0;
     }
 
@@ -315,7 +315,7 @@ process qt_keyring_trust(int64 pub, int64 pk_hex, int64 is_rotate) -> int64 {
         int64 le = i; when i < ksz { i = i + 1; }
         when le > ls && pe_get_byte(kb, le - 1) == 13 { le = le - 1; }
         int64 handled = 0;
-        when le - ls > 4 && _qt_mem_eq(kb + ls, 4, "KEY|", 4) == 1 {
+        when le - ls > 4 && _qt_mem_eq(kb + ls, 4, to_i64("KEY|"), 4) == 1 {
             _qt_parse_pipe(kb, ls, le, 1, f_pub, 256);
             _qt_parse_pipe(kb, ls, le, 2, f_pk, 256);
             _qt_parse_pipe(kb, ls, le, 3, f_st, 64);
@@ -328,13 +328,13 @@ process qt_keyring_trust(int64 pub, int64 pk_hex, int64 is_rotate) -> int64 {
                     ej = ej + 1;
                 }
                 when ep_v > max_ep { max_ep = ep_v; }
-                when _qt_cstr_eq_ci(f_pk, pk_norm) == 1 && _qt_cstr_eq(f_st, "REVOKED") == 1 {
+                when _qt_cstr_eq_ci(f_pk, pk_norm) == 1 && _qt_cstr_eq(f_st, to_i64("REVOKED")) == 1 {
                     was_revoked = 1;
                 }
-                when _qt_cstr_eq_ci(f_pk, pk_norm) == 1 && _qt_cstr_eq(f_st, "ROTATED") == 1 {
+                when _qt_cstr_eq_ci(f_pk, pk_norm) == 1 && _qt_cstr_eq(f_st, to_i64("ROTATED")) == 1 {
                     was_rotated = 1;
                 }
-                when _qt_cstr_eq(f_st, "ACTIVE") == 1 {
+                when _qt_cstr_eq(f_st, to_i64("ACTIVE")) == 1 {
                     when _qt_cstr_eq_ci(f_pk, pk_norm) == 1 {
                         when is_rotate == 1 { conflict = 2; }
                         otherwise { already_active = 1; }
@@ -342,9 +342,9 @@ process qt_keyring_trust(int64 pub, int64 pk_hex, int64 is_rotate) -> int64 {
                         when is_rotate == 0 { conflict = 1; }
                         otherwise {
                             // Demote old ACTIVE key to ROTATED
-                            op = _qt_cat(ob, op, "KEY|");
-                            op = _qt_cat(ob, op, f_pub); op = _qt_cat(ob, op, "|");
-                            op = _qt_cat(ob, op, f_pk); op = _qt_cat(ob, op, "|ROTATED|");
+                            op = _qt_cat(ob, op, to_i64("KEY|"));
+                            op = _qt_cat(ob, op, f_pub); op = _qt_cat(ob, op, to_i64("|"));
+                            op = _qt_cat(ob, op, f_pk); op = _qt_cat(ob, op, to_i64("|ROTATED|"));
                             op = _qt_cat(ob, op, f_ep);
                             pe_set_byte(ob, op, 10); op = op + 1;
                             handled = 1;
@@ -370,13 +370,13 @@ process qt_keyring_trust(int64 pub, int64 pk_hex, int64 is_rotate) -> int64 {
                 when op >= 254000 { rc = -8; }
                 otherwise {
                     when already_active == 0 {
-                        op = _qt_cat(ob, op, "KEY|");
-                        op = _qt_cat(ob, op, pub); op = _qt_cat(ob, op, "|");
-                        op = _qt_cat(ob, op, pk_norm); op = _qt_cat(ob, op, "|ACTIVE|");
+                        op = _qt_cat(ob, op, to_i64("KEY|"));
+                        op = _qt_cat(ob, op, pub); op = _qt_cat(ob, op, to_i64("|"));
+                        op = _qt_cat(ob, op, pk_norm); op = _qt_cat(ob, op, to_i64("|ACTIVE|"));
                         op = _qt_append_u64_dec(ob, op, max_ep + 1);
                         pe_set_byte(ob, op, 10); op = op + 1;
                     }
-                    rc = _qt_write_all(".qpk\\keyring.db", ob, op);
+                    rc = _qt_write_all(to_i64(".qpk\\keyring.db"), ob, op);
                 }
             }
         }
@@ -392,7 +392,7 @@ process qt_keyring_revoke(int64 pub, int64 opt_pk_hex) -> int64 {
     when qt_safe_id(pub) == 0 { yield -4; }
     int64 kb = VirtualAlloc(0, 262144, 12288, 4);
     int64 ob = VirtualAlloc(0, 262144, 12288, 4);
-    int64 ksz = _qt_read_all(".qpk\\keyring.db", kb, 260000);
+    int64 ksz = _qt_read_all(to_i64(".qpk\\keyring.db"), kb, 260000);
     when ksz <= 0 || ksz >= 250000 { VirtualFree(kb, 0, 32768); VirtualFree(ob, 0, 32768); yield -2; }
 
     int64 f_pub = VirtualAlloc(0, 256, 12288, 4);
@@ -408,7 +408,7 @@ process qt_keyring_revoke(int64 pub, int64 opt_pk_hex) -> int64 {
         int64 le = i; when i < ksz { i = i + 1; }
         when le > ls && pe_get_byte(kb, le - 1) == 13 { le = le - 1; }
         int64 handled = 0;
-        when le - ls > 4 && _qt_mem_eq(kb + ls, 4, "KEY|", 4) == 1 {
+        when le - ls > 4 && _qt_mem_eq(kb + ls, 4, to_i64("KEY|"), 4) == 1 {
             _qt_parse_pipe(kb, ls, le, 1, f_pub, 256);
             _qt_parse_pipe(kb, ls, le, 2, f_pk, 256);
             _qt_parse_pipe(kb, ls, le, 3, f_st, 64);
@@ -418,9 +418,9 @@ process qt_keyring_revoke(int64 pub, int64 opt_pk_hex) -> int64 {
                 when _qt_cstr_eq_ci(f_pk, opt_pk_hex) == 0 { match_pk = 0; }
             }
             when _qt_cstr_eq(f_pub, pub) == 1 && match_pk == 1 {
-                op = _qt_cat(ob, op, "KEY|");
-                op = _qt_cat(ob, op, f_pub); op = _qt_cat(ob, op, "|");
-                op = _qt_cat(ob, op, f_pk); op = _qt_cat(ob, op, "|REVOKED|");
+                op = _qt_cat(ob, op, to_i64("KEY|"));
+                op = _qt_cat(ob, op, f_pub); op = _qt_cat(ob, op, to_i64("|"));
+                op = _qt_cat(ob, op, f_pk); op = _qt_cat(ob, op, to_i64("|REVOKED|"));
                 op = _qt_cat(ob, op, f_ep);
                 pe_set_byte(ob, op, 10); op = op + 1;
                 rev_cnt = rev_cnt + 1;
@@ -433,7 +433,7 @@ process qt_keyring_revoke(int64 pub, int64 opt_pk_hex) -> int64 {
             pe_set_byte(ob, op, 10); op = op + 1;
         }
     }
-    when rev_cnt > 0 && op < 256000 { _qt_write_all(".qpk\\keyring.db", ob, op); }
+    when rev_cnt > 0 && op < 256000 { _qt_write_all(to_i64(".qpk\\keyring.db"), ob, op); }
     VirtualFree(kb, 0, 32768); VirtualFree(ob, 0, 32768);
     VirtualFree(f_pub, 0, 32768); VirtualFree(f_pk, 0, 32768);
     VirtualFree(f_st, 0, 32768); VirtualFree(f_ep, 0, 32768);
@@ -468,14 +468,14 @@ process qt_keygen_publisher(int64 pub, int64 is_rotate) -> int64 {
         yield trc;
     }
 
-    int64 p = _qt_cat(kpath, 0, ".qpk\\keys\\");
-    p = _qt_cat(kpath, p, pub); _qt_cat(kpath, p, ".key");
+    int64 p = _qt_cat(kpath, 0, to_i64(".qpk\\keys\\"));
+    p = _qt_cat(kpath, p, pub); _qt_cat(kpath, p, to_i64(".key"));
     int64 fbuf = VirtualAlloc(0, 512, 12288, 4);
-    int64 fp = _qt_cat(fbuf, 0, "publisher=");
+    int64 fp = _qt_cat(fbuf, 0, to_i64("publisher="));
     fp = _qt_cat(fbuf, fp, pub);
-    fp = _qt_cat(fbuf, fp, "\npubkey=");
+    fp = _qt_cat(fbuf, fp, to_i64("\npubkey="));
     fp = _qt_cat(fbuf, fp, pk_hex);
-    fp = _qt_cat(fbuf, fp, "\nseckey=");
+    fp = _qt_cat(fbuf, fp, to_i64("\nseckey="));
     fp = _qt_cat(fbuf, fp, sk_hex);
     pe_set_byte(fbuf, fp, 10); fp = fp + 1;
     int64 wrc = _qt_write_all(kpath, fbuf, fp);
@@ -494,8 +494,8 @@ process qt_keygen_publisher(int64 pub, int64 is_rotate) -> int64 {
 process qt_sign_package(int64 pub, int64 pkg, int64 ver, int64 sha3_hex, int64 deps_csv, int64 out_sig_path, int64 out_pk_hex, int64 out_sig_hex) -> int64 {
     when qt_safe_id(pub) == 0 { yield -4; }
     int64 kpath = VirtualAlloc(0, 512, 12288, 4);
-    int64 p = _qt_cat(kpath, 0, ".qpk\\keys\\");
-    p = _qt_cat(kpath, p, pub); _qt_cat(kpath, p, ".key");
+    int64 p = _qt_cat(kpath, 0, to_i64(".qpk\\keys\\"));
+    p = _qt_cat(kpath, p, pub); _qt_cat(kpath, p, to_i64(".key"));
     int64 kbuf = VirtualAlloc(0, 4096, 12288, 4);
     int64 ksz = _qt_read_all(kpath, kbuf, 4000);
     VirtualFree(kpath, 0, 32768);
@@ -503,7 +503,7 @@ process qt_sign_package(int64 pub, int64 pkg, int64 ver, int64 sha3_hex, int64 d
 
     int64 pk_hex = VirtualAlloc(0, 128, 12288, 4);
     int64 sk_hex = VirtualAlloc(0, 256, 12288, 4);
-    when qt_parse_kv(kbuf, ksz, "pubkey", pk_hex, 128) != 64 || qt_parse_kv(kbuf, ksz, "seckey", sk_hex, 256) != 128 {
+    when qt_parse_kv(kbuf, ksz, to_i64("pubkey"), pk_hex, 128) != 64 || qt_parse_kv(kbuf, ksz, to_i64("seckey"), sk_hex, 256) != 128 {
         _qt_zeroize(kbuf, ksz); _qt_zeroize(sk_hex, 256);
         VirtualFree(kbuf, 0, 32768); VirtualFree(pk_hex, 0, 32768); VirtualFree(sk_hex, 0, 32768);
         yield -3;
@@ -548,14 +548,14 @@ process qt_sign_package(int64 pub, int64 pkg, int64 ver, int64 sha3_hex, int64 d
     when out_sig_hex != 0 { _qt_cat(out_sig_hex, 0, sig_hex); }
 
     int64 sbuf = VirtualAlloc(0, 4096, 12288, 4);
-    int64 sp = _qt_cat(sbuf, 0, "sig_alg=ed25519\npublisher=");
+    int64 sp = _qt_cat(sbuf, 0, to_i64("sig_alg=ed25519\npublisher="));
     sp = _qt_cat(sbuf, sp, pub);
-    sp = _qt_cat(sbuf, sp, "\npubkey="); sp = _qt_cat(sbuf, sp, pk_hex);
-    sp = _qt_cat(sbuf, sp, "\npkg="); sp = _qt_cat(sbuf, sp, pkg);
-    sp = _qt_cat(sbuf, sp, "\nversion="); sp = _qt_cat(sbuf, sp, ver);
-    sp = _qt_cat(sbuf, sp, "\nsha3_256="); sp = _qt_cat(sbuf, sp, sha3_hex);
-    sp = _qt_cat(sbuf, sp, "\ndeps="); sp = _qt_cat(sbuf, sp, deps_csv);
-    sp = _qt_cat(sbuf, sp, "\nsig="); sp = _qt_cat(sbuf, sp, sig_hex);
+    sp = _qt_cat(sbuf, sp, to_i64("\npubkey=")); sp = _qt_cat(sbuf, sp, pk_hex);
+    sp = _qt_cat(sbuf, sp, to_i64("\npkg=")); sp = _qt_cat(sbuf, sp, pkg);
+    sp = _qt_cat(sbuf, sp, to_i64("\nversion=")); sp = _qt_cat(sbuf, sp, ver);
+    sp = _qt_cat(sbuf, sp, to_i64("\nsha3_256=")); sp = _qt_cat(sbuf, sp, sha3_hex);
+    sp = _qt_cat(sbuf, sp, to_i64("\ndeps=")); sp = _qt_cat(sbuf, sp, deps_csv);
+    sp = _qt_cat(sbuf, sp, to_i64("\nsig=")); sp = _qt_cat(sbuf, sp, sig_hex);
     pe_set_byte(sbuf, sp, 10); sp = sp + 1;
     int64 wrc = 0;
     when out_sig_path != 0 { wrc = _qt_write_all(out_sig_path, sbuf, sp); }
@@ -581,14 +581,14 @@ process qt_verify_sig_bytes(int64 sbuf, int64 ssz, int64 exp_pkg, int64 exp_ver,
     int64 sig_hex = VirtualAlloc(0, 256, 12288, 4);
 
     int64 rc = 0;
-    when qt_parse_kv(sbuf, ssz, "sig_alg", alg, 64) <= 0 || _qt_cstr_eq(alg, "ed25519") == 0 { rc = -1; }
-    when rc == 0 && (qt_parse_kv(sbuf, ssz, "publisher", pub, 128) <= 0 || qt_safe_id(pub) == 0) { rc = -1; }
-    when rc == 0 && qt_parse_kv(sbuf, ssz, "pubkey", pk_hex, 128) != 64 { rc = -1; }
-    when rc == 0 && qt_parse_kv(sbuf, ssz, "pkg", spkg, 256) <= 0 { rc = -1; }
-    when rc == 0 && qt_parse_kv(sbuf, ssz, "version", sver, 128) <= 0 { rc = -1; }
-    when rc == 0 && qt_parse_kv(sbuf, ssz, "sha3_256", ssha, 128) != 64 { rc = -1; }
-    when rc == 0 && qt_parse_kv(sbuf, ssz, "deps", sdeps, 1024) < 0 { pe_set_byte(sdeps, 0, 0); }
-    when rc == 0 && qt_parse_kv(sbuf, ssz, "sig", sig_hex, 256) != 128 { rc = -1; }
+    when qt_parse_kv(sbuf, ssz, to_i64("sig_alg"), alg, 64) <= 0 || _qt_cstr_eq(alg, to_i64("ed25519")) == 0 { rc = -1; }
+    when rc == 0 && (qt_parse_kv(sbuf, ssz, to_i64("publisher"), pub, 128) <= 0 || qt_safe_id(pub) == 0) { rc = -1; }
+    when rc == 0 && qt_parse_kv(sbuf, ssz, to_i64("pubkey"), pk_hex, 128) != 64 { rc = -1; }
+    when rc == 0 && qt_parse_kv(sbuf, ssz, to_i64("pkg"), spkg, 256) <= 0 { rc = -1; }
+    when rc == 0 && qt_parse_kv(sbuf, ssz, to_i64("version"), sver, 128) <= 0 { rc = -1; }
+    when rc == 0 && qt_parse_kv(sbuf, ssz, to_i64("sha3_256"), ssha, 128) != 64 { rc = -1; }
+    when rc == 0 && qt_parse_kv(sbuf, ssz, to_i64("deps"), sdeps, 1024) < 0 { pe_set_byte(sdeps, 0, 0); }
+    when rc == 0 && qt_parse_kv(sbuf, ssz, to_i64("sig"), sig_hex, 256) != 128 { rc = -1; }
 
     // Strict metadata/identity binding check (prevents substitution across pkgs/versions/deps/hashes)
     when rc == 0 {

@@ -35,7 +35,8 @@ process _lsp_append_bytes(int64 dst, int64 pos, int64 src, int64 len) -> int64 {
 }
 
 process _lsp_append_cstr(int64 dst, int64 pos, text s) -> int64 {
-    yield _lsp_append_bytes(dst, pos, s, _lsp_cstr_len(s));
+    int64 sp = to_i64(s);
+    yield _lsp_append_bytes(dst, pos, sp, _lsp_cstr_len(sp));
 }
 
 process _lsp_append_json_str(int64 dst, int64 pos, int64 src, int64 len) -> int64 {
@@ -86,13 +87,14 @@ process _lsp_mem_eq(int64 a, int64 alen, int64 b, int64 blen) -> int64 {
 }
 
 process _lsp_cstr_eq(int64 a, text b) -> int64 {
+    int64 bp = to_i64(b);
     int64 al = _lsp_cstr_len(a);
-    int64 bl = _lsp_cstr_len(b);
-    yield _lsp_mem_eq(a, al, b, bl);
+    int64 bl = _lsp_cstr_len(bp);
+    yield _lsp_mem_eq(a, al, bp, bl);
 }
 
 process _lsp_find_sub_from(int64 hay, int64 hlen, int64 start, text needle) -> int64 {
-    int64 nlen = _lsp_cstr_len(needle);
+    int64 nlen = _lsp_cstr_len(to_i64(needle));
     when nlen <= 0 || start < 0 || hlen - start < nlen { yield -1; }
     int64 i = start;
     cycle i <= hlen - nlen {
@@ -115,7 +117,7 @@ process _lsp_json_str_after(int64 buf, int64 len, int64 start_pos, text key_pat,
     when start_pos < 0 || start_pos >= len { pe_set_byte(out_buf, 0, 0); yield -1; }
     int64 pos = _lsp_find_sub_from(buf, len, start_pos, key_pat);
     when pos < 0 { pe_set_byte(out_buf, 0, 0); yield -1; }
-    int64 i = pos + _lsp_cstr_len(key_pat);
+    int64 i = pos + _lsp_cstr_len(to_i64(key_pat));
     cycle i < len && (pe_get_byte(buf, i) == 32 || pe_get_byte(buf, i) == 9) { i = i + 1; }
     when i >= len || pe_get_byte(buf, i) != 34 { pe_set_byte(out_buf, 0, 0); yield -1; }
     i = i + 1;
@@ -156,7 +158,7 @@ process _lsp_json_int_after(int64 buf, int64 len, text key_pat, int64 start_pos)
     when start_pos < 0 || start_pos >= len { yield -1; }
     int64 rel = _lsp_find_sub(buf + start_pos, len - start_pos, key_pat);
     when rel < 0 { yield -1; }
-    int64 i = start_pos + rel + _lsp_cstr_len(key_pat);
+    int64 i = start_pos + rel + _lsp_cstr_len(to_i64(key_pat));
     cycle i < len && (pe_get_byte(buf, i) == 32 || pe_get_byte(buf, i) == 9) { i = i + 1; }
     int64 v = 0; int64 d = 0;
     cycle i < len && pe_get_byte(buf, i) >= 48 && pe_get_byte(buf, i) <= 57 {
@@ -173,7 +175,7 @@ process _lsp_json_id(int64 buf, int64 len) -> int64 {
 process _lsp_json_str(int64 buf, int64 len, text key_pat, int64 out_buf, int64 max_out) -> int64 {
     int64 pos = _lsp_find_sub(buf, len, key_pat);
     when pos < 0 { pe_set_byte(out_buf, 0, 0); yield -1; }
-    int64 i = pos + _lsp_cstr_len(key_pat);
+    int64 i = pos + _lsp_cstr_len(to_i64(key_pat));
     cycle i < len && (pe_get_byte(buf, i) == 32 || pe_get_byte(buf, i) == 9) { i = i + 1; }
     when i >= len || pe_get_byte(buf, i) != 34 { pe_set_byte(out_buf, 0, 0); yield -1; }
     i = i + 1;
@@ -215,12 +217,12 @@ process _lsp_valid_ident(int64 buf, int64 len) -> int64 {
 
 process _lsp_is_keyword(int64 buf, int64 len) -> int64 {
     when len < 2 || len > 10 { yield 0; }
-    when _lsp_mem_eq(buf, len, "process", 7) == 1 || _lsp_mem_eq(buf, len, "record", 6) == 1 || _lsp_mem_eq(buf, len, "variant", 7) == 1 { yield 1; }
-    when _lsp_mem_eq(buf, len, "when", 4) == 1 || _lsp_mem_eq(buf, len, "otherwise", 9) == 1 || _lsp_mem_eq(buf, len, "cycle", 5) == 1 { yield 1; }
-    when _lsp_mem_eq(buf, len, "yield", 5) == 1 || _lsp_mem_eq(buf, len, "int64", 5) == 1 || _lsp_mem_eq(buf, len, "float64", 7) == 1 { yield 1; }
-    when _lsp_mem_eq(buf, len, "text", 4) == 1 || _lsp_mem_eq(buf, len, "array", 5) == 1 || _lsp_mem_eq(buf, len, "import", 6) == 1 { yield 1; }
-    when _lsp_mem_eq(buf, len, "declare", 7) == 1 || _lsp_mem_eq(buf, len, "break", 5) == 1 || _lsp_mem_eq(buf, len, "continue", 8) == 1 { yield 1; }
-    when _lsp_mem_eq(buf, len, "match", 5) == 1 || _lsp_mem_eq(buf, len, "for", 3) == 1 || _lsp_mem_eq(buf, len, "in", 2) == 1 { yield 1; }
+    when _lsp_mem_eq(buf, len, to_i64("process"), 7) == 1 || _lsp_mem_eq(buf, len, to_i64("record"), 6) == 1 || _lsp_mem_eq(buf, len, to_i64("variant"), 7) == 1 { yield 1; }
+    when _lsp_mem_eq(buf, len, to_i64("when"), 4) == 1 || _lsp_mem_eq(buf, len, to_i64("otherwise"), 9) == 1 || _lsp_mem_eq(buf, len, to_i64("cycle"), 5) == 1 { yield 1; }
+    when _lsp_mem_eq(buf, len, to_i64("yield"), 5) == 1 || _lsp_mem_eq(buf, len, to_i64("int64"), 5) == 1 || _lsp_mem_eq(buf, len, to_i64("float64"), 7) == 1 { yield 1; }
+    when _lsp_mem_eq(buf, len, to_i64("text"), 4) == 1 || _lsp_mem_eq(buf, len, to_i64("array"), 5) == 1 || _lsp_mem_eq(buf, len, to_i64("import"), 6) == 1 { yield 1; }
+    when _lsp_mem_eq(buf, len, to_i64("declare"), 7) == 1 || _lsp_mem_eq(buf, len, to_i64("break"), 5) == 1 || _lsp_mem_eq(buf, len, to_i64("continue"), 8) == 1 { yield 1; }
+    when _lsp_mem_eq(buf, len, to_i64("match"), 5) == 1 || _lsp_mem_eq(buf, len, to_i64("for"), 3) == 1 || _lsp_mem_eq(buf, len, to_i64("in"), 2) == 1 { yield 1; }
     yield 0;
 }
 
@@ -273,9 +275,9 @@ process _lsp_index_symbols(int64 doc, int64 dlen, int64 sym_buf) -> int64 {
         } otherwise {
             int64 matched = 0; int64 kind = 0; int64 kw_len = 0;
             when (i == 0 || _lsp_is_id_char(pe_get_byte(doc, i - 1)) == 0) {
-                when i + 8 < dlen && _lsp_mem_eq(doc + i, 8, "process ", 8) == 1 { matched = 1; kind = 12; kw_len = 8; }
-                when matched == 0 && i + 7 < dlen && _lsp_mem_eq(doc + i, 7, "record ", 7) == 1 { matched = 1; kind = 23; kw_len = 7; }
-                when matched == 0 && i + 8 < dlen && _lsp_mem_eq(doc + i, 8, "variant ", 8) == 1 { matched = 1; kind = 22; kw_len = 8; }
+                when i + 8 < dlen && _lsp_mem_eq(doc + i, 8, to_i64("process "), 8) == 1 { matched = 1; kind = 12; kw_len = 8; }
+                when matched == 0 && i + 7 < dlen && _lsp_mem_eq(doc + i, 7, to_i64("record "), 7) == 1 { matched = 1; kind = 23; kw_len = 7; }
+                when matched == 0 && i + 8 < dlen && _lsp_mem_eq(doc + i, 8, to_i64("variant "), 8) == 1 { matched = 1; kind = 22; kw_len = 8; }
             }
             when matched == 1 {
                 int64 j = i + kw_len;
@@ -402,7 +404,7 @@ process _lsp_find_proc_span(int64 doc, int64 dlen, int64 target, int64 out_span)
                 otherwise { when pe_get_byte(doc, i) == 34 { i = i + 1; break; } i = i + 1; }
             }
         } otherwise {
-            when (i == 0 || _lsp_is_id_char(pe_get_byte(doc, i - 1)) == 0) && i + 8 < dlen && _lsp_mem_eq(doc + i, 8, "process ", 8) == 1 {
+            when (i == 0 || _lsp_is_id_char(pe_get_byte(doc, i - 1)) == 0) && i + 8 < dlen && _lsp_mem_eq(doc + i, 8, to_i64("process "), 8) == 1 {
                 int64 pstart = i;
                 int64 depth = 0; int64 opened = 0;
                 int64 j = i;
@@ -1052,7 +1054,7 @@ process main() -> int64 {
                         int64 woff = wsi * 128;
                         int64 wname = wsb + woff + 16;
                         int64 wnlen = _lsp_cstr_len(wname);
-                        when qlen == 0 || _lsp_find_sub(wname, wnlen, query_buf) >= 0 {
+                        when qlen == 0 || _lsp_find_sub(wname, wnlen, ptr_to_text(to_raw_ptr(query_buf))) >= 0 {
                             when wfirst == 0 { pe_set_byte(out, op, 44); op = op + 1; }
                             wfirst = 0;
                             op = _lsp_append_cstr(out, op, "{\"name\":\"");

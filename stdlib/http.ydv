@@ -125,7 +125,7 @@ process http_build_get⦅text host ⸴ text path⦆ → text ⟦
     p ← _http_append_cstr⦅buf ⸴ p ⸴ host⦆ ·
     p ← _http_append_cstr⦅buf ⸴ p ⸴ "\r\nConnection: close\r\n\r\n"⦆ ·
     pe_set_byte⦅buf ⸴ p ⸴ 0⦆ ·
-    yield buf ·
+    yield ptr_to_text⦅to_raw_ptr⦅buf⦆⦆ ·
 ⟧
 
 process http_build_response⦅int64 status_code ⸴ text content_type ⸴ text body⦆ → text ⟦
@@ -148,7 +148,7 @@ process http_build_response⦅int64 status_code ⸴ text content_type ⸴ text b
     p ← _http_append_cstr⦅buf ⸴ p ⸴ "\r\nConnection: close\r\n\r\n"⦆ ·
     p ← _http_append_cstr⦅buf ⸴ p ⸴ body⦆ ·
     pe_set_byte⦅buf ⸴ p ⸴ 0⦆ ·
-    yield buf ·
+    yield ptr_to_text⦅to_raw_ptr⦅buf⦆⦆ ·
 ⟧
 
 process http_parse_status⦅text raw⦆ → int64 ⟦
@@ -175,7 +175,7 @@ process http_parse_body⦅text raw⦆ → text ⟦
     int64 i ↦ 0 ·
     cycle pe_get_byte⦅raw ⸴ i⦆ ≠ 0 ⟦
         when pe_get_byte⦅raw ⸴ i⦆ ≡ 13 ∧ pe_get_byte⦅raw ⸴ i ⊕ 1⦆ ≡ 10 ∧ pe_get_byte⦅raw ⸴ i ⊕ 2⦆ ≡ 13 ∧ pe_get_byte⦅raw ⸴ i ⊕ 3⦆ ≡ 10 ⟦
-            yield raw ⊕ i ⊕ 4 ·
+            yield ptr_to_text⦅text_to_raw_ptr⦅raw⦆ ⊕ (i ⊕ 4)⦆ ·
         ⟧
         i ← i ⊕ 1 ·
     ⟧
@@ -530,7 +530,7 @@ process http_loopback_bench⦅int64 base_port ⸴ int64 rounds ⸴ int64 out_sta
             cli_err ← 2 ·
             break ·
         ⟧
-        when http_parse_status⦅resp_buf⦆ ≠ 200 ⟦
+        when http_parse_status⦅ptr_to_text⦅to_raw_ptr⦅resp_buf⦆⦆⦆ ≠ 200 ⟦
             cli_err ← 3 ·
             break ·
         ⟧

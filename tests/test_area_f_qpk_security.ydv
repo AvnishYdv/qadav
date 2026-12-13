@@ -81,12 +81,12 @@ process _af_exec(int64 cmd, int64 cwd) -> int64 {
 
 process _af_rmdir_tree(int64 dir, int64 depth) -> int64 {
     when depth > 8 { yield 0; }
-    int64 hk = LoadLibraryA("kernel32.dll");
-    int64 fff = GetProcAddress(hk, "FindFirstFileA");
-    int64 ffn = GetProcAddress(hk, "FindNextFileA");
-    int64 ffc = GetProcAddress(hk, "FindClose");
-    int64 frd = GetProcAddress(hk, "RemoveDirectoryA");
-    int64 ffl = GetProcAddress(hk, "FreeLibrary");
+    int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+    int64 fff = GetProcAddress(hk, to_i64("FindFirstFileA"));
+    int64 ffn = GetProcAddress(hk, to_i64("FindNextFileA"));
+    int64 ffc = GetProcAddress(hk, to_i64("FindClose"));
+    int64 frd = GetProcAddress(hk, to_i64("RemoveDirectoryA"));
+    int64 ffl = GetProcAddress(hk, to_i64("FreeLibrary"));
     int64 pat = VirtualAlloc(0, 512, 12288, 4);
     int64 p = qt_cat_cstr_helper(pat, dir);
     pe_set_byte(pat, p, 92); pe_set_byte(pat, p + 1, 42); pe_set_byte(pat, p + 2, 0);
@@ -182,14 +182,14 @@ process _af_tls_srv_thread(int64 tctx) -> int64 {
 
 process main() -> int64 {
     int64 fails = 0;
-    int64 hk_cwd = LoadLibraryA("kernel32.dll");
-    int64 fn_gcd = GetProcAddress(hk_cwd, "GetCurrentDirectoryA");
-    int64 fn_scd = GetProcAddress(hk_cwd, "SetCurrentDirectoryA");
-    int64 fn_flc = GetProcAddress(hk_cwd, "FreeLibrary");
+    int64 hk_cwd = LoadLibraryA(to_i64("kernel32.dll"));
+    int64 fn_gcd = GetProcAddress(hk_cwd, to_i64("GetCurrentDirectoryA"));
+    int64 fn_scd = GetProcAddress(hk_cwd, to_i64("SetCurrentDirectoryA"));
+    int64 fn_flc = GetProcAddress(hk_cwd, to_i64("FreeLibrary"));
     int64 orig_cwd = VirtualAlloc(0, 512, 12288, 4);
     call_ptr(fn_gcd, 500, orig_cwd, 0, 0, 0, 0, 0, 0);
     _af_rmdir_tree(to_i64("_af_ws"), 0);
-    CreateDirectoryA("_af_ws", 0);
+    CreateDirectoryA(to_i64("_af_ws"), 0);
     call_ptr(fn_scd, to_i64("_af_ws"), 0, 0, 0, 0, 0, 0, 0);
 
     // 1. Keyring case-insensitive revoke/check + ROTATED key resurrection block
@@ -225,8 +225,8 @@ process main() -> int64 {
     // 2. Domain+length-framed QPK2 SHA3-256 anti-collision test ("AB","C" != "A","BC")
     int64 h1 = VirtualAlloc(0, 128, 12288, 4);
     int64 h2 = VirtualAlloc(0, 128, 12288, 4);
-    _qr_sha3_pair_mem(to_i64("AB"), 2, to_i64("C"), 1, h1);
-    _qr_sha3_pair_mem(to_i64("A"), 1, to_i64("BC"), 2, h2);
+    _qr_sha3_pair_mem(to_i64("ABto_i64("), 2, to_i64(")C"), 1, h1);
+    _qr_sha3_pair_mem(to_i64("Ato_i64("), 1, to_i64(")BC"), 2, h2);
     int64 eq_h = 1;
     int64 j = 0;
     cycle j < 64 { when pe_get_byte(h1, j) != pe_get_byte(h2, j) { eq_h = 0; break; } j = j + 1; }
@@ -235,13 +235,13 @@ process main() -> int64 {
 
     // 3. CLI downgrade protection (require_signed=1 in qadav.lock enforces signatures on plain `qpk verify`)
     //    AND missing-index.db missing-dep rejection!
-    CreateDirectoryA("reg", 0);
-    CreateDirectoryA("app", 0);
-    CreateDirectoryA("app\\src", 0);
+    CreateDirectoryA(to_i64("reg"), 0);
+    CreateDirectoryA(to_i64("app"), 0);
+    CreateDirectoryA(to_i64("app\\src"), 0);
     text msrc = "process main() -> int64 { yield 0; }\n";
-    _af_write("app\\src\\main.ydv", msrc, _af_len(msrc));
+    _af_write("app\\src\\main.ydv", to_i64(msrc), _af_len(to_i64(msrc)));
     text apkg = "name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\n";
-    _af_write("app\\qadav.pkg", apkg, _af_len(apkg));
+    _af_write("app\\qadav.pkg", to_i64(apkg), _af_len(to_i64(apkg)));
 
     int64 qpk_cmd = VirtualAlloc(0, 512, 12288, 4);
     int64 qp = qt_cat_cstr_helper(qpk_cmd, orig_cwd);
@@ -282,7 +282,7 @@ process main() -> int64 {
 
     // Add dep.ghost = "^1.0.0" to app\qadav.pkg WITHOUT updating qadav.lock & WITH NO index.db -> plain `qpk verify` MUST FAIL!
     text apkg_ghost = "name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.ghost = \"^1.0.0\"\n";
-    _af_write("app\\qadav.pkg", apkg_ghost, _af_len(apkg_ghost));
+    _af_write("app\\qadav.pkg", to_i64(apkg_ghost), _af_len(to_i64(apkg_ghost)));
     when _af_exec(qpk_cmd, app_cwd) == 0 { emit "FAIL_MISSING_IDX_GHOST_DEP_ACCEPTED\n"; fails = fails + 1; }
 
     VirtualFree(qpk_cmd, 0, 32768); VirtualFree(app_cwd, 0, 32768); VirtualFree(inst_cmd, 0, 32768);
@@ -295,18 +295,18 @@ process main() -> int64 {
     // 4. Regression F-04: Live Schannel TLS handshake MUST reject untrusted self-signed / wrong-CN cert ("CN=wrong.qpk.test" vs 127.0.0.1)
     int64 wsa_t = VirtualAlloc(0, 512, 12288, 4);
     WSAStartup(514, wsa_t);
-    int64 h_c32 = LoadLibraryA("Crypt32.dll");
-    int64 fn_stn = GetProcAddress(h_c32, "CertStrToNameA");
-    int64 fn_ssc = GetProcAddress(h_c32, "CertCreateSelfSignCertificate");
-    int64 fn_cfc = GetProcAddress(h_c32, "CertFreeCertificateContext");
+    int64 h_c32 = LoadLibraryA(to_i64("Crypt32.dll"));
+    int64 fn_stn = GetProcAddress(h_c32, to_i64("CertStrToNameA"));
+    int64 fn_ssc = GetProcAddress(h_c32, to_i64("CertCreateSelfSignCertificate"));
+    int64 fn_cfc = GetProcAddress(h_c32, to_i64("CertFreeCertificateContext"));
     when h_c32 == 0 || fn_stn == 0 || fn_ssc == 0 || fn_cfc == 0 {
         emit "FAIL_AF_CRYPT32\n"; fails = fails + 1;
     } otherwise {
         int64 cbn = VirtualAlloc(0, 16, 12288, 4);
-        call_ptr(fn_stn, 1, "CN=wrong.qpk.test", 3, 0, 0, cbn, 0, 0);
+        call_ptr(fn_stn, 1, to_i64("CN=wrong.qpk.test"), 3, 0, 0, cbn, 0, 0);
         int64 nlen_t = _qr_u32_at(cbn, 0);
         int64 pbn = VirtualAlloc(0, nlen_t + 16, 12288, 4);
-        call_ptr(fn_stn, 1, "CN=wrong.qpk.test", 3, 0, pbn, cbn, 0, 0);
+        call_ptr(fn_stn, 1, to_i64("CN=wrong.qpk.test"), 3, 0, pbn, cbn, 0, 0);
         int64 sblob = VirtualAlloc(0, 32, 12288, 4);
         pe_set_u32(sblob, 0, nlen_t); pe_set_u64(sblob, 8, pbn);
         int64 p_cert = call_ptr(fn_ssc, 0, sblob, 0, 0, 0, 0, 0, 0);
@@ -319,7 +319,7 @@ process main() -> int64 {
             pe_set_u32(scfg, 0, 4); pe_set_u32(scfg, 4, 1); pe_set_u64(scfg, 8, pac); pe_set_u32(scfg, 72, 16);
             int64 h_sc = VirtualAlloc(0, 32, 12288, 4);
             int64 ts_s = VirtualAlloc(0, 16, 12288, 4);
-            int64 acq_s = AcquireCredentialsHandleA(0, "Microsoft Unified Security Protocol Provider", 1, 0, scfg, 0, 0, h_sc, ts_s);
+            int64 acq_s = AcquireCredentialsHandleA(0, to_i64("Microsoft Unified Security Protocol Provider"), 1, 0, scfg, 0, 0, h_sc, ts_s);
             int64 ls_t = socket(2, 1, 6);
             int64 sa_t = VirtualAlloc(0, 32, 12288, 4);
             http_fill_sockaddr_ipv4(sa_t, 18956, 127, 0, 0, 1);
@@ -333,7 +333,7 @@ process main() -> int64 {
                 int64 rbuf_t = VirtualAlloc(0, 4096, 12288, 4);
                 int64 st_t = VirtualAlloc(0, 16, 12288, 4);
                 int64 rl_t = VirtualAlloc(0, 16, 12288, 4);
-                int64 tls_rc = qr_http_request("https://127.0.0.1:18956", "GET", "/v1/index", 0, 0, 0, rbuf_t, 4000, st_t, rl_t);
+                int64 tls_rc = qr_http_request(to_i64("https://127.0.0.1:18956"), to_i64("GET"), to_i64("/v1/index"), 0, 0, 0, rbuf_t, 4000, st_t, rl_t);
                 when tls_rc >= 0 { emit "FAIL_AF_UNTRUSTED_TLS_ACCEPTED\n"; fails = fails + 1; }
                 WaitForSingleObject(th_tls, 4000);
                 CloseHandle(th_tls);

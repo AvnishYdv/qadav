@@ -148,14 +148,14 @@ process _m5_spawn_bg(int64 cmd, int64 cwd, int64 hproc_out) -> int64 {
 
 process _m5_join(int64 dir, int64 rel, int64 out) -> int64 {
     int64 p = _m5_cat(out, 0, dir);
-    p = _m5_cat(out, p, "\\");
+    p = _m5_cat(out, p, to_i64("\\"));
     yield _m5_cat(out, p, rel);
 }
 
 process _m5_cmd_qpk(int64 qpk_exe, int64 args, int64 out) -> int64 {
-    int64 p = _m5_cat(out, 0, "\"");
+    int64 p = _m5_cat(out, 0, to_i64("\""));
     p = _m5_cat(out, p, qpk_exe);
-    p = _m5_cat(out, p, "\" ");
+    p = _m5_cat(out, p, to_i64("\" "));
     yield _m5_cat(out, p, args);
 }
 
@@ -175,7 +175,7 @@ process _m5_bad_http_thread(int64 lsock) -> int64 {
     when csock >= 0 {
         int64 tmp = VirtualAlloc(0, 512, 12288, 4);
         recv(csock, tmp, 500, 0);
-        http_send_all(csock, "NOT_HTTP_GARBAGE\r\n", 18);
+        http_send_all(csock, to_i64("NOT_HTTP_GARBAGE\r\n"), 18);
         closesocket(csock);
         VirtualFree(tmp, 0, 32768);
     }
@@ -187,7 +187,7 @@ process _m5_rm_tree(int64 dir, int64 fn_ff, int64 fn_fn, int64 fn_fc, int64 fn_r
     when depth > 12 { yield 0; }
     int64 pat = VirtualAlloc(0, 512, 12288, 4);
     int64 pp = _m5_cat(pat, 0, dir);
-    _m5_cat(pat, pp, "\\*");
+    _m5_cat(pat, pp, to_i64("\\*"));
     int64 fd = VirtualAlloc(0, 512, 12288, 4);
     int64 h = call_ptr(fn_ff, pat, fd, 0, 0, 0, 0, 0, 0);
     int64 ch = VirtualAlloc(0, 512, 12288, 4);
@@ -200,7 +200,7 @@ process _m5_rm_tree(int64 dir, int64 fn_ff, int64 fn_fn, int64 fn_fc, int64 fn_r
             when b0 == 46 && b1 == 0 { is_dot = 1; }
             when b0 == 46 && b1 == 46 && b2 == 0 { is_dot = 1; }
             when is_dot == 0 {
-                int64 cp = _m5_cat(ch, 0, dir); cp = _m5_cat(ch, cp, "\\"); _m5_cat(ch, cp, nm);
+                int64 cp = _m5_cat(ch, 0, dir); cp = _m5_cat(ch, cp, to_i64("\\")); _m5_cat(ch, cp, nm);
                 when (pe_get_byte(fd, 0) & 16) != 0 { _m5_rm_tree(ch, fn_ff, fn_fn, fn_fc, fn_rd, depth + 1); }
                 otherwise { DeleteFileA(ch); }
             }
@@ -218,19 +218,19 @@ process _m5_test_ed25519_kat() -> int64 {
     int64 b = VirtualAlloc(0, 1024, 12288, 4);
     int64 seed = b; int64 pk = b + 64; int64 sk = b + 128; int64 sig = b + 256;
     int64 epk = b + 384; int64 esig = b + 448;
-    ed25519_from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", seed, 32);
-    ed25519_from_hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", epk, 32);
-    ed25519_from_hex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b", esig, 64);
+    ed25519_from_hex(to_i64("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"), seed, 32);
+    ed25519_from_hex(to_i64("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"), epk, 32);
+    ed25519_from_hex(to_i64("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"), esig, 64);
     ed25519_keygen_from_seed(seed, pk, sk);
-    ed25519_sign("", 0, sk, sig);
+    ed25519_sign(to_i64(""), 0, sk, sig);
     int64 ok = 1;
     int64 i = 0;
     cycle i < 32 { when pe_get_byte(pk, i) != pe_get_byte(epk, i) { ok = 0; } i = i + 1; }
     i = 0;
     cycle i < 64 { when pe_get_byte(sig, i) != pe_get_byte(esig, i) { ok = 0; } i = i + 1; }
-    when ed25519_verify("", 0, pk, sig) != 1 { ok = 0; }
+    when ed25519_verify(to_i64(""), 0, pk, sig) != 1 { ok = 0; }
     pe_set_byte(sig, 10, pe_get_byte(sig, 10) ^ 1);
-    when ed25519_verify("", 0, pk, sig) != 0 { ok = 0; }
+    when ed25519_verify(to_i64(""), 0, pk, sig) != 0 { ok = 0; }
     VirtualFree(b, 0, 32768);
     when ok == 1 { emit "[PASS] ED25519_KAT: RFC 8032 keygen/sign/verify + 1-bit tamper reject\n"; yield 0; }
     emit "[FAIL] ED25519_KAT\n"; yield 1;
@@ -239,28 +239,28 @@ process _m5_test_ed25519_kat() -> int64 {
 process main() -> int64 {
     when _m5_test_ed25519_kat() != 0 { yield 1; }
 
-    int64 hk = LoadLibraryA("kernel32.dll");
-    int64 fn_gcwd = GetProcAddress(hk, "GetCurrentDirectoryA");
-    int64 fn_pid = GetProcAddress(hk, "GetCurrentProcessId");
-    int64 fn_genv = GetProcAddress(hk, "GetEnvironmentVariableA");
+    int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+    int64 fn_gcwd = GetProcAddress(hk, to_i64("GetCurrentDirectoryA"));
+    int64 fn_pid = GetProcAddress(hk, to_i64("GetCurrentProcessId"));
+    int64 fn_genv = GetProcAddress(hk, to_i64("GetEnvironmentVariableA"));
     int64 cwd = VirtualAlloc(0, 512, 12288, 4);
     call_ptr(fn_gcwd, 500, cwd, 0, 0, 0, 0, 0, 0);
 
     int64 qpk_exe = VirtualAlloc(0, 512, 12288, 4);
-    _m5_join(cwd, "bin\\qpk.exe", qpk_exe);
+    _m5_join(cwd, to_i64("bin\\qpk.exe"), qpk_exe);
 
     int64 root = VirtualAlloc(0, 512, 12288, 4);
-    int64 tlen = call_ptr(fn_genv, "TEMP", root, 300, 0, 0, 0, 0, 0);
-    when tlen <= 0 { _m5_cat(root, 0, "C:\\Windows\\Temp"); }
+    int64 tlen = call_ptr(fn_genv, to_i64("TEMP"), root, 300, 0, 0, 0, 0, 0);
+    when tlen <= 0 { _m5_cat(root, 0, to_i64("C:\\Windows\\Temp")); }
     int64 p = _m5_slen(root);
-    p = _m5_cat(root, p, "\\qpk_m5_sec_");
+    p = _m5_cat(root, p, to_i64("\\qpk_m5_sec_"));
     _m5_cat_u64(root, p, call_ptr(fn_pid, 0, 0, 0, 0, 0, 0, 0, 0));
     CreateDirectoryA(root, 0);
 
-    int64 srv = VirtualAlloc(0, 512, 12288, 4); _m5_join(root, "srv", srv); CreateDirectoryA(srv, 0);
-    int64 pub = VirtualAlloc(0, 512, 12288, 4); _m5_join(root, "pub", pub); CreateDirectoryA(pub, 0);
-    int64 cli = VirtualAlloc(0, 512, 12288, 4); _m5_join(root, "cli", cli); CreateDirectoryA(cli, 0);
-    int64 off = VirtualAlloc(0, 512, 12288, 4); _m5_join(root, "off", off); CreateDirectoryA(off, 0);
+    int64 srv = VirtualAlloc(0, 512, 12288, 4); _m5_join(root, to_i64("srv"), srv); CreateDirectoryA(srv, 0);
+    int64 pub = VirtualAlloc(0, 512, 12288, 4); _m5_join(root, to_i64("pub"), pub); CreateDirectoryA(pub, 0);
+    int64 cli = VirtualAlloc(0, 512, 12288, 4); _m5_join(root, to_i64("cli"), cli); CreateDirectoryA(cli, 0);
+    int64 off = VirtualAlloc(0, 512, 12288, 4); _m5_join(root, to_i64("off"), off); CreateDirectoryA(off, 0);
 
     int64 cmd = VirtualAlloc(0, 2048, 12288, 4);
     int64 tmp = VirtualAlloc(0, 512, 12288, 4);
@@ -268,15 +268,15 @@ process main() -> int64 {
     int64 big = VirtualAlloc(0, 131072, 12288, 4);
 
     // 1. Setup publisher keys (alice, rogue_pub, bob) & start remote registry server
-    _m5_cmd_qpk(qpk_exe, "keygen alice", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("keygen alice"), cmd);
     when _m5_exec_dir(cmd, pub) != 0 { emit "FAIL_KEYGEN_ALICE\n"; yield 2; }
-    _m5_cmd_qpk(qpk_exe, "keygen rogue_pub", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("keygen rogue_pub"), cmd);
     when _m5_exec_dir(cmd, pub) != 0 { emit "FAIL_KEYGEN_ROGUE\n"; yield 2; }
-    _m5_cmd_qpk(qpk_exe, "keygen bob", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("keygen bob"), cmd);
     when _m5_exec_dir(cmd, cli) != 0 { emit "FAIL_KEYGEN_BOB\n"; yield 2; }
 
     // Extract alice's pubkey hex from pub\.qpk\keyring.db & trust it in cli
-    _m5_join(pub, ".qpk\\keyring.db", tmp);
+    _m5_join(pub, to_i64(".qpk\\keyring.db"), tmp);
     int64 ksz = _m5_read(tmp, big, 65000);
     when ksz <= 0 { emit "FAIL_READ_PUB_KR\n"; yield 3; }
     int64 alice_pk = VirtualAlloc(0, 128, 12288, 4);
@@ -284,7 +284,7 @@ process main() -> int64 {
     cycle ki < ksz {
         int64 ls = ki; cycle ki < ksz && pe_get_byte(big, ki) != 10 { ki = ki + 1; }
         int64 le = ki; when ki < ksz { ki = ki + 1; }
-        when _m5_contains(big + ls, le - ls, "KEY|alice|") == 1 {
+        when _m5_contains(big + ls, le - ls, to_i64("KEY|alice|")) == 1 {
             // copy 64 hex after "KEY|alice|"
             int64 j = 0;
             cycle j < 64 { pe_set_byte(alice_pk, j, pe_get_byte(big + ls + 10, j)); j = j + 1; }
@@ -292,18 +292,18 @@ process main() -> int64 {
             break;
         }
     }
-    p = _m5_cat(tmp, 0, "key trust alice "); _m5_cat(tmp, p, alice_pk);
+    p = _m5_cat(tmp, 0, to_i64("key trust alice ")); _m5_cat(tmp, p, alice_pk);
     _m5_cmd_qpk(qpk_exe, tmp, cmd);
     when _m5_exec_dir(cmd, cli) != 0 { emit "FAIL_TRUST_ALICE\n"; yield 4; }
 
     // Initialize srv registry & start live qpk serve on port 18945
-    _m5_cmd_qpk(qpk_exe, "registry init", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("registry init"), cmd);
     when _m5_exec_dir(cmd, srv) != 0 { emit "FAIL_SRV_INIT\n"; yield 5; }
     int64 rdy = VirtualAlloc(0, 512, 12288, 4);
-    _m5_join(srv, "srv.ready", rdy);
+    _m5_join(srv, to_i64("srv.ready"), rdy);
     DeleteFileA(rdy);
-    p = _m5_cat(tmp, 0, "serve --port 18945 --token m5-sec-tok --max-reqs 80 --ready-file \"");
-    p = _m5_cat(tmp, p, rdy); _m5_cat(tmp, p, "\"");
+    p = _m5_cat(tmp, 0, to_i64("serve --port 18945 --token m5-sec-tok --max-reqs 80 --ready-file \""));
+    p = _m5_cat(tmp, p, rdy); _m5_cat(tmp, p, to_i64("\""));
     _m5_cmd_qpk(qpk_exe, tmp, cmd);
     int64 hSrvP = VirtualAlloc(0, 16, 12288, 4);
     when _m5_spawn_bg(cmd, srv, hSrvP) != 0 { emit "FAIL_SPAWN_SRV\n"; yield 6; }
@@ -313,200 +313,200 @@ process main() -> int64 {
     Sleep(30);
 
     // 2. Publish core@1.0.0, mathx@1.0.0, mathx@1.1.0 (all signed by alice), roguepkg@1.0.0 (rogue_pub), plainpkg@1.0.0 (unsigned)
-    _m5_join(pub, "src", tmp); CreateDirectoryA(tmp, 0);
-    _m5_join(pub, "qadav.pkg", tmp);
-    _m5_write_str(tmp, "name = \"core\"\nversion = \"1.0.0\"\nentry = \"src/core.ydv\"\n");
-    _m5_join(pub, "src\\core.ydv", tmp);
-    _m5_write_str(tmp, "process core_id(int64 x) -> int64 { yield x + 1; }\n");
-    _m5_cmd_qpk(qpk_exe, "publish --remote http://127.0.0.1:18945 --token m5-sec-tok --sign alice", cmd);
+    _m5_join(pub, to_i64("src"), tmp); CreateDirectoryA(tmp, 0);
+    _m5_join(pub, to_i64("qadav.pkg"), tmp);
+    _m5_write_str(tmp, to_i64("name = \"core\"\nversion = \"1.0.0\"\nentry = \"src/core.ydv\"\n"));
+    _m5_join(pub, to_i64("src\\core.ydv"), tmp);
+    _m5_write_str(tmp, to_i64("process core_id(int64 x) -> int64 { yield x + 1; }\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("publish --remote http://127.0.0.1:18945 --token m5-sec-tok --sign alice"), cmd);
     when _m5_exec_dir(cmd, pub) != 0 { TerminateProcess(hSrv, 0); emit "FAIL_PUB_CORE\n"; yield 7; }
 
-    _m5_join(pub, "qadav.pkg", tmp);
-    _m5_write_str(tmp, "name = \"mathx\"\nversion = \"1.0.0\"\nentry = \"src/mathx.ydv\"\ndep.core = \"^1.0.0\"\n");
-    _m5_join(pub, "src\\mathx.ydv", tmp);
-    _m5_write_str(tmp, "process mathx_val() -> int64 { yield 100; }\n");
-    _m5_cmd_qpk(qpk_exe, "publish --remote http://127.0.0.1:18945 --token m5-sec-tok --sign alice", cmd);
+    _m5_join(pub, to_i64("qadav.pkg"), tmp);
+    _m5_write_str(tmp, to_i64("name = \"mathx\"\nversion = \"1.0.0\"\nentry = \"src/mathx.ydv\"\ndep.core = \"^1.0.0\"\n"));
+    _m5_join(pub, to_i64("src\\mathx.ydv"), tmp);
+    _m5_write_str(tmp, to_i64("process mathx_val() -> int64 { yield 100; }\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("publish --remote http://127.0.0.1:18945 --token m5-sec-tok --sign alice"), cmd);
     when _m5_exec_dir(cmd, pub) != 0 { TerminateProcess(hSrv, 0); emit "FAIL_PUB_MATHX10\n"; yield 7; }
 
-    _m5_join(pub, "qadav.pkg", tmp);
-    _m5_write_str(tmp, "name = \"mathx\"\nversion = \"1.1.0\"\nentry = \"src/mathx.ydv\"\ndep.core = \"^1.0.0\"\n");
-    _m5_join(pub, "src\\mathx.ydv", tmp);
-    _m5_write_str(tmp, "process mathx_val() -> int64 { yield 110; }\n");
-    _m5_cmd_qpk(qpk_exe, "publish --remote http://127.0.0.1:18945 --token m5-sec-tok --sign alice", cmd);
+    _m5_join(pub, to_i64("qadav.pkg"), tmp);
+    _m5_write_str(tmp, to_i64("name = \"mathx\"\nversion = \"1.1.0\"\nentry = \"src/mathx.ydv\"\ndep.core = \"^1.0.0\"\n"));
+    _m5_join(pub, to_i64("src\\mathx.ydv"), tmp);
+    _m5_write_str(tmp, to_i64("process mathx_val() -> int64 { yield 110; }\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("publish --remote http://127.0.0.1:18945 --token m5-sec-tok --sign alice"), cmd);
     when _m5_exec_dir(cmd, pub) != 0 { TerminateProcess(hSrv, 0); emit "FAIL_PUB_MATHX11\n"; yield 7; }
 
-    _m5_join(pub, "qadav.pkg", tmp);
-    _m5_write_str(tmp, "name = \"roguepkg\"\nversion = \"1.0.0\"\nentry = \"src/roguepkg.ydv\"\n");
-    _m5_join(pub, "src\\roguepkg.ydv", tmp);
-    _m5_write_str(tmp, "process rogue_fn() -> int64 { yield 666; }\n");
-    _m5_cmd_qpk(qpk_exe, "publish --remote http://127.0.0.1:18945 --token m5-sec-tok --sign rogue_pub", cmd);
+    _m5_join(pub, to_i64("qadav.pkg"), tmp);
+    _m5_write_str(tmp, to_i64("name = \"roguepkg\"\nversion = \"1.0.0\"\nentry = \"src/roguepkg.ydv\"\n"));
+    _m5_join(pub, to_i64("src\\roguepkg.ydv"), tmp);
+    _m5_write_str(tmp, to_i64("process rogue_fn() -> int64 { yield 666; }\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("publish --remote http://127.0.0.1:18945 --token m5-sec-tok --sign rogue_pub"), cmd);
     when _m5_exec_dir(cmd, pub) != 0 { TerminateProcess(hSrv, 0); emit "FAIL_PUB_ROGUE\n"; yield 7; }
 
-    _m5_join(pub, "qadav.sig", tmp); DeleteFileA(tmp);
-    _m5_join(pub, "qadav.pkg", tmp);
-    _m5_write_str(tmp, "name = \"plainpkg\"\nversion = \"1.0.0\"\nentry = \"src/plainpkg.ydv\"\n");
-    _m5_join(pub, "src\\plainpkg.ydv", tmp);
-    _m5_write_str(tmp, "process plain_fn() -> int64 { yield 7; }\n");
-    _m5_cmd_qpk(qpk_exe, "publish --remote http://127.0.0.1:18945 --token m5-sec-tok", cmd);
+    _m5_join(pub, to_i64("qadav.sig"), tmp); DeleteFileA(tmp);
+    _m5_join(pub, to_i64("qadav.pkg"), tmp);
+    _m5_write_str(tmp, to_i64("name = \"plainpkg\"\nversion = \"1.0.0\"\nentry = \"src/plainpkg.ydv\"\n"));
+    _m5_join(pub, to_i64("src\\plainpkg.ydv"), tmp);
+    _m5_write_str(tmp, to_i64("process plain_fn() -> int64 { yield 7; }\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("publish --remote http://127.0.0.1:18945 --token m5-sec-tok"), cmd);
     when _m5_exec_dir(cmd, pub) != 0 { TerminateProcess(hSrv, 0); emit "FAIL_PUB_PLAIN\n"; yield 7; }
 
     // T10: Unauthorized publishing must fail (wrong token -> 401) & NOT appear in srv index
-    _m5_join(pub, "qadav.pkg", tmp);
-    _m5_write_str(tmp, "name = \"evilpkg\"\nversion = \"1.0.0\"\nentry = \"src/plainpkg.ydv\"\n");
-    _m5_cmd_qpk(qpk_exe, "publish --remote http://127.0.0.1:18945 --token BAD_TOKEN", cmd);
+    _m5_join(pub, to_i64("qadav.pkg"), tmp);
+    _m5_write_str(tmp, to_i64("name = \"evilpkg\"\nversion = \"1.0.0\"\nentry = \"src/plainpkg.ydv\"\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("publish --remote http://127.0.0.1:18945 --token BAD_TOKEN"), cmd);
     when _m5_exec_dir(cmd, pub) == 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T10 unauthorized publish succeeded!\n"; yield 10; }
-    _m5_join(srv, ".qpk_registry\\index.db", tmp);
+    _m5_join(srv, to_i64(".qpk_registry\\index.db"), tmp);
     int64 idx_sz = _m5_read(tmp, big, 65000);
-    when _m5_contains(big, idx_sz, "evilpkg") == 1 { TerminateProcess(hSrv, 0); emit "[FAIL] T10 evilpkg leaked into registry!\n"; yield 10; }
+    when _m5_contains(big, idx_sz, to_i64("evilpkg")) == 1 { TerminateProcess(hSrv, 0); emit "[FAIL] T10 evilpkg leaked into registry!\n"; yield 10; }
     emit "[PASS] T10: Unauthorized remote publish rejected (401)\n";
 
     // Remote discovery + valid remote signed install on cli (pin mathx=1.0.0 first)
-    _m5_cmd_qpk(qpk_exe, "registry search --remote http://127.0.0.1:18945 mathx", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("registry search --remote http://127.0.0.1:18945 mathx"), cmd);
     when _m5_exec_dir(cmd, cli) != 0 { TerminateProcess(hSrv, 0); emit "FAIL_REMOTE_SEARCH\n"; yield 8; }
-    _m5_join(cli, "src", tmp); CreateDirectoryA(tmp, 0);
-    _m5_join(cli, "src\\main.ydv", tmp); _m5_write_str(tmp, "process main() -> int64 { yield 0; }\n");
-    _m5_join(cli, "qadav.pkg", tmp);
-    _m5_write_str(tmp, "name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"=1.0.0\"\n");
-    _m5_cmd_qpk(qpk_exe, "install --remote http://127.0.0.1:18945 --require-signed", cmd);
+    _m5_join(cli, to_i64("src"), tmp); CreateDirectoryA(tmp, 0);
+    _m5_join(cli, to_i64("src\\main.ydv"), tmp); _m5_write_str(tmp, to_i64("process main() -> int64 { yield 0; }\n"));
+    _m5_join(cli, to_i64("qadav.pkg"), tmp);
+    _m5_write_str(tmp, to_i64("name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"=1.0.0\"\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("install --remote http://127.0.0.1:18945 --require-signed"), cmd);
     when _m5_exec_dir(cmd, cli) != 0 { TerminateProcess(hSrv, 0); emit "FAIL_REMOTE_INSTALL\n"; yield 8; }
-    _m5_cmd_qpk(qpk_exe, "verify --require-signed", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("verify --require-signed"), cmd);
     when _m5_exec_dir(cmd, cli) != 0 { TerminateProcess(hSrv, 0); emit "FAIL_REMOTE_VERIFY\n"; yield 8; }
     emit "[PASS] REMOTE_INSTALL: Remote search + signed transitive install + verify OK\n";
 
     // T01: One-bit package tampering (installed .qpk/deps/core.ydv) -> verify must fail
-    _m5_join(cli, ".qpk\\deps\\core.ydv", tmp);
+    _m5_join(cli, to_i64(".qpk\\deps\\core.ydv"), tmp);
     _m5_flip_byte(tmp, 5);
-    _m5_cmd_qpk(qpk_exe, "verify --require-signed", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("verify --require-signed"), cmd);
     when _m5_exec_dir(cmd, cli) == 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T01 1-bit pkg tamper accepted!\n"; yield 11; }
     _m5_flip_byte(tmp, 5);
     emit "[PASS] T01: One-bit package tampering rejected\n";
 
     // T02: Invalid Ed25519 signature (flip 1 nibble in cached qadav.sig) -> verify must fail
-    _m5_join(cli, ".qpk\\cache\\core-1.0.0\\qadav.sig", tmp);
+    _m5_join(cli, to_i64(".qpk\\cache\\core-1.0.0\\qadav.sig"), tmp);
     int64 ssz0 = _m5_read(tmp, big, 65000);
     int64 flip_off = ssz0 - 4;
     pe_set_byte(big, flip_off, pe_get_byte(big, flip_off) ^ 1);
     _m5_write(tmp, big, ssz0);
-    _m5_cmd_qpk(qpk_exe, "verify --require-signed", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("verify --require-signed"), cmd);
     when _m5_exec_dir(cmd, cli) == 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T02 invalid signature accepted!\n"; yield 12; }
     pe_set_byte(big, flip_off, pe_get_byte(big, flip_off) ^ 1);
     _m5_write(tmp, big, ssz0);
     emit "[PASS] T02: Invalid Ed25519 signature rejected\n";
 
     // T03: Wrong/untrusted publisher key (roguepkg signed by untrusted rogue_pub) -> install fails & leaves app lock intact
-    _m5_join(cli, "qadav.pkg", tmp);
-    _m5_write_str(tmp, "name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.roguepkg = \"=1.0.0\"\n");
-    _m5_cmd_qpk(qpk_exe, "install --remote http://127.0.0.1:18945 --require-signed", cmd);
+    _m5_join(cli, to_i64("qadav.pkg"), tmp);
+    _m5_write_str(tmp, to_i64("name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.roguepkg = \"=1.0.0\"\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("install --remote http://127.0.0.1:18945 --require-signed"), cmd);
     when _m5_exec_dir(cmd, cli) == 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T03 untrusted publisher accepted!\n"; yield 13; }
-    _m5_join(cli, "qadav.pkg", tmp);
-    _m5_write_str(tmp, "name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"=1.0.0\"\n");
-    _m5_cmd_qpk(qpk_exe, "verify --require-signed", cmd);
+    _m5_join(cli, to_i64("qadav.pkg"), tmp);
+    _m5_write_str(tmp, to_i64("name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"=1.0.0\"\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("verify --require-signed"), cmd);
     when _m5_exec_dir(cmd, cli) != 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T03 atomic abort corrupted prior state!\n"; yield 13; }
     emit "[PASS] T03: Wrong/untrusted publisher key rejected without corrupting live deps\n";
 
     // T04: Modified manifest (cli/qadav.pkg version changed vs qadav.lock) -> verify must fail
-    _m5_join(cli, "qadav.pkg", tmp);
-    _m5_write_str(tmp, "name = \"app\"\nversion = \"9.9.9\"\nentry = \"src/main.ydv\"\ndep.mathx = \"=1.0.0\"\n");
-    _m5_cmd_qpk(qpk_exe, "verify --require-signed", cmd);
+    _m5_join(cli, to_i64("qadav.pkg"), tmp);
+    _m5_write_str(tmp, to_i64("name = \"app\"\nversion = \"9.9.9\"\nentry = \"src/main.ydv\"\ndep.mathx = \"=1.0.0\"\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("verify --require-signed"), cmd);
     when _m5_exec_dir(cmd, cli) == 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T04 modified manifest accepted!\n"; yield 14; }
-    _m5_write_str(tmp, "name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"=1.0.0\"\n");
+    _m5_write_str(tmp, to_i64("name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"=1.0.0\"\n"));
     emit "[PASS] T04: Modified manifest rejected\n";
 
     // T05: Modified dependency metadata AND cross-package signature substitution -> rejected!
-    _m5_join(cli, ".qpk\\cache\\mathx-1.0.0\\qadav.pkg", tmp);
+    _m5_join(cli, to_i64(".qpk\\cache\\mathx-1.0.0\\qadav.pkg"), tmp);
     int64 mp0 = _m5_read(tmp, big, 65000);
-    _m5_write_str(tmp, "name = \"mathx\"\nversion = \"1.0.0\"\nentry = \"src/mathx.ydv\"\ndep.core = \"^2.0.0\"\n");
-    _m5_cmd_qpk(qpk_exe, "verify --require-signed", cmd);
+    _m5_write_str(tmp, to_i64("name = \"mathx\"\nversion = \"1.0.0\"\nentry = \"src/mathx.ydv\"\ndep.core = \"^2.0.0\"\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("verify --require-signed"), cmd);
     when _m5_exec_dir(cmd, cli) == 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T05 modified dep metadata accepted!\n"; yield 15; }
     _m5_write(tmp, big, mp0);
     // Also swap core's valid alice-signed qadav.sig into mathx's cache -> metadata binding must reject!
-    _m5_join(cli, ".qpk\\cache\\mathx-1.0.0\\qadav.sig", tmp);
+    _m5_join(cli, to_i64(".qpk\\cache\\mathx-1.0.0\\qadav.sig"), tmp);
     int64 msig0 = _m5_read(tmp, big, 65000);
     int64 core_sig = VirtualAlloc(0, 8192, 12288, 4);
-    _m5_join(cli, ".qpk\\cache\\core-1.0.0\\qadav.sig", tmp2);
+    _m5_join(cli, to_i64(".qpk\\cache\\core-1.0.0\\qadav.sig"), tmp2);
     int64 csig_sz = _m5_read(tmp2, core_sig, 8000);
     _m5_write(tmp, core_sig, csig_sz);
-    _m5_cmd_qpk(qpk_exe, "verify --require-signed", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("verify --require-signed"), cmd);
     when _m5_exec_dir(cmd, cli) == 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T05 cross-package signature substitution accepted!\n"; yield 15; }
     _m5_write(tmp, big, msig0);
     VirtualFree(core_sig, 0, 32768);
     emit "[PASS] T05: Modified dependency metadata & cross-pkg signature substitution rejected\n";
 
     // T06: Missing signing key / unsigned package rejection (--require-signed & qpk sign missing)
-    _m5_cmd_qpk(qpk_exe, "sign nonexistent_pub", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("sign nonexistent_pub"), cmd);
     when _m5_exec_dir(cmd, pub) == 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T06 missing key signed!\n"; yield 16; }
-    _m5_join(cli, "qadav.pkg", tmp);
-    _m5_write_str(tmp, "name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.plainpkg = \"=1.0.0\"\n");
-    _m5_cmd_qpk(qpk_exe, "install --remote http://127.0.0.1:18945 --require-signed", cmd);
+    _m5_join(cli, to_i64("qadav.pkg"), tmp);
+    _m5_write_str(tmp, to_i64("name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.plainpkg = \"=1.0.0\"\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("install --remote http://127.0.0.1:18945 --require-signed"), cmd);
     when _m5_exec_dir(cmd, cli) == 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T06 unsigned pkg accepted with --require-signed!\n"; yield 16; }
-    _m5_write_str(tmp, "name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"=1.0.0\"\n");
+    _m5_write_str(tmp, to_i64("name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"=1.0.0\"\n"));
     emit "[PASS] T06: Missing signing key & unsigned --require-signed rejected\n";
 
     // T07: Revoked publisher (revoke alice -> verify fails) + key rotation check on bob
-    _m5_cmd_qpk(qpk_exe, "key revoke alice", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("key revoke alice"), cmd);
     when _m5_exec_dir(cmd, cli) != 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T07 revoke command failed\n"; yield 17; }
-    _m5_cmd_qpk(qpk_exe, "verify --require-signed", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("verify --require-signed"), cmd);
     when _m5_exec_dir(cmd, cli) == 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T07 revoked publisher verify succeeded!\n"; yield 17; }
-    _m5_cmd_qpk(qpk_exe, "key rotate bob", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("key rotate bob"), cmd);
     when _m5_exec_dir(cmd, cli) != 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T07 bob key rotate failed!\n"; yield 17; }
     emit "[PASS] T07: Revoked publisher rejected & key rotation verified\n";
 
     // Reset clean keyring for alice in cli for T08 & T11
-    _m5_join(cli, ".qpk\\keyring.db", tmp); DeleteFileA(tmp);
-    p = _m5_cat(tmp, 0, "key trust alice "); _m5_cat(tmp, p, alice_pk);
+    _m5_join(cli, to_i64(".qpk\\keyring.db"), tmp); DeleteFileA(tmp);
+    p = _m5_cat(tmp, 0, to_i64("key trust alice ")); _m5_cat(tmp, p, alice_pk);
     _m5_cmd_qpk(qpk_exe, tmp, cmd);
     when _m5_exec_dir(cmd, cli) != 0 { TerminateProcess(hSrv, 0); yield 17; }
 
     // T08: Interrupted installation recovery (snapshot 1.0.0 -> inject crash mid-update -> blocked -> recover -> verified)
     // Perform real update 1.0.0 -> 1.1.0 so .qpk/rollback/prev holds authentic 1.0.0 snapshot, then simulate crash on next tx
-    _m5_join(cli, "qadav.pkg", tmp2);
-    _m5_write_str(tmp2, "name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"^1.0.0\"\n");
-    _m5_cmd_qpk(qpk_exe, "update --remote http://127.0.0.1:18945 --require-signed", cmd);
+    _m5_join(cli, to_i64("qadav.pkg"), tmp2);
+    _m5_write_str(tmp2, to_i64("name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"^1.0.0\"\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("update --remote http://127.0.0.1:18945 --require-signed"), cmd);
     when _m5_exec_dir(cmd, cli) != 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T08 prep update failed!\n"; yield 18; }
-    _m5_join(cli, ".qpk\\tx_state", tmp);
-    _m5_write_str(tmp, "IN_PROGRESS|update\n");
-    _m5_join(cli, "qadav.lock", tmp2);
-    _m5_write_str(tmp2, "CORRUPTED_PARTIAL_LOCK");
-    _m5_cmd_qpk(qpk_exe, "verify --require-signed", cmd);
+    _m5_join(cli, to_i64(".qpk\\tx_state"), tmp);
+    _m5_write_str(tmp, to_i64("IN_PROGRESS|update\n"));
+    _m5_join(cli, to_i64("qadav.lock"), tmp2);
+    _m5_write_str(tmp2, to_i64("CORRUPTED_PARTIAL_LOCK"));
+    _m5_cmd_qpk(qpk_exe, to_i64("verify --require-signed"), cmd);
     int64 t8_rc = _m5_exec_dir(cmd, cli);
     when t8_rc != 8 { TerminateProcess(hSrv, 0); emit "[FAIL] T08 verify did not trap IN_PROGRESS (rc="; emit t8_rc; emit ")!\n"; yield 18; }
-    _m5_cmd_qpk(qpk_exe, "install --remote http://127.0.0.1:18945 --require-signed", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("install --remote http://127.0.0.1:18945 --require-signed"), cmd);
     when _m5_exec_dir(cmd, cli) != 8 { TerminateProcess(hSrv, 0); emit "[FAIL] T08 install did not trap IN_PROGRESS!\n"; yield 18; }
-    _m5_cmd_qpk(qpk_exe, "recover", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("recover"), cmd);
     when _m5_exec_dir(cmd, cli) != 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T08 qpk recover failed!\n"; yield 18; }
-    _m5_join(cli, "qadav.pkg", tmp2);
-    _m5_write_str(tmp2, "name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"=1.0.0\"\n");
-    _m5_cmd_qpk(qpk_exe, "verify --require-signed", cmd);
+    _m5_join(cli, to_i64("qadav.pkg"), tmp2);
+    _m5_write_str(tmp2, to_i64("name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"=1.0.0\"\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("verify --require-signed"), cmd);
     when _m5_exec_dir(cmd, cli) != 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T08 verify failed after recover!\n"; yield 18; }
     emit "[PASS] T08: Interrupted installation detected & recovered\n";
 
     // T11: Failed update preserves prior state AND successful update -> rollback restores mathx@1.0.0
     // First tamper mathx-1.1.0 on remote server store, attempt update -> must fail and leave cli on 1.0.0!
-    _m5_join(srv, ".qpk_registry\\store\\mathx-1.1.0\\mathx.ydv", tmp);
+    _m5_join(srv, to_i64(".qpk_registry\\store\\mathx-1.1.0\\mathx.ydv"), tmp);
     int64 m11_sz = _m5_read(tmp, big, 65000);
     _m5_flip_byte(tmp, 5);
-    _m5_join(cli, "qadav.pkg", tmp2);
-    _m5_write_str(tmp2, "name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"^1.0.0\"\n");
-    _m5_cmd_qpk(qpk_exe, "update --remote http://127.0.0.1:18945 --require-signed", cmd);
+    _m5_join(cli, to_i64("qadav.pkg"), tmp2);
+    _m5_write_str(tmp2, to_i64("name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"^1.0.0\"\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("update --remote http://127.0.0.1:18945 --require-signed"), cmd);
     when _m5_exec_dir(cmd, cli) == 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T11 tampered update succeeded!\n"; yield 21; }
     // Consumer qadav.lock & deps must still cleanly hold mathx@1.0.0 (uncorrupted!)
-    _m5_join(cli, "qadav.pkg", tmp2);
-    _m5_write_str(tmp2, "name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"=1.0.0\"\n");
-    _m5_cmd_qpk(qpk_exe, "verify --require-signed", cmd);
+    _m5_join(cli, to_i64("qadav.pkg"), tmp2);
+    _m5_write_str(tmp2, to_i64("name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"=1.0.0\"\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("verify --require-signed"), cmd);
     when _m5_exec_dir(cmd, cli) != 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T11 failed update damaged live state!\n"; yield 21; }
     // Restore clean 1.1.0 on server, update to 1.1.0, then run qpk rollback -> restores 1.0.0 & passes verify!
     _m5_write(tmp, big, m11_sz);
-    _m5_write_str(tmp2, "name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"^1.0.0\"\n");
-    _m5_cmd_qpk(qpk_exe, "update --remote http://127.0.0.1:18945 --require-signed", cmd);
+    _m5_write_str(tmp2, to_i64("name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"^1.0.0\"\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("update --remote http://127.0.0.1:18945 --require-signed"), cmd);
     when _m5_exec_dir(cmd, cli) != 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T11 valid update to 1.1.0 failed!\n"; yield 21; }
-    _m5_cmd_qpk(qpk_exe, "rollback", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("rollback"), cmd);
     when _m5_exec_dir(cmd, cli) != 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T11 qpk rollback failed!\n"; yield 21; }
-    _m5_join(cli, "qadav.lock", tmp2);
+    _m5_join(cli, to_i64("qadav.lock"), tmp2);
     int64 lrb = _m5_read(tmp2, big, 65000);
-    when _m5_contains(big, lrb, "dep|mathx|1.0.0|") != 1 { TerminateProcess(hSrv, 0); emit "[FAIL] T11 rollback did not restore mathx@1.0.0!\n"; yield 21; }
-    _m5_join(cli, "qadav.pkg", tmp2);
-    _m5_write_str(tmp2, "name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"=1.0.0\"\n");
-    _m5_cmd_qpk(qpk_exe, "verify --require-signed", cmd);
+    when _m5_contains(big, lrb, to_i64("dep|mathx|1.0.0|")) != 1 { TerminateProcess(hSrv, 0); emit "[FAIL] T11 rollback did not restore mathx@1.0.0!\n"; yield 21; }
+    _m5_join(cli, to_i64("qadav.pkg"), tmp2);
+    _m5_write_str(tmp2, to_i64("name = \"app\"\nversion = \"1.0.0\"\nentry = \"src/main.ydv\"\ndep.mathx = \"=1.0.0\"\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("verify --require-signed"), cmd);
     when _m5_exec_dir(cmd, cli) != 0 { TerminateProcess(hSrv, 0); emit "[FAIL] T11 verify failed after rollback!\n"; yield 21; }
     emit "[PASS] T11: Failed update aborted cleanly & qpk rollback restored mathx@1.0.0\n";
 
@@ -522,7 +522,7 @@ process main() -> int64 {
     bind(lsock, sa, 16); listen(lsock, 2);
     int64 th_bad = CreateThread(0, 0, fn_addr(_m5_bad_http_thread), lsock, 0, 0);
     Sleep(30);
-    _m5_cmd_qpk(qpk_exe, "registry search --remote http://127.0.0.1:18946 mathx", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("registry search --remote http://127.0.0.1:18946 mathx"), cmd);
     when _m5_exec_dir(cmd, cli) == 0 { emit "[FAIL] T09 invalid HTTP response accepted!\n"; yield 19; }
     WaitForSingleObject(th_bad, 3000);
     CloseHandle(th_bad);
@@ -531,34 +531,34 @@ process main() -> int64 {
     Sleep(30);
     int64 tls_st = VirtualAlloc(0, 16, 12288, 4);
     int64 tls_rl = VirtualAlloc(0, 16, 12288, 4);
-    when qr_http_request("https://127.0.0.1:18946", "GET", "/v1/index", 0, 0, 0, big, 4096, tls_st, tls_rl) >= 0 {
+    when qr_http_request(to_i64("https://127.0.0.1:18946"), to_i64("GET"), to_i64("/v1/index"), 0, 0, 0, big, 4096, tls_st, tls_rl) >= 0 {
         emit "[FAIL] T09 TLS did not fail closed!\n"; yield 19;
     }
     WaitForSingleObject(th_bad2, 3000); CloseHandle(th_bad2);
     closesocket(lsock); WSACleanup();
-    _m5_cmd_qpk(qpk_exe, "registry search --remote http://127.0.0.1:18949 mathx", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("registry search --remote http://127.0.0.1:18949 mathx"), cmd);
     when _m5_exec_dir(cmd, cli) == 0 { emit "[FAIL] T09 unreachable remote port accepted!\n"; yield 19; }
     emit "[PASS] T09: Malformed HTTP response, invalid TLS endpoint & unreachable port rejected\n";
 
     // T12: Offline mode preserved (init -> registry init -> publish -> install -> verify)
-    _m5_cmd_qpk(qpk_exe, "registry init", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("registry init"), cmd);
     when _m5_exec_dir(cmd, off) != 0 { emit "FAIL_OFF_REG\n"; yield 22; }
-    _m5_join(off, "src", tmp); CreateDirectoryA(tmp, 0);
-    _m5_join(off, "src\\main.ydv", tmp); _m5_write_str(tmp, "process main() -> int64 { yield 0; }\n");
-    _m5_join(off, "qadav.pkg", tmp); _m5_write_str(tmp, "name = \"off_app\"\nversion = \"0.1.0\"\nentry = \"src/main.ydv\"\n");
-    _m5_cmd_qpk(qpk_exe, "publish", cmd);
+    _m5_join(off, to_i64("src"), tmp); CreateDirectoryA(tmp, 0);
+    _m5_join(off, to_i64("src\\main.ydv"), tmp); _m5_write_str(tmp, to_i64("process main() -> int64 { yield 0; }\n"));
+    _m5_join(off, to_i64("qadav.pkg"), tmp); _m5_write_str(tmp, to_i64("name = \"off_app\"\nversion = \"0.1.0\"\nentry = \"src/main.ydv\"\n"));
+    _m5_cmd_qpk(qpk_exe, to_i64("publish"), cmd);
     when _m5_exec_dir(cmd, off) != 0 { emit "FAIL_OFF_PUB\n"; yield 22; }
-    _m5_cmd_qpk(qpk_exe, "install", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("install"), cmd);
     when _m5_exec_dir(cmd, off) != 0 { emit "FAIL_OFF_INST\n"; yield 22; }
-    _m5_cmd_qpk(qpk_exe, "verify", cmd);
+    _m5_cmd_qpk(qpk_exe, to_i64("verify"), cmd);
     when _m5_exec_dir(cmd, off) != 0 { emit "FAIL_OFF_VFY\n"; yield 22; }
     emit "[PASS] T12: Offline mode 100% preserved\n";
 
     // Cleanup temporary test tree cleanly
-    int64 fn_ff = GetProcAddress(hk, "FindFirstFileA");
-    int64 fn_fn = GetProcAddress(hk, "FindNextFileA");
-    int64 fn_fc = GetProcAddress(hk, "FindClose");
-    int64 fn_rd = GetProcAddress(hk, "RemoveDirectoryA");
+    int64 fn_ff = GetProcAddress(hk, to_i64("FindFirstFileA"));
+    int64 fn_fn = GetProcAddress(hk, to_i64("FindNextFileA"));
+    int64 fn_fc = GetProcAddress(hk, to_i64("FindClose"));
+    int64 fn_rd = GetProcAddress(hk, to_i64("RemoveDirectoryA"));
     _m5_rm_tree(root, fn_ff, fn_fn, fn_fc, fn_rd, 0);
     emit "QPK_MISSION5_ALL_11_SECURITY_TESTS_PASS\n";
     yield 0;

@@ -137,10 +137,10 @@ process qr_parse_url(int64 url, int64 is_tls_out, int64 host_out, int64 port_out
     int64 p = 0;
     int64 is_tls = 0;
     int64 port = 80;
-    when ulen >= 8 && _qr_mem_eq(url, 8, "https://", 8) == 1 {
+    when ulen >= 8 && _qr_mem_eq(url, 8, to_i64("https://"), 8) == 1 {
         is_tls = 1; port = 443; p = 8;
     } otherwise {
-        when ulen >= 7 && _qr_mem_eq(url, 7, "http://", 7) == 1 {
+        when ulen >= 7 && _qr_mem_eq(url, 7, to_i64("http://"), 7) == 1 {
             is_tls = 0; port = 80; p = 7;
         } otherwise {
             yield -2;
@@ -211,9 +211,9 @@ process _qr_parse_ipv4(int64 host, int64 sa, int64 port) -> int64 {
 }
 
 process _qr_set_socket_timeouts(int64 sock, int64 timeout_ms) -> int64 {
-    int64 hw = LoadLibraryA("ws2_32.dll");
+    int64 hw = LoadLibraryA(to_i64("ws2_32.dll"));
     when hw == 0 { yield -1; }
-    int64 p_sso = GetProcAddress(hw, "setsockopt");
+    int64 p_sso = GetProcAddress(hw, to_i64("setsockopt"));
     when p_sso == 0 { yield -2; }
     int64 tb = VirtualAlloc(0, 16, 12288, 4);
     pe_set_u32(tb, 0, timeout_ms);
@@ -247,9 +247,9 @@ process qr_tcp_connect(int64 host, int64 port, int64 timeout_ms) -> int64 {
         }
     } otherwise {
         // Hostname resolution via ws2_32!getaddrinfo (AF_INET=2, SOCK_STREAM=1, IPPROTO_TCP=6)
-        int64 hw = LoadLibraryA("ws2_32.dll");
-        int64 p_gai = GetProcAddress(hw, "getaddrinfo");
-        int64 p_fai = GetProcAddress(hw, "freeaddrinfo");
+        int64 hw = LoadLibraryA(to_i64("ws2_32.dll"));
+        int64 p_gai = GetProcAddress(hw, to_i64("getaddrinfo"));
+        int64 p_fai = GetProcAddress(hw, to_i64("freeaddrinfo"));
         when p_gai != 0 && p_fai != 0 {
             int64 hints = VirtualAlloc(0, 64, 12288, 4);
             pe_set_u32(hints, 4, 2);  // ai_family = AF_INET
@@ -278,9 +278,9 @@ process qr_tcp_connect(int64 host, int64 port, int64 timeout_ms) -> int64 {
             }
             VirtualFree(hints, 0, 32768); VirtualFree(pstr, 0, 32768); VirtualFree(res_p, 0, 32768);
         }
-        int64 hk_rf = LoadLibraryA("kernel32.dll");
+        int64 hk_rf = LoadLibraryA(to_i64("kernel32.dll"));
         when hk_rf != 0 {
-            int64 fn_fl = GetProcAddress(hk_rf, "FreeLibrary");
+            int64 fn_fl = GetProcAddress(hk_rf, to_i64("FreeLibrary"));
             when fn_fl != 0 { call_ptr(fn_fl, hw, 0, 0, 0, 0, 0, 0, 0); call_ptr(fn_fl, hk_rf, 0, 0, 0, 0, 0, 0, 0); }
         }
     }
@@ -327,7 +327,7 @@ process _qr_tls_client_handshake(int64 sock, int64 host, int64 h_cred_out, int64
     pe_set_u32(scred, 0, 4);   // dwVersion = SCHANNEL_CRED_VERSION
     pe_set_u32(scred, 72, 48); // SCH_CRED_NO_DEFAULT_CREDS(16) | SCH_CRED_AUTO_CRED_VALIDATION(32)
     int64 ts_exp = VirtualAlloc(0, 16, 12288, 4);
-    int64 acq_rc = AcquireCredentialsHandleA(0, "Microsoft Unified Security Protocol Provider", 2, 0, scred, 0, 0, h_cred_out, ts_exp);
+    int64 acq_rc = AcquireCredentialsHandleA(0, to_i64("Microsoft Unified Security Protocol Provider"), 2, 0, scred, 0, 0, h_cred_out, ts_exp);
     VirtualFree(scred, 0, 32768);
     when acq_rc != 0 { VirtualFree(ts_exp, 0, 32768); yield -10; }
 
@@ -540,7 +540,7 @@ process _qr_tcp_recv_http(int64 sock, int64 out_buf, int64 out_cap, int64 is_req
     }
     when is_req == 0 {
         // Validate HTTP/1. response status line
-        when hdr_end < 12 || (_qr_mem_eq(out_buf, 7, "HTTP/1.", 7) == 0) { yield -24; }
+        when hdr_end < 12 || (_qr_mem_eq(out_buf, 7, to_i64("HTTP/1."), 7) == 0) { yield -24; }
     } otherwise {
         when hdr_end < 10 { yield -24; }
     }
@@ -591,25 +591,25 @@ process qr_http_request(int64 base_url, int64 method, int64 path_suffix, int64 b
     int64 req_cap = 4096 + body_len;
     int64 req_buf = VirtualAlloc(0, req_cap, 12288, 4);
     int64 p = _qr_cat(req_buf, 0, method);
-    p = _qr_cat(req_buf, p, " ");
+    p = _qr_cat(req_buf, p, to_i64(" "));
     p = _qr_cat(req_buf, p, bpath);
     p = _qr_cat(req_buf, p, path_suffix);
-    p = _qr_cat(req_buf, p, " HTTP/1.1\r\nHost: ");
+    p = _qr_cat(req_buf, p, to_i64(" HTTP/1.1\r\nHost: "));
     p = _qr_cat(req_buf, p, host);
-    p = _qr_cat(req_buf, p, ":");
+    p = _qr_cat(req_buf, p, to_i64(":"));
     p = _qr_cat_u64(req_buf, p, port);
-    p = _qr_cat(req_buf, p, "\r\nUser-Agent: qpk/2.2\r\nConnection: close\r\n");
+    p = _qr_cat(req_buf, p, to_i64("\r\nUser-Agent: qpk/2.2\r\nConnection: close\r\n"));
     when bearer_tok != 0 && _qr_slen(bearer_tok) > 0 {
-        p = _qr_cat(req_buf, p, "Authorization: Bearer ");
+        p = _qr_cat(req_buf, p, to_i64("Authorization: Bearer "));
         p = _qr_cat(req_buf, p, bearer_tok);
-        p = _qr_cat(req_buf, p, "\r\n");
+        p = _qr_cat(req_buf, p, to_i64("\r\n"));
     }
     when body != 0 && body_len > 0 {
-        p = _qr_cat(req_buf, p, "Content-Type: application/octet-stream\r\nContent-Length: ");
+        p = _qr_cat(req_buf, p, to_i64("Content-Type: application/octet-stream\r\nContent-Length: "));
         p = _qr_cat_u64(req_buf, p, body_len);
-        p = _qr_cat(req_buf, p, "\r\n");
+        p = _qr_cat(req_buf, p, to_i64("\r\n"));
     }
-    p = _qr_cat(req_buf, p, "\r\n");
+    p = _qr_cat(req_buf, p, to_i64("\r\n"));
     when body != 0 && body_len > 0 {
         p = _qr_cats(req_buf, p, body, body_len);
     }
@@ -649,8 +649,8 @@ process qr_http_request(int64 base_url, int64 method, int64 path_suffix, int64 b
 
     when raw_len < 12 { VirtualFree(raw_buf, 0, 32768); yield -4; }
     int64 he = http_find_header_end(raw_buf, raw_len);
-    int64 st = http_parse_status(raw_buf);
-    when he < 12 || _qr_mem_eq(raw_buf, 7, "HTTP/1.", 7) == 0 || st < 100 || st > 599 {
+    int64 st = http_parse_status(ptr_to_text(to_raw_ptr(raw_buf)));
+    when he < 12 || _qr_mem_eq(raw_buf, 7, to_i64("HTTP/1."), 7) == 0 || st < 100 || st > 599 {
         VirtualFree(raw_buf, 0, 32768);
         yield -5;
     }
@@ -756,20 +756,20 @@ process _qr_extract_bearer(int64 req, int64 he, int64 tok_out, int64 cap) -> int
 
 process _qr_send_http_resp(int64 csock, int64 code, int64 ctype, int64 body, int64 blen) -> int64 {
     int64 hdr = VirtualAlloc(0, 512, 12288, 4);
-    int64 p = _qr_cat(hdr, 0, "HTTP/1.1 ");
+    int64 p = _qr_cat(hdr, 0, to_i64("HTTP/1.1 "));
     p = _qr_cat_u64(hdr, p, code);
-    when code == 200 { p = _qr_cat(hdr, p, " OK\r\nContent-Type: "); }
+    when code == 200 { p = _qr_cat(hdr, p, to_i64(" OK\r\nContent-Type: ")); }
     otherwise {
-        when code == 401 { p = _qr_cat(hdr, p, " Unauthorized\r\nContent-Type: "); }
+        when code == 401 { p = _qr_cat(hdr, p, to_i64(" Unauthorized\r\nContent-Type: ")); }
         otherwise {
-            when code == 404 { p = _qr_cat(hdr, p, " Not Found\r\nContent-Type: "); }
-            otherwise { p = _qr_cat(hdr, p, " Bad Request\r\nContent-Type: "); }
+            when code == 404 { p = _qr_cat(hdr, p, to_i64(" Not Found\r\nContent-Type: ")); }
+            otherwise { p = _qr_cat(hdr, p, to_i64(" Bad Request\r\nContent-Type: ")); }
         }
     }
     p = _qr_cat(hdr, p, ctype);
-    p = _qr_cat(hdr, p, "\r\nContent-Length: ");
+    p = _qr_cat(hdr, p, to_i64("\r\nContent-Length: "));
     p = _qr_cat_u64(hdr, p, blen);
-    p = _qr_cat(hdr, p, "\r\nConnection: close\r\n\r\n");
+    p = _qr_cat(hdr, p, to_i64("\r\nConnection: close\r\n\r\n"));
     int64 rc = http_send_all(csock, hdr, p);
     when rc == p && blen > 0 { rc = http_send_all(csock, body, blen); }
     VirtualFree(hdr, 0, 32768);
@@ -781,7 +781,7 @@ process _qr_handle_publish_post(int64 csock, int64 req, int64 he, int64 rlen, in
     int64 tlen = _qr_extract_bearer(req, he, tok, 256);
     when auth_token == 0 || _qr_slen(auth_token) == 0 || tlen <= 0 || _qr_cstr_eq(tok, auth_token) == 0 {
         VirtualFree(tok, 0, 32768);
-        _qr_send_http_resp(csock, 401, "text/plain", "ERR_UNAUTHORIZED", 16);
+        _qr_send_http_resp(csock, 401, to_i64("text/plain"), to_i64("ERR_UNAUTHORIZED"), 16);
         yield 401;
     }
     VirtualFree(tok, 0, 32768);
@@ -795,7 +795,7 @@ process _qr_handle_publish_post(int64 csock, int64 req, int64 he, int64 rlen, in
         when pe_get_byte(body, si) == 10 && pe_get_byte(body, si + 1) == 10 { sep = si + 2; break; }
         si = si + 1;
     }
-    when sep < 10 { _qr_send_http_resp(csock, 400, "text/plain", "ERR_BAD_PUBLISH_HDR", 19); yield 400; }
+    when sep < 10 { _qr_send_http_resp(csock, 400, to_i64("text/plain"), to_i64("ERR_BAD_PUBLISH_HDR"), 19); yield 400; }
 
     int64 pname = VirtualAlloc(0, 128, 12288, 4);
     int64 pver = VirtualAlloc(0, 128, 12288, 4);
@@ -808,16 +808,16 @@ process _qr_handle_publish_post(int64 csock, int64 req, int64 he, int64 rlen, in
     int64 s_m = VirtualAlloc(0, 64, 12288, 4);
     int64 s_s = VirtualAlloc(0, 64, 12288, 4);
 
-    qt_parse_kv(body, sep, "pkg", pname, 128);
-    qt_parse_kv(body, sep, "ver", pver, 128);
-    qt_parse_kv(body, sep, "sha3", psha, 128);
-    when qt_parse_kv(body, sep, "deps", pdeps, 1024) < 0 { pe_set_byte(pdeps, 0, 0); }
-    when qt_parse_kv(body, sep, "pub", ppub, 128) < 0 { pe_set_byte(ppub, 0, 0); }
-    when qt_parse_kv(body, sep, "pk", ppk, 128) < 0 { pe_set_byte(ppk, 0, 0); }
-    when qt_parse_kv(body, sep, "sig", psig, 256) < 0 { pe_set_byte(psig, 0, 0); }
-    qt_parse_kv(body, sep, "pkg_len", s_n, 64);
-    qt_parse_kv(body, sep, "mod_len", s_m, 64);
-    qt_parse_kv(body, sep, "sig_len", s_s, 64);
+    qt_parse_kv(body, sep, to_i64("pkg"), pname, 128);
+    qt_parse_kv(body, sep, to_i64("ver"), pver, 128);
+    qt_parse_kv(body, sep, to_i64("sha3"), psha, 128);
+    when qt_parse_kv(body, sep, to_i64("deps"), pdeps, 1024) < 0 { pe_set_byte(pdeps, 0, 0); }
+    when qt_parse_kv(body, sep, to_i64("pub"), ppub, 128) < 0 { pe_set_byte(ppub, 0, 0); }
+    when qt_parse_kv(body, sep, to_i64("pk"), ppk, 128) < 0 { pe_set_byte(ppk, 0, 0); }
+    when qt_parse_kv(body, sep, to_i64("sig"), psig, 256) < 0 { pe_set_byte(psig, 0, 0); }
+    qt_parse_kv(body, sep, to_i64("pkg_len"), s_n, 64);
+    qt_parse_kv(body, sep, to_i64("mod_len"), s_m, 64);
+    qt_parse_kv(body, sep, to_i64("sig_len"), s_s, 64);
 
     int64 n_b = _qr_parse_u64_dec(s_n);
     int64 m_b = _qr_parse_u64_dec(s_m);
@@ -853,12 +853,12 @@ process _qr_handle_publish_post(int64 csock, int64 req, int64 he, int64 rlen, in
     int64 ib = VirtualAlloc(0, 131072, 12288, 4);
     int64 isz = 0;
     when code == 200 {
-        isz = _qt_read_all(".qpk_registry\\index.db", ib, 130000);
-        when isz < 0 { isz = _qr_cat(ib, 0, "# QPK_REGISTRY_INDEX_V1\n"); }
+        isz = _qt_read_all(to_i64(".qpk_registry\\index.db"), ib, 130000);
+        when isz < 0 { isz = _qr_cat(ib, 0, to_i64("# QPK_REGISTRY_INDEX_V1\n")); }
         int64 needle = VirtualAlloc(0, 256, 12288, 4);
-        int64 np = _qr_cat(needle, 0, "PKG|");
-        np = _qr_cat(needle, np, pname); np = _qr_cat(needle, np, "|");
-        np = _qr_cat(needle, np, pver); np = _qr_cat(needle, np, "|");
+        int64 np = _qr_cat(needle, 0, to_i64("PKG|"));
+        np = _qr_cat(needle, np, pname); np = _qr_cat(needle, np, to_i64("|"));
+        np = _qr_cat(needle, np, pver); np = _qr_cat(needle, np, to_i64("|"));
         int64 j = 0;
         cycle j + np <= isz {
             when _qr_mem_eq(ib + j, np, needle, np) == 1 && (j == 0 || pe_get_byte(ib, j - 1) == 10) {
@@ -870,46 +870,46 @@ process _qr_handle_publish_post(int64 csock, int64 req, int64 he, int64 rlen, in
     }
 
     when code == 200 {
-        CreateDirectoryA(".qpk_registry", 0);
-        CreateDirectoryA(".qpk_registry\\store", 0);
+        CreateDirectoryA(to_i64(".qpk_registry"), 0);
+        CreateDirectoryA(to_i64(".qpk_registry\\store"), 0);
         int64 dir = VirtualAlloc(0, 512, 12288, 4);
-        int64 dp = _qr_cat(dir, 0, ".qpk_registry\\store\\");
-        dp = _qr_cat(dir, dp, pname); dp = _qr_cat(dir, dp, "-"); _qr_cat(dir, dp, pver);
+        int64 dp = _qr_cat(dir, 0, to_i64(".qpk_registry\\store\\"));
+        dp = _qr_cat(dir, dp, pname); dp = _qr_cat(dir, dp, to_i64("-")); _qr_cat(dir, dp, pver);
         CreateDirectoryA(dir, 0);
 
         int64 fp = VirtualAlloc(0, 512, 12288, 4);
-        dp = _qr_cat(fp, 0, dir); _qr_cat(fp, dp, "\\qadav.pkg");
+        dp = _qr_cat(fp, 0, dir); _qr_cat(fp, dp, to_i64("\\qadav.pkg"));
         _qt_write_all(fp, body + sep, n_b);
 
-        dp = _qr_cat(fp, 0, dir); dp = _qr_cat(fp, dp, "\\"); dp = _qr_cat(fp, dp, pname); _qr_cat(fp, dp, ".ydv");
+        dp = _qr_cat(fp, 0, dir); dp = _qr_cat(fp, dp, to_i64("\\")); dp = _qr_cat(fp, dp, pname); _qr_cat(fp, dp, to_i64(".ydv"));
         _qt_write_all(fp, body + sep + n_b, m_b);
 
         when s_b > 0 {
-            dp = _qr_cat(fp, 0, dir); _qr_cat(fp, dp, "\\qadav.sig");
+            dp = _qr_cat(fp, 0, dir); _qr_cat(fp, dp, to_i64("\\qadav.sig"));
             _qt_write_all(fp, body + sep + n_b + m_b, s_b);
         }
 
         when isz > 0 && pe_get_byte(ib, isz - 1) != 10 { pe_set_byte(ib, isz, 10); isz = isz + 1; }
-        isz = _qr_cat(ib, isz, "PKG|");
-        isz = _qr_cat(ib, isz, pname); isz = _qr_cat(ib, isz, "|");
-        isz = _qr_cat(ib, isz, pver); isz = _qr_cat(ib, isz, "|");
-        isz = _qr_cat(ib, isz, psha); isz = _qr_cat(ib, isz, "|");
+        isz = _qr_cat(ib, isz, to_i64("PKG|"));
+        isz = _qr_cat(ib, isz, pname); isz = _qr_cat(ib, isz, to_i64("|"));
+        isz = _qr_cat(ib, isz, pver); isz = _qr_cat(ib, isz, to_i64("|"));
+        isz = _qr_cat(ib, isz, psha); isz = _qr_cat(ib, isz, to_i64("|"));
         isz = _qr_cat(ib, isz, pdeps);
         when s_b > 0 {
-            isz = _qr_cat(ib, isz, "|"); isz = _qr_cat(ib, isz, ppub);
-            isz = _qr_cat(ib, isz, "|"); isz = _qr_cat(ib, isz, ppk);
-            isz = _qr_cat(ib, isz, "|"); isz = _qr_cat(ib, isz, psig);
+            isz = _qr_cat(ib, isz, to_i64("|")); isz = _qr_cat(ib, isz, ppub);
+            isz = _qr_cat(ib, isz, to_i64("|")); isz = _qr_cat(ib, isz, ppk);
+            isz = _qr_cat(ib, isz, to_i64("|")); isz = _qr_cat(ib, isz, psig);
         }
         pe_set_byte(ib, isz, 10); isz = isz + 1;
-        _qt_write_all(".qpk_registry\\index.db", ib, isz);
+        _qt_write_all(to_i64(".qpk_registry\\index.db"), ib, isz);
 
         VirtualFree(dir, 0, 32768); VirtualFree(fp, 0, 32768);
-        _qr_send_http_resp(csock, 200, "text/plain", "PUBLISHED", 9);
+        _qr_send_http_resp(csock, 200, to_i64("text/plain"), to_i64("PUBLISHED"), 9);
     } otherwise {
-        when code == 403 { _qr_send_http_resp(csock, 403, "text/plain", "ERR_BAD_SIG", 11); }
+        when code == 403 { _qr_send_http_resp(csock, 403, to_i64("text/plain"), to_i64("ERR_BAD_SIG"), 11); }
         otherwise {
-            when code == 409 { _qr_send_http_resp(csock, 409, "text/plain", "ERR_EXISTS", 10); }
-            otherwise { _qr_send_http_resp(csock, 400, "text/plain", "ERR_BAD_PKG", 11); }
+            when code == 409 { _qr_send_http_resp(csock, 409, to_i64("text/plain"), to_i64("ERR_EXISTS"), 10); }
+            otherwise { _qr_send_http_resp(csock, 400, to_i64("text/plain"), to_i64("ERR_BAD_PKG"), 11); }
         }
     }
 
@@ -941,24 +941,24 @@ process _qr_serve_one_conn(int64 csock, int64 auth_token) -> int64 {
     otherwise { pe_set_byte(path, 0, 0); }
 
     int64 handled = 0;
-    when sp1 == 4 && _qr_mem_eq(req, 4, "POST", 4) == 1 && _qr_cstr_eq(path, "/v1/publish") == 1 {
+    when sp1 == 4 && _qr_mem_eq(req, 4, to_i64("POST"), 4) == 1 && _qr_cstr_eq(path, to_i64("/v1/publish")) == 1 {
         _qr_handle_publish_post(csock, req, he, rlen, auth_token);
         handled = 1;
     }
-    when handled == 0 && sp1 == 3 && _qr_mem_eq(req, 3, "GET", 3) == 1 {
-        when _qr_cstr_eq(path, "/v1/health") == 1 {
-            _qr_send_http_resp(csock, 200, "application/json", "{\"ok\":true}", 11);
+    when handled == 0 && sp1 == 3 && _qr_mem_eq(req, 3, to_i64("GET"), 3) == 1 {
+        when _qr_cstr_eq(path, to_i64("/v1/health")) == 1 {
+            _qr_send_http_resp(csock, 200, to_i64("application/json"), to_i64("{\"ok\":true}"), 11);
             handled = 1;
         }
-        when handled == 0 && _qr_cstr_eq(path, "/v1/index") == 1 {
+        when handled == 0 && _qr_cstr_eq(path, to_i64("/v1/index")) == 1 {
             int64 ib = VirtualAlloc(0, 131072, 12288, 4);
-            int64 isz = _qt_read_all(".qpk_registry\\index.db", ib, 130000);
-            when isz < 0 { _qr_send_http_resp(csock, 404, "text/plain", "ERR_NO_INDEX", 12); }
-            otherwise { _qr_send_http_resp(csock, 200, "text/plain", ib, isz); }
+            int64 isz = _qt_read_all(to_i64(".qpk_registry\\index.db"), ib, 130000);
+            when isz < 0 { _qr_send_http_resp(csock, 404, to_i64("text/plain"), to_i64("ERR_NO_INDEX"), 12); }
+            otherwise { _qr_send_http_resp(csock, 200, to_i64("text/plain"), ib, isz); }
             VirtualFree(ib, 0, 32768);
             handled = 1;
         }
-        when handled == 0 && plen > 13 && _qr_mem_eq(path, 13, "/v1/packages/", 13) == 1 && _qr_no_ctl_or_dotdot(path) == 1 {
+        when handled == 0 && plen > 13 && _qr_mem_eq(path, 13, to_i64("/v1/packages/"), 13) == 1 && _qr_no_ctl_or_dotdot(path) == 1 {
             // /v1/packages/<name>/<ver>/<kind>
             int64 q = 13;
             int64 s1 = q;
@@ -978,38 +978,38 @@ process _qr_serve_one_conn(int64 csock, int64 auth_token) -> int64 {
             }
             when qt_safe_id(nm) == 1 && qr_safe_ver(vr) == 1 {
                 int64 fpath = VirtualAlloc(0, 512, 12288, 4);
-                int64 fp = _qr_cat(fpath, 0, ".qpk_registry\\store\\");
-                fp = _qr_cat(fpath, fp, nm); fp = _qr_cat(fpath, fp, "-");
-                fp = _qr_cat(fpath, fp, vr); fp = _qr_cat(fpath, fp, "\\");
+                int64 fp = _qr_cat(fpath, 0, to_i64(".qpk_registry\\store\\"));
+                fp = _qr_cat(fpath, fp, nm); fp = _qr_cat(fpath, fp, to_i64("-"));
+                fp = _qr_cat(fpath, fp, vr); fp = _qr_cat(fpath, fp, to_i64("\\"));
                 int64 ok_k = 1;
-                when _qr_cstr_eq(kd, "meta") == 1 { _qr_cat(fpath, fp, "qadav.pkg"); }
+                when _qr_cstr_eq(kd, to_i64("meta")) == 1 { _qr_cat(fpath, fp, to_i64("qadav.pkg")); }
                 otherwise {
-                    when _qr_cstr_eq(kd, "module") == 1 {
-                        fp = _qr_cat(fpath, fp, nm); _qr_cat(fpath, fp, ".ydv");
+                    when _qr_cstr_eq(kd, to_i64("module")) == 1 {
+                        fp = _qr_cat(fpath, fp, nm); _qr_cat(fpath, fp, to_i64(".ydv"));
                     } otherwise {
-                        when _qr_cstr_eq(kd, "sig") == 1 { _qr_cat(fpath, fp, "qadav.sig"); }
+                        when _qr_cstr_eq(kd, to_i64("sig")) == 1 { _qr_cat(fpath, fp, to_i64("qadav.sig")); }
                         otherwise { ok_k = 0; }
                     }
                 }
                 when ok_k == 1 {
                     int64 fb = VirtualAlloc(0, 131072, 12288, 4);
                     int64 fsz = _qt_read_all(fpath, fb, 130000);
-                    when fsz < 0 { _qr_send_http_resp(csock, 404, "text/plain", "ERR_NOT_FOUND", 13); }
-                    otherwise { _qr_send_http_resp(csock, 200, "application/octet-stream", fb, fsz); }
+                    when fsz < 0 { _qr_send_http_resp(csock, 404, to_i64("text/plain"), to_i64("ERR_NOT_FOUND"), 13); }
+                    otherwise { _qr_send_http_resp(csock, 200, to_i64("application/octet-stream"), fb, fsz); }
                     VirtualFree(fb, 0, 32768);
                 } otherwise {
-                    _qr_send_http_resp(csock, 404, "text/plain", "ERR_NOT_FOUND", 13);
+                    _qr_send_http_resp(csock, 404, to_i64("text/plain"), to_i64("ERR_NOT_FOUND"), 13);
                 }
                 VirtualFree(fpath, 0, 32768);
             } otherwise {
-                _qr_send_http_resp(csock, 400, "text/plain", "ERR_BAD_NAME", 12);
+                _qr_send_http_resp(csock, 400, to_i64("text/plain"), to_i64("ERR_BAD_NAME"), 12);
             }
             VirtualFree(nm, 0, 32768); VirtualFree(vr, 0, 32768); VirtualFree(kd, 0, 32768);
             handled = 1;
         }
     }
     when handled == 0 {
-        _qr_send_http_resp(csock, 404, "text/plain", "ERR_NOT_FOUND", 13);
+        _qr_send_http_resp(csock, 404, to_i64("text/plain"), to_i64("ERR_NOT_FOUND"), 13);
     }
 
     VirtualFree(path, 0, 32768);
@@ -1031,8 +1031,8 @@ process qr_serve_loop(int64 port, int64 auth_token, int64 max_reqs, int64 ready_
     }
     int64 bound_port = port;
     when bound_port == 0 {
-        int64 hw = LoadLibraryA("ws2_32.dll");
-        int64 p_gsn = GetProcAddress(hw, "getsockname");
+        int64 hw = LoadLibraryA(to_i64("ws2_32.dll"));
+        int64 p_gsn = GetProcAddress(hw, to_i64("getsockname"));
         int64 nlen_b = VirtualAlloc(0, 16, 12288, 4);
         pe_set_u32(nlen_b, 0, 16);
         when p_gsn != 0 && call_ptr(p_gsn, lsock, sa, nlen_b, 0, 0, 0, 0, 0) == 0 {

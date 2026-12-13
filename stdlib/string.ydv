@@ -9,13 +9,13 @@ declare i64 @pe_get_u64(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
 
-process _str_is_null⦅int64 p⦆ → int64 ⟦
-    when p ≡ 0 ⟦ yield 1 · ⟧
+process _str_is_null⦅text p⦆ → int64 ⟦
+    when to_i64⦅p⦆ ≡ 0 ⟦ yield 1 · ⟧
     yield 0 ·
 ⟧
 
-process _str_ptr_eq⦅int64 a ⸴ int64 b⦆ → int64 ⟦
-    when a ≡ b ⟦ yield 1 · ⟧
+process _str_ptr_eq⦅text a ⸴ text b⦆ → int64 ⟦
+    when to_i64⦅a⦆ ≡ to_i64⦅b⦆ ⟦ yield 1 · ⟧
     yield 0 ·
 ⟧
 
@@ -141,7 +141,7 @@ process text_concat⦅text a ⸴ text b⦆ → text ⟦
         j ← j ⊕ 1 ·
     ⟧
     pe_set_byte⦅buf ⸴ total ⸴ 0⦆ ·
-    yield buf ·
+    yield ptr_to_text⦅to_raw_ptr⦅buf⦆⦆ ·
 ⟧
 
 process text_equals⦅text a ⸴ text b⦆ → logic ⟦
@@ -240,7 +240,7 @@ process _str_ptr_val⦅int64 p⦆ → int64 ⟦
 // Page-safe SWAR 8-byte-at-a-time string byte length (no 1 MB cap)
 process str_byte_len_fast⦅text s⦆ → int64 ⟦
     when _str_is_null⦅s⦆ ≡ 1 ⟦ yield 0 · ⟧
-    int64 ptr ↦ _str_ptr_val⦅s⦆ ·
+    int64 ptr ↦ to_i64⦅s⦆ ·
     int64 i ↦ 0 ·
     cycle ((ptr ⊕ i) & 7) ≠ 0 ⟦
         when pe_get_byte⦅s ⸴ i⦆ ≡ 0 ⟦ yield i · ⟧
@@ -454,7 +454,7 @@ process str_slice⦅text s ⸴ int64 start ⸴ int64 len⦆ → text ⟦
         i ← i ⊕ 1 ·
     ⟧
     pe_set_byte⦅buf ⸴ take ⸴ 0⦆ ·
-    yield buf ·
+    yield ptr_to_text⦅to_raw_ptr⦅buf⦆⦆ ·
 ⟧
 
 process substr⦅text s ⸴ int64 start ⸴ int64 len⦆ → text ⟦
@@ -544,7 +544,7 @@ process int_to_text⦅int64 v⦆ → text ⟦
     when v ≡ 0 ⟦
         pe_set_byte⦅buf ⸴ 0 ⸴ 48⦆ ·
         pe_set_byte⦅buf ⸴ 1 ⸴ 0⦆ ·
-        yield buf ·
+        yield ptr_to_text⦅to_raw_ptr⦅buf⦆⦆ ·
     ⟧
     int64 int64_min ↦ (0 ⊖ 9223372036854775807) ⊖ 1 ·
     when v ≡ int64_min ⟦
@@ -555,7 +555,7 @@ process int_to_text⦅int64 v⦆ → text ⟦
             mi ← mi ⊕ 1 ·
         ⟧
         pe_set_byte⦅buf ⸴ 20 ⸴ 0⦆ ·
-        yield buf ·
+        yield ptr_to_text⦅to_raw_ptr⦅buf⦆⦆ ·
     ⟧
     int64 tmp ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
     when tmp ≡ 0 ⟦
@@ -584,7 +584,7 @@ process int_to_text⦅int64 v⦆ → text ⟦
     ⟧
     pe_set_byte⦅buf ⸴ pos ⊕ tlen ⸴ 0⦆ ·
     VirtualFree⦅tmp ⸴ 0 ⸴ 32768⦆ ·
-    yield buf ·
+    yield ptr_to_text⦅to_raw_ptr⦅buf⦆⦆ ·
 ⟧
 
 process str_parse_i64⦅text s ⸴ int64 out_ok_ptr⦆ → int64 ⟦

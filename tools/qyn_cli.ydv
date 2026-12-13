@@ -41,7 +41,14 @@ process _qcli_file_exists⦅text path⦆ → int64 ⟦
     yield 1 ·
 ⟧
 
-process _qcli_cat⦅int64 dst ⸴ int64 pos ⸴ int64 src⦆ → int64 ⟦
+process _qcli_cat⦅int64 dst ⸴ int64 pos ⸴ text src⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle pe_get_byte⦅src ⸴ i⦆ ≠ 0 ⟦ pe_set_byte⦅dst ⸴ pos ⊕ i ⸴ pe_get_byte⦅src ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    pe_set_byte⦅dst ⸴ pos ⊕ i ⸴ 0⦆ ·
+    yield pos ⊕ i ·
+⟧
+
+process _qcli_cat_ptr⦅int64 dst ⸴ int64 pos ⸴ int64 src⦆ → int64 ⟦
     int64 i ↦ 0 ·
     cycle pe_get_byte⦅src ⸴ i⦆ ≠ 0 ⟦ pe_set_byte⦅dst ⸴ pos ⊕ i ⸴ pe_get_byte⦅src ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
     pe_set_byte⦅dst ⸴ pos ⊕ i ⸴ 0⦆ ·
@@ -83,14 +90,14 @@ process _qcli_parse_full⦅int64 cmd ⸴ int64 a1 ⸴ int64 a2 ⸴ int64 custom_
         ⟧
         pe_set_byte⦅tok ⸴ k ⸴ 0⦆ ·
         when cnt ≡ 1 ⟦
-            _qcli_cat⦅a1 ⸴ 0 ⸴ tok⦆ ·
+            _qcli_cat_ptr⦅a1 ⸴ 0 ⸴ tok⦆ ·
         ⟧ otherwise ⟦
             when cnt ≡ 2 ⟦
-                _qcli_cat⦅a2 ⸴ 0 ⸴ tok⦆ ·
+                _qcli_cat_ptr⦅a2 ⸴ 0 ⸴ tok⦆ ·
             ⟧ otherwise ⟦
                 when cnt ≽ 3 ⟦
                     when next_is_o ≡ 1 ⟦
-                        _qcli_cat⦅custom_out ⸴ 0 ⸴ tok⦆ ·
+                        _qcli_cat_ptr⦅custom_out ⸴ 0 ⸴ tok⦆ ·
                         next_is_o ← 0 ·
                     ⟧ otherwise ⟦
                         when _qcli_eq⦅tok ⸴ "-o"⦆ ≡ 1 ⟦
@@ -102,7 +109,7 @@ process _qcli_parse_full⦅int64 cmd ⸴ int64 a1 ⸴ int64 a2 ⸴ int64 custom_
                     when ep ⊕ k ⊕ 4 ≺ 1020 ⟦
                         pe_set_byte⦅extra_flags ⸴ ep ⸴ 32⦆ · ep ← ep ⊕ 1 ·
                         when was_quoted ≡ 1 ⟦ pe_set_byte⦅extra_flags ⸴ ep ⸴ 34⦆ · ep ← ep ⊕ 1 · ⟧
-                        ep ← _qcli_cat⦅extra_flags ⸴ ep ⸴ tok⦆ ·
+                        ep ← _qcli_cat_ptr⦅extra_flags ⸴ ep ⸴ tok⦆ ·
                         when was_quoted ≡ 1 ⟦ pe_set_byte⦅extra_flags ⸴ ep ⸴ 34⦆ · ep ← ep ⊕ 1 · pe_set_byte⦅extra_flags ⸴ ep ⸴ 0⦆ · ⟧
                     ⟧
                 ⟧
@@ -184,7 +191,7 @@ process _qcli_find_sdk_paths⦅int64 exe_dir_out ⸴ int64 sdk_root_out⦆ → i
                         ⟧
                         pe_set_byte⦅probe ⸴ k2 ⸴ 0⦆ ·
                         _qcli_cat⦅probe ⸴ k2 ⸴ "stdlib\\io.ydv"⦆ ·
-                        when _qcli_file_exists⦅probe⦆ ≡ 1 ⟦
+                        when _qcli_file_exists⦅ptr_to_text⦅to_raw_ptr⦅probe⦆⦆⦆ ≡ 1 ⟦
                             int64 k3 ↦ 0 ·
                             cycle k3 ≼ prev_sep ⟦
                                 pe_set_byte⦅sdk_root_out ⸴ k3 ⸴ pe_get_byte⦅spath ⸴ k3⦆⦆ ·
@@ -209,9 +216,9 @@ process _qcli_append_includes⦅int64 dst ⸴ int64 pos ⸴ int64 sdk_root⦆ �
         p ← _qcli_cat⦅dst ⸴ p ⸴ " -I stdlib -I internal\\qadav_native"⦆ ·
     ⟧ otherwise ⟦
         p ← _qcli_cat⦅dst ⸴ p ⸴ " -I \""⦆ ·
-        p ← _qcli_cat⦅dst ⸴ p ⸴ sdk_root⦆ ·
+        p ← _qcli_cat_ptr⦅dst ⸴ p ⸴ sdk_root⦆ ·
         p ← _qcli_cat⦅dst ⸴ p ⸴ "stdlib\" -I \""⦆ ·
-        p ← _qcli_cat⦅dst ⸴ p ⸴ sdk_root⦆ ·
+        p ← _qcli_cat_ptr⦅dst ⸴ p ⸴ sdk_root⦆ ·
         p ← _qcli_cat⦅dst ⸴ p ⸴ "internal\\qadav_native\""⦆ ·
     ⟧
     yield p ·
@@ -221,18 +228,18 @@ process _qcli_run_compiler⦅int64 exe_dir ⸴ int64 cl ⸴ int64 args_suffix⦆
     int64 rc ↦ 0 ⊖ 1 ·
     when pe_get_byte⦅exe_dir ⸴ 0⦆ ≠ 0 ⟦
         pe_set_byte⦅cl ⸴ 0 ⸴ 34⦆ ·
-        int64 pd ↦ _qcli_cat⦅cl ⸴ 1 ⸴ exe_dir⦆ ·
+        int64 pd ↦ _qcli_cat_ptr⦅cl ⸴ 1 ⸴ exe_dir⦆ ·
         pd ← _qcli_cat⦅cl ⸴ pd ⸴ "qyn_native.exe\" "⦆ ·
-        _qcli_cat⦅cl ⸴ pd ⸴ args_suffix⦆ ·
+        _qcli_cat_ptr⦅cl ⸴ pd ⸴ args_suffix⦆ ·
         rc ← _qcli_exec⦅cl⦆ ·
         when rc ≽ 0 ⟦ yield rc · ⟧
     ⟧
     int64 p ↦ _qcli_cat⦅cl ⸴ 0 ⸴ "bin\\qyn_native.exe "⦆ ·
-    _qcli_cat⦅cl ⸴ p ⸴ args_suffix⦆ ·
+    _qcli_cat_ptr⦅cl ⸴ p ⸴ args_suffix⦆ ·
     rc ← _qcli_exec⦅cl⦆ ·
     when rc ≽ 0 ⟦ yield rc · ⟧
     p ← _qcli_cat⦅cl ⸴ 0 ⸴ "qyn_native.exe "⦆ ·
-    _qcli_cat⦅cl ⸴ p ⸴ args_suffix⦆ ·
+    _qcli_cat_ptr⦅cl ⸴ p ⸴ args_suffix⦆ ·
     rc ← _qcli_exec⦅cl⦆ ·
     when rc ≺ 0 ⟦ emit "[qyn_cli] ERROR: Could not launch qyn_native.exe\n" · yield 2 · ⟧
     yield rc ·
@@ -350,11 +357,11 @@ process _qcli_scaffold_pkg⦅int64 base_dir ⸴ int64 pkg_name⦆ → int64 ⟦
     int64 pos ↦ 0 ·
     when pe_get_byte⦅base_dir ⸴ 0⦆ ≠ 0 ⟦
         CreateDirectoryA⦅base_dir ⸴ 0⦆ ·
-        pos ← _qcli_cat⦅src_dir ⸴ 0 ⸴ base_dir⦆ ·
+        pos ← _qcli_cat_ptr⦅src_dir ⸴ 0 ⸴ base_dir⦆ ·
         _qcli_cat⦅src_dir ⸴ pos ⸴ "\\src"⦆ ·
-        pos ← _qcli_cat⦅pkg_file ⸴ 0 ⸴ base_dir⦆ ·
+        pos ← _qcli_cat_ptr⦅pkg_file ⸴ 0 ⸴ base_dir⦆ ·
         _qcli_cat⦅pkg_file ⸴ pos ⸴ "\\qadav.pkg"⦆ ·
-        pos ← _qcli_cat⦅main_file ⸴ 0 ⸴ base_dir⦆ ·
+        pos ← _qcli_cat_ptr⦅main_file ⸴ 0 ⸴ base_dir⦆ ·
         _qcli_cat⦅main_file ⸴ pos ⸴ "\\src\\main.ydv"⦆ ·
     ⟧ otherwise ⟦
         _qcli_cat⦅src_dir ⸴ 0 ⸴ "src"⦆ ·
@@ -363,14 +370,14 @@ process _qcli_scaffold_pkg⦅int64 base_dir ⸴ int64 pkg_name⦆ → int64 ⟦
     ⟧
     CreateDirectoryA⦅src_dir ⸴ 0⦆ ·
     pos ← _qcli_cat⦅pbuf ⸴ 0 ⸴ "name = \""⦆ ·
-    pos ← _qcli_cat⦅pbuf ⸴ pos ⸴ pkg_name⦆ ·
+    pos ← _qcli_cat_ptr⦅pbuf ⸴ pos ⸴ pkg_name⦆ ·
     pos ← _qcli_cat⦅pbuf ⸴ pos ⸴ "\"\nversion = \"0.1.0\"\nentry = \"src/main.ydv\"\n"⦆ ·
     int64 rc ↦ 0 ·
     when _qcli_write_file⦅pkg_file ⸴ pbuf ⸴ pos⦆ ≠ 0 ⟦ rc ← 2 · ⟧
     when rc ≡ 0 ⟦
         text msrc ↦ "process main() -> int64 {\n    emit \"Hello from Qadav!\\n\";\n    yield 0;\n}\n" ·
         int64 mlen ↦ 0 · cycle pe_get_byte⦅msrc ⸴ mlen⦆ ≠ 0 ⟦ mlen ← mlen ⊕ 1 · ⟧
-        when _qcli_write_file⦅main_file ⸴ msrc ⸴ mlen⦆ ≠ 0 ⟦ rc ← 2 · ⟧
+        when _qcli_write_file⦅main_file ⸴ to_i64⦅msrc⦆ ⸴ mlen⦆ ≠ 0 ⟦ rc ← 2 · ⟧
     ⟧
     VirtualFree⦅pbuf ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅src_dir ⸴ 0 ⸴ 32768⦆ ·
     VirtualFree⦅pkg_file ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅main_file ⸴ 0 ⸴ 32768⦆ ·
@@ -390,12 +397,12 @@ process _qcli_doc_tool_rel⦅text label ⸴ int64 sdk_root ⸴ text rel_path ⸴
     int64 ok ↦ 0 ·
     when pbuf ≠ 0 ⟦
         when pe_get_byte⦅sdk_root ⸴ 0⦆ ≠ 0 ∧ _qcli_file_exists⦅rel_path⦆ ≡ 0 ⟦
-            int64 pos ↦ _qcli_cat⦅pbuf ⸴ 0 ⸴ sdk_root⦆ ·
+            int64 pos ↦ _qcli_cat_ptr⦅pbuf ⸴ 0 ⸴ sdk_root⦆ ·
             _qcli_cat⦅pbuf ⸴ pos ⸴ rel_path⦆ ·
         ⟧ otherwise ⟦
             _qcli_cat⦅pbuf ⸴ 0 ⸴ rel_path⦆ ·
         ⟧
-        ok ← _qcli_file_exists⦅pbuf⦆ ·
+        ok ← _qcli_file_exists⦅ptr_to_text⦅to_raw_ptr⦅pbuf⦆⦆⦆ ·
         emit "  " · emit label · emit ": " · _qcli_write_cstr⦅pbuf⦆ ·
         when ok ≡ 1 ⟦ emit " [PRESENT] " · ⟧ otherwise ⟦ emit " [MISSING] " · ⟧
         emit desc · emit "\n" ·
@@ -474,21 +481,21 @@ process main⦅⦆ → int64 ⟦
     int64 suf ↦ VirtualAlloc⦅0 ⸴ 2048 ⸴ 12288 ⸴ 4⦆ ·
     int64 has_custom_out ↦ pe_get_byte⦅custom_out ⸴ 0⦆ ≠ 0 ·
     when _qcli_eq⦅a1 ⸴ "check"⦆ ≡ 1 ⟦
-        int64 p ↦ _qcli_cat⦅suf ⸴ 0 ⸴ "--check"⦆ ·
+        int64 p ↦ _qcli_cat⦅suf ⸴ 0 ⸴ "--check --ir-backend"⦆ ·
         p ← _qcli_append_includes⦅suf ⸴ p ⸴ sdk_root⦆ ·
         pe_set_byte⦅suf ⸴ p ⸴ 32⦆ · p ← p ⊕ 1 ·
-        p ← _qcli_cat⦅suf ⸴ p ⸴ a2⦆ ·
-        _qcli_cat⦅suf ⸴ p ⸴ extra_flags⦆ ·
+        p ← _qcli_cat_ptr⦅suf ⸴ p ⸴ a2⦆ ·
+        _qcli_cat_ptr⦅suf ⸴ p ⸴ extra_flags⦆ ·
         int64 crc ↦ _qcli_run_compiler⦅exe_dir ⸴ cl ⸴ suf⦆ ·
         _qcli_hint⦅crc⦆ ·
         VirtualFree⦅cl ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅suf ⸴ 0 ⸴ 32768⦆ ·
         yield crc ·
     ⟧
     when _qcli_eq⦅a1 ⸴ "build"⦆ ≡ 1 ⟦
-        int64 p2 ↦ _qcli_cat⦅suf ⸴ 0 ⸴ a2⦆ ·
+        int64 p2 ↦ _qcli_cat_ptr⦅suf ⸴ 0 ⸴ a2⦆ ·
         p2 ← _qcli_append_includes⦅suf ⸴ p2 ⸴ sdk_root⦆ ·
         p2 ← _qcli_cat⦅suf ⸴ p2 ⸴ " --ir-backend"⦆ ·
-        p2 ← _qcli_cat⦅suf ⸴ p2 ⸴ extra_flags⦆ ·
+        p2 ← _qcli_cat_ptr⦅suf ⸴ p2 ⸴ extra_flags⦆ ·
         when has_custom_out ≡ 0 ⟦ _qcli_cat⦅suf ⸴ p2 ⸴ " -o qyn_out.exe"⦆ · ⟧
         int64 brc0 ↦ _qcli_run_compiler⦅exe_dir ⸴ cl ⸴ suf⦆ ·
         _qcli_hint⦅brc0⦆ ·
@@ -497,10 +504,10 @@ process main⦅⦆ → int64 ⟦
     ⟧
     when _qcli_eq⦅a1 ⸴ "run"⦆ ≡ 1 ∨ _qcli_eq⦅a1 ⸴ "test"⦆ ≡ 1 ⟦
         int64 tc0 ↦ _qcli_now_us⦅qpc_buf ⸴ freq⦆ ·
-        int64 p3 ↦ _qcli_cat⦅suf ⸴ 0 ⸴ a2⦆ ·
+        int64 p3 ↦ _qcli_cat_ptr⦅suf ⸴ 0 ⸴ a2⦆ ·
         p3 ← _qcli_append_includes⦅suf ⸴ p3 ⸴ sdk_root⦆ ·
         p3 ← _qcli_cat⦅suf ⸴ p3 ⸴ " --ir-backend"⦆ ·
-        p3 ← _qcli_cat⦅suf ⸴ p3 ⸴ extra_flags⦆ ·
+        p3 ← _qcli_cat_ptr⦅suf ⸴ p3 ⸴ extra_flags⦆ ·
         when has_custom_out ≡ 0 ⟦ _qcli_cat⦅suf ⸴ p3 ⸴ " -o qyn_out.exe"⦆ · ⟧
         int64 brc ↦ _qcli_run_compiler⦅exe_dir ⸴ cl ⸴ suf⦆ ·
         when brc ≠ 0 ⟦
@@ -510,7 +517,7 @@ process main⦅⦆ → int64 ⟦
             yield brc ·
         ⟧
         int64 tc1 ↦ _qcli_now_us⦅qpc_buf ⸴ freq⦆ ·
-        when has_custom_out ≠ 0 ⟦ _qcli_cat⦅cl ⸴ 0 ⸴ custom_out⦆ · ⟧ otherwise ⟦ _qcli_cat⦅cl ⸴ 0 ⸴ "qyn_out.exe"⦆ · ⟧
+        when has_custom_out ≠ 0 ⟦ _qcli_cat_ptr⦅cl ⸴ 0 ⸴ custom_out⦆ · ⟧ otherwise ⟦ _qcli_cat⦅cl ⸴ 0 ⸴ "qyn_out.exe"⦆ · ⟧
         int64 tr0 ↦ _qcli_now_us⦅qpc_buf ⸴ freq⦆ ·
         int64 rrc ↦ _qcli_exec⦅cl⦆ ·
         int64 tr1 ↦ _qcli_now_us⦅qpc_buf ⸴ freq⦆ ·
@@ -523,10 +530,10 @@ process main⦅⦆ → int64 ⟦
         yield rrc ·
     ⟧
     when _qcli_eq⦅a1 ⸴ "bench"⦆ ≡ 1 ⟦
-        int64 p4 ↦ _qcli_cat⦅suf ⸴ 0 ⸴ a2⦆ ·
+        int64 p4 ↦ _qcli_cat_ptr⦅suf ⸴ 0 ⸴ a2⦆ ·
         p4 ← _qcli_append_includes⦅suf ⸴ p4 ⸴ sdk_root⦆ ·
         p4 ← _qcli_cat⦅suf ⸴ p4 ⸴ " --ir-backend"⦆ ·
-        p4 ← _qcli_cat⦅suf ⸴ p4 ⸴ extra_flags⦆ ·
+        p4 ← _qcli_cat_ptr⦅suf ⸴ p4 ⸴ extra_flags⦆ ·
         when has_custom_out ≡ 0 ⟦ _qcli_cat⦅suf ⸴ p4 ⸴ " -o qyn_out.exe"⦆ · ⟧
         int64 brc2 ↦ _qcli_run_compiler⦅exe_dir ⸴ cl ⸴ suf⦆ ·
         when brc2 ≠ 0 ⟦
@@ -535,7 +542,7 @@ process main⦅⦆ → int64 ⟦
             VirtualFree⦅cl ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅suf ⸴ 0 ⸴ 32768⦆ ·
             yield brc2 ·
         ⟧
-        when has_custom_out ≠ 0 ⟦ _qcli_cat⦅cl ⸴ 0 ⸴ custom_out⦆ · ⟧ otherwise ⟦ _qcli_cat⦅cl ⸴ 0 ⸴ "qyn_out.exe"⦆ · ⟧
+        when has_custom_out ≠ 0 ⟦ _qcli_cat_ptr⦅cl ⸴ 0 ⸴ custom_out⦆ · ⟧ otherwise ⟦ _qcli_cat⦅cl ⸴ 0 ⸴ "qyn_out.exe"⦆ · ⟧
         int64 wi ↦ 0 ·
         cycle wi ≺ 2 ⟦ _qcli_exec⦅cl⦆ · wi ← wi ⊕ 1 · ⟧
         int64 times ↦ VirtualAlloc⦅0 ⸴ 128 ⸴ 12288 ⸴ 4⦆ ·

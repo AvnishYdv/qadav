@@ -1,0 +1,180 @@
+// tests/test_n1_type_safety.ydv
+// Mission N1: REM-01 (Pointer/Text Type Safety & raw_ptr) + REM-03 (Unified Semantic Checking)
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare i64 @fn_addr(i64)
+declare i64 @call_ptr(i64, i64)
+
+record PtrBox {
+    buf = raw_ptr;
+    label = text;
+    len = int64;
+}
+
+process _n1_add1(int64 x) -> int64 {
+    yield x + 1;
+}
+
+process _n1_accept_ptr(raw_ptr p, int64 off) -> raw_ptr {
+    yield p + off;
+}
+
+process _n1_accept_text(text s) -> int64 {
+    yield pe_get_byte(s, 0);
+}
+
+process _n1_write_file(text path, text content) -> int64 {
+    int64 h = CreateFileA(path, 1073741824, 0, 0, 2, 128, 0);
+    when h == 0 - 1 { yield 0 - 1; }
+    int64 len = 0;
+    cycle pe_get_byte(content, len) != 0 { len = len + 1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    int64 ok = WriteFile(h, content, len, wr, 0);
+    VirtualFree(wr, 0, 32768);
+    CloseHandle(h);
+    when ok == 0 { yield 0 - 1; }
+    yield 0;
+}
+
+process _n1_run_cmd(text cmd) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 ok = CreateProcessA(0, cmd, 0, 0, 0, 0, 0, 0, si, pi);
+    int64 ec = 0 - 98;
+    when ok != 0 {
+        int64 hp = pe_get_u64(pi, 0);
+        int64 ht = pe_get_u64(pi, 8);
+        WaitForSingleObject(hp, 20000);
+        int64 ecp = VirtualAlloc(0, 16, 12288, 4);
+        GetExitCodeProcess(hp, ecp);
+        ec = pe_get_u64(ecp, 0) & 4294967295;
+        VirtualFree(ecp, 0, 32768);
+        CloseHandle(hp);
+        CloseHandle(ht);
+    }
+    VirtualFree(si, 0, 32768);
+    VirtualFree(pi, 0, 32768);
+    yield ec;
+}
+
+process _n1_check_neg(text name, text src, int64 want_chk, int64 want_ir) -> int64 {
+    when _n1_write_file("n1_neg_tmp.ydv", src) != 0 {
+        emit "FAIL write "; emit name; emit "\n";
+        yield 0;
+    }
+    int64 rc_chk = _n1_run_cmd("bin\\qyn_native.exe n1_neg_tmp.ydv --check");
+    int64 rc_ir = _n1_run_cmd("bin\\qyn_native.exe n1_neg_tmp.ydv --check --ir-backend");
+    DeleteFileA("n1_neg_tmp.ydv");
+    when rc_chk != want_chk || rc_ir != want_ir {
+        emit "FAIL "; emit name; emit " chk="; emit rc_chk; emit " ir="; emit rc_ir; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process main() -> int64 {
+    int64 pass_cnt = 0;
+    int64 total = 0;
+
+    // 1. Positive raw_ptr, null 0, arithmetic, comparisons, conversions, Win32 FFI, call_ptr
+    total = total + 1;
+    raw_ptr nullp = 0;
+    raw_ptr mem = ptr_alloc(64);
+    when nullp == 0 && mem != 0 {
+        pe_set_byte(mem, 0, 81); // 'Q'
+        pe_set_byte(mem, 1, 86); // 'V'
+        pe_set_byte(mem, 2, 0);
+        raw_ptr p1 = mem + 1;
+        raw_ptr p2 = 1 + mem;
+        raw_ptr p3 = _n1_accept_ptr(mem, 2);
+        raw_ptr p4 = p3 - 1;
+        int64 diff = p3 - mem;
+        text t_from_p = ptr_to_text(mem);
+        raw_ptr p_from_t = text_to_raw_ptr("Z");
+        int64 va_raw = VirtualAlloc(0, 32, 12288, 4);
+        raw_ptr p_va = to_raw_ptr(va_raw);
+        int64 fn_p = fn_addr(_n1_add1);
+        int64 cp_res = call_ptr(fn_p, 41);
+        int64 cp_raw_res = call_ptr(to_raw_ptr(fn_p), 99);
+        PtrBox bx = record_init PtrBox { buf = mem, label = t_from_p, len = diff };
+        array<text> tarr = ["ok", t_from_p];
+        tarr[0] = "ok2";
+        when p1 == p2 && p1 == p4 && diff == 2 && pe_get_byte(t_from_p, 0) == 81 && pe_get_byte(p_from_t, 0) == 90 && _n1_accept_text(tarr[0]) == 111 && p_va != 0 && cp_res == 42 && cp_raw_res == 100 && bx.len == 2 {
+            pass_cnt = pass_cnt + 1;
+        } otherwise {
+            emit "FAIL positive raw_ptr/FFI checks\n";
+        }
+        VirtualFree(va_raw, 0, 32768);
+        ptr_free(mem);
+        ptr_free(0);
+    } otherwise {
+        emit "FAIL ptr_alloc/nullp\n";
+    }
+
+    // 2. REM-01 Negative compile-time type-confusion checks (both --check & --check --ir-backend -> 10)
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("assign_int_to_text", "process main() -> int64 { text s = \"abc\"; s = 123; emit s; yield 0; }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("decl_int_to_text", "process main() -> int64 { text s = 123; yield 0; }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("decl_text_to_int", "process main() -> int64 { int64 x = \"abc\"; yield x; }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("decl_text_to_raw_ptr", "process main() -> int64 { raw_ptr p = \"abc\"; yield 0; }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("decl_nz_int_to_raw_ptr", "process main() -> int64 { raw_ptr p = 123; yield 0; }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("decl_int_var_to_raw_ptr", "process main() -> int64 { int64 v = 42; raw_ptr p = v; yield 0; }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("decl_raw_ptr_to_text", "process main() -> int64 { raw_ptr p = ptr_alloc(8); text s = p; yield 0; }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("decl_raw_ptr_to_int", "process main() -> int64 { raw_ptr p = ptr_alloc(8); int64 x = p; yield x; }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("bad_arg_int_to_text", "process f(text s) -> int64 { yield 0; }\nprocess main() -> int64 { yield f(123); }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("bad_arg_text_to_raw_ptr", "process f(raw_ptr p) -> int64 { yield 0; }\nprocess main() -> int64 { yield f(\"abc\"); }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("bad_arg_raw_ptr_to_int", "process f(int64 x) -> int64 { yield x; }\nprocess main() -> int64 { raw_ptr p = 0; yield f(p); }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("bad_yield_int_for_text", "process f() -> text { yield 123; }\nprocess main() -> int64 { text t = f(); yield 0; }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("bad_yield_raw_ptr_for_int", "process f() -> int64 { raw_ptr p = 0; yield p; }\nprocess main() -> int64 { yield f(); }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("bad_text_plus_int", "process main() -> int64 { text s = \"abc\"; int64 y = s + 1; yield y; }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("bad_raw_ptr_mul_int", "process main() -> int64 { raw_ptr p = 0; raw_ptr q = p * 2; yield 0; }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("bad_raw_ptr_plus_ptr", "process main() -> int64 { raw_ptr p = 0; raw_ptr q = p + p; yield 0; }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("bad_ptr_to_text_int", "process main() -> int64 { text s = ptr_to_text(123); yield 0; }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("bad_text_to_raw_ptr_int", "process main() -> int64 { raw_ptr p = text_to_raw_ptr(123); yield 0; }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("bad_arr_elem_int_to_text", "process main() -> int64 { array<text> a = [\"a\"]; a[0] = 123; yield 0; }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("bad_rec_field_int_to_text", "record B { s = text; }\nprocess main() -> int64 { B b = record_init B { s = \"hi\" }; b.s = 123; yield 0; }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("bad_call_ptr_text_target", "declare i64 @call_ptr(i64)\nprocess main() -> int64 { yield call_ptr(\"bad\"); }\n", 10, 10);
+
+    // 3. REM-03 Unified Semantic Checking across --check, --check --ir-backend, and qyn_cli check
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("legacy_sem_error_both_modes", "process main() -> int64 { reasoning_chain rc1 { int64 v = 1; } text s = 123; yield 0; }\n", 10, 10);
+    total = total + 1; pass_cnt = pass_cnt + _n1_check_neg("legacy_valid_sem_ir_unsupported", "process main() -> int64 { reasoning_chain rc1 { int64 v = 1; } yield 0; }\n", 0, 24);
+
+    total = total + 1;
+    int64 agke_c = _n1_run_cmd("bin\\qyn_native.exe internal\\qadav_native\\agke.ydv -I internal\\qadav_native -I stdlib --check");
+    int64 agke_i = _n1_run_cmd("bin\\qyn_native.exe internal\\qadav_native\\agke.ydv -I internal\\qadav_native -I stdlib --check --ir-backend");
+    int64 pcc_c = _n1_run_cmd("bin\\qyn_native.exe internal\\qadav_native\\pcc.ydv -I internal\\qadav_native -I stdlib --check");
+    int64 pcc_i = _n1_run_cmd("bin\\qyn_native.exe internal\\qadav_native\\pcc.ydv -I internal\\qadav_native -I stdlib --check --ir-backend");
+    int64 agke_cli = _n1_run_cmd("bin\\qyn_cli.exe check internal\\qadav_native\\agke.ydv");
+    int64 pcc_cli = _n1_run_cmd("bin\\qyn_cli.exe check internal\\qadav_native\\pcc.ydv");
+    when agke_c == 0 && agke_i == 0 && pcc_c == 0 && pcc_i == 0 && agke_cli == 0 && pcc_cli == 0 {
+        pass_cnt = pass_cnt + 1;
+    } otherwise {
+        emit "FAIL REM-03 agke/pcc parity\n";
+    }
+
+    total = total + 1;
+    when _n1_write_file("n1_neg_tmp.ydv", "process main() -> int64 { text s = \"abc\"; s = 123; emit s; yield 0; }\n") == 0 {
+        int64 cli_neg = _n1_run_cmd("bin\\qyn_cli.exe check n1_neg_tmp.ydv");
+        DeleteFileA("n1_neg_tmp.ydv");
+        when cli_neg == 10 { pass_cnt = pass_cnt + 1; }
+        otherwise { emit "FAIL qyn_cli check neg rc="; emit cli_neg; emit "\n"; }
+    }
+
+    emit "N1_TYPE_SAFETY_PASS="; emit pass_cnt; emit "/"; emit total; emit "\n";
+    int64 rc_out = 1;
+    when pass_cnt == total { rc_out = 0; }
+    yield rc_out;
+}

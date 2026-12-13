@@ -21,6 +21,16 @@ process _map_ptr_eq⦅int64 a ⸴ int64 b⦆ → int64 ⟦
     yield 0 ·
 ⟧
 
+process _tmap_is_null⦅text p⦆ → int64 ⟦
+    when to_i64⦅p⦆ ≡ 0 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process _tmap_ptr_eq⦅text a ⸴ text b⦆ → int64 ⟦
+    when to_i64⦅a⦆ ≡ to_i64⦅b⦆ ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
 process _map_next_pow2⦅int64 n⦆ → int64 ⟦
     int64 p ↦ 16 ·
     cycle p ≺ n ⟦ p ← p << 1 · ⟧
@@ -527,7 +537,7 @@ record TextMap<V> ⟦
 ⟧
 
 process _tmap_hash⦅text s ⸴ int64 cap⦆ → int64 ⟦
-    when cap ≼ 0 ∨ _map_is_null⦅s⦆ ≡ 1 ⟦ yield 0 · ⟧
+    when cap ≼ 0 ∨ _tmap_is_null⦅s⦆ ≡ 1 ⟦ yield 0 · ⟧
     int64 h ↦ 0 ⊖ 3750763034362895579 ·
     int64 i ↦ 0 ·
     cycle i ≺ 4096 ⟦
@@ -541,8 +551,8 @@ process _tmap_hash⦅text s ⸴ int64 cap⦆ → int64 ⟦
 ⟧
 
 process _tmap_eq⦅text a ⸴ text b⦆ → int64 ⟦
-    when _map_ptr_eq⦅a ⸴ b⦆ ≡ 1 ⟦ yield 1 · ⟧
-    when _map_is_null⦅a⦆ ≡ 1 ∨ _map_is_null⦅b⦆ ≡ 1 ⟦ yield 0 · ⟧
+    when _tmap_ptr_eq⦅a ⸴ b⦆ ≡ 1 ⟦ yield 1 · ⟧
+    when _tmap_is_null⦅a⦆ ≡ 1 ∨ _tmap_is_null⦅b⦆ ≡ 1 ⟦ yield 0 · ⟧
     int64 i ↦ 0 ·
     cycle i ≺ 65536 ⟦
         int64 ba ↦ pe_get_byte⦅a ⸴ i⦆ ·
@@ -627,7 +637,7 @@ process _tmap_rehash<V>⦅TextMap<V> m⦆ → int64 ⟦
 ⟧
 
 process tmap_put<V>⦅TextMap<V> m ⸴ text key ⸴ V val⦆ → int64 ⟦
-    when m.cap ≼ 0 ∨ _map_is_null⦅key⦆ ≡ 1 ⟦ yield 0 ⊖ 1 · ⟧
+    when m.cap ≼ 0 ∨ _tmap_is_null⦅key⦆ ≡ 1 ⟦ yield 0 ⊖ 1 · ⟧
     int64 used ↦ (m.len ⊕ m.tomb) ⊗ 10 ·
     when used ≽ (m.cap ⊗ 7) ⟦
         _tmap_rehash<V>⦅m⦆ ·
@@ -669,7 +679,7 @@ process tmap_put<V>⦅TextMap<V> m ⸴ text key ⸴ V val⦆ → int64 ⟦
 ⟧
 
 process tmap_get<V>⦅TextMap<V> m ⸴ text key⦆ → Option<V> ⟦
-    when m.cap ≼ 0 ∨ _map_is_null⦅key⦆ ≡ 1 ⟦ yield variant_init Option<V> ⦅ None ⦆ · ⟧
+    when m.cap ≼ 0 ∨ _tmap_is_null⦅key⦆ ≡ 1 ⟦ yield variant_init Option<V> ⦅ None ⦆ · ⟧
     int64 cap ↦ m.cap ·
     int64 mask ↦ cap ⊖ 1 ·
     array<text> ks ↦ m.keys ·
@@ -689,7 +699,7 @@ process tmap_get<V>⦅TextMap<V> m ⸴ text key⦆ → Option<V> ⟦
 ⟧
 
 process tmap_has<V>⦅TextMap<V> m ⸴ text key⦆ → int64 ⟦
-    when m.cap ≼ 0 ∨ _map_is_null⦅key⦆ ≡ 1 ⟦ yield 0 · ⟧
+    when m.cap ≼ 0 ∨ _tmap_is_null⦅key⦆ ≡ 1 ⟦ yield 0 · ⟧
     int64 cap ↦ m.cap ·
     int64 mask ↦ cap ⊖ 1 ·
     array<text> ks ↦ m.keys ·
@@ -708,7 +718,7 @@ process tmap_has<V>⦅TextMap<V> m ⸴ text key⦆ → int64 ⟦
 ⟧
 
 process tmap_remove<V>⦅TextMap<V> m ⸴ text key⦆ → int64 ⟦
-    when m.cap ≼ 0 ∨ _map_is_null⦅key⦆ ≡ 1 ⟦ yield 0 · ⟧
+    when m.cap ≼ 0 ∨ _tmap_is_null⦅key⦆ ≡ 1 ⟦ yield 0 · ⟧
     int64 cap ↦ m.cap ·
     int64 mask ↦ cap ⊖ 1 ·
     array<text> ks ↦ m.keys ·

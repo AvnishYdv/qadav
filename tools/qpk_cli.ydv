@@ -192,7 +192,7 @@ process _qpk_sha3_finish_hex(int64 st, int64 pos, int64 hex_out) -> int64 {
 process _qpk_sha3_two_files(int64 p1, int64 p2, int64 hex_out) -> int64 {
     int64 st = VirtualAlloc(0, 512, 12288, 4);
     _qpk_init_keccak_rc(st);
-    int64 pos = _qpk_sha3_absorb_bytes("QPK2", 4, st, 0);
+    int64 pos = _qpk_sha3_absorb_bytes(to_i64("QPK2"), 4, st, 0);
     pos = _qpk_sha3_absorb_file(p1, st, pos, 1);
     when pos < 0 { VirtualFree(st, 0, 32768); yield -1; }
     pos = _qpk_sha3_absorb_file(p2, st, pos, 1);
@@ -499,7 +499,7 @@ process _qpk_resolve_one(int64 idx_buf, int64 idx_sz, int64 name, int64 req, int
                 _qpk_append_slice(treq, 0, bdeps + at_pos + 1, endp - at_pos - 1);
             } otherwise {
                 _qpk_append_slice(tname, 0, bdeps + start, endp - start);
-                _qpk_append_cstr(treq, 0, "*");
+                _qpk_append_cstr(treq, 0, to_i64("*"));
             }
             int64 trc = _qpk_resolve_one(idx_buf, idx_sz, tname, treq, res_names, res_vers, res_sha, res_deps, res_cnt_p, stk, depth + 1);
             when trc != 0 {
@@ -545,9 +545,9 @@ process _qpk_resolve_all_from_pkg(int64 pbuf, int64 psz, int64 idx_buf, int64 id
                 cycle qe < le && pe_get_byte(pbuf, qe) != 34 { qe = qe + 1; }
                 _qpk_append_slice(dreq, 0, pbuf + q, qe - q);
             } otherwise {
-                _qpk_append_cstr(dreq, 0, "*");
+                _qpk_append_cstr(dreq, 0, to_i64("*"));
             }
-            when _qpk_cstr_eq(dreq, "local") == 1 { _qpk_append_cstr(dreq, 0, "*"); }
+            when _qpk_cstr_eq(dreq, "local") == 1 { _qpk_append_cstr(dreq, 0, to_i64("*")); }
             int64 rc = _qpk_resolve_one(idx_buf, idx_sz, dname, dreq, res_names, res_vers, res_sha, res_deps, res_cnt_p, stk, 0);
             when rc != 0 {
                 VirtualFree(stk, 0, 32768); VirtualFree(dname, 0, 32768); VirtualFree(dreq, 0, 32768);
@@ -561,24 +561,24 @@ process _qpk_resolve_all_from_pkg(int64 pbuf, int64 psz, int64 idx_buf, int64 id
 
 process _qpk_write_lock_v2(int64 root_hex, int64 res_names, int64 res_vers, int64 res_sha, int64 rcnt, int64 req_sig) -> int64 {
     int64 lck = VirtualAlloc(0, 65536, 12288, 4);
-    int64 p = _qpk_append_cstr(lck, 0, "lock_version=2\nhash_alg=sha3_256\nroot_sha3_256=");
+    int64 p = _qpk_append_cstr(lck, 0, to_i64("lock_version=2\nhash_alg=sha3_256\nroot_sha3_256="));
     p = _qpk_append_cstr(lck, p, root_hex);
     pe_set_byte(lck, p, 10); p = p + 1;
     when req_sig == 1 {
-        p = _qpk_append_cstr(lck, p, "require_signed=1\n");
+        p = _qpk_append_cstr(lck, p, to_i64("require_signed=1\n"));
     }
     int64 i = 0;
     cycle i < rcnt && p < 64000 {
-        p = _qpk_append_cstr(lck, p, "dep|");
+        p = _qpk_append_cstr(lck, p, to_i64("dep|"));
         p = _qpk_append_cstr(lck, p, res_names + (i * 256));
-        p = _qpk_append_cstr(lck, p, "|");
+        p = _qpk_append_cstr(lck, p, to_i64("|"));
         p = _qpk_append_cstr(lck, p, res_vers + (i * 256));
-        p = _qpk_append_cstr(lck, p, "|");
+        p = _qpk_append_cstr(lck, p, to_i64("|"));
         p = _qpk_append_cstr(lck, p, res_sha + (i * 256));
         pe_set_byte(lck, p, 10); p = p + 1;
         i = i + 1;
     }
-    int64 rc = _qpk_write_file_all("qadav.lock", lck, p);
+    int64 rc = _qpk_write_file_all(to_i64("qadav.lock"), lck, p);
     VirtualFree(lck, 0, 32768);
     yield rc;
 }
@@ -591,7 +591,7 @@ process _qpk_rm_tree_prefix(int64 dir, int64 prefix, int64 plen, int64 fn_ff, in
 
     int64 pat = VirtualAlloc(0, 512, 12288, 4);
     int64 pp = _qpk_append_cstr(pat, 0, dir);
-    _qpk_append_cstr(pat, pp, "\\*");
+    _qpk_append_cstr(pat, pp, to_i64("\\*"));
     int64 fd = VirtualAlloc(0, 512, 12288, 4);
     int64 h = call_ptr(fn_ff, pat, fd, 0, 0, 0, 0, 0, 0);
     int64 child = VirtualAlloc(0, 512, 12288, 4);
@@ -608,7 +608,7 @@ process _qpk_rm_tree_prefix(int64 dir, int64 prefix, int64 plen, int64 fn_ff, in
             when n0 == 46 && n1 == 46 && n2 == 0 { is_dot = 1; }
             when is_dot == 0 {
                 int64 cp = _qpk_append_cstr(child, 0, dir);
-                cp = _qpk_append_cstr(child, cp, "\\");
+                cp = _qpk_append_cstr(child, cp, to_i64("\\"));
                 _qpk_append_cstr(child, cp, nm);
                 int64 attr = pe_get_byte(fd, 0) + (pe_get_byte(fd, 1) * 256);
                 when (attr & 1024) != 0 {
@@ -639,16 +639,16 @@ process _qpk_rm_tree_prefix(int64 dir, int64 prefix, int64 plen, int64 fn_ff, in
 }
 
 process _qpk_rm_tree_safe(int64 dir, int64 fn_ff, int64 fn_fn, int64 fn_fc, int64 fn_rd, int64 depth) -> int64 {
-    yield _qpk_rm_tree_prefix(dir, ".qpk\\cache", 10, fn_ff, fn_fn, fn_fc, fn_rd, depth);
+    yield _qpk_rm_tree_prefix(dir, to_i64(".qpk\\cache"), 10, fn_ff, fn_fn, fn_fc, fn_rd, depth);
 }
 
 process _qpk_clean_subdir(int64 dir, int64 prefix, int64 plen) -> int64 {
-    int64 hk = LoadLibraryA("kernel32.dll");
-    int64 fn_ff = GetProcAddress(hk, "FindFirstFileA");
-    int64 fn_fn = GetProcAddress(hk, "FindNextFileA");
-    int64 fn_fc = GetProcAddress(hk, "FindClose");
-    int64 fn_rd = GetProcAddress(hk, "RemoveDirectoryA");
-    int64 fn_fl = GetProcAddress(hk, "FreeLibrary");
+    int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+    int64 fn_ff = GetProcAddress(hk, to_i64("FindFirstFileA"));
+    int64 fn_fn = GetProcAddress(hk, to_i64("FindNextFileA"));
+    int64 fn_fc = GetProcAddress(hk, to_i64("FindClose"));
+    int64 fn_rd = GetProcAddress(hk, to_i64("RemoveDirectoryA"));
+    int64 fn_fl = GetProcAddress(hk, to_i64("FreeLibrary"));
     when fn_ff == 0 || fn_fn == 0 || fn_fc == 0 || fn_rd == 0 {
         when hk != 0 && fn_fl != 0 { call_ptr(fn_fl, hk, 0, 0, 0, 0, 0, 0, 0); }
         yield -2;
@@ -659,11 +659,11 @@ process _qpk_clean_subdir(int64 dir, int64 prefix, int64 plen) -> int64 {
 }
 
 process _qpk_copy_flat_dir(int64 src_dir, int64 dst_dir) -> int64 {
-    int64 hk = LoadLibraryA("kernel32.dll");
-    int64 fn_ff = GetProcAddress(hk, "FindFirstFileA");
-    int64 fn_fn = GetProcAddress(hk, "FindNextFileA");
-    int64 fn_fc = GetProcAddress(hk, "FindClose");
-    int64 fn_fl = GetProcAddress(hk, "FreeLibrary");
+    int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+    int64 fn_ff = GetProcAddress(hk, to_i64("FindFirstFileA"));
+    int64 fn_fn = GetProcAddress(hk, to_i64("FindNextFileA"));
+    int64 fn_fc = GetProcAddress(hk, to_i64("FindClose"));
+    int64 fn_fl = GetProcAddress(hk, to_i64("FreeLibrary"));
     when fn_ff == 0 || fn_fn == 0 || fn_fc == 0 {
         when hk != 0 && fn_fl != 0 { call_ptr(fn_fl, hk, 0, 0, 0, 0, 0, 0, 0); }
         yield -2;
@@ -671,7 +671,7 @@ process _qpk_copy_flat_dir(int64 src_dir, int64 dst_dir) -> int64 {
     CreateDirectoryA(dst_dir, 0);
     int64 pat = VirtualAlloc(0, 512, 12288, 4);
     int64 pp = _qpk_append_cstr(pat, 0, src_dir);
-    _qpk_append_cstr(pat, pp, "\\*");
+    _qpk_append_cstr(pat, pp, to_i64("\\*"));
     int64 fd = VirtualAlloc(0, 512, 12288, 4);
     int64 h = call_ptr(fn_ff, pat, fd, 0, 0, 0, 0, 0, 0);
     int64 sf = VirtualAlloc(0, 512, 12288, 4);
@@ -684,10 +684,10 @@ process _qpk_copy_flat_dir(int64 src_dir, int64 dst_dir) -> int64 {
             int64 attr = pe_get_byte(fd, 0);
             when (attr & 16) == 0 {
                 int64 p = _qpk_append_cstr(sf, 0, src_dir);
-                p = _qpk_append_cstr(sf, p, "\\");
+                p = _qpk_append_cstr(sf, p, to_i64("\\"));
                 _qpk_append_cstr(sf, p, nm);
                 p = _qpk_append_cstr(df, 0, dst_dir);
-                p = _qpk_append_cstr(df, p, "\\");
+                p = _qpk_append_cstr(df, p, to_i64("\\"));
                 _qpk_append_cstr(df, p, nm);
                 when _qpk_copy_file(sf, df) == 0 { copied = copied + 1; }
             }
@@ -703,52 +703,52 @@ process _qpk_copy_flat_dir(int64 src_dir, int64 dst_dir) -> int64 {
 
 process _qpk_tx_is_in_progress() -> int64 {
     int64 tb = VirtualAlloc(0, 512, 12288, 4);
-    int64 tsz = _qpk_read_file_all(".qpk\\tx_state", tb, 500);
+    int64 tsz = _qpk_read_file_all(to_i64(".qpk\\tx_state"), tb, 500);
     int64 res = 0;
-    when tsz >= 11 && _qpk_mem_eq(tb, 11, "IN_PROGRESS", 11) == 1 { res = 1; }
+    when tsz >= 11 && _qpk_mem_eq(tb, 11, to_i64("IN_PROGRESS"), 11) == 1 { res = 1; }
     VirtualFree(tb, 0, 32768);
     yield res;
 }
 
 process _qpk_write_tx_state(int64 st) -> int64 {
-    CreateDirectoryA(".qpk", 0);
-    yield _qpk_write_file_all(".qpk\\tx_state", st, _qpk_cstr_len(st));
+    CreateDirectoryA(to_i64(".qpk"), 0);
+    yield _qpk_write_file_all(to_i64(".qpk\\tx_state"), st, _qpk_cstr_len(st));
 }
 
 process _qpk_snapshot_rollback() -> int64 {
-    CreateDirectoryA(".qpk", 0);
-    CreateDirectoryA(".qpk\\rollback", 0);
-    _qpk_clean_subdir(".qpk\\rollback\\prev", ".qpk\\rollback\\prev", 18);
-    CreateDirectoryA(".qpk\\rollback\\prev", 0);
-    CreateDirectoryA(".qpk\\rollback\\prev\\deps", 0);
+    CreateDirectoryA(to_i64(".qpk"), 0);
+    CreateDirectoryA(to_i64(".qpk\\rollback"), 0);
+    _qpk_clean_subdir(to_i64(".qpk\\rollback\\prev"), to_i64(".qpk\\rollback\\prev"), 18);
+    CreateDirectoryA(to_i64(".qpk\\rollback\\prev"), 0);
+    CreateDirectoryA(to_i64(".qpk\\rollback\\prev\\deps"), 0);
     int64 lb = VirtualAlloc(0, 65536, 12288, 4);
-    int64 lsz = _qpk_read_file_all("qadav.lock", lb, 65000);
+    int64 lsz = _qpk_read_file_all(to_i64("qadav.lock"), lb, 65000);
     when lsz >= 0 {
-        _qpk_write_file_all(".qpk\\rollback\\prev\\qadav.lock", lb, lsz);
+        _qpk_write_file_all(to_i64(".qpk\\rollback\\prev\\qadav.lock"), lb, lsz);
     } otherwise {
-        _qpk_write_file_all(".qpk\\rollback\\prev\\NO_LOCK", "1", 1);
+        _qpk_write_file_all(to_i64(".qpk\\rollback\\prev\\NO_LOCK"), to_i64("1"), 1);
     }
     VirtualFree(lb, 0, 32768);
-    _qpk_copy_flat_dir(".qpk\\deps", ".qpk\\rollback\\prev\\deps");
+    _qpk_copy_flat_dir(to_i64(".qpk\\deps"), to_i64(".qpk\\rollback\\prev\\deps"));
     yield 0;
 }
 
 process _qpk_restore_rollback() -> int64 {
     int64 lb = VirtualAlloc(0, 65536, 12288, 4);
-    int64 lsz = _qpk_read_file_all(".qpk\\rollback\\prev\\qadav.lock", lb, 65000);
-    int64 nsz = _qpk_read_file_all(".qpk\\rollback\\prev\\NO_LOCK", lb, 65000);
+    int64 lsz = _qpk_read_file_all(to_i64(".qpk\\rollback\\prev\\qadav.lock"), lb, 65000);
+    int64 nsz = _qpk_read_file_all(to_i64(".qpk\\rollback\\prev\\NO_LOCK"), lb, 65000);
     when lsz < 0 && nsz < 0 {
         VirtualFree(lb, 0, 32768);
         yield -1;
     }
-    _qpk_clean_subdir(".qpk\\deps", ".qpk\\deps", 9);
-    CreateDirectoryA(".qpk\\deps", 0);
-    _qpk_copy_flat_dir(".qpk\\rollback\\prev\\deps", ".qpk\\deps");
+    _qpk_clean_subdir(to_i64(".qpk\\deps"), to_i64(".qpk\\deps"), 9);
+    CreateDirectoryA(to_i64(".qpk\\deps"), 0);
+    _qpk_copy_flat_dir(to_i64(".qpk\\rollback\\prev\\deps"), to_i64(".qpk\\deps"));
     when lsz >= 0 {
-        int64 r2 = _qpk_read_file_all(".qpk\\rollback\\prev\\qadav.lock", lb, 65000);
-        when r2 >= 0 { _qpk_write_file_all("qadav.lock", lb, r2); }
+        int64 r2 = _qpk_read_file_all(to_i64(".qpk\\rollback\\prev\\qadav.lock"), lb, 65000);
+        when r2 >= 0 { _qpk_write_file_all(to_i64("qadav.lock"), lb, r2); }
     } otherwise {
-        DeleteFileA("qadav.lock");
+        DeleteFileA(to_i64("qadav.lock"));
     }
     VirtualFree(lb, 0, 32768);
     yield 0;
@@ -842,9 +842,9 @@ process _qpk_stage_and_commit(int64 res_names, int64 res_vers, int64 res_sha, in
         yield 8;
     }
 
-    CreateDirectoryA(".qpk", 0);
-    _qpk_clean_subdir(".qpk\\staging", ".qpk\\staging", 12);
-    CreateDirectoryA(".qpk\\staging", 0);
+    CreateDirectoryA(to_i64(".qpk"), 0);
+    _qpk_clean_subdir(to_i64(".qpk\\staging"), to_i64(".qpk\\staging"), 12);
+    CreateDirectoryA(to_i64(".qpk\\staging"), 0);
 
     int64 wr = VirtualAlloc(0, 16, 12288, 4);
     int64 sdir = VirtualAlloc(0, 512, 12288, 4);
@@ -870,33 +870,33 @@ process _qpk_stage_and_commit(int64 res_names, int64 res_vers, int64 res_sha, in
         int64 vr = res_vers + (i * 256);
         int64 ex_sha = res_sha + (i * 256);
         int64 ex_deps = res_deps + (i * 512);
-        int64 p = _qpk_append_cstr(sdir, 0, ".qpk\\staging\\");
-        p = _qpk_append_cstr(sdir, p, nm); p = _qpk_append_cstr(sdir, p, "-"); _qpk_append_cstr(sdir, p, vr);
+        int64 p = _qpk_append_cstr(sdir, 0, to_i64(".qpk\\staging\\"));
+        p = _qpk_append_cstr(sdir, p, nm); p = _qpk_append_cstr(sdir, p, to_i64("-")); _qpk_append_cstr(sdir, p, vr);
         CreateDirectoryA(sdir, 0);
-        p = _qpk_append_cstr(st_pkg, 0, sdir); _qpk_append_cstr(st_pkg, p, "\\qadav.pkg");
-        p = _qpk_append_cstr(st_mod, 0, sdir); p = _qpk_append_cstr(st_mod, p, "\\"); p = _qpk_append_cstr(st_mod, p, nm); _qpk_append_cstr(st_mod, p, ".ydv");
-        p = _qpk_append_cstr(st_sig, 0, sdir); _qpk_append_cstr(st_sig, p, "\\qadav.sig");
+        p = _qpk_append_cstr(st_pkg, 0, sdir); _qpk_append_cstr(st_pkg, p, to_i64("\\qadav.pkg"));
+        p = _qpk_append_cstr(st_mod, 0, sdir); p = _qpk_append_cstr(st_mod, p, to_i64("\\")); p = _qpk_append_cstr(st_mod, p, nm); _qpk_append_cstr(st_mod, p, to_i64(".ydv"));
+        p = _qpk_append_cstr(st_sig, 0, sdir); _qpk_append_cstr(st_sig, p, to_i64("\\qadav.sig"));
 
         int64 hsig = 0;
         when remote_url != 0 && pe_get_byte(remote_url, 0) != 0 {
-            p = _qpk_append_cstr(url_p, 0, "/v1/packages/");
-            p = _qpk_append_cstr(url_p, p, nm); p = _qpk_append_cstr(url_p, p, "/");
-            p = _qpk_append_cstr(url_p, p, vr); _qpk_append_cstr(url_p, p, "/meta");
-            when qr_http_request(remote_url, "GET", url_p, 0, 0, 0, pbuf, 130000, http_st, http_rl) != 0 || pe_get_u64(http_st, 0) != 200 {
+            p = _qpk_append_cstr(url_p, 0, to_i64("/v1/packages/"));
+            p = _qpk_append_cstr(url_p, p, nm); p = _qpk_append_cstr(url_p, p, to_i64("/"));
+            p = _qpk_append_cstr(url_p, p, vr); _qpk_append_cstr(url_p, p, to_i64("/meta"));
+            when qr_http_request(remote_url, to_i64("GET"), url_p, 0, 0, 0, pbuf, 130000, http_st, http_rl) != 0 || pe_get_u64(http_st, 0) != 200 {
                 emit "[qpk] ERROR: Remote fetch failed for package manifest\n"; fail_rc = 2;
             } otherwise {
                 _qpk_write_file_all(st_pkg, pbuf, pe_get_u64(http_rl, 0));
-                p = _qpk_append_cstr(url_p, 0, "/v1/packages/");
-                p = _qpk_append_cstr(url_p, p, nm); p = _qpk_append_cstr(url_p, p, "/");
-                p = _qpk_append_cstr(url_p, p, vr); _qpk_append_cstr(url_p, p, "/module");
-                when qr_http_request(remote_url, "GET", url_p, 0, 0, 0, pbuf, 130000, http_st, http_rl) != 0 || pe_get_u64(http_st, 0) != 200 {
+                p = _qpk_append_cstr(url_p, 0, to_i64("/v1/packages/"));
+                p = _qpk_append_cstr(url_p, p, nm); p = _qpk_append_cstr(url_p, p, to_i64("/"));
+                p = _qpk_append_cstr(url_p, p, vr); _qpk_append_cstr(url_p, p, to_i64("/module"));
+                when qr_http_request(remote_url, to_i64("GET"), url_p, 0, 0, 0, pbuf, 130000, http_st, http_rl) != 0 || pe_get_u64(http_st, 0) != 200 {
                     emit "[qpk] ERROR: Remote fetch failed for package module\n"; fail_rc = 2;
                 } otherwise {
                     _qpk_write_file_all(st_mod, pbuf, pe_get_u64(http_rl, 0));
-                    p = _qpk_append_cstr(url_p, 0, "/v1/packages/");
-                    p = _qpk_append_cstr(url_p, p, nm); p = _qpk_append_cstr(url_p, p, "/");
-                    p = _qpk_append_cstr(url_p, p, vr); _qpk_append_cstr(url_p, p, "/sig");
-                    int64 sget = qr_http_request(remote_url, "GET", url_p, 0, 0, 0, pbuf, 130000, http_st, http_rl);
+                    p = _qpk_append_cstr(url_p, 0, to_i64("/v1/packages/"));
+                    p = _qpk_append_cstr(url_p, p, nm); p = _qpk_append_cstr(url_p, p, to_i64("/"));
+                    p = _qpk_append_cstr(url_p, p, vr); _qpk_append_cstr(url_p, p, to_i64("/sig"));
+                    int64 sget = qr_http_request(remote_url, to_i64("GET"), url_p, 0, 0, 0, pbuf, 130000, http_st, http_rl);
                     when sget == 0 && pe_get_u64(http_st, 0) == 200 {
                         _qpk_write_file_all(st_sig, pbuf, pe_get_u64(http_rl, 0));
                         hsig = 1;
@@ -909,13 +909,13 @@ process _qpk_stage_and_commit(int64 res_names, int64 res_vers, int64 res_sha, in
             }
         } otherwise {
             // Offline mode: reuse verified cache if exact SHA3-256 matches, else copy from .qpk_registry/store
-            p = _qpk_append_cstr(src_pkg, 0, ".qpk\\cache\\");
-            p = _qpk_append_cstr(src_pkg, p, nm); p = _qpk_append_cstr(src_pkg, p, "-"); p = _qpk_append_cstr(src_pkg, p, vr); _qpk_append_cstr(src_pkg, p, "\\qadav.pkg");
-            p = _qpk_append_cstr(src_mod, 0, ".qpk\\cache\\");
-            p = _qpk_append_cstr(src_mod, p, nm); p = _qpk_append_cstr(src_mod, p, "-"); p = _qpk_append_cstr(src_mod, p, vr);
-            p = _qpk_append_cstr(src_mod, p, "\\"); p = _qpk_append_cstr(src_mod, p, nm); _qpk_append_cstr(src_mod, p, ".ydv");
-            p = _qpk_append_cstr(src_sig, 0, ".qpk\\cache\\");
-            p = _qpk_append_cstr(src_sig, p, nm); p = _qpk_append_cstr(src_sig, p, "-"); p = _qpk_append_cstr(src_sig, p, vr); _qpk_append_cstr(src_sig, p, "\\qadav.sig");
+            p = _qpk_append_cstr(src_pkg, 0, to_i64(".qpk\\cache\\"));
+            p = _qpk_append_cstr(src_pkg, p, nm); p = _qpk_append_cstr(src_pkg, p, to_i64("-")); p = _qpk_append_cstr(src_pkg, p, vr); _qpk_append_cstr(src_pkg, p, to_i64("\\qadav.pkg"));
+            p = _qpk_append_cstr(src_mod, 0, to_i64(".qpk\\cache\\"));
+            p = _qpk_append_cstr(src_mod, p, nm); p = _qpk_append_cstr(src_mod, p, to_i64("-")); p = _qpk_append_cstr(src_mod, p, vr);
+            p = _qpk_append_cstr(src_mod, p, to_i64("\\")); p = _qpk_append_cstr(src_mod, p, nm); _qpk_append_cstr(src_mod, p, to_i64(".ydv"));
+            p = _qpk_append_cstr(src_sig, 0, to_i64(".qpk\\cache\\"));
+            p = _qpk_append_cstr(src_sig, p, nm); p = _qpk_append_cstr(src_sig, p, to_i64("-")); p = _qpk_append_cstr(src_sig, p, vr); _qpk_append_cstr(src_sig, p, to_i64("\\qadav.sig"));
 
             int64 hit = 0;
             when _qpk_sha3_two_files(src_pkg, src_mod, hcur) == 0 {
@@ -927,13 +927,13 @@ process _qpk_stage_and_commit(int64 res_names, int64 res_vers, int64 res_sha, in
                 }
             }
             when hit == 0 && fail_rc == 0 {
-                p = _qpk_append_cstr(src_pkg, 0, ".qpk_registry\\store\\");
-                p = _qpk_append_cstr(src_pkg, p, nm); p = _qpk_append_cstr(src_pkg, p, "-"); p = _qpk_append_cstr(src_pkg, p, vr); _qpk_append_cstr(src_pkg, p, "\\qadav.pkg");
-                p = _qpk_append_cstr(src_mod, 0, ".qpk_registry\\store\\");
-                p = _qpk_append_cstr(src_mod, p, nm); p = _qpk_append_cstr(src_mod, p, "-"); p = _qpk_append_cstr(src_mod, p, vr);
-                p = _qpk_append_cstr(src_mod, p, "\\"); p = _qpk_append_cstr(src_mod, p, nm); _qpk_append_cstr(src_mod, p, ".ydv");
-                p = _qpk_append_cstr(src_sig, 0, ".qpk_registry\\store\\");
-                p = _qpk_append_cstr(src_sig, p, nm); p = _qpk_append_cstr(src_sig, p, "-"); p = _qpk_append_cstr(src_sig, p, vr); _qpk_append_cstr(src_sig, p, "\\qadav.sig");
+                p = _qpk_append_cstr(src_pkg, 0, to_i64(".qpk_registry\\store\\"));
+                p = _qpk_append_cstr(src_pkg, p, nm); p = _qpk_append_cstr(src_pkg, p, to_i64("-")); p = _qpk_append_cstr(src_pkg, p, vr); _qpk_append_cstr(src_pkg, p, to_i64("\\qadav.pkg"));
+                p = _qpk_append_cstr(src_mod, 0, to_i64(".qpk_registry\\store\\"));
+                p = _qpk_append_cstr(src_mod, p, nm); p = _qpk_append_cstr(src_mod, p, to_i64("-")); p = _qpk_append_cstr(src_mod, p, vr);
+                p = _qpk_append_cstr(src_mod, p, to_i64("\\")); p = _qpk_append_cstr(src_mod, p, nm); _qpk_append_cstr(src_mod, p, to_i64(".ydv"));
+                p = _qpk_append_cstr(src_sig, 0, to_i64(".qpk_registry\\store\\"));
+                p = _qpk_append_cstr(src_sig, p, nm); p = _qpk_append_cstr(src_sig, p, to_i64("-")); p = _qpk_append_cstr(src_sig, p, vr); _qpk_append_cstr(src_sig, p, to_i64("\\qadav.sig"));
             }
             when fail_rc == 0 {
                 when _qpk_copy_file(src_pkg, st_pkg) != 0 || _qpk_copy_file(src_mod, st_mod) != 0 {
@@ -959,7 +959,7 @@ process _qpk_stage_and_commit(int64 res_names, int64 res_vers, int64 res_sha, in
             when spsz <= 0 { fail_rc = 7; }
             otherwise {
                 _qpk_extract_deps_csv(pbuf, spsz, st_deps);
-                when _qpk_cstr_eq(st_deps, ex_deps) == 0 {
+                when _qpk_cstr_eq(st_deps, ptr_to_text(to_raw_ptr(ex_deps))) == 0 {
                     emit "[qpk] SECURITY ERROR: Dependency metadata tampering detected for ";
                     WriteFile(GetStdHandle(0 - 11), nm, _qpk_cstr_len(nm), wr, 0); emit "\n";
                     fail_rc = 7;
@@ -987,7 +987,7 @@ process _qpk_stage_and_commit(int64 res_names, int64 res_vers, int64 res_sha, in
     }
 
     when fail_rc != 0 {
-        _qpk_clean_subdir(".qpk\\staging", ".qpk\\staging", 12);
+        _qpk_clean_subdir(to_i64(".qpk\\staging"), to_i64(".qpk\\staging"), 12);
         VirtualFree(wr, 0, 32768); VirtualFree(sdir, 0, 32768);
         VirtualFree(st_pkg, 0, 32768); VirtualFree(st_mod, 0, 32768); VirtualFree(st_sig, 0, 32768);
         VirtualFree(src_pkg, 0, 32768); VirtualFree(src_mod, 0, 32768); VirtualFree(src_sig, 0, 32768);
@@ -999,32 +999,32 @@ process _qpk_stage_and_commit(int64 res_names, int64 res_vers, int64 res_sha, in
 
     // All staged artifacts verified -> snapshot rollback -> IN_PROGRESS -> atomic commit -> COMMITTED
     _qpk_snapshot_rollback();
-    _qpk_write_tx_state("IN_PROGRESS|install\n");
+    _qpk_write_tx_state(to_i64("IN_PROGRESS|install\n"));
 
-    CreateDirectoryA(".qpk\\cache", 0);
-    _qpk_clean_subdir(".qpk\\deps", ".qpk\\deps", 9);
-    CreateDirectoryA(".qpk\\deps", 0);
+    CreateDirectoryA(to_i64(".qpk\\cache"), 0);
+    _qpk_clean_subdir(to_i64(".qpk\\deps"), to_i64(".qpk\\deps"), 9);
+    CreateDirectoryA(to_i64(".qpk\\deps"), 0);
 
     i = 0;
     cycle i < rcnt {
         int64 nm2 = res_names + (i * 256);
         int64 vr2 = res_vers + (i * 256);
-        int64 p2 = _qpk_append_cstr(sdir, 0, ".qpk\\staging\\");
-        p2 = _qpk_append_cstr(sdir, p2, nm2); p2 = _qpk_append_cstr(sdir, p2, "-"); _qpk_append_cstr(sdir, p2, vr2);
-        p2 = _qpk_append_cstr(st_pkg, 0, sdir); _qpk_append_cstr(st_pkg, p2, "\\qadav.pkg");
-        p2 = _qpk_append_cstr(st_mod, 0, sdir); p2 = _qpk_append_cstr(st_mod, p2, "\\"); p2 = _qpk_append_cstr(st_mod, p2, nm2); _qpk_append_cstr(st_mod, p2, ".ydv");
-        p2 = _qpk_append_cstr(st_sig, 0, sdir); _qpk_append_cstr(st_sig, p2, "\\qadav.sig");
+        int64 p2 = _qpk_append_cstr(sdir, 0, to_i64(".qpk\\staging\\"));
+        p2 = _qpk_append_cstr(sdir, p2, nm2); p2 = _qpk_append_cstr(sdir, p2, to_i64("-")); _qpk_append_cstr(sdir, p2, vr2);
+        p2 = _qpk_append_cstr(st_pkg, 0, sdir); _qpk_append_cstr(st_pkg, p2, to_i64("\\qadav.pkg"));
+        p2 = _qpk_append_cstr(st_mod, 0, sdir); p2 = _qpk_append_cstr(st_mod, p2, to_i64("\\")); p2 = _qpk_append_cstr(st_mod, p2, nm2); _qpk_append_cstr(st_mod, p2, to_i64(".ydv"));
+        p2 = _qpk_append_cstr(st_sig, 0, sdir); _qpk_append_cstr(st_sig, p2, to_i64("\\qadav.sig"));
 
-        p2 = _qpk_append_cstr(src_pkg, 0, ".qpk\\cache\\");
-        p2 = _qpk_append_cstr(src_pkg, p2, nm2); p2 = _qpk_append_cstr(src_pkg, p2, "-"); _qpk_append_cstr(src_pkg, p2, vr2);
+        p2 = _qpk_append_cstr(src_pkg, 0, to_i64(".qpk\\cache\\"));
+        p2 = _qpk_append_cstr(src_pkg, p2, nm2); p2 = _qpk_append_cstr(src_pkg, p2, to_i64("-")); _qpk_append_cstr(src_pkg, p2, vr2);
         CreateDirectoryA(src_pkg, 0);
-        p2 = _qpk_append_cstr(src_pkg, 0, ".qpk\\cache\\");
-        p2 = _qpk_append_cstr(src_pkg, p2, nm2); p2 = _qpk_append_cstr(src_pkg, p2, "-"); p2 = _qpk_append_cstr(src_pkg, p2, vr2); _qpk_append_cstr(src_pkg, p2, "\\qadav.pkg");
-        p2 = _qpk_append_cstr(src_mod, 0, ".qpk\\cache\\");
-        p2 = _qpk_append_cstr(src_mod, p2, nm2); p2 = _qpk_append_cstr(src_mod, p2, "-"); p2 = _qpk_append_cstr(src_mod, p2, vr2);
-        p2 = _qpk_append_cstr(src_mod, p2, "\\"); p2 = _qpk_append_cstr(src_mod, p2, nm2); _qpk_append_cstr(src_mod, p2, ".ydv");
-        p2 = _qpk_append_cstr(src_sig, 0, ".qpk\\cache\\");
-        p2 = _qpk_append_cstr(src_sig, p2, nm2); p2 = _qpk_append_cstr(src_sig, p2, "-"); p2 = _qpk_append_cstr(src_sig, p2, vr2); _qpk_append_cstr(src_sig, p2, "\\qadav.sig");
+        p2 = _qpk_append_cstr(src_pkg, 0, to_i64(".qpk\\cache\\"));
+        p2 = _qpk_append_cstr(src_pkg, p2, nm2); p2 = _qpk_append_cstr(src_pkg, p2, to_i64("-")); p2 = _qpk_append_cstr(src_pkg, p2, vr2); _qpk_append_cstr(src_pkg, p2, to_i64("\\qadav.pkg"));
+        p2 = _qpk_append_cstr(src_mod, 0, to_i64(".qpk\\cache\\"));
+        p2 = _qpk_append_cstr(src_mod, p2, nm2); p2 = _qpk_append_cstr(src_mod, p2, to_i64("-")); p2 = _qpk_append_cstr(src_mod, p2, vr2);
+        p2 = _qpk_append_cstr(src_mod, p2, to_i64("\\")); p2 = _qpk_append_cstr(src_mod, p2, nm2); _qpk_append_cstr(src_mod, p2, to_i64(".ydv"));
+        p2 = _qpk_append_cstr(src_sig, 0, to_i64(".qpk\\cache\\"));
+        p2 = _qpk_append_cstr(src_sig, p2, nm2); p2 = _qpk_append_cstr(src_sig, p2, to_i64("-")); p2 = _qpk_append_cstr(src_sig, p2, vr2); _qpk_append_cstr(src_sig, p2, to_i64("\\qadav.sig"));
 
         _qpk_copy_file(st_pkg, src_pkg);
         _qpk_copy_file(st_mod, src_mod);
@@ -1035,10 +1035,10 @@ process _qpk_stage_and_commit(int64 res_names, int64 res_vers, int64 res_sha, in
         }
 
         int64 dmod = url_p;
-        p2 = _qpk_append_cstr(dmod, 0, ".qpk\\deps\\"); p2 = _qpk_append_cstr(dmod, p2, nm2); _qpk_append_cstr(dmod, p2, ".ydv");
+        p2 = _qpk_append_cstr(dmod, 0, to_i64(".qpk\\deps\\")); p2 = _qpk_append_cstr(dmod, p2, nm2); _qpk_append_cstr(dmod, p2, to_i64(".ydv"));
         _qpk_copy_file(st_mod, dmod);
         when pe_get_u64(has_sigs, i * 8) == 1 {
-            p2 = _qpk_append_cstr(dmod, 0, ".qpk\\deps\\"); p2 = _qpk_append_cstr(dmod, p2, nm2); _qpk_append_cstr(dmod, p2, ".sig");
+            p2 = _qpk_append_cstr(dmod, 0, to_i64(".qpk\\deps\\")); p2 = _qpk_append_cstr(dmod, p2, nm2); _qpk_append_cstr(dmod, p2, to_i64(".sig"));
             _qpk_copy_file(st_sig, dmod);
         }
 
@@ -1051,8 +1051,8 @@ process _qpk_stage_and_commit(int64 res_names, int64 res_vers, int64 res_sha, in
     }
 
     _qpk_write_lock_v2(root_hex, res_names, res_vers, res_sha, rcnt, req_signed);
-    _qpk_write_tx_state("COMMITTED|install\n");
-    _qpk_clean_subdir(".qpk\\staging", ".qpk\\staging", 12);
+    _qpk_write_tx_state(to_i64("COMMITTED|install\n"));
+    _qpk_clean_subdir(to_i64(".qpk\\staging"), to_i64(".qpk\\staging"), 12);
 
     VirtualFree(wr, 0, 32768); VirtualFree(sdir, 0, 32768);
     VirtualFree(st_pkg, 0, 32768); VirtualFree(st_mod, 0, 32768); VirtualFree(st_sig, 0, 32768);
@@ -1077,7 +1077,7 @@ process _qpk_cmd_key(int64 cli, int64 sub) -> int64 {
     when act == 0 { emit "Usage: qpk key <trust|rotate|revoke|list> ...\n"; VirtualFree(wr, 0, 32768); yield 1; }
     when _qpk_cstr_eq(act, "list") == 1 {
         int64 kb = VirtualAlloc(0, 65536, 12288, 4);
-        int64 ksz = _qpk_read_file_all(".qpk\\keyring.db", kb, 65000);
+        int64 ksz = _qpk_read_file_all(to_i64(".qpk\\keyring.db"), kb, 65000);
         when ksz <= 0 { emit "[qpk] Keyring is empty (.qpk\\keyring.db)\n"; }
         otherwise { WriteFile(GetStdHandle(0 - 11), kb, ksz, wr, 0); }
         VirtualFree(kb, 0, 32768); VirtualFree(wr, 0, 32768);
@@ -1117,7 +1117,7 @@ process _qpk_cmd_sign(int64 cli) -> int64 {
     int64 pub = _qpk_pos(cli, 1);
     when pub == 0 { emit "Usage: qpk sign <publisher>\n"; yield 1; }
     int64 pbuf = VirtualAlloc(0, 65536, 12288, 4);
-    int64 psz = _qpk_read_file_all("qadav.pkg", pbuf, 65000);
+    int64 psz = _qpk_read_file_all(to_i64("qadav.pkg"), pbuf, 65000);
     when psz < 0 { emit "[qpk] Missing qadav.pkg\n"; VirtualFree(pbuf, 0, 32768); yield 2; }
     int64 pname = VirtualAlloc(0, 256, 12288, 4);
     int64 pver = VirtualAlloc(0, 256, 12288, 4);
@@ -1135,16 +1135,16 @@ process _qpk_cmd_sign(int64 cli) -> int64 {
     }
     when rc == 0 {
         when _qpk_read_kv(pbuf, psz, "entry", pentry) <= 0 {
-            int64 ep0 = _qpk_append_cstr(pentry, 0, "src/");
+            int64 ep0 = _qpk_append_cstr(pentry, 0, to_i64("src/"));
             ep0 = _qpk_append_cstr(pentry, ep0, pname);
-            _qpk_append_cstr(pentry, ep0, ".ydv");
+            _qpk_append_cstr(pentry, ep0, to_i64(".ydv"));
         }
         when _qpk_is_safe_path(pentry, _qpk_cstr_len(pentry)) == 0 { rc = 4; }
     }
-    when rc == 0 && _qpk_sha3_two_files("qadav.pkg", pentry, hex_p) != 0 { rc = 2; }
+    when rc == 0 && _qpk_sha3_two_files(to_i64("qadav.pkg"), pentry, hex_p) != 0 { rc = 2; }
     when rc == 0 {
         _qpk_extract_deps_csv(pbuf, psz, deps_csv);
-        int64 sret = qt_sign_package(pub, pname, pver, hex_p, deps_csv, "qadav.sig", 0, 0);
+        int64 sret = qt_sign_package(pub, pname, pver, hex_p, deps_csv, to_i64("qadav.sig"), 0, 0);
         when sret != 0 {
             emit "[qpk] ERROR: Signing failed (missing or revoked key, code="; emit sret; emit ")\n";
             rc = 7;
@@ -1161,7 +1161,7 @@ process _qpk_cmd_sign(int64 cli) -> int64 {
 process _qpk_cmd_publish(int64 cli) -> int64 {
     int64 wr = VirtualAlloc(0, 16, 12288, 4);
     int64 pbuf = VirtualAlloc(0, 65536, 12288, 4);
-    int64 psz = _qpk_read_file_all("qadav.pkg", pbuf, 65000);
+    int64 psz = _qpk_read_file_all(to_i64("qadav.pkg"), pbuf, 65000);
     when psz < 0 { emit "[qpk] Missing qadav.pkg\n"; VirtualFree(wr, 0, 32768); VirtualFree(pbuf, 0, 32768); yield 2; }
     int64 pname = VirtualAlloc(0, 256, 12288, 4);
     int64 pver = VirtualAlloc(0, 256, 12288, 4);
@@ -1173,15 +1173,15 @@ process _qpk_cmd_publish(int64 cli) -> int64 {
     SemVer psv = semver_parse(pver, vlen);
     when vlen <= 0 || psv.valid == 0 { emit "[qpk] ERROR: Invalid SemVer version in qadav.pkg\n"; yield 4; }
     when _qpk_read_kv(pbuf, psz, "entry", pentry) <= 0 {
-        int64 ep0 = _qpk_append_cstr(pentry, 0, "src/");
+        int64 ep0 = _qpk_append_cstr(pentry, 0, to_i64("src/"));
         ep0 = _qpk_append_cstr(pentry, ep0, pname);
-        _qpk_append_cstr(pentry, ep0, ".ydv");
+        _qpk_append_cstr(pentry, ep0, to_i64(".ydv"));
     }
     when _qpk_is_safe_path(pentry, _qpk_cstr_len(pentry)) == 0 {
         emit "[qpk] SECURITY ERROR: Unsafe entry path\n"; yield 4;
     }
     int64 hex_p = VirtualAlloc(0, 128, 12288, 4);
-    when _qpk_sha3_two_files("qadav.pkg", pentry, hex_p) != 0 {
+    when _qpk_sha3_two_files(to_i64("qadav.pkg"), pentry, hex_p) != 0 {
         emit "[qpk] ERROR: Missing entry file for publish\n"; yield 2;
     }
     int64 deps_csv = VirtualAlloc(0, 1024, 12288, 4);
@@ -1194,17 +1194,17 @@ process _qpk_cmd_publish(int64 cli) -> int64 {
     int64 sig_sz = 0;
     int64 sign_pub = pe_get_u64(cli, 144);
     when sign_pub != 0 {
-        when qt_sign_package(sign_pub, pname, pver, hex_p, deps_csv, "qadav.sig", pk_hex, sig_hex) != 0 {
+        when qt_sign_package(sign_pub, pname, pver, hex_p, deps_csv, to_i64("qadav.sig"), pk_hex, sig_hex) != 0 {
             emit "[qpk] ERROR: Failed signing package\n"; yield 7;
         }
-        sig_sz = _qpk_read_file_all("qadav.sig", sig_buf, 8000);
+        sig_sz = _qpk_read_file_all(to_i64("qadav.sig"), sig_buf, 8000);
         _qpk_append_cstr(pub_nm, 0, sign_pub);
     } otherwise {
-        int64 ssz0 = _qpk_read_file_all("qadav.sig", sig_buf, 8000);
+        int64 ssz0 = _qpk_read_file_all(to_i64("qadav.sig"), sig_buf, 8000);
         when ssz0 > 0 {
-            qt_parse_kv(sig_buf, ssz0, "publisher", pub_nm, 128);
-            qt_parse_kv(sig_buf, ssz0, "pubkey", pk_hex, 128);
-            qt_parse_kv(sig_buf, ssz0, "sig", sig_hex, 256);
+            qt_parse_kv(sig_buf, ssz0, to_i64("publisher"), pub_nm, 128);
+            qt_parse_kv(sig_buf, ssz0, to_i64("pubkey"), pk_hex, 128);
+            qt_parse_kv(sig_buf, ssz0, to_i64("sig"), sig_hex, 256);
             sig_sz = ssz0;
         }
     }
@@ -1215,17 +1215,17 @@ process _qpk_cmd_publish(int64 cli) -> int64 {
         int64 msz = _qpk_read_file_all(pentry, mbuf, 130000);
         when msz <= 0 { emit "[qpk] ERROR: Failed reading entry module\n"; yield 2; }
         int64 pay = VirtualAlloc(0, 8192 + psz + msz + sig_sz, 12288, 4);
-        int64 pp = _qpk_append_cstr(pay, 0, "pkg="); pp = _qpk_append_cstr(pay, pp, pname);
-        pp = _qpk_append_cstr(pay, pp, "\nver="); pp = _qpk_append_cstr(pay, pp, pver);
-        pp = _qpk_append_cstr(pay, pp, "\nsha3="); pp = _qpk_append_cstr(pay, pp, hex_p);
-        pp = _qpk_append_cstr(pay, pp, "\ndeps="); pp = _qpk_append_cstr(pay, pp, deps_csv);
-        pp = _qpk_append_cstr(pay, pp, "\npub="); when sig_sz > 0 { pp = _qpk_append_cstr(pay, pp, pub_nm); }
-        pp = _qpk_append_cstr(pay, pp, "\npk="); when sig_sz > 0 { pp = _qpk_append_cstr(pay, pp, pk_hex); }
-        pp = _qpk_append_cstr(pay, pp, "\nsig="); when sig_sz > 0 { pp = _qpk_append_cstr(pay, pp, sig_hex); }
-        pp = _qpk_append_cstr(pay, pp, "\npkg_len="); pp = _qr_cat_u64(pay, pp, psz);
-        pp = _qpk_append_cstr(pay, pp, "\nmod_len="); pp = _qr_cat_u64(pay, pp, msz);
-        pp = _qpk_append_cstr(pay, pp, "\nsig_len="); pp = _qr_cat_u64(pay, pp, sig_sz);
-        pp = _qpk_append_cstr(pay, pp, "\n\n");
+        int64 pp = _qpk_append_cstr(pay, 0, to_i64("pkg=")); pp = _qpk_append_cstr(pay, pp, pname);
+        pp = _qpk_append_cstr(pay, pp, to_i64("\nver=")); pp = _qpk_append_cstr(pay, pp, pver);
+        pp = _qpk_append_cstr(pay, pp, to_i64("\nsha3=")); pp = _qpk_append_cstr(pay, pp, hex_p);
+        pp = _qpk_append_cstr(pay, pp, to_i64("\ndeps=")); pp = _qpk_append_cstr(pay, pp, deps_csv);
+        pp = _qpk_append_cstr(pay, pp, to_i64("\npub=")); when sig_sz > 0 { pp = _qpk_append_cstr(pay, pp, pub_nm); }
+        pp = _qpk_append_cstr(pay, pp, to_i64("\npk=")); when sig_sz > 0 { pp = _qpk_append_cstr(pay, pp, pk_hex); }
+        pp = _qpk_append_cstr(pay, pp, to_i64("\nsig=")); when sig_sz > 0 { pp = _qpk_append_cstr(pay, pp, sig_hex); }
+        pp = _qpk_append_cstr(pay, pp, to_i64("\npkg_len=")); pp = _qr_cat_u64(pay, pp, psz);
+        pp = _qpk_append_cstr(pay, pp, to_i64("\nmod_len=")); pp = _qr_cat_u64(pay, pp, msz);
+        pp = _qpk_append_cstr(pay, pp, to_i64("\nsig_len=")); pp = _qr_cat_u64(pay, pp, sig_sz);
+        pp = _qpk_append_cstr(pay, pp, to_i64("\n\n"));
         pp = _qpk_append_slice(pay, pp, pbuf, psz);
         pp = _qpk_append_slice(pay, pp, mbuf, msz);
         when sig_sz > 0 { pp = _qpk_append_slice(pay, pp, sig_buf, sig_sz); }
@@ -1234,7 +1234,7 @@ process _qpk_cmd_publish(int64 cli) -> int64 {
         int64 st = VirtualAlloc(0, 16, 12288, 4);
         int64 rl = VirtualAlloc(0, 16, 12288, 4);
         int64 tok = pe_get_u64(cli, 136);
-        int64 hrc = qr_http_request(remote_url, "POST", "/v1/publish", tok, pay, pp, rbuf, 4096, st, rl);
+        int64 hrc = qr_http_request(remote_url, to_i64("POST"), to_i64("/v1/publish"), tok, pay, pp, rbuf, 4096, st, rl);
         int64 hcode = pe_get_u64(st, 0);
         when hrc != 0 || hcode != 200 {
             emit "[qpk] ERROR: Remote publish rejected (hrc="; emit hrc; emit " status="; emit hcode; emit ")\n";
@@ -1248,45 +1248,45 @@ process _qpk_cmd_publish(int64 cli) -> int64 {
     }
 
     int64 ib = VirtualAlloc(0, 65536, 12288, 4);
-    int64 isz = _qpk_read_file_all(".qpk_registry\\index.db", ib, 64000);
-    when isz < 0 { isz = _qpk_append_cstr(ib, 0, "# QPK_REGISTRY_INDEX_V1\n"); }
+    int64 isz = _qpk_read_file_all(to_i64(".qpk_registry\\index.db"), ib, 64000);
+    when isz < 0 { isz = _qpk_append_cstr(ib, 0, to_i64("# QPK_REGISTRY_INDEX_V1\n")); }
     int64 line = VirtualAlloc(0, 2048, 12288, 4);
-    int64 lp = _qpk_append_cstr(line, 0, "PKG|");
-    lp = _qpk_append_cstr(line, lp, pname); lp = _qpk_append_cstr(line, lp, "|");
-    lp = _qpk_append_cstr(line, lp, pver); lp = _qpk_append_cstr(line, lp, "|");
+    int64 lp = _qpk_append_cstr(line, 0, to_i64("PKG|"));
+    lp = _qpk_append_cstr(line, lp, pname); lp = _qpk_append_cstr(line, lp, to_i64("|"));
+    lp = _qpk_append_cstr(line, lp, pver); lp = _qpk_append_cstr(line, lp, to_i64("|"));
     when _qpk_contains(ib, isz, line, lp) == 1 {
         emit "[qpk] ERROR: Version already published in registry\n"; yield 1;
     }
-    CreateDirectoryA(".qpk_registry", 0);
-    CreateDirectoryA(".qpk_registry\\store", 0);
+    CreateDirectoryA(to_i64(".qpk_registry"), 0);
+    CreateDirectoryA(to_i64(".qpk_registry\\store"), 0);
     int64 sdir = VirtualAlloc(0, 512, 12288, 4);
-    int64 dp = _qpk_append_cstr(sdir, 0, ".qpk_registry\\store\\");
-    dp = _qpk_append_cstr(sdir, dp, pname); dp = _qpk_append_cstr(sdir, dp, "-"); _qpk_append_cstr(sdir, dp, pver);
+    int64 dp = _qpk_append_cstr(sdir, 0, to_i64(".qpk_registry\\store\\"));
+    dp = _qpk_append_cstr(sdir, dp, pname); dp = _qpk_append_cstr(sdir, dp, to_i64("-")); _qpk_append_cstr(sdir, dp, pver);
     CreateDirectoryA(sdir, 0);
     int64 dst_pkg = VirtualAlloc(0, 512, 12288, 4);
     int64 dst_mod = VirtualAlloc(0, 512, 12288, 4);
-    dp = _qpk_append_cstr(dst_pkg, 0, sdir); _qpk_append_cstr(dst_pkg, dp, "\\qadav.pkg");
-    dp = _qpk_append_cstr(dst_mod, 0, sdir); dp = _qpk_append_cstr(dst_mod, dp, "\\"); dp = _qpk_append_cstr(dst_mod, dp, pname); _qpk_append_cstr(dst_mod, dp, ".ydv");
-    when _qpk_copy_file("qadav.pkg", dst_pkg) != 0 || _qpk_copy_file(pentry, dst_mod) != 0 {
+    dp = _qpk_append_cstr(dst_pkg, 0, sdir); _qpk_append_cstr(dst_pkg, dp, to_i64("\\qadav.pkg"));
+    dp = _qpk_append_cstr(dst_mod, 0, sdir); dp = _qpk_append_cstr(dst_mod, dp, to_i64("\\")); dp = _qpk_append_cstr(dst_mod, dp, pname); _qpk_append_cstr(dst_mod, dp, to_i64(".ydv"));
+    when _qpk_copy_file(to_i64("qadav.pkg"), dst_pkg) != 0 || _qpk_copy_file(pentry, dst_mod) != 0 {
         emit "[qpk] ERROR: Failed copying package into store\n"; yield 2;
     }
     when sig_sz > 0 {
         int64 dst_sig = VirtualAlloc(0, 512, 12288, 4);
-        dp = _qpk_append_cstr(dst_sig, 0, sdir); _qpk_append_cstr(dst_sig, dp, "\\qadav.sig");
+        dp = _qpk_append_cstr(dst_sig, 0, sdir); _qpk_append_cstr(dst_sig, dp, to_i64("\\qadav.sig"));
         _qpk_write_file_all(dst_sig, sig_buf, sig_sz);
         VirtualFree(dst_sig, 0, 32768);
     }
-    lp = _qpk_append_cstr(line, lp, hex_p); lp = _qpk_append_cstr(line, lp, "|");
+    lp = _qpk_append_cstr(line, lp, hex_p); lp = _qpk_append_cstr(line, lp, to_i64("|"));
     lp = _qpk_append_cstr(line, lp, deps_csv);
     when sig_sz > 0 {
-        lp = _qpk_append_cstr(line, lp, "|"); lp = _qpk_append_cstr(line, lp, pub_nm);
-        lp = _qpk_append_cstr(line, lp, "|"); lp = _qpk_append_cstr(line, lp, pk_hex);
-        lp = _qpk_append_cstr(line, lp, "|"); lp = _qpk_append_cstr(line, lp, sig_hex);
+        lp = _qpk_append_cstr(line, lp, to_i64("|")); lp = _qpk_append_cstr(line, lp, pub_nm);
+        lp = _qpk_append_cstr(line, lp, to_i64("|")); lp = _qpk_append_cstr(line, lp, pk_hex);
+        lp = _qpk_append_cstr(line, lp, to_i64("|")); lp = _qpk_append_cstr(line, lp, sig_hex);
     }
     pe_set_byte(line, lp, 10); lp = lp + 1;
     when isz > 0 && pe_get_byte(ib, isz - 1) != 10 { pe_set_byte(ib, isz, 10); isz = isz + 1; }
     isz = _qpk_append_slice(ib, isz, line, lp);
-    _qpk_write_file_all(".qpk_registry\\index.db", ib, isz);
+    _qpk_write_file_all(to_i64(".qpk_registry\\index.db"), ib, isz);
     emit "[qpk] Published ";
     WriteFile(GetStdHandle(0 - 11), pname, _qpk_cstr_len(pname), wr, 0);
     emit "@"; WriteFile(GetStdHandle(0 - 11), pver, _qpk_cstr_len(pver), wr, 0);
@@ -1299,18 +1299,18 @@ process _qpk_cmd_registry(int64 cli) -> int64 {
     int64 wr = VirtualAlloc(0, 16, 12288, 4);
     int64 act = _qpk_pos(cli, 1);
     when act != 0 && _qpk_cstr_eq(act, "init") == 1 {
-        CreateDirectoryA(".qpk_registry", 0);
-        CreateDirectoryA(".qpk_registry\\store", 0);
+        CreateDirectoryA(to_i64(".qpk_registry"), 0);
+        CreateDirectoryA(to_i64(".qpk_registry\\store"), 0);
         int64 ei = VirtualAlloc(0, 64, 12288, 4);
-        int64 ep = _qpk_append_cstr(ei, 0, "# QPK_REGISTRY_INDEX_V1\n");
-        _qpk_write_file_all(".qpk_registry\\index.db", ei, ep);
+        int64 ep = _qpk_append_cstr(ei, 0, to_i64("# QPK_REGISTRY_INDEX_V1\n"));
+        _qpk_write_file_all(to_i64(".qpk_registry\\index.db"), ei, ep);
         VirtualFree(ei, 0, 32768); VirtualFree(wr, 0, 32768);
         emit "[qpk] Initialized local registry at .qpk_registry\\\n";
         yield 0;
     }
     when act != 0 && _qpk_cstr_eq(act, "list") == 1 {
         int64 ib = VirtualAlloc(0, 65536, 12288, 4);
-        int64 isz = _qpk_read_file_all(".qpk_registry\\index.db", ib, 65000);
+        int64 isz = _qpk_read_file_all(to_i64(".qpk_registry\\index.db"), ib, 65000);
         when isz < 0 { emit "[qpk] Missing .qpk_registry\\index.db (run 'qpk registry init')\n"; VirtualFree(ib, 0, 32768); VirtualFree(wr, 0, 32768); yield 2; }
         WriteFile(GetStdHandle(0 - 11), ib, isz, wr, 0);
         VirtualFree(ib, 0, 32768); VirtualFree(wr, 0, 32768);
@@ -1325,12 +1325,12 @@ process _qpk_cmd_registry(int64 cli) -> int64 {
         when rurl != 0 && pe_get_byte(rurl, 0) != 0 {
             int64 st = VirtualAlloc(0, 16, 12288, 4);
             int64 rl = VirtualAlloc(0, 16, 12288, 4);
-            int64 hrc = qr_http_request(rurl, "GET", "/v1/index", 0, 0, 0, sb, 130000, st, rl);
+            int64 hrc = qr_http_request(rurl, to_i64("GET"), to_i64("/v1/index"), 0, 0, 0, sb, 130000, st, rl);
             when hrc == 0 && pe_get_u64(st, 0) == 200 { ssz = pe_get_u64(rl, 0); }
             VirtualFree(st, 0, 32768); VirtualFree(rl, 0, 32768);
             when ssz < 0 { emit "[qpk] ERROR: Failed fetching remote registry index\n"; VirtualFree(sb, 0, 32768); VirtualFree(wr, 0, 32768); yield 2; }
         } otherwise {
-            ssz = _qpk_read_file_all(".qpk_registry\\index.db", sb, 130000);
+            ssz = _qpk_read_file_all(to_i64(".qpk_registry\\index.db"), sb, 130000);
             when ssz < 0 { emit "[qpk] Missing .qpk_registry\\index.db\n"; VirtualFree(sb, 0, 32768); VirtualFree(wr, 0, 32768); yield 2; }
         }
         int64 ql = _qpk_cstr_len(q);
@@ -1369,15 +1369,15 @@ process _qpk_cmd_install(int64 cli, int64 sub) -> int64 {
     }
     int64 wr = VirtualAlloc(0, 16, 12288, 4);
     int64 pbuf = VirtualAlloc(0, 65536, 12288, 4);
-    int64 psz = _qpk_read_file_all("qadav.pkg", pbuf, 65000);
+    int64 psz = _qpk_read_file_all(to_i64("qadav.pkg"), pbuf, 65000);
     when psz < 0 { emit "[qpk] Missing qadav.pkg\n"; VirtualFree(wr, 0, 32768); VirtualFree(pbuf, 0, 32768); yield 2; }
     int64 entry_buf = VirtualAlloc(0, 256, 12288, 4);
-    when _qpk_read_kv(pbuf, psz, "entry", entry_buf) <= 0 { _qpk_append_cstr(entry_buf, 0, "src/main.ydv"); }
+    when _qpk_read_kv(pbuf, psz, "entry", entry_buf) <= 0 { _qpk_append_cstr(entry_buf, 0, to_i64("src/main.ydv")); }
     when _qpk_is_safe_path(entry_buf, _qpk_cstr_len(entry_buf)) == 0 {
         emit "[qpk] SECURITY ERROR: Unsafe entry path in qadav.pkg\n"; yield 4;
     }
     int64 root_hex = VirtualAlloc(0, 128, 12288, 4);
-    when _qpk_sha3_two_files("qadav.pkg", entry_buf, root_hex) != 0 {
+    when _qpk_sha3_two_files(to_i64("qadav.pkg"), entry_buf, root_hex) != 0 {
         emit "[qpk] Missing entry source file\n"; yield 2;
     }
     int64 res_names = VirtualAlloc(0, 16384, 12288, 4);
@@ -1391,15 +1391,15 @@ process _qpk_cmd_install(int64 cli, int64 sub) -> int64 {
     when rurl != 0 && pe_get_byte(rurl, 0) != 0 {
         int64 st = VirtualAlloc(0, 16, 12288, 4);
         int64 rl = VirtualAlloc(0, 16, 12288, 4);
-        int64 hrc = qr_http_request(rurl, "GET", "/v1/index", 0, 0, 0, ib, 130000, st, rl);
+        int64 hrc = qr_http_request(rurl, to_i64("GET"), to_i64("/v1/index"), 0, 0, 0, ib, 130000, st, rl);
         when hrc == 0 && pe_get_u64(st, 0) == 200 { isz = pe_get_u64(rl, 0); }
         VirtualFree(st, 0, 32768); VirtualFree(rl, 0, 32768);
-        when isz <= 0 || _qpk_mem_eq(ib, 23, "# QPK_REGISTRY_INDEX_V1", 23) == 0 {
+        when isz <= 0 || _qpk_mem_eq(ib, 23, to_i64("# QPK_REGISTRY_INDEX_V1"), 23) == 0 {
             emit "[qpk] ERROR: Invalid or unreachable remote registry index\n";
             yield 2;
         }
     } otherwise {
-        isz = _qpk_read_file_all(".qpk_registry\\index.db", ib, 130000);
+        isz = _qpk_read_file_all(to_i64(".qpk_registry\\index.db"), ib, 130000);
     }
     when isz > 0 {
         int64 rrc = _qpk_resolve_all_from_pkg(pbuf, psz, ib, isz, res_names, res_vers, res_sha, res_deps, res_cnt_p);
@@ -1414,7 +1414,7 @@ process _qpk_cmd_install(int64 cli, int64 sub) -> int64 {
         } otherwise {
             _qpk_snapshot_rollback();
             _qpk_write_lock_v2(root_hex, res_names, res_vers, res_sha, rcnt, req_sig);
-            _qpk_write_tx_state("COMMITTED|install\n");
+            _qpk_write_tx_state(to_i64("COMMITTED|install\n"));
         }
     } otherwise {
         _qpk_write_lock_v2(root_hex, res_names, res_vers, res_sha, rcnt, req_sig);
@@ -1430,24 +1430,24 @@ process _qpk_cmd_rollback() -> int64 {
         emit "[qpk] ERROR: No rollback snapshot available (.qpk/rollback/prev)\n";
         yield 2;
     }
-    _qpk_clean_subdir(".qpk\\staging", ".qpk\\staging", 12);
-    _qpk_write_tx_state("ROLLED_BACK|rollback\n");
+    _qpk_clean_subdir(to_i64(".qpk\\staging"), to_i64(".qpk\\staging"), 12);
+    _qpk_write_tx_state(to_i64("ROLLED_BACK|rollback\n"));
     emit "[qpk] Rolled back to previous package state\n";
     yield 0;
 }
 
 process _qpk_cmd_recover() -> int64 {
     when _qpk_tx_is_in_progress() == 0 {
-        _qpk_clean_subdir(".qpk\\staging", ".qpk\\staging", 12);
+        _qpk_clean_subdir(to_i64(".qpk\\staging"), to_i64(".qpk\\staging"), 12);
         emit "[qpk] No interrupted transaction to recover\n";
         yield 0;
     }
-    _qpk_clean_subdir(".qpk\\staging", ".qpk\\staging", 12);
+    _qpk_clean_subdir(to_i64(".qpk\\staging"), to_i64(".qpk\\staging"), 12);
     when _qpk_restore_rollback() != 0 {
-        _qpk_clean_subdir(".qpk\\deps", ".qpk\\deps", 9);
-        DeleteFileA("qadav.lock");
+        _qpk_clean_subdir(to_i64(".qpk\\deps"), to_i64(".qpk\\deps"), 9);
+        DeleteFileA(to_i64("qadav.lock"));
     }
-    _qpk_write_tx_state("ROLLED_BACK|recover\n");
+    _qpk_write_tx_state(to_i64("ROLLED_BACK|recover\n"));
     emit "[qpk] Recovered interrupted installation and restored safe state\n";
     yield 0;
 }
@@ -1459,23 +1459,23 @@ process _qpk_cmd_verify(int64 cli) -> int64 {
     }
     int64 req_sig = pe_get_u64(cli, 152);
     int64 pbuf = VirtualAlloc(0, 65536, 12288, 4);
-    int64 psz = _qpk_read_file_all("qadav.pkg", pbuf, 65000);
+    int64 psz = _qpk_read_file_all(to_i64("qadav.pkg"), pbuf, 65000);
     when psz < 0 { emit "[qpk] Missing qadav.pkg\n"; VirtualFree(pbuf, 0, 32768); yield 2; }
     int64 entry_buf = VirtualAlloc(0, 256, 12288, 4);
-    when _qpk_read_kv(pbuf, psz, "entry", entry_buf) <= 0 { _qpk_append_cstr(entry_buf, 0, "src/main.ydv"); }
+    when _qpk_read_kv(pbuf, psz, "entry", entry_buf) <= 0 { _qpk_append_cstr(entry_buf, 0, to_i64("src/main.ydv")); }
     when _qpk_is_safe_path(entry_buf, _qpk_cstr_len(entry_buf)) == 0 {
         emit "[qpk] SECURITY ERROR: Unsafe entry path in qadav.pkg\n";
         VirtualFree(pbuf, 0, 32768); VirtualFree(entry_buf, 0, 32768);
         yield 4;
     }
     int64 hex_cur = VirtualAlloc(0, 128, 12288, 4);
-    when _qpk_sha3_two_files("qadav.pkg", entry_buf, hex_cur) != 0 {
+    when _qpk_sha3_two_files(to_i64("qadav.pkg"), entry_buf, hex_cur) != 0 {
         emit "[qpk] Missing entry source file\n";
         VirtualFree(pbuf, 0, 32768); VirtualFree(entry_buf, 0, 32768); VirtualFree(hex_cur, 0, 32768);
         yield 2;
     }
     int64 lbuf = VirtualAlloc(0, 32768, 12288, 4);
-    int64 lsz = _qpk_read_file_all("qadav.lock", lbuf, 32700);
+    int64 lsz = _qpk_read_file_all(to_i64("qadav.lock"), lbuf, 32700);
     when lsz < 0 {
         emit "[qpk] Missing qadav.lock\n";
         VirtualFree(pbuf, 0, 32768); VirtualFree(entry_buf, 0, 32768); VirtualFree(hex_cur, 0, 32768); VirtualFree(lbuf, 0, 32768);
@@ -1483,18 +1483,18 @@ process _qpk_cmd_verify(int64 cli) -> int64 {
     }
 
     // Downgrade prevention: if lockfile was created under --require-signed, enforce signatures even if caller omits flag
-    when _qpk_contains(lbuf, lsz, "require_signed=1", 16) == 1 { req_sig = 1; }
+    when _qpk_contains(lbuf, lsz, to_i64("require_signed=1"), 16) == 1 { req_sig = 1; }
 
     int64 ok = 1;
     int64 root_off = -1;
-    when _qpk_contains(lbuf, lsz, "root_sha3_256=", 14) == 1 {
+    when _qpk_contains(lbuf, lsz, to_i64("root_sha3_256="), 14) == 1 {
         int64 p = 0;
         cycle p + 14 + 64 <= lsz {
-            when _qpk_mem_eq(lbuf + p, 14, "root_sha3_256=", 14) == 1 { root_off = p + 14; break; }
+            when _qpk_mem_eq(lbuf + p, 14, to_i64("root_sha3_256="), 14) == 1 { root_off = p + 14; break; }
             p = p + 1;
         }
     } otherwise {
-        when lsz >= 73 && _qpk_mem_eq(lbuf, 9, "sha3_256=", 9) == 1 { root_off = 9; }
+        when lsz >= 73 && _qpk_mem_eq(lbuf, 9, to_i64("sha3_256="), 9) == 1 { root_off = 9; }
     }
     when root_off < 0 || _qpk_mem_eq(lbuf + root_off, 64, hex_cur, 64) == 0 { ok = 0; }
 
@@ -1535,15 +1535,15 @@ process _qpk_cmd_verify(int64 cli) -> int64 {
                         _qpk_append_cstr(seen_names + (seen_cnt * 256), 0, nm);
                         _qpk_append_cstr(seen_vers + (seen_cnt * 256), 0, vr);
                         seen_cnt = seen_cnt + 1;
-                        int64 pp = _qpk_append_cstr(cpkg, 0, ".qpk\\cache\\");
-                        pp = _qpk_append_cstr(cpkg, pp, nm); pp = _qpk_append_cstr(cpkg, pp, "-"); pp = _qpk_append_cstr(cpkg, pp, vr); _qpk_append_cstr(cpkg, pp, "\\qadav.pkg");
-                        pp = _qpk_append_cstr(cmod, 0, ".qpk\\cache\\");
-                        pp = _qpk_append_cstr(cmod, pp, nm); pp = _qpk_append_cstr(cmod, pp, "-"); pp = _qpk_append_cstr(cmod, pp, vr);
-                        pp = _qpk_append_cstr(cmod, pp, "\\"); pp = _qpk_append_cstr(cmod, pp, nm); _qpk_append_cstr(cmod, pp, ".ydv");
-                        pp = _qpk_append_cstr(csig, 0, ".qpk\\cache\\");
-                        pp = _qpk_append_cstr(csig, pp, nm); pp = _qpk_append_cstr(csig, pp, "-"); pp = _qpk_append_cstr(csig, pp, vr); _qpk_append_cstr(csig, pp, "\\qadav.sig");
-                        pp = _qpk_append_cstr(dmod, 0, ".qpk\\deps\\"); pp = _qpk_append_cstr(dmod, pp, nm); _qpk_append_cstr(dmod, pp, ".ydv");
-                        pp = _qpk_append_cstr(dsig, 0, ".qpk\\deps\\"); pp = _qpk_append_cstr(dsig, pp, nm); _qpk_append_cstr(dsig, pp, ".sig");
+                        int64 pp = _qpk_append_cstr(cpkg, 0, to_i64(".qpk\\cache\\"));
+                        pp = _qpk_append_cstr(cpkg, pp, nm); pp = _qpk_append_cstr(cpkg, pp, to_i64("-")); pp = _qpk_append_cstr(cpkg, pp, vr); _qpk_append_cstr(cpkg, pp, to_i64("\\qadav.pkg"));
+                        pp = _qpk_append_cstr(cmod, 0, to_i64(".qpk\\cache\\"));
+                        pp = _qpk_append_cstr(cmod, pp, nm); pp = _qpk_append_cstr(cmod, pp, to_i64("-")); pp = _qpk_append_cstr(cmod, pp, vr);
+                        pp = _qpk_append_cstr(cmod, pp, to_i64("\\")); pp = _qpk_append_cstr(cmod, pp, nm); _qpk_append_cstr(cmod, pp, to_i64(".ydv"));
+                        pp = _qpk_append_cstr(csig, 0, to_i64(".qpk\\cache\\"));
+                        pp = _qpk_append_cstr(csig, pp, nm); pp = _qpk_append_cstr(csig, pp, to_i64("-")); pp = _qpk_append_cstr(csig, pp, vr); _qpk_append_cstr(csig, pp, to_i64("\\qadav.sig"));
+                        pp = _qpk_append_cstr(dmod, 0, to_i64(".qpk\\deps\\")); pp = _qpk_append_cstr(dmod, pp, nm); _qpk_append_cstr(dmod, pp, to_i64(".ydv"));
+                        pp = _qpk_append_cstr(dsig, 0, to_i64(".qpk\\deps\\")); pp = _qpk_append_cstr(dsig, pp, nm); _qpk_append_cstr(dsig, pp, to_i64(".sig"));
 
                         when _qpk_sha3_two_files(cpkg, cmod, dsha) != 0 || _qpk_mem_eq(dsha, 64, esha, 64) == 0 {
                             ok = 0;
@@ -1573,7 +1573,7 @@ process _qpk_cmd_verify(int64 cli) -> int64 {
     }
     when ok == 1 {
         int64 ibv = VirtualAlloc(0, 65536, 12288, 4);
-        int64 ibsz = _qpk_read_file_all(".qpk_registry\\index.db", ibv, 65000);
+        int64 ibsz = _qpk_read_file_all(to_i64(".qpk_registry\\index.db"), ibv, 65000);
         when ibsz > 0 {
             int64 rn2 = VirtualAlloc(0, 16384, 12288, 4);
             int64 rv2 = VirtualAlloc(0, 16384, 12288, 4);
@@ -1646,13 +1646,13 @@ process main() -> int64 {
     int64 wr = VirtualAlloc(0, 16, 12288, 4);
 
     when _qpk_cstr_eq(sub, "clean") == 1 {
-        DeleteFileA("qadav.lock");
+        DeleteFileA(to_i64("qadav.lock"));
         emit "[qpk] Cleaned qadav.lock\n";
         yield 0;
     }
     when _qpk_cstr_eq(sub, "cache") == 1 {
         when arg2 != 0 && _qpk_cstr_eq(arg2, "clean") == 1 {
-            int64 rcnt_c = _qpk_clean_subdir(".qpk\\cache", ".qpk\\cache", 10);
+            int64 rcnt_c = _qpk_clean_subdir(to_i64(".qpk\\cache"), to_i64(".qpk\\cache"), 10);
             when rcnt_c == -2 { emit "[qpk] ERROR: Missing kernel32 directory APIs\n"; yield 2; }
             when rcnt_c < 0 { emit "[qpk] SECURITY ERROR: Unsafe cache path rejected\n"; yield 4; }
             emit "[qpk] Cache cleaned (removed entries="; emit rcnt_c; emit ")\n";
@@ -1675,9 +1675,9 @@ process main() -> int64 {
     when _qpk_cstr_eq(sub, "verify") == 1 { yield _qpk_cmd_verify(cli); }
 
     when _qpk_cstr_eq(sub, "init") == 1 {
-        CreateDirectoryA(".qpk", 0);
-        CreateDirectoryA(".qpk\\deps", 0);
-        int64 h_ex_pkg = CreateFileA("qadav.pkg", 0 - 2147483648, 1, 0, 3, 128, 0);
+        CreateDirectoryA(to_i64(".qpk"), 0);
+        CreateDirectoryA(to_i64(".qpk\\deps"), 0);
+        int64 h_ex_pkg = CreateFileA(to_i64("qadav.pkg"), 0 - 2147483648, 1, 0, 3, 128, 0);
         when h_ex_pkg != (0 - 1) && h_ex_pkg != 0 {
             CloseHandle(h_ex_pkg);
             VirtualFree(wr, 0, 32768);
@@ -1685,24 +1685,24 @@ process main() -> int64 {
             yield 0;
         }
         int64 pkg_n = VirtualAlloc(0, 256, 12288, 4);
-        when arg2 == 0 { _qpk_append_cstr(pkg_n, 0, "my_qadav_app"); }
+        when arg2 == 0 { _qpk_append_cstr(pkg_n, 0, to_i64("my_qadav_app")); }
         otherwise { _qpk_append_cstr(pkg_n, 0, arg2); }
         when _qpk_safe_pkg_name(pkg_n) == 0 {
             VirtualFree(pkg_n, 0, 32768); VirtualFree(wr, 0, 32768);
             emit "[qpk] SECURITY ERROR: Invalid package name\n"; yield 4;
         }
-        CreateDirectoryA("src", 0);
+        CreateDirectoryA(to_i64("src"), 0);
         int64 man = VirtualAlloc(0, 1024, 12288, 4);
-        int64 p = _qpk_append_cstr(man, 0, "name = \"");
+        int64 p = _qpk_append_cstr(man, 0, to_i64("name = \""));
         p = _qpk_append_cstr(man, p, pkg_n);
-        p = _qpk_append_cstr(man, p, "\"\nversion = \"0.1.0\"\nentry = \"src/main.ydv\"\n");
-        _qpk_write_file_all("qadav.pkg", man, p);
-        int64 h_ex_main = CreateFileA("src\\main.ydv", 0 - 2147483648, 1, 0, 3, 128, 0);
+        p = _qpk_append_cstr(man, p, to_i64("\"\nversion = \"0.1.0\"\nentry = \"src/main.ydv\"\n"));
+        _qpk_write_file_all(to_i64("qadav.pkg"), man, p);
+        int64 h_ex_main = CreateFileA(to_i64("src\\main.ydv"), 0 - 2147483648, 1, 0, 3, 128, 0);
         when h_ex_main != (0 - 1) && h_ex_main != 0 {
             CloseHandle(h_ex_main);
         } otherwise {
             text msrc = "process main() -> int64 {\n    emit \"Hello from Qadav Package!\\n\";\n    yield 0;\n}\n";
-            _qpk_write_file_all("src\\main.ydv", msrc, _qpk_cstr_len(msrc));
+            _qpk_write_file_all(to_i64("src\\main.ydv"), to_i64(msrc), _qpk_cstr_len(to_i64(msrc)));
         }
         VirtualFree(pkg_n, 0, 32768); VirtualFree(man, 0, 32768); VirtualFree(wr, 0, 32768);
         emit "[qpk] Initialized qadav.pkg and src/main.ydv\n";
@@ -1710,18 +1710,18 @@ process main() -> int64 {
     }
     when _qpk_cstr_eq(sub, "info") == 1 {
         int64 pbuf = VirtualAlloc(0, 65536, 12288, 4);
-        int64 psz = _qpk_read_file_all("qadav.pkg", pbuf, 65000);
+        int64 psz = _qpk_read_file_all(to_i64("qadav.pkg"), pbuf, 65000);
         when psz < 0 { emit "[qpk] Missing qadav.pkg\n"; yield 2; }
         emit "[qpk] qadav.pkg:\n";
         WriteFile(GetStdHandle(0 - 11), pbuf, psz, wr, 0);
-        int64 hl_i = CreateFileA("qadav.lock", 0 - 2147483648, 1, 0, 3, 128, 0);
+        int64 hl_i = CreateFileA(to_i64("qadav.lock"), 0 - 2147483648, 1, 0, 3, 128, 0);
         when hl_i == (0 - 1) { emit "[qpk] lock: MISSING\n"; } otherwise { CloseHandle(hl_i); emit "[qpk] lock: PRESENT\n"; }
         VirtualFree(pbuf, 0, 32768);
         yield 0;
     }
     when _qpk_cstr_eq(sub, "tree") == 1 {
         int64 tbuf = VirtualAlloc(0, 65536, 12288, 4);
-        int64 tsz = _qpk_read_file_all("qadav.pkg", tbuf, 65500);
+        int64 tsz = _qpk_read_file_all(to_i64("qadav.pkg"), tbuf, 65500);
         when tsz < 0 { emit "[qpk] Missing qadav.pkg\n"; yield 2; }
         emit "qadav.pkg\n";
         int64 ti = 0; int64 dcnt = 0;
@@ -1743,14 +1743,14 @@ process main() -> int64 {
         when arg2 == 0 { emit "Usage: qpk add <pkg_name> [constraint]\n"; yield 1; }
         when _qpk_safe_pkg_name(arg2) == 0 { emit "[qpk] SECURITY ERROR: Invalid package name\n"; yield 4; }
         int64 req_b = VirtualAlloc(0, 256, 12288, 4);
-        when arg3 == 0 { _qpk_append_cstr(req_b, 0, "*"); }
+        when arg3 == 0 { _qpk_append_cstr(req_b, 0, to_i64("*")); }
         otherwise { _qpk_append_cstr(req_b, 0, arg3); }
         SemVer probe = record_init SemVer { major = 1, minor = 0, patch = 0, has_pre = 0, pre_hash = 0, pre_num = 0, valid = 1 };
         when semver_matches(probe, req_b, _qpk_cstr_len(req_b)) == -1 {
             emit "[qpk] ERROR: Invalid SemVer constraint\n"; yield 4;
         }
         int64 abuf = VirtualAlloc(0, 65536, 12288, 4);
-        int64 asz = _qpk_read_file_all("qadav.pkg", abuf, 65000);
+        int64 asz = _qpk_read_file_all(to_i64("qadav.pkg"), abuf, 65000);
         when asz < 0 { emit "[qpk] Missing qadav.pkg\n"; yield 2; }
         int64 ai = 0; int64 found = 0;
         cycle ai < asz {
@@ -1762,12 +1762,12 @@ process main() -> int64 {
         when found == 1 { emit "[qpk] Dependency already present\n"; VirtualFree(abuf, 0, 32768); yield 0; }
         int64 ap = asz;
         when ap > 0 && pe_get_byte(abuf, ap - 1) != 10 { pe_set_byte(abuf, ap, 10); ap = ap + 1; }
-        ap = _qpk_append_cstr(abuf, ap, "dep.");
+        ap = _qpk_append_cstr(abuf, ap, to_i64("dep."));
         ap = _qpk_append_cstr(abuf, ap, arg2);
-        ap = _qpk_append_cstr(abuf, ap, " = \"");
+        ap = _qpk_append_cstr(abuf, ap, to_i64(" = \""));
         ap = _qpk_append_cstr(abuf, ap, req_b);
-        ap = _qpk_append_cstr(abuf, ap, "\"\n");
-        _qpk_write_file_all("qadav.pkg", abuf, ap);
+        ap = _qpk_append_cstr(abuf, ap, to_i64("\"\n"));
+        _qpk_write_file_all(to_i64("qadav.pkg"), abuf, ap);
         VirtualFree(abuf, 0, 32768);
         emit "[qpk] Added dependency to qadav.pkg\n";
         yield 0;
@@ -1777,7 +1777,7 @@ process main() -> int64 {
         when _qpk_safe_pkg_name(arg2) == 0 { emit "[qpk] SECURITY ERROR: Invalid package name\n"; yield 4; }
         int64 rbuf = VirtualAlloc(0, 65536, 12288, 4);
         int64 obuf = VirtualAlloc(0, 65536, 12288, 4);
-        int64 rsz = _qpk_read_file_all("qadav.pkg", rbuf, 65000);
+        int64 rsz = _qpk_read_file_all(to_i64("qadav.pkg"), rbuf, 65000);
         when rsz < 0 { emit "[qpk] Missing qadav.pkg\n"; yield 2; }
         int64 ri = 0; int64 op = 0; int64 removed = 0;
         cycle ri < rsz {
@@ -1793,7 +1793,7 @@ process main() -> int64 {
             }
         }
         when removed == 0 { emit "[qpk] Dependency not found\n"; VirtualFree(rbuf, 0, 32768); VirtualFree(obuf, 0, 32768); yield 1; }
-        _qpk_write_file_all("qadav.pkg", obuf, op);
+        _qpk_write_file_all(to_i64("qadav.pkg"), obuf, op);
         VirtualFree(rbuf, 0, 32768); VirtualFree(obuf, 0, 32768);
         emit "[qpk] Removed dependency from qadav.pkg\n";
         yield 0;
