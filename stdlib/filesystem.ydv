@@ -216,9 +216,13 @@ process fs_read_bytes_into⦅text path ⸴ int64 dst_buf ⸴ int64 max_bytes⦆ 
     int64 h ↦ CreateFileA⦅path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
     int64 sz ↦ GetFileSize⦅h ⸴ 0⦆ ·
-    when sz ≡ 4294967295 ∨ sz ≼ 0 ∨ sz ≻ max_bytes ⟦
+    when sz ≡ 4294967295 ∨ sz ≺ 0 ∨ sz ≻ max_bytes ⟦
         CloseHandle⦅h⦆ ·
         yield 0 ⊖ 1 ·
+    ⟧
+    when sz ≡ 0 ⟦
+        CloseHandle⦅h⦆ ·
+        yield 0 ·
     ⟧
     int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
     when nr ≡ 0 ⟦
@@ -255,7 +259,20 @@ process fs_read_bytes⦅text path ⸴ int64 max_bytes ⸴ int64 out_len_ptr⦆ �
     int64 h ↦ CreateFileA⦅path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ (0 ⊖ 1) ⟦ yield 0 · ⟧
     int64 sz ↦ GetFileSize⦅h ⸴ 0⦆ ·
-    when sz ≡ 4294967295 ∨ sz ≼ 0 ∨ sz ≻ max_bytes ⟦ CloseHandle⦅h⦆ · yield 0 · ⟧
+    when sz ≡ 4294967295 ∨ sz ≺ 0 ∨ sz ≻ max_bytes ⟦ CloseHandle⦅h⦆ · yield 0 · ⟧
+    when sz ≡ 0 ⟦
+        CloseHandle⦅h⦆ ·
+        int64 ebuf ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+        when ebuf ≡ 0 ⟦ yield 0 · ⟧
+        pe_set_byte⦅ebuf ⸴ 0 ⸴ 0⦆ ·
+        when out_len_ptr ≠ 0 ⟦
+            pe_set_byte⦅out_len_ptr ⸴ 0 ⸴ 0⦆ ·
+            pe_set_byte⦅out_len_ptr ⸴ 1 ⸴ 0⦆ ·
+            pe_set_byte⦅out_len_ptr ⸴ 2 ⸴ 0⦆ ·
+            pe_set_byte⦅out_len_ptr ⸴ 3 ⸴ 0⦆ ·
+        ⟧
+        yield ebuf ·
+    ⟧
     int64 buf ↦ VirtualAlloc⦅0 ⸴ sz ⊕ 16 ⸴ 12288 ⸴ 4⦆ ·
     when buf ≡ 0 ⟦ CloseHandle⦅h⦆ · yield 0 · ⟧
     int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·

@@ -1,0 +1,549 @@
+// tests/test_stdlib_audit_mission3.ydv
+// Mission 3 Comprehensive Standard Library Audit & Regression Suite
+// Covers normal, empty, boundary, invalid, large, cleanup/RSS, and cross-module scenarios.
+
+import io ·
+import option ·
+import result ·
+import iterator ·
+import vec ·
+import set ·
+import collections ·
+import collections_rt ·
+import map ·
+import string ·
+import time ·
+import filesystem ·
+import csv ·
+import json ·
+import http ·
+import codec ·
+import memory ·
+import automem ·
+import concurrency ·
+import sort ·
+import graph ·
+import math ·
+import linear_algebra ·
+import statistics ·
+import semver ·
+import tensor_ir ·
+import avx2_ai ·
+import ai_ir ·
+import memory_ai ·
+import quantum_ai ·
+import quantum_neutral ·
+import dist_sched ·
+import unified_lcm ·
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @LoadLibraryA(i64)
+declare i64 @GetProcAddress(i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _audit_rss_kb⦅⦆ → int64 ⟦
+    int64 k32 ↦ LoadLibraryA⦅"kernel32.dll"⦆ ·
+    when k32 ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 p_cur ↦ GetProcAddress⦅k32 ⸴ "GetCurrentProcess"⦆ ·
+    int64 p_pmi ↦ GetProcAddress⦅k32 ⸴ "K32GetProcessMemoryInfo"⦆ ·
+    when p_cur ≡ 0 ∨ p_pmi ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ 128 ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    pe_set_u32⦅buf ⸴ 0 ⸴ 72⦆ ·
+    int64 h ↦ call_ptr⦅p_cur ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ ·
+    int64 ok ↦ call_ptr⦅p_pmi ⸴ h ⸴ buf ⸴ 72 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ ·
+    int64 ws ↦ 0 ·
+    when ok ≠ 0 ⟦
+        ws ← pe_get_u64⦅buf ⸴ 16⦆ ⊘ 1024 ·
+    ⟧
+    VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+    yield ws ·
+⟧
+
+process _audit_cstr_contains⦅text hay ⸴ text needle⦆ → int64 ⟦
+    when str_find_fast⦅hay ⸴ needle⦆ ≽ 0 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process _audit_text_eq⦅text a ⸴ text b⦆ → int64 ⟦
+    when text_equals⦅a ⸴ b⦆ ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process _audit_alloc_i64_buf⦅int64 n⦆ → array<int64> ⟦
+    int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 data ↦ VirtualAlloc⦅0 ⸴ (n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ ·
+    pe_set_u64⦅hdr ⸴ 8 ⸴ n⦆ ·
+    pe_set_u64⦅hdr ⸴ 16 ⸴ n⦆ ·
+    yield hdr ·
+⟧
+
+process _audit_free_i64_buf⦅array<int64> arr⦆ → int64 ⟦
+    int64 hdr ↦ arr ·
+    when hdr ≠ 0 ⟦
+        int64 data ↦ pe_get_u64⦅hdr ⸴ 0⦆ ·
+        when data ≠ 0 ⟦ VirtualFree⦅data ⸴ 0 ⸴ 32768⦆ · ⟧
+        VirtualFree⦅hdr ⸴ 0 ⸴ 32768⦆ ·
+    ⟧
+    yield 0 ·
+⟧
+
+process _audit_alloc_f64_buf⦅int64 n⦆ → array<float64> ⟦
+    int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 data ↦ VirtualAlloc⦅0 ⸴ (n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ ·
+    pe_set_u64⦅hdr ⸴ 8 ⸴ n⦆ ·
+    pe_set_u64⦅hdr ⸴ 16 ⸴ n⦆ ·
+    yield hdr ·
+⟧
+
+process _audit_free_f64_buf⦅array<float64> arr⦆ → int64 ⟦
+    int64 hdr ↦ arr ·
+    when hdr ≠ 0 ⟦
+        int64 data ↦ pe_get_u64⦅hdr ⸴ 0⦆ ·
+        when data ≠ 0 ⟦ VirtualFree⦅data ⸴ 0 ⸴ 32768⦆ · ⟧
+        VirtualFree⦅hdr ⸴ 0 ⸴ 32768⦆ ·
+    ⟧
+    yield 0 ·
+⟧
+
+process _chk⦅int64 cond ⸴ text name ⸴ int64 fails_in⦆ → int64 ⟦
+    when cond ≡ 0 ⟦
+        emit_text_val⦅text_concat⦅"FAIL: " ⸴ name⦆⦆ ·
+        yield fails_in ⊕ 1 ·
+    ⟧
+    yield fails_in ·
+⟧
+
+process _test_sec_a⦅int64 int64_min⦆ → int64 ⟦
+    int64 fails ↦ 0 ·
+    Option<int64> o_some ↦ variant_init Option<int64> ⦅ Some ↦ 42 ⦆ ·
+    Option<int64> o_none ↦ variant_init Option<int64> ⦅ None ⦆ ·
+    fails ← _chk⦅opt_is_some<int64>⦅o_some⦆ ≡ 1 ∧ opt_is_none<int64>⦅o_none⦆ ≡ 1 ⸴ "option_flags" ⸴ fails⦆ ·
+    fails ← _chk⦅opt_unwrap_or<int64>⦅o_some ⸴ 9⦆ ≡ 42 ∧ opt_unwrap_or<int64>⦅o_none ⸴ 9⦆ ≡ 9 ⸴ "option_unwrap" ⸴ fails⦆ ·
+
+    Result<int64 ⸴ int64> r_ok ↦ variant_init Result<int64 ⸴ int64> ⦅ Ok ↦ 77 ⦆ ·
+    Result<int64 ⸴ int64> r_err ↦ variant_init Result<int64 ⸴ int64> ⦅ Err ↦ 0 ⊖ 5 ⦆ ·
+    fails ← _chk⦅res_is_ok<int64 ⸴ int64>⦅r_ok⦆ ≡ 1 ∧ res_is_err<int64 ⸴ int64>⦅r_err⦆ ≡ 1 ⸴ "result_flags" ⸴ fails⦆ ·
+    fails ← _chk⦅res_unwrap_or<int64 ⸴ int64>⦅r_err ⸴ 13⦆ ≡ 13 ⸴ "result_unwrap" ⸴ fails⦆ ·
+
+    array<int64> it_arr ↦ [10 ⸴ 0 ⊖ 3 ⸴ 25 ⸴ 10 ⸴ 8] ·
+    fails ← _chk⦅iter_contains<int64>⦅it_arr ⸴ 25⦆ ≡ 1 ∧ iter_contains<int64>⦅it_arr ⸴ 99⦆ ≡ 0 ⸴ "iter_contains" ⸴ fails⦆ ·
+    fails ← _chk⦅iter_count_eq<int64>⦅it_arr ⸴ 10⦆ ≡ 2 ⸴ "iter_count_eq" ⸴ fails⦆ ·
+    fails ← _chk⦅iter_sum_i64⦅it_arr⦆ ≡ 50 ∧ iter_min_i64⦅it_arr⦆ ≡ (0 ⊖ 3) ∧ iter_max_i64⦅it_arr⦆ ≡ 25 ⸴ "iter_stats" ⸴ fails⦆ ·
+
+    Vec<int64> v ↦ vec_new<int64>⦅⦆ ·
+    fails ← _chk⦅vec_len<int64>⦅v⦆ ≡ 0 ∧ opt_is_none<int64>⦅vec_pop<int64>⦅v⦆⦆ ≡ 1 ⸴ "vec_empty" ⸴ fails⦆ ·
+    vec_push<int64>⦅v ⸴ 100⦆ ·
+    vec_push<int64>⦅v ⸴ 200⦆ ·
+    vec_set<int64>⦅v ⸴ 1 ⸴ 300⦆ ·
+    fails ← _chk⦅vec_get<int64>⦅v ⸴ 1⦆ ≡ 300 ∧ opt_is_none<int64>⦅vec_get_opt<int64>⦅v ⸴ 99⦆⦆ ≡ 1 ⸴ "vec_ops" ⸴ fails⦆ ·
+    vec_clear<int64>⦅v⦆ ·
+    fails ← _chk⦅vec_len<int64>⦅v⦆ ≡ 0 ⸴ "vec_clear" ⸴ fails⦆ ·
+
+    Set<int64> st ↦ set_new<int64>⦅⦆ ·
+    set_add<int64>⦅st ⸴ 11⦆ ·
+    set_add<int64>⦅st ⸴ 22⦆ ·
+    set_add<int64>⦅st ⸴ 11⦆ ·
+    fails ← _chk⦅set_len<int64>⦅st⦆ ≡ 2 ∧ set_has<int64>⦅st ⸴ 22⦆ ≡ 1 ⸴ "set_add_has" ⸴ fails⦆ ·
+    set_remove<int64>⦅st ⸴ 22⦆ ·
+    fails ← _chk⦅set_len<int64>⦅st⦆ ≡ 1 ∧ set_has<int64>⦅st ⸴ 22⦆ ≡ 0 ⸴ "set_remove" ⸴ fails⦆ ·
+
+    fails ← _chk⦅vec_calc_growth⦅8⦆ ≡ 16 ∧ map_hash_key⦅0 ⊖ 7 ⸴ 16⦆ ≽ 0 ⸴ "collections_math" ⸴ fails⦆ ·
+
+    Queue_i64 q ↦ queue_new⦅16⦆ ·
+    fails ← _chk⦅queue_pop_or⦅q ⸴ 0 ⊖ 1⦆ ≡ (0 ⊖ 1) ⸴ "queue_empty" ⸴ fails⦆ ·
+    int64 qi ↦ 0 ·
+    cycle qi ≺ 200 ⟦ queue_push⦅q ⸴ qi⦆ · qi ← qi ⊕ 1 · ⟧
+    int64 qpk ↦ 0 ⊖ 1 ·
+    match queue_peek⦅q⦆ ⟦
+        | Some(qv) ⟹ qpk ← qv ·
+        | None ⟹ qpk ← 0 ⊖ 1 ·
+    ⟧
+    fails ← _chk⦅queue_len⦅q⦆ ≡ 200 ∧ qpk ≡ 0 ∧ queue_pop_or⦅q ⸴ 0 ⊖ 1⦆ ≡ 0 ⸴ "queue_200" ⸴ fails⦆ ·
+    queue_free⦅q⦆ ·
+
+    Stack_i64 stk ↦ stack_new⦅16⦆ ·
+    fails ← _chk⦅stack_pop_or⦅stk ⸴ 0 ⊖ 1⦆ ≡ (0 ⊖ 1) ⸴ "stack_empty" ⸴ fails⦆ ·
+    stack_push⦅stk ⸴ 55⦆ ·
+    stack_push⦅stk ⸴ 66⦆ ·
+    int64 spk ↦ 0 ⊖ 1 ·
+    match stack_peek⦅stk⦆ ⟦
+        | Some(sv) ⟹ spk ← sv ·
+        | None ⟹ spk ← 0 ⊖ 1 ·
+    ⟧
+    fails ← _chk⦅spk ≡ 66 ∧ stack_pop_or⦅stk ⸴ 0 ⊖ 1⦆ ≡ 66 ∧ stack_len⦅stk⦆ ≡ 1 ⸴ "stack_ops" ⸴ fails⦆ ·
+    stack_free⦅stk⦆ ·
+
+    StrBuilder sb ↦ sb_new⦅16⦆ ·
+    sb_append_cstr⦅sb ⸴ "v="⦆ ·
+    sb_append_i64⦅sb ⸴ 0⦆ ·
+    sb_append_byte⦅sb ⸴ 44⦆ ·
+    sb_append_i64⦅sb ⸴ int64_min⦆ ·
+    fails ← _chk⦅_audit_text_eq⦅sb_to_cstr⦅sb⦆ ⸴ "v=0,-9223372036854775808"⦆ ≡ 1 ⸴ "sb_int64_min" ⸴ fails⦆ ·
+    sb_clear⦅sb⦆ ·
+    fails ← _chk⦅sb_len⦅sb⦆ ≡ 0 ⸴ "sb_clear" ⸴ fails⦆ ·
+    sb_free⦅sb⦆ ·
+    yield fails ·
+⟧
+
+process _test_sec_b⦅⦆ → int64 ⟦
+    int64 fails ↦ 0 ·
+    Map<int64 ⸴ int64> mp ↦ map_new<int64 ⸴ int64>⦅⦆ ·
+    fails ← _chk⦅map_len<int64 ⸴ int64>⦅mp⦆ ≡ 0 ∧ map_get_or<int64 ⸴ int64>⦅mp ⸴ 123 ⸴ 0 ⊖ 9⦆ ≡ (0 ⊖ 9) ⸴ "map_empty" ⸴ fails⦆ ·
+    int64 mi ↦ 0 ·
+    cycle mi ≺ 1000 ⟦ map_put<int64 ⸴ int64>⦅mp ⸴ mi ⸴ (mi ⊗ 3) ⊕ 1⦆ · mi ← mi ⊕ 1 · ⟧
+    map_remove<int64 ⸴ int64>⦅mp ⸴ 500⦆ ·
+    fails ← _chk⦅map_len<int64 ⸴ int64>⦅mp⦆ ≡ 999 ∧ map_has<int64 ⸴ int64>⦅mp ⸴ 500⦆ ≡ 0 ∧ map_get_or<int64 ⸴ int64>⦅mp ⸴ 999 ⸴ 0⦆ ≡ 2998 ⸴ "map_1k_rehash" ⸴ fails⦆ ·
+    map_free<int64 ⸴ int64>⦅mp⦆ ·
+    map_free<int64 ⸴ int64>⦅mp⦆ ·
+
+    HashMapI64 hm ↦ hmap_new⦅⦆ ·
+    mi ← 0 ·
+    cycle mi ≺ 1000 ⟦ hmap_put⦅hm ⸴ mi ⸴ mi ^ 12345⦆ · mi ← mi ⊕ 1 · ⟧
+    hmap_remove⦅hm ⸴ 777⦆ ·
+    fails ← _chk⦅hmap_len⦅hm⦆ ≡ 999 ∧ hmap_has⦅hm ⸴ 777⦆ ≡ 0 ∧ hmap_get_or⦅hm ⸴ 888 ⸴ 0 ⊖ 1⦆ ≡ (888 ^ 12345) ⸴ "hmap_1k" ⸴ fails⦆ ·
+    hmap_free⦅hm⦆ ·
+
+    TextMap<int64> tm ↦ tmap_new<int64>⦅⦆ ·
+    tmap_put<int64>⦅tm ⸴ "alpha" ⸴ 101⦆ ·
+    tmap_put<int64>⦅tm ⸴ "beta" ⸴ 202⦆ ·
+    tmap_put<int64>⦅tm ⸴ "alpha" ⸴ 303⦆ ·
+    fails ← _chk⦅tmap_has<int64>⦅tm ⸴ "alpha"⦆ ≡ 1 ∧ tmap_has<int64>⦅tm ⸴ "gamma"⦆ ≡ 0 ⸴ "tmap_has" ⸴ fails⦆ ·
+    fails ← _chk⦅opt_unwrap_or<int64>⦅tmap_get<int64>⦅tm ⸴ "alpha"⦆ ⸴ 0⦆ ≡ 303 ⸴ "tmap_get" ⸴ fails⦆ ·
+    fails ← _chk⦅tmap_remove<int64>⦅tm ⸴ "beta"⦆ ≡ 1 ∧ tmap_has<int64>⦅tm ⸴ "beta"⦆ ≡ 0 ⸴ "tmap_remove" ⸴ fails⦆ ·
+    tmap_free<int64>⦅tm⦆ ·
+    yield fails ·
+⟧
+
+process _test_sec_c⦅int64 big_sz ⸴ int64 big_src ⸴ int64 src_chk⦆ → int64 ⟦
+    int64 fails ↦ 0 ·
+    fails ← _chk⦅utf8_is_valid⦅"hello"⦆ ≡ 1 ∧ utf8_char_count⦅"abc"⦆ ≡ 3 ∧ str_find_fast⦅"abracadabra" ⸴ "cada"⦆ ≡ 4 ⸴ "string_ops" ⸴ fails⦆ ·
+    fails ← _chk⦅str_find_fast⦅"abc" ⸴ ""⦆ ≡ 0 ∧ str_find_fast⦅"" ⸴ "x"⦆ ≺ 0 ⸴ "string_empty_bounds" ⸴ fails⦆ ·
+    int64 t0 ↦ time_now_us⦅⦆ ·
+    time_sleep_ms⦅1⦆ ·
+    int64 t1 ↦ time_now_us⦅⦆ ·
+    fails ← _chk⦅t1 ≻ t0 ⸴ "time_monotonic" ⸴ fails⦆ ·
+
+    text empty_path ↦ "audit_empty_0b.tmp" ·
+    text large_path ↦ "audit_large_64k.tmp" ·
+    int64 zbuf ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    int64 zout_ptr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅zout_ptr ⸴ 0 ⸴ 999⦆ ·
+    fails ← _chk⦅fs_write_bytes⦅empty_path ⸴ zbuf ⸴ 0⦆ ≡ 0 ⸴ "fs_write_0b" ⸴ fails⦆ ·
+    fails ← _chk⦅fs_size⦅empty_path⦆ ≡ 0 ⸴ "fs_size_0b" ⸴ fails⦆ ·
+    fails ← _chk⦅fs_read_bytes_into⦅empty_path ⸴ zbuf ⸴ 64⦆ ≡ 0 ⸴ "fs_read_bytes_into_0b" ⸴ fails⦆ ·
+    int64 empty_read_ptr ↦ fs_read_bytes⦅empty_path ⸴ 64 ⸴ zout_ptr⦆ ·
+    fails ← _chk⦅empty_read_ptr ≠ 0 ∧ pe_get_u64⦅zout_ptr ⸴ 0⦆ ≡ 0 ∧ pe_get_byte⦅empty_read_ptr ⸴ 0⦆ ≡ 0 ⸴ "fs_read_bytes_0b" ⸴ fails⦆ ·
+    when empty_read_ptr ≠ 0 ⟦ VirtualFree⦅empty_read_ptr ⸴ 0 ⸴ 32768⦆ · ⟧
+    fs_delete⦅empty_path⦆ ·
+    fails ← _chk⦅fs_exists⦅"nonexistent_audit_xyz.tmp"⦆ ≡ 0 ∧ fs_exists⦅"../bad"⦆ ≡ 0 ⸴ "fs_invalid" ⸴ fails⦆ ·
+
+    fails ← _chk⦅fs_write_bytes⦅large_path ⸴ big_src ⸴ big_sz⦆ ≡ big_sz ⸴ "fs_write_64k" ⸴ fails⦆ ·
+    int64 big_read ↦ fs_read_bytes⦅large_path ⸴ big_sz ⊕ 64 ⸴ zout_ptr⦆ ·
+    fails ← _chk⦅big_read ≠ 0 ∧ pe_get_u64⦅zout_ptr ⸴ 0⦆ ≡ big_sz ∧ codec_buf_checksum⦅big_read ⸴ big_sz⦆ ≡ src_chk ⸴ "fs_read_64k_chk" ⸴ fails⦆ ·
+    when big_read ≠ 0 ⟦ VirtualFree⦅big_read ⸴ 0 ⸴ 32768⦆ · ⟧
+    fs_delete⦅large_path⦆ ·
+    VirtualFree⦅zbuf ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅zout_ptr ⸴ 0 ⸴ 32768⦆ ·
+
+    fails ← _chk⦅csv_count_fields⦅"a,b,c"⦆ ≡ 3 ∧ csv_count_fields⦅""⦆ ≡ 0 ∧ csv_parse_int_field⦅"10,20,30" ⸴ 1⦆ ≡ 20 ⸴ "csv_basic" ⸴ fails⦆ ·
+    fails ← _chk⦅csv_parse_sum_fast⦅"1,10\n2,20\n3,30\n" ⸴ 1⦆ ≡ 60 ⸴ "csv_sum" ⸴ fails⦆ ·
+
+    text jdoc ↦ "{\"id\":42,\"ok\":true,\"name\":\"qadav\",\"arr\":[5,10,15]}" ·
+    fails ← _chk⦅json_validate⦅jdoc⦆ ≡ 1 ∧ json_validate⦅"{broken"⦆ ≡ 0 ⸴ "json_validate" ⸴ fails⦆ ·
+    fails ← _chk⦅json_get_int⦅jdoc ⸴ "id" ⸴ 0⦆ ≡ 42 ∧ json_get_bool⦅jdoc ⸴ "ok" ⸴ 0⦆ ≡ 1 ⸴ "json_get" ⸴ fails⦆ ·
+    fails ← _chk⦅json_arr_len⦅"[5,10,15]"⦆ ≡ 3 ∧ json_arr_get_int⦅"[5,10,15]" ⸴ 2 ⸴ 0 ⊖ 1⦆ ≡ 15 ⸴ "json_arr" ⸴ fails⦆ ·
+    text jtrail ↦ "{\"v\":10,\"s\":\"abc\\" ·
+    int64 jtrail_sum ↦ json_scan_sum_i64_n⦅jtrail ⸴ str_byte_len⦅jtrail⦆ ⸴ "v"⦆ ·
+    fails ← _chk⦅jtrail_sum ≡ 10 ⸴ "json_trailing_backslash_safe" ⸴ fails⦆ ·
+    yield fails ·
+⟧
+
+process _test_sec_d⦅int64 int64_min ⸴ int64 big_sz ⸴ int64 big_src ⸴ int64 src_chk⦆ → int64 ⟦
+    int64 fails ↦ 0 ·
+    text hget ↦ http_build_get⦅"example.com" ⸴ "/health"⦆ ·
+    fails ← _chk⦅_audit_cstr_contains⦅hget ⸴ "GET /health HTTP/1.1"⦆ ≡ 1 ⸴ "http_build_get" ⸴ fails⦆ ·
+    text hresp_min ↦ http_build_response⦅int64_min ⸴ "text/plain" ⸴ "ok"⦆ ·
+    fails ← _chk⦅_audit_cstr_contains⦅hresp_min ⸴ "-9223372036854775808"⦆ ≡ 1 ⸴ "http_int64_min" ⸴ fails⦆ ·
+    text hnull ↦ http_build_get⦅0 ⸴ "/a"⦆ ·
+    fails ← _chk⦅_audit_text_eq⦅hnull ⸴ ""⦆ ≡ 1 ∧ http_parse_status⦅0⦆ ≡ (0 ⊖ 1) ∧ http_fill_sockaddr_ipv4⦅0 ⸴ 80 ⸴ 127 ⸴ 0 ⸴ 0 ⸴ 1⦆ ≡ (0 ⊖ 1) ⸴ "http_null_guards" ⸴ fails⦆ ·
+    fails ← _chk⦅http_send_all⦅0 ⊖ 1 ⸴ 0 ⸴ 10⦆ ≡ (0 ⊖ 1) ∧ http_recv_message⦅0 ⊖ 1 ⸴ 0 ⸴ 16⦆ ≡ (0 ⊖ 1) ⸴ "http_sock_guards" ⸴ fails⦆ ·
+
+    StrBuilder psb ↦ sb_new⦅1400⦆ ·
+    sb_append_byte⦅psb ⸴ 47⦆ ·
+    int64 pi2 ↦ 0 ·
+    cycle pi2 ≺ 1300 ⟦ sb_append_byte⦅psb ⸴ 120⦆ · pi2 ← pi2 ⊕ 1 · ⟧
+    text hlong ↦ http_build_get⦅"localhost" ⸴ sb_to_cstr⦅psb⦆⦆ ·
+    fails ← _chk⦅str_byte_len⦅hlong⦆ ≻ 1340 ⸴ "http_long_path_dynamic" ⸴ fails⦆ ·
+    sb_free⦅psb⦆ ·
+
+    fails ← _chk⦅codec_b64_encoded_len⦅6917529027641081851⦆ ≡ (0 ⊖ 1) ∧ codec_b64_encoded_len⦅0⦆ ≡ 0 ⸴ "codec_len_bounds" ⸴ fails⦆ ·
+    int64 b64_cap ↦ codec_b64_encoded_len⦅big_sz⦆ ·
+    int64 b64_enc ↦ codec_alloc_buf⦅b64_cap ⊕ 16⦆ ·
+    int64 b64_dec ↦ codec_alloc_buf⦅big_sz ⊕ 16⦆ ·
+    int64 enc_n ↦ codec_b64_encode⦅big_src ⸴ big_sz ⸴ b64_enc ⸴ b64_cap⦆ ·
+    int64 dec_n ↦ codec_b64_decode⦅b64_enc ⸴ enc_n ⸴ b64_dec ⸴ big_sz⦆ ·
+    fails ← _chk⦅enc_n ≡ b64_cap ∧ dec_n ≡ big_sz ∧ codec_buf_checksum⦅b64_dec ⸴ big_sz⦆ ≡ src_chk ⸴ "codec_b64_64k" ⸴ fails⦆ ·
+
+    int64 bad_b64 ↦ codec_alloc_buf⦅16⦆ ·
+    pe_set_byte⦅bad_b64 ⸴ 0 ⸴ 65⦆ · pe_set_byte⦅bad_b64 ⸴ 1 ⸴ 65⦆ · pe_set_byte⦅bad_b64 ⸴ 2 ⸴ 61⦆ · pe_set_byte⦅bad_b64 ⸴ 3 ⸴ 65⦆ ·
+    fails ← _chk⦅codec_b64_decode⦅bad_b64 ⸴ 4 ⸴ b64_dec ⸴ 16⦆ ≡ (0 ⊖ 3) ⸴ "codec_invalid_pad" ⸴ fails⦆ ·
+    pe_set_byte⦅bad_b64 ⸴ 0 ⸴ 33⦆ ·
+    fails ← _chk⦅codec_b64_decode⦅bad_b64 ⸴ 4 ⸴ b64_dec ⸴ 16⦆ ≡ (0 ⊖ 3) ⸴ "codec_invalid_char" ⸴ fails⦆ ·
+    codec_free_buf⦅bad_b64⦆ ·
+
+    int64 rle_enc ↦ codec_alloc_buf⦅big_sz ⊗ 2⦆ ·
+    int64 rle_dec ↦ codec_alloc_buf⦅big_sz ⊕ 16⦆ ·
+    int64 rle_en ↦ codec_rle_encode⦅big_src ⸴ big_sz ⸴ rle_enc ⸴ big_sz ⊗ 2⦆ ·
+    int64 rle_dn ↦ codec_rle_decode⦅rle_enc ⸴ rle_en ⸴ rle_dec ⸴ big_sz ⊕ 16⦆ ·
+    fails ← _chk⦅rle_dn ≡ big_sz ∧ codec_buf_checksum⦅rle_dec ⸴ big_sz⦆ ≡ src_chk ⸴ "codec_rle_64k" ⸴ fails⦆ ·
+    codec_free_buf⦅rle_enc⦆ ·
+    codec_free_buf⦅rle_dec⦆ ·
+
+    int64 rss_before ↦ _audit_rss_kb⦅⦆ ·
+    int64 li ↦ 0 ·
+    cycle li ≺ 100 ⟦
+        int64 e2 ↦ codec_b64_encode⦅big_src ⸴ 8192 ⸴ b64_enc ⸴ b64_cap⦆ ·
+        int64 d2 ↦ codec_b64_decode⦅b64_enc ⸴ e2 ⸴ b64_dec ⸴ big_sz⦆ ·
+        when d2 ≠ 8192 ⟦ fails ← fails ⊕ 1 · ⟧
+        li ← li ⊕ 1 ·
+    ⟧
+    int64 rss_after ↦ _audit_rss_kb⦅⦆ ·
+    fails ← _chk⦅(rss_after ⊖ rss_before) ≺ 2048 ⸴ "codec_zero_leak_rss" ⸴ fails⦆ ·
+    codec_free_buf⦅b64_enc⦆ ·
+    codec_free_buf⦅b64_dec⦆ ·
+    yield fails ·
+⟧
+
+process _test_sec_e_f⦅⦆ → int64 ⟦
+    int64 fails ↦ 0 ·
+    QRegion reg ↦ region_new⦅4096⦆ ·
+    int64 rp1 ↦ region_alloc⦅reg ⸴ 64⦆ ·
+    int64 rp2 ↦ region_alloc_fast⦅reg ⸴ 32⦆ ·
+    fails ← _chk⦅rp1 ≠ 0 ∧ rp2 ≠ 0 ∧ region_live_bytes⦅reg⦆ ≽ 96 ⸴ "region_fast_after_alloc" ⸴ fails⦆ ·
+    region_reset⦅reg⦆ ·
+    fails ← _chk⦅region_live_bytes⦅reg⦆ ≡ 0 ⸴ "region_reset" ⸴ fails⦆ ·
+    region_destroy⦅reg⦆ ·
+    fails ← _chk⦅region_alloc_fast⦅reg ⸴ 16⦆ ≡ 0 ⸴ "region_uaf_trap" ⸴ fails⦆ ·
+
+    QSlab slb ↦ slab_new⦅32 ⸴ 8⦆ ·
+    int64 sp1 ↦ slab_alloc⦅slb⦆ ·
+    fails ← _chk⦅sp1 ≠ 0 ∧ slab_free⦅slb ⸴ sp1⦆ ≡ 0 ∧ slab_free⦅slb ⸴ sp1⦆ ≺ 0 ⸴ "slab_double_free_trap" ⸴ fails⦆ ·
+    slab_reset⦅slb⦆ ·
+    slab_destroy⦅slb⦆ ·
+
+    SafeBuffer sbf ↦ sbuf_new⦅16⦆ ·
+    sbuf_set_byte⦅sbf ⸴ 3 ⸴ 77⦆ ·
+    SafeBuffer sbf2 ↦ sbuf_transfer⦅sbf⦆ ·
+    fails ← _chk⦅sbuf_get_byte⦅sbf2 ⸴ 3⦆ ≡ 77 ∧ sbuf_get_byte⦅sbf ⸴ 3⦆ ≺ 0 ∧ sbuf_get_byte⦅sbf2 ⸴ 99⦆ ≺ 0 ⸴ "sbuf_move_oob" ⸴ fails⦆ ·
+    sbuf_free⦅sbf2⦆ ·
+
+    MemTracker mtr ↦ mem_tracker_new⦅16⦆ ·
+    ProvPtr pp ↦ mem_alloc_prov⦅mtr ⸴ 64 ⸴ 8⦆ ·
+    mem_write_u64_at⦅mtr ⸴ pp ⸴ 8 ⸴ 998877⦆ ·
+    fails ← _chk⦅mem_read_u64_at⦅mtr ⸴ pp ⸴ 8⦆ ≡ 998877 ∧ mem_check_access⦅mtr ⸴ pp.base ⊕ 60 ⸴ 8⦆ ≺ 0 ⸴ "prov_ptr_bounds" ⸴ fails⦆ ·
+    mem_ptr_free⦅mtr ⸴ pp⦆ ·
+    fails ← _chk⦅mem_ptr_read_u64⦅mtr ⸴ pp⦆ ≺ 0 ⸴ "prov_ptr_uaf" ⸴ fails⦆ ·
+    mem_tracker_destroy⦅mtr⦆ ·
+
+    AutoHeap ah ↦ am_heap_new⦅65536⦆ ·
+    int64 ah1 ↦ am_alloc⦅ah ⸴ 32⦆ ·
+    int64 ah2 ↦ am_alloc⦅ah ⸴ 32⦆ ·
+    am_write_u64⦅ah ⸴ ah1 ⸴ 0 ⸴ 123456⦆ ·
+    am_link⦅ah ⸴ ah1 ⸴ ah2⦆ ·
+    am_link⦅ah ⸴ ah2 ⸴ ah1⦆ ·
+    fails ← _chk⦅am_read_u64⦅ah ⸴ ah1 ⸴ 0⦆ ≡ 123456 ⸴ "automem_rw" ⸴ fails⦆ ·
+    int64 rbuf ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    int64 reclaimed ↦ am_gc_collect⦅ah ⸴ rbuf ⸴ 0⦆ ·
+    fails ← _chk⦅reclaimed ≽ 2 ⸴ "automem_cycle_gc" ⸴ fails⦆ ·
+    VirtualFree⦅rbuf ⸴ 0 ⸴ 32768⦆ ·
+    am_heap_free⦅ah⦆ ·
+
+    int64 ch ↦ chan_create⦅8⦆ ·
+    int64 ch_ok ↦ 1 ·
+    int64 ci ↦ 1 ·
+    cycle ci ≼ 6 ⟦
+        when chan_send⦅ch ⸴ ci ⊗ 10⦆ ≠ 0 ⟦ ch_ok ← 0 · ⟧
+        ci ← ci ⊕ 1 ·
+    ⟧
+    int64 out_v_ptr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    int64 ch_sum ↦ 0 ·
+    ci ← 1 ·
+    cycle ci ≼ 6 ⟦
+        when chan_recv⦅ch ⸴ out_v_ptr⦆ ≠ 0 ⟦ ch_ok ← 0 · ⟧
+        ch_sum ← ch_sum ⊕ pe_get_u64⦅out_v_ptr ⸴ 0⦆ ·
+        ci ← ci ⊕ 1 ·
+    ⟧
+    fails ← _chk⦅ch_ok ≡ 1 ∧ ch_sum ≡ 210 ⸴ "chan_multi_send_recv_magic_preserved" ⸴ fails⦆ ·
+    chan_destroy⦅ch⦆ ·
+
+    int64 mq ↦ mpmc_new⦅8⦆ ·
+    fails ← _chk⦅mpmc_try_pop⦅mq ⸴ out_v_ptr⦆ ≠ 0 ⸴ "mpmc_empty" ⸴ fails⦆ ·
+    mpmc_push⦅mq ⸴ 444⦆ ·
+    mpmc_push⦅mq ⸴ 555⦆ ·
+    int64 mq_r1 ↦ mpmc_pop⦅mq ⸴ out_v_ptr⦆ ·
+    int64 mq_v1 ↦ pe_get_u64⦅out_v_ptr ⸴ 0⦆ ·
+    int64 mq_r2 ↦ mpmc_pop⦅mq ⸴ out_v_ptr⦆ ·
+    int64 mq_v2 ↦ pe_get_u64⦅out_v_ptr ⸴ 0⦆ ·
+    fails ← _chk⦅mq_r1 ≡ 0 ∧ mq_r2 ≡ 0 ∧ (mq_v1 ⊕ mq_v2) ≡ 999 ⸴ "mpmc_roundtrip" ⸴ fails⦆ ·
+    mpmc_free⦅mq⦆ ·
+    VirtualFree⦅out_v_ptr ⸴ 0 ⸴ 32768⦆ ·
+
+    int64 mt_inc ↦ par_atomic_inc_4t⦅5000⦆ ·
+    fails ← _chk⦅mt_inc ≡ 20000 ⸴ "par_atomic_inc_4t" ⸴ fails⦆ ·
+    yield fails ·
+⟧
+
+process _test_sec_g⦅⦆ → int64 ⟦
+    int64 fails ↦ 0 ·
+    int64 sn ↦ 10000 ·
+    array<int64> sarr ↦ sort_alloc_i64⦅sn⦆ ·
+    int64 si ↦ 0 ·
+    int64 srng ↦ 987654321 ·
+    cycle si ≺ sn ⟦
+        srng ← (srng ⊗ 6364136223846793005) ⊕ 1442695040888963407 ·
+        sarr[si] ← (srng >> 16) ⊖ 1000000 ·
+        si ← si ⊕ 1 ·
+    ⟧
+    radix_sort_i64⦅sarr ⸴ sn⦆ ·
+    fails ← _chk⦅is_sorted_i64⦅sarr ⸴ sn⦆ ≡ 1 ⸴ "radix_sort_10k_signed" ⸴ fails⦆ ·
+    sort_free_i64⦅sarr⦆ ·
+
+    array<int64> qarr ↦ [9 ⸴ 0 ⊖ 5 ⸴ 3 ⸴ 3 ⸴ 0 ⊖ 99 ⸴ 42 ⸴ 0] ·
+    quicksort_i64⦅qarr ⸴ 7⦆ ·
+    fails ← _chk⦅is_sorted_i64⦅qarr ⸴ 7⦆ ≡ 1 ∧ qarr[0] ≡ (0 ⊖ 99) ∧ qarr[6] ≡ 42 ⸴ "quicksort_signed_dups" ⸴ fails⦆ ·
+
+    array<int64> w_csr ↦ _audit_alloc_i64_buf⦅10000⦆ ·
+    GraphCSR g ↦ graph_build_deterministic⦅2000 ⸴ 10000 ⸴ 42 ⸴ w_csr⦆ ·
+    int64 g_bfs ↦ graph_bfs_checksum⦅g ⸴ 0⦆ ·
+    int64 g_dij ↦ graph_dijkstra_checksum⦅g ⸴ w_csr ⸴ 0⦆ ·
+    fails ← _chk⦅g_bfs ≻ 0 ∧ g_dij ≻ 0 ⸴ "graph_bfs_dijkstra_2k" ⸴ fails⦆ ·
+    _audit_free_i64_buf⦅w_csr⦆ ·
+
+    fails ← _chk⦅abs_i64⦅0 ⊖ 42⦆ ≡ 42 ∧ pow_i64⦅2 ⸴ 10⦆ ≡ 1024 ∧ gcd_i64⦅48 ⸴ 18⦆ ≡ 6 ∧ is_prime_i64⦅97⦆ ≡ 1 ⸴ "math_i64" ⸴ fails⦆ ·
+    float64 nbe ↦ nbody_bench_f64⦅16 ⸴ 4⦆ ·
+    fails ← _chk⦅nbe ≺ 0.0 ∨ nbe ≽ 0.0 ⸴ "math_nbody_clean" ⸴ fails⦆ ·
+
+    int64 fft_n ↦ 1024 ·
+    array<float64> fre ↦ _audit_alloc_f64_buf⦅fft_n⦆ ·
+    array<float64> fim ↦ _audit_alloc_f64_buf⦅fft_n⦆ ·
+    int64 fi ↦ 0 ·
+    cycle fi ≺ fft_n ⟦
+        fre[fi] ← ((fi % 17) ⊗ 1.0) ⊘ 17.0 ·
+        fim[fi] ← 0.0 ·
+        fi ← fi ⊕ 1 ·
+    ⟧
+    int64 frc ↦ fft_radix2_f64⦅fre ⸴ fim ⸴ fft_n⦆ ·
+    array<float64> fbad ↦ [1.0 ⸴ 2.0 ⸴ 3.0 ⸴ 4.0 ⸴ 5.0 ⸴ 6.0] ·
+    array<float64> fbad_im ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    fails ← _chk⦅frc ≡ 0 ∧ fft_radix2_f64⦅fbad ⸴ fbad_im ⸴ 6⦆ ≺ 0 ⸴ "math_fft_1k_and_invalid" ⸴ fails⦆ ·
+    _audit_free_f64_buf⦅fre⦆ ·
+    _audit_free_f64_buf⦅fim⦆ ·
+
+    array<float64> la_a ↦ [1.0 ⸴ 2.0 ⸴ 3.0 ⸴ 4.0] ·
+    array<float64> la_b ↦ [2.0 ⸴ 4.0 ⸴ 6.0 ⸴ 8.0] ·
+    fails ← _chk⦅abs_f64⦅dot_product_4⦅la_a ⸴ la_b⦆ ⊖ 60.0⦆ ≺ 0.0001 ⸴ "la_dot4" ⸴ fails⦆ ·
+    fails ← _chk⦅abs_f64⦅mean_4⦅la_a⦆ ⊖ 2.5⦆ ≺ 0.0001 ∧ abs_f64⦅variance_4⦅la_a⦆ ⊖ 1.25⦆ ≺ 0.0001 ⸴ "stats_4" ⸴ fails⦆ ·
+
+    text sv1 ↦ "1.2.3" ·
+    text sv2 ↦ "1.3.0-alpha.1" ·
+    text sreq ↦ "^1.2.0" ·
+    SemVer v1 ↦ semver_parse⦅sv1 ⸴ str_byte_len⦅sv1⦆⦆ ·
+    SemVer v2 ↦ semver_parse⦅sv2 ⸴ str_byte_len⦅sv2⦆⦆ ·
+    fails ← _chk⦅semver_cmp⦅v1 ⸴ v2⦆ ≺ 0 ∧ semver_matches⦅v1 ⸴ sreq ⸴ str_byte_len⦅sreq⦆⦆ ≡ 1 ⸴ "semver_core" ⸴ fails⦆ ·
+    yield fails ·
+⟧
+
+process _test_sec_h⦅⦆ → int64 ⟦
+    int64 fails ↦ 0 ·
+    array<float64> tbuf_a ↦ [1.0 ⸴ 2.0 ⸴ 3.0 ⸴ 4.0] ·
+    array<float64> tbuf_b ↦ [5.0 ⸴ 6.0 ⸴ 7.0 ⸴ 8.0] ·
+    array<float64> tbuf_o ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    Tensor2D ta ↦ tensor2d_from_arr⦅2 ⸴ 2 ⸴ tbuf_a⦆ ·
+    Tensor2D tb ↦ tensor2d_from_arr⦅2 ⸴ 2 ⸴ tbuf_b⦆ ·
+    Tensor2D to ↦ tensor2d_from_arr⦅2 ⸴ 2 ⸴ tbuf_o⦆ ·
+    tensor2d_matmul_into⦅ta ⸴ tb ⸴ to⦆ ·
+    fails ← _chk⦅abs_f64⦅tensor2d_get⦅to ⸴ 0 ⸴ 0⦆ ⊖ 19.0⦆ ≺ 0.0001 ∧ abs_f64⦅tensor2d_get⦅to ⸴ 1 ⸴ 1⦆ ⊖ 50.0⦆ ≺ 0.0001 ⸴ "tensor2d_mm" ⸴ fails⦆ ·
+
+    float64 d_sc ↦ ai_dot_scalar_f64⦅tbuf_a ⸴ tbuf_b ⸴ 4⦆ ·
+    float64 d_u4 ↦ ai_dot_unrolled4_f64⦅tbuf_a ⸴ tbuf_b ⸴ 4⦆ ·
+    float64 d_av ↦ ai_dot_avx2_f64⦅tbuf_a ⸴ tbuf_b ⸴ 4⦆ ·
+    fails ← _chk⦅abs_f64⦅d_sc ⊖ 70.0⦆ ≺ 0.0001 ∧ abs_f64⦅d_u4 ⊖ 70.0⦆ ≺ 0.0001 ∧ abs_f64⦅d_av ⊖ 70.0⦆ ≺ 0.0001 ⸴ "avx2_ai_dot" ⸴ fails⦆ ·
+
+    array<float64> bias_arr ↦ [1.0 ⸴ 0 ⊖ 100.0] ·
+    Tensor2D tbias ↦ tensor2d_from_arr⦅1 ⸴ 2 ⸴ bias_arr⦆ ·
+    array<float64> fout_buf ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    Tensor2D tfout ↦ tensor2d_from_arr⦅2 ⸴ 2 ⸴ fout_buf⦆ ·
+    ai_fused_linear_relu_into⦅ta ⸴ tb ⸴ tbias ⸴ tfout⦆ ·
+    fails ← _chk⦅abs_f64⦅tensor2d_get⦅tfout ⸴ 0 ⸴ 0⦆ ⊖ 20.0⦆ ≺ 0.0001 ∧ abs_f64⦅tensor2d_get⦅tfout ⸴ 0 ⸴ 1⦆⦆ ≺ 0.0001 ⸴ "ai_ir_fused_relu" ⸴ fails⦆ ·
+
+    QuantTensorQ8 qa ↦ ai_quantize_q8⦅ta⦆ ·
+    QuantTensorQ8 qb ↦ ai_quantize_q8⦅tb⦆ ·
+    fails ← _chk⦅ai_q8_matmul_into⦅qa ⸴ qb ⸴ to⦆ ≡ 0 ∧ abs_f64⦅tensor2d_get⦅to ⸴ 1 ⸴ 1⦆ ⊖ 50.0⦆ ≺ 2.0 ⸴ "ai_ir_q8_mm" ⸴ fails⦆ ·
+
+    ArenaPlan ap ↦ mem_arena_new⦅mem_plan_arena_bytes⦅2 ⸴ 8⦆⦆ ·
+    array<float64> af ↦ mem_arena_alloc_f64⦅ap ⸴ 4⦆ ·
+    af[0] ← 3.25 ·
+    fails ← _chk⦅abs_f64⦅af[0] ⊖ 3.25⦆ ≺ 0.0001 ⸴ "memory_ai_arena" ⸴ fails⦆ ·
+    mem_arena_free⦅ap⦆ ·
+
+    array<float64> uo ↦ [0.0 ⸴ 0.0] ·
+    array<float64> vo ↦ [0.0 ⸴ 0.0] ·
+    qi_rank1_compress⦅ta ⸴ uo ⸴ vo ⸴ 10⦆ ·
+    fails ← _chk⦅qi_rank1_mse⦅ta ⸴ uo ⸴ vo⦆ ≺ 1.0 ∧ tn_plan_chain_3⦅8 ⸴ 16 ⸴ 8 ⸴ 4⦆ ≽ 0 ⸴ "quantum_ai_core" ⸴ fails⦆ ·
+    fails ← _chk⦅hcq_boundary_check⦅4 ⸴ 2⦆ ≽ 0 ⸴ "quantum_hcq" ⸴ fails⦆ ·
+
+    QNeutralCircuit qc ↦ qneutral_plan⦅2 ⸴ 1 ⸴ 1⦆ ·
+    array<int64> gops ↦ [1] ·
+    array<int64> gq0 ↦ [0] ·
+    array<int64> gq1 ↦ [0] ·
+    array<float64> qprobs ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    int64 qm_rc ↦ qneutral_exec_circuit⦅qc ⸴ gops ⸴ gq0 ⸴ gq1 ⸴ 1 ⸴ qprobs⦆ ·
+    float64 qpsum ↦ qprobs[0] ⊕ qprobs[1] ⊕ qprobs[2] ⊕ qprobs[3] ·
+    fails ← _chk⦅qm_rc ≽ 0 ∧ abs_f64⦅qpsum ⊖ 1.0⦆ ≺ 0.0001 ⸴ "quantum_neutral_exec" ⸴ fails⦆ ·
+
+    array<float64> dg ↦ [0.05 ⸴ 0.5 ⸴ 0.01 ⸴ 0.9] ·
+    array<float64> de ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    array<float64> dt ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    int64 kept ↦ dist_topk_sparsify⦅dg ⸴ de ⸴ dt ⸴ 4 ⸴ 0.2⦆ ·
+    fails ← _chk⦅kept ≡ 2 ∧ abs_f64⦅de[0] ⊖ 0.05⦆ ≺ 0.0001 ⸴ "dist_sched_topk" ⸴ fails⦆ ·
+
+    UnifiedLcmState ul ↦ ulcm_init_and_run⦅8 ⸴ 4 ⸴ 4⦆ ·
+    fails ← _chk⦅ul.trained_ok ≡ 1 ∧ ul.arena_bytes ≻ 0 ⸴ "unified_lcm_init" ⸴ fails⦆ ·
+    yield fails ·
+⟧
+
+process main⦅⦆ → int64 ⟦
+    int64 int64_min ↦ (0 ⊖ 9223372036854775807) ⊖ 1 ·
+    int64 big_sz ↦ 65536 ·
+    int64 big_src ↦ codec_alloc_buf⦅big_sz⦆ ·
+    int64 bi ↦ 0 ·
+    cycle bi ≺ big_sz ⟦ pe_set_byte⦅big_src ⸴ bi ⸴ (bi ⊗ 37 ⊕ 11) & 255⦆ · bi ← bi ⊕ 1 · ⟧
+    int64 src_chk ↦ codec_buf_checksum⦅big_src ⸴ big_sz⦆ ·
+
+    int64 fails ↦ 0 ·
+    fails ← fails ⊕ _test_sec_a⦅int64_min⦆ ·
+    fails ← fails ⊕ _test_sec_b⦅⦆ ·
+    fails ← fails ⊕ _test_sec_c⦅big_sz ⸴ big_src ⸴ src_chk⦆ ·
+    fails ← fails ⊕ _test_sec_d⦅int64_min ⸴ big_sz ⸴ big_src ⸴ src_chk⦆ ·
+    fails ← fails ⊕ _test_sec_e_f⦅⦆ ·
+    fails ← fails ⊕ _test_sec_g⦅⦆ ·
+    fails ← fails ⊕ _test_sec_h⦅⦆ ·
+
+    codec_free_buf⦅big_src⦆ ·
+
+    when fails ≡ 0 ⟦
+        emit_text_val⦅"STDLIB_MISSION3_AUDIT_PASS=ALL_SECTIONS"⦆ ·
+        yield 0 ·
+    ⟧
+    emit_text_val⦅"STDLIB_MISSION3_AUDIT_FAILS="⦆ ·
+    emit_int_val⦅fails⦆ ·
+    yield 1 ·
+⟧

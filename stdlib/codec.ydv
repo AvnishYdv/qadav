@@ -3,6 +3,7 @@
 // Pure Qadav Source — Zero C, Zero Go, Zero Python
 
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
 declare i64 @pe_get_u64(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
@@ -14,17 +15,40 @@ process _codec_alloc_i64_arr⦅int64 n⦆ → array<int64> ⟦
     int64 safe_n ↦ n ·
     when safe_n ≺ 1 ⟦ safe_n ← 1 · ⟧
     int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    when hdr ≡ 0 ⟦ yield hdr · ⟧
     int64 data ↦ VirtualAlloc⦅0 ⸴ (safe_n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    when data ≡ 0 ⟦
+        VirtualFree⦅hdr ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ·
+    ⟧
     pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ ·
     pe_set_u64⦅hdr ⸴ 8 ⸴ safe_n⦆ ·
     pe_set_u64⦅hdr ⸴ 16 ⸴ safe_n⦆ ·
     yield hdr ·
 ⟧
 
+process _codec_free_i64_arr⦅array<int64> arr⦆ → int64 ⟦
+    int64 hdr ↦ arr ·
+    when hdr ≠ 0 ⟦
+        int64 data ↦ pe_get_u64⦅hdr ⸴ 0⦆ ·
+        when data ≠ 0 ⟦
+            VirtualFree⦅data ⸴ 0 ⸴ 32768⦆ ·
+        ⟧
+        VirtualFree⦅hdr ⸴ 0 ⸴ 32768⦆ ·
+    ⟧
+    yield 0 ·
+⟧
+
 process codec_alloc_buf⦅int64 n_bytes⦆ → int64 ⟦
+    when n_bytes ≺ 0 ∨ n_bytes ≻ 9223372036854775790 ⟦ yield 0 · ⟧
     int64 sz ↦ n_bytes ·
     when sz ≺ 16 ⟦ sz ← 16 · ⟧
     yield VirtualAlloc⦅0 ⸴ sz ⊕ 16 ⸴ 12288 ⸴ 4⦆ ·
+⟧
+
+process codec_free_buf⦅int64 buf⦆ → int64 ⟦
+    when buf ≡ 0 ⟦ yield 0 · ⟧
+    yield VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
 ⟧
 
 // Fast 64-bit FNV-1a-style buffer checksum (8 bytes per step + byte tail)
@@ -52,6 +76,7 @@ process codec_buf_checksum⦅int64 buf ⸴ int64 len⦆ → int64 ⟦
 
 process codec_b64_encoded_len⦅int64 src_len⦆ → int64 ⟦
     when src_len ≼ 0 ⟦ yield 0 · ⟧
+    when src_len ≻ 6917529027641081850 ⟦ yield 0 ⊖ 1 · ⟧
     yield ((src_len ⊕ 2) ⊘ 3) ⊗ 4 ·
 ⟧
 
@@ -71,6 +96,11 @@ process _codec_build_b64_enc_pair⦅⦆ → array<int64> ⟦
         k ← k ⊕ 1 ·
     ⟧
     array<int64> pair ↦ _codec_alloc_i64_arr⦅4096⦆ ·
+    int64 pair_ptr ↦ pair ·
+    when pair_ptr ≡ 0 ⟦
+        _codec_free_i64_arr⦅b64⦆ ·
+        yield 0 ·
+    ⟧
     int64 i ↦ 0 ·
     cycle i ≺ 64 ⟦
         int64 c0 ↦ b64[i] ·
@@ -82,6 +112,7 @@ process _codec_build_b64_enc_pair⦅⦆ → array<int64> ⟦
         ⟧
         i ← i ⊕ 1 ·
     ⟧
+    _codec_free_i64_arr⦅b64⦆ ·
     yield pair ·
 ⟧
 
@@ -110,11 +141,13 @@ process _codec_build_b64_dec_lut⦅⦆ → array<int64> ⟦
 
 process codec_b64_encode⦅int64 src ⸴ int64 src_len ⸴ int64 dst ⸴ int64 dst_cap⦆ → int64 ⟦
     when src_len ≡ 0 ⟦ yield 0 · ⟧
-    when src ≡ 0 ∨ dst ≡ 0 ∨ src_len ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when src ≡ 0 ∨ dst ≡ 0 ∨ src_len ≺ 0 ∨ src_len ≻ 6917529027641081850 ⟦ yield 0 ⊖ 1 · ⟧
     int64 req ↦ ((src_len ⊕ 2) ⊘ 3) ⊗ 4 ·
     when dst_cap ≺ req ⟦ yield 0 ⊖ 2 · ⟧
 
     array<int64> pair ↦ _codec_build_b64_enc_pair⦅⦆ ·
+    int64 pair_ptr ↦ pair ·
+    when pair_ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 i ↦ 0 ·
     int64 o ↦ 0 ·
 
@@ -176,6 +209,7 @@ process codec_b64_encode⦅int64 src ⸴ int64 src_len ⸴ int64 dst ⸴ int64 d
         ⟧
     ⟧
 
+    _codec_free_i64_arr⦅pair⦆ ·
     yield o ·
 ⟧
 
@@ -185,12 +219,17 @@ process codec_b64_decode⦅int64 src ⸴ int64 src_len ⸴ int64 dst ⸴ int64 d
     when (src_len & 3) ≠ 0 ⟦ yield 0 ⊖ 2 · ⟧
 
     int64 pad ↦ 0 ·
-    when pe_get_byte⦅src ⸴ src_len ⊖ 1⦆ ≡ 61 ⟦ pad ← pad ⊕ 1 · ⟧
-    when pe_get_byte⦅src ⸴ src_len ⊖ 2⦆ ≡ 61 ⟦ pad ← pad ⊕ 1 · ⟧
+    int64 last1 ↦ pe_get_byte⦅src ⸴ src_len ⊖ 1⦆ ·
+    int64 last2 ↦ pe_get_byte⦅src ⸴ src_len ⊖ 2⦆ ·
+    when last2 ≡ 61 ∧ last1 ≠ 61 ⟦ yield 0 ⊖ 3 · ⟧
+    when last1 ≡ 61 ⟦ pad ← pad ⊕ 1 · ⟧
+    when last2 ≡ 61 ⟦ pad ← pad ⊕ 1 · ⟧
     int64 out_len ↦ ((src_len >> 2) ⊗ 3) ⊖ pad ·
     when dst_cap ≺ out_len ⟦ yield 0 ⊖ 4 · ⟧
 
     array<int64> dec ↦ _codec_build_b64_dec_lut⦅⦆ ·
+    int64 dec_ptr ↦ dec ·
+    when dec_ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 body_len ↦ src_len ·
     when pad ≻ 0 ⟦ body_len ← src_len ⊖ 4 · ⟧
 
@@ -206,7 +245,10 @@ process codec_b64_decode⦅int64 src ⸴ int64 src_len ⸴ int64 dst ⸴ int64 d
         int64 d5 ↦ dec[(w >> 40) & 255] ·
         int64 d6 ↦ dec[(w >> 48) & 255] ·
         int64 d7 ↦ dec[(w >> 56) & 255] ·
-        when (d0 | d1 | d2 | d3 | d4 | d5 | d6 | d7) ≺ 0 ⟦ yield 0 ⊖ 3 · ⟧
+        when (d0 | d1 | d2 | d3 | d4 | d5 | d6 | d7) ≺ 0 ⟦
+            _codec_free_i64_arr⦅dec⦆ ·
+            yield 0 ⊖ 3 ·
+        ⟧
         int64 v0 ↦ (d0 << 18) | (d1 << 12) | (d2 << 6) | d3 ·
         int64 v1 ↦ (d4 << 18) | (d5 << 12) | (d6 << 6) | d7 ·
         int64 b0 ↦ (v0 >> 16) & 255 ·
@@ -226,7 +268,10 @@ process codec_b64_decode⦅int64 src ⸴ int64 src_len ⸴ int64 dst ⸴ int64 d
         int64 q1 ↦ dec[pe_get_byte⦅src ⸴ i ⊕ 1⦆] ·
         int64 q2 ↦ dec[pe_get_byte⦅src ⸴ i ⊕ 2⦆] ·
         int64 q3 ↦ dec[pe_get_byte⦅src ⸴ i ⊕ 3⦆] ·
-        when (q0 | q1 | q2 | q3) ≺ 0 ⟦ yield 0 ⊖ 3 · ⟧
+        when (q0 | q1 | q2 | q3) ≺ 0 ⟦
+            _codec_free_i64_arr⦅dec⦆ ·
+            yield 0 ⊖ 3 ·
+        ⟧
         int64 qv ↦ (q0 << 18) | (q1 << 12) | (q2 << 6) | q3 ·
         pe_set_byte⦅dst ⸴ o ⸴ (qv >> 16) & 255⦆ ·
         pe_set_byte⦅dst ⸴ o ⊕ 1 ⸴ (qv >> 8) & 255⦆ ·
@@ -238,17 +283,24 @@ process codec_b64_decode⦅int64 src ⸴ int64 src_len ⸴ int64 dst ⸴ int64 d
     when pad ≻ 0 ⟦
         int64 p0 ↦ dec[pe_get_byte⦅src ⸴ body_len⦆] ·
         int64 p1 ↦ dec[pe_get_byte⦅src ⸴ body_len ⊕ 1⦆] ·
-        when (p0 | p1) ≺ 0 ⟦ yield 0 ⊖ 3 · ⟧
+        when (p0 | p1) ≺ 0 ⟦
+            _codec_free_i64_arr⦅dec⦆ ·
+            yield 0 ⊖ 3 ·
+        ⟧
         pe_set_byte⦅dst ⸴ o ⸴ (p0 << 2) | (p1 >> 4)⦆ ·
         o ← o ⊕ 1 ·
         when pad ≡ 1 ⟦
             int64 p2 ↦ dec[pe_get_byte⦅src ⸴ body_len ⊕ 2⦆] ·
-            when p2 ≺ 0 ⟦ yield 0 ⊖ 3 · ⟧
+            when p2 ≺ 0 ⟦
+                _codec_free_i64_arr⦅dec⦆ ·
+                yield 0 ⊖ 3 ·
+            ⟧
             pe_set_byte⦅dst ⸴ o ⸴ ((p1 & 15) << 4) | (p2 >> 2)⦆ ·
             o ← o ⊕ 1 ·
         ⟧
     ⟧
 
+    _codec_free_i64_arr⦅dec⦆ ·
     yield o ·
 ⟧
 

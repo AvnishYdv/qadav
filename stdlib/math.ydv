@@ -208,11 +208,26 @@ process _math_alloc_f64⦅int64 n⦆ → array<float64> ⟦
     int64 alloc_n ↦ safe_n ·
     when alloc_n ≼ 0 ⟦ alloc_n ← 1 · ⟧
     int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    when hdr ≡ 0 ⟦ yield hdr · ⟧
     int64 data ↦ VirtualAlloc⦅0 ⸴ (alloc_n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    when data ≡ 0 ⟦
+        VirtualFree⦅hdr ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ·
+    ⟧
     pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ ·
     pe_set_u64⦅hdr ⸴ 8 ⸴ safe_n⦆ ·
     pe_set_u64⦅hdr ⸴ 16 ⸴ safe_n⦆ ·
     yield hdr ·
+⟧
+
+process _math_free_f64⦅array<float64> arr⦆ → int64 ⟦
+    int64 hdr ↦ arr ·
+    when hdr ≠ 0 ⟦
+        int64 data ↦ pe_get_u64⦅hdr ⸴ 0⦆ ·
+        when data ≠ 0 ⟦ VirtualFree⦅data ⸴ 0 ⸴ 32768⦆ · ⟧
+        VirtualFree⦅hdr ⸴ 0 ⸴ 32768⦆ ·
+    ⟧
+    yield 0 ·
 ⟧
 
 process _math_sqrt⦅float64 x⦆ → float64 ⟦
@@ -351,6 +366,13 @@ process nbody_bench_f64⦅int64 n_bodies ⸴ int64 steps⦆ → float64 ⟦
     array<float64> vy ↦ _math_alloc_f64⦅n_bodies⦆ ·
     array<float64> vz ↦ _math_alloc_f64⦅n_bodies⦆ ·
     array<float64> mass ↦ _math_alloc_f64⦅n_bodies⦆ ·
+    int64 px_p ↦ px · int64 py_p ↦ py · int64 pz_p ↦ pz ·
+    int64 vx_p ↦ vx · int64 vy_p ↦ vy · int64 vz_p ↦ vz · int64 m_p ↦ mass ·
+    when px_p ≡ 0 ∨ py_p ≡ 0 ∨ pz_p ≡ 0 ∨ vx_p ≡ 0 ∨ vy_p ≡ 0 ∨ vz_p ≡ 0 ∨ m_p ≡ 0 ⟦
+        _math_free_f64⦅px⦆ · _math_free_f64⦅py⦆ · _math_free_f64⦅pz⦆ ·
+        _math_free_f64⦅vx⦆ · _math_free_f64⦅vy⦆ · _math_free_f64⦅vz⦆ · _math_free_f64⦅mass⦆ ·
+        yield 0.0 ·
+    ⟧
 
     int64 rng ↦ 1337 ·
     int64 i ↦ 0 ·
@@ -437,6 +459,8 @@ process nbody_bench_f64⦅int64 n_bodies ⸴ int64 steps⦆ → float64 ⟦
         ⟧
         i ← i ⊕ 1 ·
     ⟧
+    _math_free_f64⦅px⦆ · _math_free_f64⦅py⦆ · _math_free_f64⦅pz⦆ ·
+    _math_free_f64⦅vx⦆ · _math_free_f64⦅vy⦆ · _math_free_f64⦅vz⦆ · _math_free_f64⦅mass⦆ ·
     yield ke ⊕ pe ·
 ⟧
 

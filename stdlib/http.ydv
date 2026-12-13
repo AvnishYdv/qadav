@@ -59,12 +59,16 @@ process _http_enable_fast_loopback⦅int64 sock⦆ → int64 ⟦
 ⟧
 
 process _http_cstr_len⦅text s⦆ → int64 ⟦
+    int64 p ↦ s ·
+    when p ≡ 0 ⟦ yield 0 · ⟧
     int64 n ↦ 0 ·
     cycle pe_get_byte⦅s ⸴ n⦆ ≠ 0 ⟦ n ← n ⊕ 1 · ⟧
     yield n ·
 ⟧
 
 process _http_append_cstr⦅int64 buf ⸴ int64 pos ⸴ text s⦆ → int64 ⟦
+    int64 sp ↦ s ·
+    when buf ≡ 0 ∨ sp ≡ 0 ⟦ yield pos · ⟧
     int64 i ↦ 0 ·
     cycle pe_get_byte⦅s ⸴ i⦆ ≠ 0 ⟦
         pe_set_byte⦅buf ⸴ pos ⊕ i ⸴ pe_get_byte⦅s ⸴ i⦆⦆ ·
@@ -75,9 +79,13 @@ process _http_append_cstr⦅int64 buf ⸴ int64 pos ⸴ text s⦆ → int64 ⟦
 
 // Zero-allocation decimal i64 formatter
 process _http_append_i64⦅int64 buf ⸴ int64 pos ⸴ int64 v⦆ → int64 ⟦
+    when buf ≡ 0 ⟦ yield pos · ⟧
     when v ≡ 0 ⟦
         pe_set_byte⦅buf ⸴ pos ⸴ 48⦆ ·
         yield pos ⊕ 1 ·
+    ⟧
+    when v ≡ (0 ⊖ 9223372036854775807) ⊖ 1 ⟦
+        yield _http_append_cstr⦅buf ⸴ pos ⸴ "-9223372036854775808"⦆ ·
     ⟧
     int64 n ↦ v ·
     int64 p ↦ pos ·
@@ -101,7 +109,15 @@ process _http_append_i64⦅int64 buf ⸴ int64 pos ⸴ int64 v⦆ → int64 ⟦
 ⟧
 
 process http_build_get⦅text host ⸴ text path⦆ → text ⟦
-    int64 buf ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
+    int64 hp ↦ host ·
+    int64 pp ↦ path ·
+    when hp ≡ 0 ∨ pp ≡ 0 ⟦ yield "" · ⟧
+    int64 hlen ↦ _http_cstr_len⦅host⦆ ·
+    int64 plen ↦ _http_cstr_len⦅path⦆ ·
+    int64 cap ↦ hlen ⊕ plen ⊕ 64 ·
+    when cap ≺ 128 ⟦ cap ← 128 · ⟧
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ cap ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ⟦ yield "" · ⟧
     int64 p ↦ 0 ·
     p ← _http_append_cstr⦅buf ⸴ p ⸴ "GET "⦆ ·
     p ← _http_append_cstr⦅buf ⸴ p ⸴ path⦆ ·
@@ -113,8 +129,13 @@ process http_build_get⦅text host ⸴ text path⦆ → text ⟦
 ⟧
 
 process http_build_response⦅int64 status_code ⸴ text content_type ⸴ text body⦆ → text ⟦
+    int64 cp ↦ content_type ·
+    int64 bp ↦ body ·
+    when cp ≡ 0 ∨ bp ≡ 0 ⟦ yield "" · ⟧
+    int64 clen ↦ _http_cstr_len⦅content_type⦆ ·
     int64 blen ↦ _http_cstr_len⦅body⦆ ·
-    int64 buf ↦ VirtualAlloc⦅0 ⸴ blen ⊕ 512 ⸴ 12288 ⸴ 4⦆ ·
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ clen ⊕ blen ⊕ 512 ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ⟦ yield "" · ⟧
     int64 p ↦ 0 ·
     p ← _http_append_cstr⦅buf ⸴ p ⸴ "HTTP/1.1 "⦆ ·
     p ← _http_append_i64⦅buf ⸴ p ⸴ status_code⦆ ·
@@ -131,6 +152,8 @@ process http_build_response⦅int64 status_code ⸴ text content_type ⸴ text b
 ⟧
 
 process http_parse_status⦅text raw⦆ → int64 ⟦
+    int64 rp ↦ raw ·
+    when rp ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 i ↦ 0 ·
     cycle pe_get_byte⦅raw ⸴ i⦆ ≠ 0 ∧ pe_get_byte⦅raw ⸴ i⦆ ≠ 32 ⟦ i ← i ⊕ 1 · ⟧
     when pe_get_byte⦅raw ⸴ i⦆ ≠ 32 ⟦ yield 0 ⊖ 1 · ⟧
@@ -147,6 +170,8 @@ process http_parse_status⦅text raw⦆ → int64 ⟦
 ⟧
 
 process http_parse_body⦅text raw⦆ → text ⟦
+    int64 rp ↦ raw ·
+    when rp ≡ 0 ⟦ yield "" · ⟧
     int64 i ↦ 0 ·
     cycle pe_get_byte⦅raw ⸴ i⦆ ≠ 0 ⟦
         when pe_get_byte⦅raw ⸴ i⦆ ≡ 13 ∧ pe_get_byte⦅raw ⸴ i ⊕ 1⦆ ≡ 10 ∧ pe_get_byte⦅raw ⸴ i ⊕ 2⦆ ≡ 13 ∧ pe_get_byte⦅raw ⸴ i ⊕ 3⦆ ≡ 10 ⟦
@@ -250,6 +275,7 @@ process http_parse_content_length⦅int64 buf ⸴ int64 hdr_end⦆ → int64 ⟦
 ⟧
 
 process http_fill_sockaddr_ipv4⦅int64 sa ⸴ int64 port ⸴ int64 a ⸴ int64 b ⸴ int64 c ⸴ int64 d⦆ → int64 ⟦
+    when sa ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     pe_set_u64⦅sa ⸴ 0 ⸴ 0⦆ ·
     pe_set_u64⦅sa ⸴ 8 ⸴ 0⦆ ·
     int64 hi ↦ port ⊘ 256 ·
@@ -265,6 +291,7 @@ process http_fill_sockaddr_ipv4⦅int64 sa ⸴ int64 port ⸴ int64 a ⸴ int64 
 ⟧
 
 process http_send_all⦅int64 sock ⸴ int64 buf ⸴ int64 len⦆ → int64 ⟦
+    when sock ≡ (0 ⊖ 1) ∨ buf ≡ 0 ∨ len ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 sent ↦ 0 ·
     cycle sent ≺ len ⟦
         int64 n ↦ send⦅sock ⸴ buf ⊕ sent ⸴ len ⊖ sent ⸴ 0⦆ ·
@@ -275,6 +302,7 @@ process http_send_all⦅int64 sock ⸴ int64 buf ⸴ int64 len⦆ → int64 ⟦
 ⟧
 
 process http_recv_message⦅int64 sock ⸴ int64 buf ⸴ int64 cap⦆ → int64 ⟦
+    when sock ≡ (0 ⊖ 1) ∨ buf ≡ 0 ∨ cap ≺ 2 ⟦ yield 0 ⊖ 1 · ⟧
     int64 total ↦ 0 ·
     int64 hdr_end ↦ 0 ⊖ 1 ·
     cycle hdr_end ≺ 0 ⟦

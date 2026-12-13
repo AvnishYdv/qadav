@@ -184,7 +184,7 @@ process chan_close⦅int64 ch⦆ → int64 ⟦
 
 process chan_send⦅int64 ch ⸴ int64 val⦆ → int64 ⟦
     when ch ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
-    when atomic_cas64⦅ch ⊕ 40 ⸴ 1128812878 ⸴ 0⦆ ≠ 1128812878 ⟦ yield 0 ⊖ 1 · ⟧
+    when atomic_cas64⦅ch ⊕ 40 ⸴ 1128812878 ⸴ 1128812878⦆ ≠ 1128812878 ⟦ yield 0 ⊖ 1 · ⟧
     atomic_add64⦅ch ⊕ 32 ⸴ 1⦆ ·
     int64 cap ↦ atomic_add64⦅ch ⸴ 0⦆ ·
     when cap ≼ 0 ⟦ atomic_add64⦅ch ⊕ 32 ⸴ 0 ⊖ 1⦆ · yield 0 ⊖ 1 · ⟧
@@ -245,7 +245,7 @@ process spin_unlock⦅int64 lock_ptr⦆ → int64 ⟦
 process chan_recv⦅int64 ch ⸴ int64 out_val_ptr⦆ → int64 ⟦
     when ch ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when out_val_ptr ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
-    when atomic_cas64⦅ch ⊕ 40 ⸴ 1128812878 ⸴ 0⦆ ≠ 1128812878 ⟦ yield 0 ⊖ 1 · ⟧
+    when atomic_cas64⦅ch ⊕ 40 ⸴ 1128812878 ⸴ 1128812878⦆ ≠ 1128812878 ⟦ yield 0 ⊖ 1 · ⟧
     atomic_add64⦅ch ⊕ 32 ⸴ 1⦆ ·
     int64 cap ↦ atomic_add64⦅ch ⸴ 0⦆ ·
     when cap ≼ 0 ⟦ atomic_add64⦅ch ⊕ 32 ⸴ 0 ⊖ 1⦆ · yield 0 ⊖ 1 · ⟧
@@ -618,13 +618,27 @@ process conc_pool_new() -> int64 {
     pe_set_u64(pool, 24, 3);
     int64 wrk_fn = fn_addr(_conc_pool_worker_loop);
     int64 w = 1;
+    int64 spawned = 0;
     cycle w <= 3 {
         int64 d = pool + 128 + (w * 64);
         pe_set_u64(d, 0, pool);
         pe_set_u64(d, 8, w);
         int64 h = CreateThread(0, 0, wrk_fn, d, 0, 0);
         pe_set_u64(d, 16, h);
+        when h != 0 { spawned = spawned + 1; }
         w = w + 1;
+    }
+    when spawned < 3 {
+        atomic_add64(pool + 384, 1);
+        atomic_add64(pool, 1);
+        int64 cw = 1;
+        cycle cw <= 3 {
+            int64 ch_w = pe_get_u64(pool + 128 + (cw * 64), 16);
+            when ch_w != 0 { WaitForSingleObject(ch_w, 5000); CloseHandle(ch_w); }
+            cw = cw + 1;
+        }
+        VirtualFree(pool, 0, 32768);
+        yield 0;
     }
     yield pool;
 }
