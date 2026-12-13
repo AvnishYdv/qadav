@@ -19,6 +19,9 @@ declare i64 @WriteFile(i64, i64, i64, i64, i64)
 declare i64 @DeleteFileA(i64)
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @LoadLibraryA(i64)
+declare i64 @GetProcAddress(i64, i64)
+declare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64, i64, i64)
 declare void @pe_set_u32(i64, i64, i64)
 
 process _boot_u64(int64 p, int64 off) -> int64 {
@@ -33,9 +36,138 @@ process _boot_u32(int64 p, int64 off) -> int64 {
 
 process _boot_cleanup() -> int64 {
     DeleteFileA("bin\\qyn_stage1.exe");
+    DeleteFileA("bin\\qyn_stage1.exe.obj");
     DeleteFileA("bin\\qyn_stage2.exe");
+    DeleteFileA("bin\\qyn_stage2.exe.obj");
     DeleteFileA("bin\\qyn_stage3.exe");
+    DeleteFileA("bin\\qyn_stage3.exe.obj");
+    DeleteFileA("bin\\qyn_native.exe.obj");
     yield 0;
+}
+
+process _boot_hex_nib(int64 c) -> int64 {
+    when c >= 48 && c <= 57 { yield c - 48; }
+    when c >= 65 && c <= 70 { yield c - 55; }
+    when c >= 97 && c <= 102 { yield c - 87; }
+    yield 0 - 1;
+}
+
+process _boot_verify_seed_sha256() -> int64 {
+    int64 lp = VirtualAlloc(0, 32, 12288, 4);
+    when lp == 0 { yield 0 - 1; }
+    int64 man_buf = _boot_read_file("bootstrap\\stage0\\SEED_SHA256.txt", lp);
+    int64 man_sz = _boot_u64(lp, 0);
+    int64 seed_buf = _boot_read_file("bootstrap\\stage0\\qyn_stage0_seed.exe", lp);
+    int64 seed_sz = _boot_u64(lp, 0);
+    VirtualFree(lp, 0, 32768);
+    when man_buf == 0 || seed_buf == 0 || man_sz < 70 {
+        when man_buf != 0 { VirtualFree(man_buf, 0, 32768); }
+        when seed_buf != 0 { VirtualFree(seed_buf, 0, 32768); }
+        yield 0 - 2;
+    }
+
+    // Parse "SHA256=<64 hex>" and optional "SIZE=<int>"
+    int64 exp_hash = VirtualAlloc(0, 64, 12288, 4);
+    int64 got_hash = VirtualAlloc(0, 64, 12288, 4);
+    int64 alg_w = VirtualAlloc(0, 32, 12288, 4);
+    int64 handles = VirtualAlloc(0, 64, 12288, 4);
+    when exp_hash == 0 || got_hash == 0 || alg_w == 0 || handles == 0 {
+        VirtualFree(man_buf, 0, 32768); VirtualFree(seed_buf, 0, 32768);
+        when exp_hash != 0 { VirtualFree(exp_hash, 0, 32768); }
+        when got_hash != 0 { VirtualFree(got_hash, 0, 32768); }
+        when alg_w != 0 { VirtualFree(alg_w, 0, 32768); }
+        when handles != 0 { VirtualFree(handles, 0, 32768); }
+        yield 0 - 3;
+    }
+
+    int64 has_sha = 0;
+    int64 exp_sz = 0 - 1;
+    int64 pos = 0;
+    cycle pos < man_sz {
+        int64 ls = pos;
+        cycle pos < man_sz && pe_get_byte(man_buf, pos) != 10 { pos = pos + 1; }
+        int64 le = pos;
+        when le > ls && pe_get_byte(man_buf, le - 1) == 13 { le = le - 1; }
+        pos = pos + 1;
+        when (le - ls) == 71 && pe_get_byte(man_buf, ls) == 83 && pe_get_byte(man_buf, ls + 1) == 72 && pe_get_byte(man_buf, ls + 2) == 65 && pe_get_byte(man_buf, ls + 6) == 61 {
+            int64 okh = 1;
+            int64 hi = 0;
+            cycle hi < 32 {
+                int64 n0 = _boot_hex_nib(pe_get_byte(man_buf, ls + 7 + (hi * 2)));
+                int64 n1 = _boot_hex_nib(pe_get_byte(man_buf, ls + 8 + (hi * 2)));
+                when n0 < 0 || n1 < 0 { okh = 0; break; }
+                pe_set_byte(exp_hash, hi, (n0 * 16) + n1);
+                hi = hi + 1;
+            }
+            when okh == 1 { has_sha = 1; }
+        }
+        when (le - ls) > 5 && pe_get_byte(man_buf, ls) == 83 && pe_get_byte(man_buf, ls + 1) == 73 && pe_get_byte(man_buf, ls + 2) == 90 && pe_get_byte(man_buf, ls + 3) == 69 && pe_get_byte(man_buf, ls + 4) == 61 {
+            int64 sv = 0;
+            int64 si = ls + 5;
+            cycle si < le {
+                int64 d = pe_get_byte(man_buf, si) - 48;
+                when d < 0 || d > 9 { sv = 0 - 1; break; }
+                sv = (sv * 10) + d;
+                si = si + 1;
+            }
+            when sv > 0 { exp_sz = sv; }
+        }
+    }
+    VirtualFree(man_buf, 0, 32768);
+    when has_sha != 1 || (exp_sz > 0 && exp_sz != seed_sz) {
+        VirtualFree(seed_buf, 0, 32768); VirtualFree(exp_hash, 0, 32768);
+        VirtualFree(got_hash, 0, 32768); VirtualFree(alg_w, 0, 32768); VirtualFree(handles, 0, 32768);
+        yield 0 - 4;
+    }
+
+    // UTF-16LE "SHA256"
+    pe_set_byte(alg_w, 0, 83);  pe_set_byte(alg_w, 2, 72);
+    pe_set_byte(alg_w, 4, 65);  pe_set_byte(alg_w, 6, 50);
+    pe_set_byte(alg_w, 8, 53);  pe_set_byte(alg_w, 10, 54);
+    pe_set_byte(alg_w, 12, 0);  pe_set_byte(alg_w, 13, 0);
+
+    int64 hb = LoadLibraryA("bcrypt.dll");
+    int64 k32 = LoadLibraryA("kernel32.dll");
+    int64 verified = 0;
+    when hb != 0 {
+        int64 fn_open = GetProcAddress(hb, "BCryptOpenAlgorithmProvider");
+        int64 fn_close = GetProcAddress(hb, "BCryptCloseAlgorithmProvider");
+        int64 fn_chash = GetProcAddress(hb, "BCryptCreateHash");
+        int64 fn_hdata = GetProcAddress(hb, "BCryptHashData");
+        int64 fn_fin = GetProcAddress(hb, "BCryptFinishHash");
+        int64 fn_dhash = GetProcAddress(hb, "BCryptDestroyHash");
+        when fn_open != 0 && fn_chash != 0 && fn_hdata != 0 && fn_fin != 0 {
+            when call_ptr(fn_open, handles, alg_w, 0, 0, 0, 0, 0, 0) == 0 {
+                int64 h_alg = _boot_u64(handles, 0);
+                when call_ptr(fn_chash, h_alg, handles + 8, 0, 0, 0, 0, 0, 0) == 0 {
+                    int64 h_hash = _boot_u64(handles, 8);
+                    when call_ptr(fn_hdata, h_hash, seed_buf, seed_sz, 0, 0, 0, 0, 0) == 0 {
+                        when call_ptr(fn_fin, h_hash, got_hash, 32, 0, 0, 0, 0, 0) == 0 {
+                            when _boot_bytes_eq(exp_hash, got_hash, 32) == 1 {
+                                verified = 1;
+                            }
+                        }
+                    }
+                    when fn_dhash != 0 { call_ptr(fn_dhash, h_hash, 0, 0, 0, 0, 0, 0, 0); }
+                }
+                when fn_close != 0 { call_ptr(fn_close, h_alg, 0, 0, 0, 0, 0, 0, 0); }
+            }
+        }
+    }
+    when k32 != 0 {
+        int64 fn_fl = GetProcAddress(k32, "FreeLibrary");
+        when fn_fl != 0 {
+            when hb != 0 { call_ptr(fn_fl, hb, 0, 0, 0, 0, 0, 0, 0); }
+            call_ptr(fn_fl, k32, 0, 0, 0, 0, 0, 0, 0);
+        }
+    }
+    VirtualFree(seed_buf, 0, 32768);
+    VirtualFree(exp_hash, 0, 32768);
+    VirtualFree(got_hash, 0, 32768);
+    VirtualFree(alg_w, 0, 32768);
+    VirtualFree(handles, 0, 32768);
+    when verified == 1 { yield 0; }
+    yield 0 - 5;
 }
 
 process _boot_exec(text cmdline) -> int64 {
@@ -307,8 +439,15 @@ process main() -> int64 {
         emit "BOOTSTRAP_MODE:STAGE0_INDEPENDENT";
         emit "BOOTSTRAP_SEED_USED:NONE";
     } otherwise {
+        when _boot_verify_seed_sha256() != 0 {
+            VirtualFree(compiler_buf, 0, 32768);
+            VirtualFree(cmd1, 0, 32768);
+            emit "FAIL_SEED_SHA256_MISMATCH";
+            yield 14;
+        }
         emit "BOOTSTRAP_MODE:RECOVERABLE_STAGE0_SEED";
         emit "BOOTSTRAP_SEED_USED:bootstrap\\stage0\\qyn_stage0_seed.exe";
+        emit "BOOTSTRAP_SEED_SHA256_VERIFIED:1";
     }
 
     int64 p = _boot_cstr_cat(cmd1, 0, compiler_buf);

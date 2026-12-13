@@ -1,5 +1,5 @@
 // tools/qyn_cli.ydv
-// Qadav Unified Developer CLI (qyn_cli): build, run, check, doctor (M103)
+// Qadav Unified Developer CLI (qyn_cli): new, init, build, run, test, bench, check, clean, version, doctor
 
 declare i64 @GetCommandLineA()
 declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
@@ -13,6 +13,7 @@ declare i64 @DeleteFileA(i64)
 declare i64 @QueryPerformanceCounter(i64)
 declare i64 @QueryPerformanceFrequency(i64)
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 declare void @pe_set_u32(i64, i64, i64)
@@ -30,48 +31,11 @@ process _qcli_eq⦅int64 a ⸴ text b⦆ → int64 ⟦
     yield 0 ·
 ⟧
 
-process _qcli_parse⦅int64 cmd ⸴ int64 a1 ⸴ int64 a2⦆ → int64 ⟦
-    int64 i ↦ 0 · int64 cnt ↦ 0 ·
-    cycle pe_get_byte⦅cmd ⸴ i⦆ ≠ 0 ⟦
-        cycle pe_get_byte⦅cmd ⸴ i⦆ ≻ 0 ∧ pe_get_byte⦅cmd ⸴ i⦆ ≼ 32 ⟦ i ← i ⊕ 1 · ⟧
-        when pe_get_byte⦅cmd ⸴ i⦆ ≡ 0 ⟦ break · ⟧
-        int64 dst ↦ 0 ·
-        when cnt ≡ 1 ⟦ dst ← a1 · ⟧
-        when cnt ≡ 2 ⟦ dst ← a2 · ⟧
-        int64 k ↦ 0 ·
-        when pe_get_byte⦅cmd ⸴ i⦆ ≡ 34 ⟦
-            i ← i ⊕ 1 ·
-            cycle pe_get_byte⦅cmd ⸴ i⦆ ≠ 0 ∧ pe_get_byte⦅cmd ⸴ i⦆ ≠ 34 ⟦
-                when dst ≠ 0 ∧ k ≺ 250 ⟦ pe_set_byte⦅dst ⸴ k ⸴ pe_get_byte⦅cmd ⸴ i⦆⦆ · k ← k ⊕ 1 · ⟧
-                i ← i ⊕ 1 ·
-            ⟧
-            when pe_get_byte⦅cmd ⸴ i⦆ ≡ 34 ⟦ i ← i ⊕ 1 · ⟧
-        ⟧ otherwise ⟦
-            cycle pe_get_byte⦅cmd ⸴ i⦆ ≻ 32 ⟦
-                when dst ≠ 0 ∧ k ≺ 250 ⟦ pe_set_byte⦅dst ⸴ k ⸴ pe_get_byte⦅cmd ⸴ i⦆⦆ · k ← k ⊕ 1 · ⟧
-                i ← i ⊕ 1 ·
-            ⟧
-        ⟧
-        when dst ≠ 0 ⟦ pe_set_byte⦅dst ⸴ k ⸴ 0⦆ · ⟧
-        cnt ← cnt ⊕ 1 ·
-    ⟧
-    yield cnt ·
-⟧
-
-process _qcli_exec⦅int64 cmdline⦆ → int64 ⟦
-    int64 si ↦ VirtualAlloc⦅0 ⸴ 128 ⸴ 12288 ⸴ 4⦆ ·
-    int64 pi ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
-    pe_set_u32⦅si ⸴ 0 ⸴ 104⦆ ·
-    int64 ok ↦ CreateProcessA⦅0 ⸴ cmdline ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ si ⸴ pi⦆ ·
-    when ok ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
-    int64 hp ↦ pe_get_byte⦅pi ⸴ 0⦆ ⊕ (pe_get_byte⦅pi ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 3⦆ ⊗ 16777216) ⊕ ((pe_get_byte⦅pi ⸴ 4⦆ ⊕ (pe_get_byte⦅pi ⸴ 5⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 6⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 7⦆ ⊗ 16777216)) ⊗ 4294967296) ·
-    int64 ht ↦ pe_get_byte⦅pi ⸴ 8⦆ ⊕ (pe_get_byte⦅pi ⸴ 9⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 10⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 11⦆ ⊗ 16777216) ⊕ ((pe_get_byte⦅pi ⸴ 12⦆ ⊕ (pe_get_byte⦅pi ⸴ 13⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 14⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 15⦆ ⊗ 16777216)) ⊗ 4294967296) ·
-    WaitForSingleObject⦅hp ⸴ 30000⦆ ·
-    int64 ec ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
-    GetExitCodeProcess⦅hp ⸴ ec⦆ ·
-    CloseHandle⦅hp⦆ ·
-    CloseHandle⦅ht⦆ ·
-    yield pe_get_byte⦅ec ⸴ 0⦆ ⊕ (pe_get_byte⦅ec ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅ec ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅ec ⸴ 3⦆ ⊗ 16777216) ·
+process _qcli_file_exists⦅text path⦆ → int64 ⟦
+    int64 h ↦ CreateFileA⦅path ⸴ 0 ⊖ 2147483648 ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when h ≡ (0 ⊖ 1) ∨ h ≡ 0 ⟦ yield 0 · ⟧
+    CloseHandle⦅h⦆ ·
+    yield 1 ·
 ⟧
 
 process _qcli_cat⦅int64 dst ⸴ int64 pos ⸴ int64 src⦆ → int64 ⟦
@@ -79,6 +43,99 @@ process _qcli_cat⦅int64 dst ⸴ int64 pos ⸴ int64 src⦆ → int64 ⟦
     cycle pe_get_byte⦅src ⸴ i⦆ ≠ 0 ⟦ pe_set_byte⦅dst ⸴ pos ⊕ i ⸴ pe_get_byte⦅src ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
     pe_set_byte⦅dst ⸴ pos ⊕ i ⸴ 0⦆ ·
     yield pos ⊕ i ·
+⟧
+
+// Parses cmdline into: a1 (subcommand), a2 (primary arg), custom_out (value after -o if any),
+// extra_flags (forwarded 3rd+ args). Returns total arg count (including argv0).
+process _qcli_parse_full⦅int64 cmd ⸴ int64 a1 ⸴ int64 a2 ⸴ int64 custom_out ⸴ int64 extra_flags⦆ → int64 ⟦
+    pe_set_byte⦅a1 ⸴ 0 ⸴ 0⦆ ·
+    pe_set_byte⦅a2 ⸴ 0 ⸴ 0⦆ ·
+    pe_set_byte⦅custom_out ⸴ 0 ⸴ 0⦆ ·
+    pe_set_byte⦅extra_flags ⸴ 0 ⸴ 0⦆ ·
+    int64 tok ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    when tok ≡ 0 ⟦ yield 0 · ⟧
+    int64 i ↦ 0 ·
+    int64 cnt ↦ 0 ·
+    int64 ep ↦ 0 ·
+    int64 next_is_o ↦ 0 ·
+    int64 next_is_i ↦ 0 ·
+    cycle pe_get_byte⦅cmd ⸴ i⦆ ≠ 0 ⟦
+        cycle pe_get_byte⦅cmd ⸴ i⦆ ≻ 0 ∧ pe_get_byte⦅cmd ⸴ i⦆ ≼ 32 ⟦ i ← i ⊕ 1 · ⟧
+        when pe_get_byte⦅cmd ⸴ i⦆ ≡ 0 ⟦ break · ⟧
+        int64 k ↦ 0 ·
+        int64 was_quoted ↦ 0 ·
+        when pe_get_byte⦅cmd ⸴ i⦆ ≡ 34 ⟦
+            was_quoted ← 1 ·
+            i ← i ⊕ 1 ·
+            cycle pe_get_byte⦅cmd ⸴ i⦆ ≠ 0 ∧ pe_get_byte⦅cmd ⸴ i⦆ ≠ 34 ⟦
+                when k ≺ 500 ⟦ pe_set_byte⦅tok ⸴ k ⸴ pe_get_byte⦅cmd ⸴ i⦆⦆ · k ← k ⊕ 1 · ⟧
+                i ← i ⊕ 1 ·
+            ⟧
+            when pe_get_byte⦅cmd ⸴ i⦆ ≡ 34 ⟦ i ← i ⊕ 1 · ⟧
+        ⟧ otherwise ⟦
+            cycle pe_get_byte⦅cmd ⸴ i⦆ ≻ 32 ⟦
+                when k ≺ 500 ⟦ pe_set_byte⦅tok ⸴ k ⸴ pe_get_byte⦅cmd ⸴ i⦆⦆ · k ← k ⊕ 1 · ⟧
+                i ← i ⊕ 1 ·
+            ⟧
+        ⟧
+        pe_set_byte⦅tok ⸴ k ⸴ 0⦆ ·
+        when cnt ≡ 1 ⟦
+            _qcli_cat⦅a1 ⸴ 0 ⸴ tok⦆ ·
+        ⟧ otherwise ⟦
+            when cnt ≡ 2 ⟦
+                _qcli_cat⦅a2 ⸴ 0 ⸴ tok⦆ ·
+            ⟧ otherwise ⟦
+                when cnt ≽ 3 ⟦
+                    when next_is_o ≡ 1 ⟦
+                        _qcli_cat⦅custom_out ⸴ 0 ⸴ tok⦆ ·
+                        next_is_o ← 0 ·
+                    ⟧ otherwise ⟦
+                        when _qcli_eq⦅tok ⸴ "-o"⦆ ≡ 1 ⟦
+                            next_is_o ← 1 ·
+                        ⟧
+                    ⟧
+                    when next_is_i ≡ 1 ⟦ next_is_i ← 0 · ⟧
+                    when _qcli_eq⦅tok ⸴ "-I"⦆ ≡ 1 ⟦ next_is_i ← 1 · ⟧
+                    when ep ⊕ k ⊕ 4 ≺ 1020 ⟦
+                        pe_set_byte⦅extra_flags ⸴ ep ⸴ 32⦆ · ep ← ep ⊕ 1 ·
+                        when was_quoted ≡ 1 ⟦ pe_set_byte⦅extra_flags ⸴ ep ⸴ 34⦆ · ep ← ep ⊕ 1 · ⟧
+                        ep ← _qcli_cat⦅extra_flags ⸴ ep ⸴ tok⦆ ·
+                        when was_quoted ≡ 1 ⟦ pe_set_byte⦅extra_flags ⸴ ep ⸴ 34⦆ · ep ← ep ⊕ 1 · pe_set_byte⦅extra_flags ⸴ ep ⸴ 0⦆ · ⟧
+                    ⟧
+                ⟧
+            ⟧
+        ⟧
+        cnt ← cnt ⊕ 1 ·
+    ⟧
+    VirtualFree⦅tok ⸴ 0 ⸴ 32768⦆ ·
+    yield cnt ·
+⟧
+
+process _qcli_exec⦅int64 cmdline⦆ → int64 ⟦
+    int64 si ↦ VirtualAlloc⦅0 ⸴ 128 ⸴ 12288 ⸴ 4⦆ ·
+    int64 pi ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    int64 ec ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when si ≡ 0 ∨ pi ≡ 0 ∨ ec ≡ 0 ⟦
+        when si ≠ 0 ⟦ VirtualFree⦅si ⸴ 0 ⸴ 32768⦆ · ⟧
+        when pi ≠ 0 ⟦ VirtualFree⦅pi ⸴ 0 ⸴ 32768⦆ · ⟧
+        when ec ≠ 0 ⟦ VirtualFree⦅ec ⸴ 0 ⸴ 32768⦆ · ⟧
+        yield 0 ⊖ 1 ·
+    ⟧
+    pe_set_u32⦅si ⸴ 0 ⸴ 104⦆ ·
+    int64 ok ↦ CreateProcessA⦅0 ⸴ cmdline ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ si ⸴ pi⦆ ·
+    when ok ≡ 0 ⟦
+        VirtualFree⦅si ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅pi ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅ec ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ⊖ 1 ·
+    ⟧
+    int64 hp ↦ pe_get_byte⦅pi ⸴ 0⦆ ⊕ (pe_get_byte⦅pi ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 3⦆ ⊗ 16777216) ⊕ ((pe_get_byte⦅pi ⸴ 4⦆ ⊕ (pe_get_byte⦅pi ⸴ 5⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 6⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 7⦆ ⊗ 16777216)) ⊗ 4294967296) ·
+    int64 ht ↦ pe_get_byte⦅pi ⸴ 8⦆ ⊕ (pe_get_byte⦅pi ⸴ 9⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 10⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 11⦆ ⊗ 16777216) ⊕ ((pe_get_byte⦅pi ⸴ 12⦆ ⊕ (pe_get_byte⦅pi ⸴ 13⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 14⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 15⦆ ⊗ 16777216)) ⊗ 4294967296) ·
+    WaitForSingleObject⦅hp ⸴ 30000⦆ ·
+    GetExitCodeProcess⦅hp ⸴ ec⦆ ·
+    int64 rcode ↦ pe_get_byte⦅ec ⸴ 0⦆ ⊕ (pe_get_byte⦅ec ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅ec ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅ec ⸴ 3⦆ ⊗ 16777216) ·
+    CloseHandle⦅hp⦆ ·
+    when ht ≠ 0 ⟦ CloseHandle⦅ht⦆ · ⟧
+    VirtualFree⦅si ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅pi ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅ec ⸴ 0 ⸴ 32768⦆ ·
+    yield rcode ·
 ⟧
 
 process _qcli_run_compiler⦅int64 cl ⸴ int64 args_suffix⦆ → int64 ⟦
@@ -102,12 +159,12 @@ process _qcli_now_us⦅int64 qpc_buf ⸴ int64 freq⦆ → int64 ⟦
 process _qcli_hint⦅int64 rc⦆ → int64 ⟦
     when rc ≡ 0 ⟦ yield 0 · ⟧
     emit "[qyn_cli] Hint (code=" · emit rc · emit "): " ·
-    when rc ≡ 2 ⟦ emit "File/I-O error: check source path and -I include directories.\n" · ⟧
-    when rc ≡ 3 ⟦ emit "Syntax error: check parentheses, semicolons, or 'otherwise' brace placement.\n" · ⟧
-    when rc ≡ 4 ⟦ emit "Semantic error: undeclared symbol, wrong arity, or missing import/declare.\n" · ⟧
+    when rc ≡ 2 ⟦ emit "File/I-O or Syntax error: check source path and -I include directories.\n" · ⟧
+    when rc ≡ 3 ⟦ emit "Duplicate definition or unexpected statement structure.\n" · ⟧
+    when rc ≡ 4 ⟦ emit "Semantic error: undeclared symbol or variable.\n" · ⟧
     when rc ≡ 10 ⟦ emit "Type/safety mismatch: check operand types or array element types.\n" · ⟧
-    when rc ≡ 16 ∨ rc ≡ 17 ⟦ emit "Resource/ownership violation: check region/handle lifetime.\n" · ⟧
-    when rc ≡ 19 ∨ rc ≡ 21 ∨ rc ≡ 22 ⟦ emit "Bounds/arithmetic safety guard triggered.\n" · ⟧
+    when rc ≡ 16 ∨ rc ≡ 17 ⟦ emit "Resource/ownership violation: check region/handle/const rules.\n" · ⟧
+    when rc ≡ 19 ∨ rc ≡ 21 ∨ rc ≡ 22 ⟦ emit "Borrow/pattern-match/bounds safety guard triggered.\n" · ⟧
     when rc ≡ 25 ⟦ emit "Concurrency/sendability guard: mutable state cannot cross thread boundary.\n" · ⟧
     when rc ≡ 26 ⟦ emit "Escape guard: local QRegion/stack reference cannot escape its scope.\n" · ⟧
     when rc ≠ 2 ∧ rc ≠ 3 ∧ rc ≠ 4 ∧ rc ≠ 10 ∧ rc ≠ 16 ∧ rc ≠ 17 ∧ rc ≠ 19 ∧ rc ≠ 21 ∧ rc ≠ 22 ∧ rc ≠ 25 ∧ rc ≠ 26 ⟦
@@ -119,6 +176,7 @@ process _qcli_hint⦅int64 rc⦆ → int64 ⟦
 process _qcli_cleanup_tmp⦅⦆ → int64 ⟦
     DeleteFileA⦅"qyn_out.exe"⦆ ·
     DeleteFileA⦅"qyn_out.obj"⦆ ·
+    DeleteFileA⦅"qyn_out.exe.obj"⦆ ·
     yield 0 ·
 ⟧
 
@@ -141,8 +199,10 @@ process _qcli_write_file⦅int64 path ⸴ int64 data ⸴ int64 dlen⦆ → int64
     int64 h ↦ CreateFileA⦅path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
     int64 wr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when wr ≡ 0 ⟦ CloseHandle⦅h⦆ · yield 0 ⊖ 2 · ⟧
     int64 ok ↦ WriteFile⦅h ⸴ data ⸴ dlen ⸴ wr ⸴ 0⦆ ·
     CloseHandle⦅h⦆ ·
+    VirtualFree⦅wr ⸴ 0 ⸴ 32768⦆ ·
     when ok ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
     yield 0 ·
 ⟧
@@ -152,11 +212,18 @@ process _qcli_scaffold_pkg⦅int64 base_dir ⸴ int64 pkg_name⦆ → int64 ⟦
     int64 src_dir ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
     int64 pkg_file ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
     int64 main_file ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    when pbuf ≡ 0 ∨ src_dir ≡ 0 ∨ pkg_file ≡ 0 ∨ main_file ≡ 0 ⟦
+        when pbuf ≠ 0 ⟦ VirtualFree⦅pbuf ⸴ 0 ⸴ 32768⦆ · ⟧
+        when src_dir ≠ 0 ⟦ VirtualFree⦅src_dir ⸴ 0 ⸴ 32768⦆ · ⟧
+        when pkg_file ≠ 0 ⟦ VirtualFree⦅pkg_file ⸴ 0 ⸴ 32768⦆ · ⟧
+        when main_file ≠ 0 ⟦ VirtualFree⦅main_file ⸴ 0 ⸴ 32768⦆ · ⟧
+        yield 2 ·
+    ⟧
     int64 pos ↦ 0 ·
     when pe_get_byte⦅base_dir ⸴ 0⦆ ≠ 0 ⟦
         CreateDirectoryA⦅base_dir ⸴ 0⦆ ·
         pos ← _qcli_cat⦅src_dir ⸴ 0 ⸴ base_dir⦆ ·
-        pos ← _qcli_cat⦅src_dir ⸴ pos ⸴ "\\src"⦆ ·
+        _qcli_cat⦅src_dir ⸴ pos ⸴ "\\src"⦆ ·
         pos ← _qcli_cat⦅pkg_file ⸴ 0 ⸴ base_dir⦆ ·
         _qcli_cat⦅pkg_file ⸴ pos ⸴ "\\qadav.pkg"⦆ ·
         pos ← _qcli_cat⦅main_file ⸴ 0 ⸴ base_dir⦆ ·
@@ -170,46 +237,72 @@ process _qcli_scaffold_pkg⦅int64 base_dir ⸴ int64 pkg_name⦆ → int64 ⟦
     pos ← _qcli_cat⦅pbuf ⸴ 0 ⸴ "name = \""⦆ ·
     pos ← _qcli_cat⦅pbuf ⸴ pos ⸴ pkg_name⦆ ·
     pos ← _qcli_cat⦅pbuf ⸴ pos ⸴ "\"\nversion = \"0.1.0\"\nentry = \"src/main.ydv\"\n"⦆ ·
-    when _qcli_write_file⦅pkg_file ⸴ pbuf ⸴ pos⦆ ≠ 0 ⟦ yield 2 · ⟧
-    text msrc ↦ "process main() -> int64 {\n    emit \"Hello from Qadav!\\n\";\n    yield 0;\n}\n" ·
-    int64 mlen ↦ 0 · cycle pe_get_byte⦅msrc ⸴ mlen⦆ ≠ 0 ⟦ mlen ← mlen ⊕ 1 · ⟧
-    when _qcli_write_file⦅main_file ⸴ msrc ⸴ mlen⦆ ≠ 0 ⟦ yield 2 · ⟧
-    yield 0 ·
+    int64 rc ↦ 0 ·
+    when _qcli_write_file⦅pkg_file ⸴ pbuf ⸴ pos⦆ ≠ 0 ⟦ rc ← 2 · ⟧
+    when rc ≡ 0 ⟦
+        text msrc ↦ "process main() -> int64 {\n    emit \"Hello from Qadav!\\n\";\n    yield 0;\n}\n" ·
+        int64 mlen ↦ 0 · cycle pe_get_byte⦅msrc ⸴ mlen⦆ ≠ 0 ⟦ mlen ← mlen ⊕ 1 · ⟧
+        when _qcli_write_file⦅main_file ⸴ msrc ⸴ mlen⦆ ≠ 0 ⟦ rc ← 2 · ⟧
+    ⟧
+    VirtualFree⦅pbuf ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅src_dir ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅pkg_file ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅main_file ⸴ 0 ⸴ 32768⦆ ·
+    yield rc ·
+⟧
+
+process _qcli_doc_tool⦅text label ⸴ text path ⸴ text desc⦆ → int64 ⟦
+    int64 ok ↦ _qcli_file_exists⦅path⦆ ·
+    emit "  " · emit label · emit ": " · emit path ·
+    when ok ≡ 1 ⟦ emit " [PRESENT] " · ⟧ otherwise ⟦ emit " [MISSING] " · ⟧
+    emit desc · emit "\n" ·
+    yield ok ·
 ⟧
 
 process main⦅⦆ → int64 ⟦
-    int64 a1 ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
-    int64 a2 ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
+    int64 a1 ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    int64 a2 ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    int64 custom_out ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    int64 extra_flags ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
     int64 qpc_buf ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
     QueryPerformanceFrequency⦅qpc_buf⦆ ·
     int64 freq ↦ pe_get_u64⦅qpc_buf ⸴ 0⦆ ·
     when freq ≼ 0 ⟦ freq ← 10000000 · ⟧
-    int64 argc ↦ _qcli_parse⦅GetCommandLineA⦅⦆ ⸴ a1 ⸴ a2⦆ ·
-    when argc ≺ 2 ⟦ emit "Usage: qyn_cli <new|init|build|run|test|bench|check|clean|version|doctor> [arg]\n" · yield 1 · ⟧
+    int64 argc ↦ _qcli_parse_full⦅GetCommandLineA⦅⦆ ⸴ a1 ⸴ a2 ⸴ custom_out ⸴ extra_flags⦆ ·
+    when argc ≺ 2 ⟦
+        emit "Usage: qyn_cli <new|init|build|run|test|bench|check|clean|version|doctor> [file.ydv] [flags]\n" ·
+        yield 1 ·
+    ⟧
     when _qcli_eq⦅a1 ⸴ "version"⦆ ≡ 1 ⟦
         emit "Qadav v2.2.1 (Win64 PE32+ Unified IR, self-hosted)\n" ·
         yield 0 ·
     ⟧
     when _qcli_eq⦅a1 ⸴ "clean"⦆ ≡ 1 ⟦
         _qcli_cleanup_tmp⦅⦆ ·
-        emit "[qyn_cli] Cleaned qyn_out.exe and qyn_out.obj\n" ·
+        emit "[qyn_cli] Cleaned qyn_out.exe, qyn_out.obj, and qyn_out.exe.obj\n" ·
         yield 0 ·
     ⟧
     when _qcli_eq⦅a1 ⸴ "doctor"⦆ ≡ 1 ⟦
-        emit "Qadav Toolchain Doctor:\n" ·
-        emit "  Compiler : bin/qyn_native.exe (Win64 PE32+ Unified IR + AVX2/FMA VERIFIED)\n" ·
-        emit "  CLI      : bin/qyn_cli.exe (new/init/build/run/test/bench/check/clean/version/doctor)\n" ·
-        emit "  LSP      : bin/qadav_lsp.exe (JSON-RPC 2.0)\n" ·
-        emit "  Debugger : bin/qadav_dbg.exe (Win64 INT3/TF hardware debugger, .qdbg v2, bt/locals/OOB)\n" ·
-        emit "  Package  : bin/qpk.exe (init/add/remove/tree/info/lock/verify/clean + SHA3-256)\n" ·
-        emit "  Linux/Mac: ELF64 & Mach-O 64 CI verified (GitHub Actions Run #208 3/3 green)\n" ·
-        yield 0 ·
+        emit "Qadav Toolchain Doctor (Live Host Probe):\n" ·
+        int64 ok_c ↦ _qcli_doc_tool⦅"Compiler " ⸴ "bin\\qyn_native.exe" ⸴ "(Win64 PE32+ Unified IR + AVX2/FMA)"⦆ ·
+        _qcli_doc_tool⦅"Bootstrap" ⸴ "bin\\qadav_boot.exe" ⸴ "(Stage0-independent 3-stage self-host)"⦆ ·
+        _qcli_doc_tool⦅"Seed     " ⸴ "bootstrap\\stage0\\qyn_stage0_seed.exe" ⸴ "(SHA256-verified cold seed)"⦆ ·
+        _qcli_doc_tool⦅"Build    " ⸴ "bin\\qadav_build.exe" ⸴ "(Incremental manifest/import cache)"⦆ ·
+        _qcli_doc_tool⦅"CLI      " ⸴ "bin\\qyn_cli.exe" ⸴ "(new/init/build/run/test/bench/check/clean/version/doctor)"⦆ ·
+        _qcli_doc_tool⦅"LSP      " ⸴ "bin\\qadav_lsp.exe" ⸴ "(JSON-RPC 2.0)"⦆ ·
+        _qcli_doc_tool⦅"Debugger " ⸴ "bin\\qadav_dbg.exe" ⸴ "(Win64 INT3/TF, .qdbg v2)"⦆ ·
+        _qcli_doc_tool⦅"Package  " ⸴ "bin\\qpk.exe" ⸴ "(SemVer, SHA3-256, Ed25519)"⦆ ·
+        emit "  Cross-bin: ELF64 / Mach-O 64 emitters bundled (native execution requires target OS)\n" ·
+        when ok_c ≡ 1 ⟦ yield 0 · ⟧
+        yield 1 ·
     ⟧
     when _qcli_eq⦅a1 ⸴ "init"⦆ ≡ 1 ⟦
         int64 empty_d ↦ VirtualAlloc⦅0 ⸴ 8 ⸴ 12288 ⸴ 4⦆ ·
         when argc ≺ 3 ⟦ _qcli_cat⦅a2 ⸴ 0 ⸴ "my_qadav_app"⦆ · ⟧
-        when _qcli_safe_name⦅a2⦆ ≡ 0 ⟦ emit "[qyn_cli] ERROR: Invalid project name (use [A-Za-z0-9_-])\n" · yield 4 · ⟧
+        when _qcli_safe_name⦅a2⦆ ≡ 0 ⟦
+            VirtualFree⦅empty_d ⸴ 0 ⸴ 32768⦆ ·
+            emit "[qyn_cli] ERROR: Invalid project name (use [A-Za-z0-9_-])\n" · yield 4 ·
+        ⟧
         int64 irc ↦ _qcli_scaffold_pkg⦅empty_d ⸴ a2⦆ ·
+        VirtualFree⦅empty_d ⸴ 0 ⸴ 32768⦆ ·
         when irc ≠ 0 ⟦ emit "[qyn_cli] ERROR: Could not initialize project\n" · yield irc · ⟧
         emit "[qyn_cli] Initialized qadav.pkg and src/main.ydv\n" ·
         yield 0 ·
@@ -227,35 +320,49 @@ process main⦅⦆ → int64 ⟦
         argc ← 3 ·
     ⟧
     when argc ≺ 3 ⟦ emit "Missing <file.ydv>\n" · yield 1 · ⟧
-    int64 cl ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
-    int64 suf ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
+    int64 cl ↦ VirtualAlloc⦅0 ⸴ 2048 ⸴ 12288 ⸴ 4⦆ ·
+    int64 suf ↦ VirtualAlloc⦅0 ⸴ 2048 ⸴ 12288 ⸴ 4⦆ ·
+    int64 has_custom_out ↦ pe_get_byte⦅custom_out ⸴ 0⦆ ≠ 0 ·
     when _qcli_eq⦅a1 ⸴ "check"⦆ ≡ 1 ⟦
         int64 p ↦ _qcli_cat⦅suf ⸴ 0 ⸴ "--check -I .qpk\\deps -I stdlib -I internal\\qadav_native "⦆ ·
-        _qcli_cat⦅suf ⸴ p ⸴ a2⦆ ·
+        p ← _qcli_cat⦅suf ⸴ p ⸴ a2⦆ ·
+        _qcli_cat⦅suf ⸴ p ⸴ extra_flags⦆ ·
         int64 crc ↦ _qcli_run_compiler⦅cl ⸴ suf⦆ ·
         _qcli_hint⦅crc⦆ ·
+        VirtualFree⦅cl ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅suf ⸴ 0 ⸴ 32768⦆ ·
         yield crc ·
     ⟧
     when _qcli_eq⦅a1 ⸴ "build"⦆ ≡ 1 ⟦
         int64 p2 ↦ _qcli_cat⦅suf ⸴ 0 ⸴ a2⦆ ·
-        _qcli_cat⦅suf ⸴ p2 ⸴ " -I .qpk\\deps -I stdlib -I internal\\qadav_native --ir-backend -o qyn_out.exe"⦆ ·
+        p2 ← _qcli_cat⦅suf ⸴ p2 ⸴ " -I .qpk\\deps -I stdlib -I internal\\qadav_native --ir-backend"⦆ ·
+        p2 ← _qcli_cat⦅suf ⸴ p2 ⸴ extra_flags⦆ ·
+        when has_custom_out ≡ 0 ⟦ _qcli_cat⦅suf ⸴ p2 ⸴ " -o qyn_out.exe"⦆ · ⟧
         int64 brc0 ↦ _qcli_run_compiler⦅cl ⸴ suf⦆ ·
         _qcli_hint⦅brc0⦆ ·
+        VirtualFree⦅cl ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅suf ⸴ 0 ⸴ 32768⦆ ·
         yield brc0 ·
     ⟧
     when _qcli_eq⦅a1 ⸴ "run"⦆ ≡ 1 ∨ _qcli_eq⦅a1 ⸴ "test"⦆ ≡ 1 ⟦
         int64 tc0 ↦ _qcli_now_us⦅qpc_buf ⸴ freq⦆ ·
         int64 p3 ↦ _qcli_cat⦅suf ⸴ 0 ⸴ a2⦆ ·
-        _qcli_cat⦅suf ⸴ p3 ⸴ " -I .qpk\\deps -I stdlib -I internal\\qadav_native --ir-backend -o qyn_out.exe"⦆ ·
+        p3 ← _qcli_cat⦅suf ⸴ p3 ⸴ " -I .qpk\\deps -I stdlib -I internal\\qadav_native --ir-backend"⦆ ·
+        p3 ← _qcli_cat⦅suf ⸴ p3 ⸴ extra_flags⦆ ·
+        when has_custom_out ≡ 0 ⟦ _qcli_cat⦅suf ⸴ p3 ⸴ " -o qyn_out.exe"⦆ · ⟧
         int64 brc ↦ _qcli_run_compiler⦅cl ⸴ suf⦆ ·
-        when brc ≠ 0 ⟦ _qcli_hint⦅brc⦆ · _qcli_cleanup_tmp⦅⦆ · yield brc · ⟧
+        when brc ≠ 0 ⟦
+            _qcli_hint⦅brc⦆ ·
+            when has_custom_out ≡ 0 ⟦ _qcli_cleanup_tmp⦅⦆ · ⟧
+            VirtualFree⦅cl ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅suf ⸴ 0 ⸴ 32768⦆ ·
+            yield brc ·
+        ⟧
         int64 tc1 ↦ _qcli_now_us⦅qpc_buf ⸴ freq⦆ ·
-        _qcli_cat⦅cl ⸴ 0 ⸴ "qyn_out.exe"⦆ ·
+        when has_custom_out ≠ 0 ⟦ _qcli_cat⦅cl ⸴ 0 ⸴ custom_out⦆ · ⟧ otherwise ⟦ _qcli_cat⦅cl ⸴ 0 ⸴ "qyn_out.exe"⦆ · ⟧
         int64 tr0 ↦ _qcli_now_us⦅qpc_buf ⸴ freq⦆ ·
         int64 rrc ↦ _qcli_exec⦅cl⦆ ·
         int64 tr1 ↦ _qcli_now_us⦅qpc_buf ⸴ freq⦆ ·
-        _qcli_cleanup_tmp⦅⦆ ·
-        when rrc ≺ 0 ⟦ emit "[qyn_cli] ERROR: Could not launch qyn_out.exe\n" · yield 2 · ⟧
+        when has_custom_out ≡ 0 ⟦ _qcli_cleanup_tmp⦅⦆ · ⟧
+        VirtualFree⦅cl ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅suf ⸴ 0 ⸴ 32768⦆ ·
+        when rrc ≺ 0 ⟦ emit "[qyn_cli] ERROR: Could not launch output binary\n" · yield 2 · ⟧
         when _qcli_eq⦅a1 ⸴ "test"⦆ ≡ 1 ⟦
             emit "[qyn_cli test] compile_us=" · emit (tc1 ⊖ tc0) · emit " run_us=" · emit (tr1 ⊖ tr0) · emit " rc=" · emit rrc · emit "\n" ·
         ⟧
@@ -263,10 +370,17 @@ process main⦅⦆ → int64 ⟦
     ⟧
     when _qcli_eq⦅a1 ⸴ "bench"⦆ ≡ 1 ⟦
         int64 p4 ↦ _qcli_cat⦅suf ⸴ 0 ⸴ a2⦆ ·
-        _qcli_cat⦅suf ⸴ p4 ⸴ " -I .qpk\\deps -I stdlib -I internal\\qadav_native --ir-backend -o qyn_out.exe"⦆ ·
+        p4 ← _qcli_cat⦅suf ⸴ p4 ⸴ " -I .qpk\\deps -I stdlib -I internal\\qadav_native --ir-backend"⦆ ·
+        p4 ← _qcli_cat⦅suf ⸴ p4 ⸴ extra_flags⦆ ·
+        when has_custom_out ≡ 0 ⟦ _qcli_cat⦅suf ⸴ p4 ⸴ " -o qyn_out.exe"⦆ · ⟧
         int64 brc2 ↦ _qcli_run_compiler⦅cl ⸴ suf⦆ ·
-        when brc2 ≠ 0 ⟦ _qcli_hint⦅brc2⦆ · _qcli_cleanup_tmp⦅⦆ · yield brc2 · ⟧
-        _qcli_cat⦅cl ⸴ 0 ⸴ "qyn_out.exe"⦆ ·
+        when brc2 ≠ 0 ⟦
+            _qcli_hint⦅brc2⦆ ·
+            when has_custom_out ≡ 0 ⟦ _qcli_cleanup_tmp⦅⦆ · ⟧
+            VirtualFree⦅cl ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅suf ⸴ 0 ⸴ 32768⦆ ·
+            yield brc2 ·
+        ⟧
+        when has_custom_out ≠ 0 ⟦ _qcli_cat⦅cl ⸴ 0 ⸴ custom_out⦆ · ⟧ otherwise ⟦ _qcli_cat⦅cl ⸴ 0 ⸴ "qyn_out.exe"⦆ · ⟧
         int64 wi ↦ 0 ·
         cycle wi ≺ 2 ⟦ _qcli_exec⦅cl⦆ · wi ← wi ⊕ 1 · ⟧
         int64 times ↦ VirtualAlloc⦅0 ⸴ 128 ⸴ 12288 ⸴ 4⦆ ·
@@ -275,11 +389,16 @@ process main⦅⦆ → int64 ⟦
             int64 bt0 ↦ _qcli_now_us⦅qpc_buf ⸴ freq⦆ ·
             int64 rrc2 ↦ _qcli_exec⦅cl⦆ ·
             int64 bt1 ↦ _qcli_now_us⦅qpc_buf ⸴ freq⦆ ·
-            when rrc2 ≠ 0 ⟦ _qcli_cleanup_tmp⦅⦆ · yield rrc2 · ⟧
+            when rrc2 ≠ 0 ⟦
+                when has_custom_out ≡ 0 ⟦ _qcli_cleanup_tmp⦅⦆ · ⟧
+                VirtualFree⦅times ⸴ 0 ⸴ 32768⦆ ·
+                VirtualFree⦅cl ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅suf ⸴ 0 ⸴ 32768⦆ ·
+                yield rrc2 ·
+            ⟧
             pe_set_u64⦅times ⸴ ri ⊗ 8 ⸴ bt1 ⊖ bt0⦆ ·
             ri ← ri ⊕ 1 ·
         ⟧
-        _qcli_cleanup_tmp⦅⦆ ·
+        when has_custom_out ≡ 0 ⟦ _qcli_cleanup_tmp⦅⦆ · ⟧
         int64 si ↦ 0 ·
         cycle si ≺ 10 ⟦
             int64 sj ↦ si ⊕ 1 ·
@@ -292,9 +411,12 @@ process main⦅⦆ → int64 ⟦
             si ← si ⊕ 1 ·
         ⟧
         int64 med ↦ (pe_get_u64⦅times ⸴ 32⦆ ⊕ pe_get_u64⦅times ⸴ 40⦆) ⊘ 2 ·
+        VirtualFree⦅times ⸴ 0 ⸴ 32768⦆ ·
+        VirtualFree⦅cl ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅suf ⸴ 0 ⸴ 32768⦆ ·
         emit "[qyn_cli bench] 10-run QPC median_us=" · emit med · emit "\n" ·
         yield 0 ·
     ⟧
-    emit "Usage: qyn_cli <build|run|test|bench|check|doctor> [file.ydv]\n" ·
+    VirtualFree⦅cl ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅suf ⸴ 0 ⸴ 32768⦆ ·
+    emit "Usage: qyn_cli <new|init|build|run|test|bench|check|clean|version|doctor> [file.ydv] [flags]\n" ·
     yield 1 ·
 ⟧

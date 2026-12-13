@@ -1,0 +1,146 @@
+// tests/test_area_bg_build_cli.ydv
+// Area B & G Hardening Regression Suite: qadav_build cache/import invalidation & qyn_cli forwarding/cleanup
+
+declare i64 @CreateDirectoryA(i64, i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @LoadLibraryA(i64)
+declare i64 @GetProcAddress(i64, i64)
+declare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+
+process _bg_exists(text p) -> int64 {
+    int64 h = CreateFileA(p, 0 - 2147483648, 1, 0, 3, 128, 0);
+    when h == (0 - 1) || h == 0 { yield 0; }
+    CloseHandle(h);
+    yield 1;
+}
+
+process _bg_write(text p, text content) -> int64 {
+    int64 h = CreateFileA(p, 1073741824, 0, 0, 2, 128, 0);
+    when h == (0 - 1) { yield 0 - 1; }
+    int64 len = 0;
+    cycle pe_get_byte(content, len) != 0 { len = len + 1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    int64 ok = WriteFile(h, content, len, wr, 0);
+    VirtualFree(wr, 0, 32768);
+    CloseHandle(h);
+    when ok == 0 { yield 0 - 1; }
+    yield 0;
+}
+
+process _bg_exec(text cmd, int64 cwd_ptr) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 32, 12288, 4);
+    int64 ec_p = VirtualAlloc(0, 16, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 ok = CreateProcessA(0, cmd, 0, 0, 0, 0, 0, cwd_ptr, si, pi);
+    int64 rc = 0 - 99;
+    when ok != 0 {
+        int64 hp = pe_get_u64(pi, 0);
+        int64 ht = pe_get_u64(pi, 8);
+        WaitForSingleObject(hp, 30000);
+        GetExitCodeProcess(hp, ec_p);
+        rc = pe_get_u64(ec_p, 0) & 4294967295;
+        CloseHandle(hp);
+        when ht != 0 { CloseHandle(ht); }
+    }
+    VirtualFree(si, 0, 32768);
+    VirtualFree(pi, 0, 32768);
+    VirtualFree(ec_p, 0, 32768);
+    yield rc;
+}
+
+process _bg_rmdir(text d) -> int64 {
+    int64 k32 = LoadLibraryA("kernel32.dll");
+    when k32 == 0 { yield 0; }
+    int64 fn_rd = GetProcAddress(k32, "RemoveDirectoryA");
+    int64 fn_fl = GetProcAddress(k32, "FreeLibrary");
+    when fn_rd != 0 { call_ptr(fn_rd, to_i64(d), 0, 0, 0, 0, 0, 0, 0); }
+    when fn_fl != 0 { call_ptr(fn_fl, k32, 0, 0, 0, 0, 0, 0, 0); }
+    yield 0;
+}
+
+process _bg_cleanup() -> int64 {
+    DeleteFileA("_bg_ws_tmp\\src\\main.ydv");
+    DeleteFileA("_bg_ws_tmp\\src\\helper.ydv");
+    DeleteFileA("_bg_ws_tmp\\qadav.toml");
+    DeleteFileA("_bg_ws_tmp\\.qadav_build.cache");
+    DeleteFileA("_bg_ws_tmp\\qadav_build_out.exe");
+    DeleteFileA("_bg_ws_tmp\\qadav_build_out.exe.obj");
+    DeleteFileA("_bg_custom.exe");
+    DeleteFileA("_bg_custom.exe.obj");
+    DeleteFileA("_bg_run.exe");
+    DeleteFileA("_bg_run.exe.obj");
+    DeleteFileA("qyn_out.exe");
+    DeleteFileA("qyn_out.exe.obj");
+    DeleteFileA("qyn_out.obj");
+    _bg_rmdir("_bg_ws_tmp\\src");
+    _bg_rmdir("_bg_ws_tmp");
+    yield 0;
+}
+
+process main() -> int64 {
+    int64 fails = 0;
+    _bg_cleanup();
+
+    CreateDirectoryA("_bg_ws_tmp", 0);
+    CreateDirectoryA("_bg_ws_tmp\\src", 0);
+    _bg_write("_bg_ws_tmp\\qadav.toml", "[package]\nname = \"bg_test\"\nentry = \"src/main.ydv\"\n");
+    _bg_write("_bg_ws_tmp\\src\\helper.ydv", "process h_val() -> int64 { yield 42; }\n");
+    _bg_write("_bg_ws_tmp\\src\\main.ydv", "import helper;\nprocess main() -> int64 { when h_val() == 42 { yield 0; } yield 1; }\n");
+
+    // Test qyn_cli doctor & argument forwarding (-o _bg_custom.exe)
+    when _bg_exec("bin\\qyn_cli.exe doctor", 0) != 0 { emit "FAIL_CLI_DOCTOR\n"; fails = fails + 1; }
+    when _bg_exec("bin\\qyn_cli.exe build _bg_ws_tmp\\src\\main.ydv -I _bg_ws_tmp\\src -o _bg_custom.exe", 0) != 0 {
+        emit "FAIL_CLI_BUILD_FWD\n"; fails = fails + 1;
+    }
+    when _bg_exists("_bg_custom.exe") != 1 { emit "FAIL_CLI_CUSTOM_OUT\n"; fails = fails + 1; }
+    when _bg_exec("_bg_custom.exe", 0) != 0 { emit "FAIL_CLI_CUSTOM_EXEC\n"; fails = fails + 1; }
+    when _bg_exec("bin\\qyn_cli.exe run _bg_ws_tmp\\src\\main.ydv -I _bg_ws_tmp\\src -o _bg_run.exe", 0) != 0 {
+        emit "FAIL_CLI_RUN_FWD\n"; fails = fails + 1;
+    }
+    _bg_write("qyn_out.exe.obj", "dummy");
+    when _bg_exec("bin\\qyn_cli.exe clean", 0) != 0 || _bg_exists("qyn_out.exe.obj") != 0 {
+        emit "FAIL_CLI_CLEAN_OBJ\n"; fails = fails + 1;
+    }
+
+    // Test qadav_build --check-only & local transitive import invalidation inside _bg_ws_tmp
+    int64 ws_cstr = to_i64("_bg_ws_tmp");
+    when _bg_exec("bin\\qadav_build.exe qadav.toml --check-only", ws_cstr) != 10 {
+        emit "FAIL_BLD_CHK1\n"; fails = fails + 1;
+    }
+    when _bg_exists("_bg_ws_tmp\\.qadav_build.cache") != 0 {
+        emit "FAIL_BLD_NO_PREMATURE_CACHE\n"; fails = fails + 1;
+    }
+    // Commit via regular qadav.toml call -> rc=10, writes cache -> repeat rc=0 (CACHE HIT)
+    when _bg_exec("bin\\qadav_build.exe qadav.toml", ws_cstr) != 10 {
+        emit "FAIL_BLD_MISS\n"; fails = fails + 1;
+    }
+    when _bg_exec("bin\\qadav_build.exe qadav.toml --check-only", ws_cstr) != 0 {
+        emit "FAIL_BLD_HIT\n"; fails = fails + 1;
+    }
+    // Edit local imported helper.ydv -> must invalidate incremental cache!
+    _bg_write("_bg_ws_tmp\\src\\helper.ydv", "process h_val() -> int64 { yield 99; }\n");
+    when _bg_exec("bin\\qadav_build.exe qadav.toml --check-only", ws_cstr) != 10 {
+        emit "FAIL_BLD_LOCAL_IMPORT_INVAL\n"; fails = fails + 1;
+    }
+
+    _bg_cleanup();
+    when fails == 0 {
+        emit "AREA_BG_BUILD_CLI_PASS\n";
+        yield 0;
+    }
+    emit "AREA_BG_FAILS="; emit fails; emit "\n";
+    yield 1;
+}

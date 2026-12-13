@@ -1,5 +1,5 @@
 // tools/qadav_build.ydv
-// M88-P8-A & P8-B: Qadav-Native Build System & Local Package/Dependency Integrity Engine
+// Qadav-Native Build System & Local Package/Dependency Integrity Engine (Hardened)
 // Pure Qadav (.ydv) -> Compiled natively to bin/qadav_build.exe via bin/qyn_native.exe
 
 declare i64 @pe_get_byte(i64, i64)
@@ -7,12 +7,16 @@ declare void @pe_set_byte(i64, i64, i64)
 declare void @pe_set_u16(i64, i64, i64)
 declare void @pe_set_u32(i64, i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
-declare i64 @qadav_alloc(i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @GetCommandLineA()
 declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
 declare i64 @ReadFile(i64, i64, i64, i64, i64)
 declare i64 @WriteFile(i64, i64, i64, i64, i64)
 declare i64 @CloseHandle(i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
 
 process fnv1a_step⦅int64 h ⸴ int64 b⦆ → int64 ⟦
     yield ((h ^ b) ⊗ 1099511628211) & 9223372036854775807 ·
@@ -35,35 +39,165 @@ process is_safe_rel_path⦅int64 buf ⸴ int64 len⦆ → int64 ⟦
     int64 i ↦ 0 ·
     cycle i ≺ len ⟦
         int64 c ↦ pe_get_byte⦅buf ⸴ i⦆ ·
-        when c ≡ 58 ⟦ yield 0 · ⟧ // ':' drive letter
+        when c ≡ 58 ⟦ yield 0 · ⟧
         when c ≡ 46 ∧ (i ⊕ 1) ≺ len ∧ pe_get_byte⦅buf ⸴ i ⊕ 1⦆ ≡ 46 ⟦
-            yield 0 · // '..' path traversal
+            yield 0 ·
         ⟧
         i ← i ⊕ 1 ·
     ⟧
     yield 1 ·
 ⟧
 
+// Streaming FNV-1a file hash (no 130 KB cap, zero memory leak)
 process hash_file_path⦅int64 path_cstr ⸴ int64 h_in⦆ → int64 ⟦
     int64 gen_rd ↦ 0 ⊖ 2147483648 ·
     int64 hf ↦ CreateFileA⦅path_cstr ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
     when hf ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
-    int64 fbuf ↦ qadav_alloc⦅131072⦆ ·
-    int64 nr ↦ qadav_alloc⦅16⦆ ·
-    int64 tot ↦ 0 ·
-    int64 done ↦ 0 ·
-    cycle done ≡ 0 ∧ tot ≺ 130000 ⟦
+    int64 fbuf ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
+    int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when fbuf ≡ 0 ∨ nr ≡ 0 ⟦
+        when fbuf ≠ 0 ⟦ VirtualFree⦅fbuf ⸴ 0 ⸴ 32768⦆ · ⟧
+        when nr ≠ 0 ⟦ VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ · ⟧
+        CloseHandle⦅hf⦆ ·
+        yield 0 ⊖ 1 ·
+    ⟧
+    int64 h ↦ h_in ·
+    cycle 1 ≡ 1 ⟦
         pe_set_u32⦅nr ⸴ 0 ⸴ 0⦆ ·
-        int64 ok ↦ ReadFile⦅hf ⸴ fbuf ⊕ tot ⸴ 130000 ⊖ tot ⸴ nr ⸴ 0⦆ ·
+        int64 ok ↦ ReadFile⦅hf ⸴ fbuf ⸴ 65536 ⸴ nr ⸴ 0⦆ ·
         int64 ch ↦ pe_get_byte⦅nr ⸴ 0⦆ ⊕ (pe_get_byte⦅nr ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅nr ⸴ 2⦆ ⊗ 65536) ·
-        when ok ≡ 0 ∨ ch ≡ 0 ⟦ done ← 1 · ⟧ otherwise ⟦ tot ← tot ⊕ ch · ⟧
+        when ok ≡ 0 ∨ ch ≼ 0 ⟦ break · ⟧
+        h ← fnv1a_buf⦅h ⸴ fbuf ⸴ ch⦆ ·
     ⟧
     CloseHandle⦅hf⦆ ·
-    yield fnv1a_buf⦅h_in ⸴ fbuf ⸴ tot⦆ ·
+    VirtualFree⦅fbuf ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
+    yield h ·
+⟧
+
+// Recursively scan `import <mod>;` inside local `.ydv` source files (up to depth 4)
+// so editing any local transitive `.ydv` module invalidates the build fingerprint.
+process _qb_hash_local_imports⦅int64 path_cstr ⸴ int64 h_in ⸴ int64 depth⦆ → int64 ⟦
+    when depth ≻ 4 ⟦ yield h_in · ⟧
+    int64 gen_rd ↦ 0 ⊖ 2147483648 ·
+    int64 hf ↦ CreateFileA⦅path_cstr ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when hf ≡ (0 ⊖ 1) ⟦ yield h_in · ⟧
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ 262144 ⸴ 12288 ⸴ 4⦆ ·
+    int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    int64 cand ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ∨ nr ≡ 0 ∨ cand ≡ 0 ⟦
+        when buf ≠ 0 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · ⟧
+        when nr ≠ 0 ⟦ VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ · ⟧
+        when cand ≠ 0 ⟦ VirtualFree⦅cand ⸴ 0 ⸴ 32768⦆ · ⟧
+        CloseHandle⦅hf⦆ ·
+        yield h_in ·
+    ⟧
+    int64 len ↦ 0 ·
+    cycle len ≺ 260000 ⟦
+        pe_set_u32⦅nr ⸴ 0 ⸴ 0⦆ ·
+        int64 ok ↦ ReadFile⦅hf ⸴ buf ⊕ len ⸴ 260000 ⊖ len ⸴ nr ⸴ 0⦆ ·
+        int64 ch ↦ pe_get_byte⦅nr ⸴ 0⦆ ⊕ (pe_get_byte⦅nr ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅nr ⸴ 2⦆ ⊗ 65536) ·
+        when ok ≡ 0 ∨ ch ≼ 0 ⟦ break · ⟧
+        len ← len ⊕ ch ·
+    ⟧
+    CloseHandle⦅hf⦆ ·
+    int64 last_slash ↦ 0 ⊖ 1 ·
+    int64 pi ↦ 0 ·
+    cycle pe_get_byte⦅path_cstr ⸴ pi⦆ ≠ 0 ⟦
+        int64 pb ↦ pe_get_byte⦅path_cstr ⸴ pi⦆ ·
+        when pb ≡ 92 ∨ pb ≡ 47 ⟦ last_slash ← pi · ⟧
+        pi ← pi ⊕ 1 ·
+    ⟧
+    int64 h ↦ h_in ·
+    int64 pos ↦ 0 ·
+    cycle pos ≺ len ⟦
+        int64 ls ↦ pos ·
+        cycle pos ≺ len ∧ pe_get_byte⦅buf ⸴ pos⦆ ≠ 10 ⟦ pos ← pos ⊕ 1 · ⟧
+        int64 le ↦ pos ·
+        pos ← pos ⊕ 1 ·
+        cycle ls ≺ le ∧ (pe_get_byte⦅buf ⸴ ls⦆ ≡ 32 ∨ pe_get_byte⦅buf ⸴ ls⦆ ≡ 9) ⟦ ls ← ls ⊕ 1 · ⟧
+        when (le ⊖ ls) ≻ 7 ∧ pe_get_byte⦅buf ⸴ ls⦆ ≡ 105 ∧ pe_get_byte⦅buf ⸴ ls ⊕ 1⦆ ≡ 109 ∧ pe_get_byte⦅buf ⸴ ls ⊕ 2⦆ ≡ 112 ∧ pe_get_byte⦅buf ⸴ ls ⊕ 3⦆ ≡ 111 ∧ pe_get_byte⦅buf ⸴ ls ⊕ 4⦆ ≡ 114 ∧ pe_get_byte⦅buf ⸴ ls ⊕ 5⦆ ≡ 116 ∧ pe_get_byte⦅buf ⸴ ls ⊕ 6⦆ ≼ 32 ⟦
+            int64 ms ↦ ls ⊕ 7 ·
+            cycle ms ≺ le ∧ pe_get_byte⦅buf ⸴ ms⦆ ≼ 32 ⟦ ms ← ms ⊕ 1 · ⟧
+            int64 me ↦ ms ·
+            cycle me ≺ le ⟦
+                int64 mc ↦ pe_get_byte⦅buf ⸴ me⦆ ·
+                when (mc ≽ 65 ∧ mc ≼ 90) ∨ (mc ≽ 97 ∧ mc ≼ 122) ∨ (mc ≽ 48 ∧ mc ≼ 57) ∨ mc ≡ 95 ⟦
+                    me ← me ⊕ 1 ·
+                ⟧ otherwise ⟦
+                    break ·
+                ⟧
+            ⟧
+            int64 mlen ↦ me ⊖ ms ·
+            when mlen ≻ 0 ∧ mlen ≺ 128 ⟦
+                // Check <dir>/<mod>.ydv, then .qpk\deps\<mod>.ydv, then src\<mod>.ydv
+                int64 matched_file ↦ 0 ·
+                when last_slash ≽ 0 ⟦
+                    int64 di ↦ 0 ·
+                    cycle di ≼ last_slash ⟦ pe_set_byte⦅cand ⸴ di ⸴ pe_get_byte⦅path_cstr ⸴ di⦆⦆ · di ← di ⊕ 1 · ⟧
+                    int64 mi ↦ 0 ·
+                    cycle mi ≺ mlen ⟦ pe_set_byte⦅cand ⸴ di ⊕ mi ⸴ pe_get_byte⦅buf ⸴ ms ⊕ mi⦆⦆ · mi ← mi ⊕ 1 · ⟧
+                    int64 endp ↦ di ⊕ mlen ·
+                    pe_set_byte⦅cand ⸴ endp ⸴ 46⦆ · pe_set_byte⦅cand ⸴ endp ⊕ 1 ⸴ 121⦆ ·
+                    pe_set_byte⦅cand ⸴ endp ⊕ 2 ⸴ 100⦆ · pe_set_byte⦅cand ⸴ endp ⊕ 3 ⸴ 118⦆ ·
+                    pe_set_byte⦅cand ⸴ endp ⊕ 4 ⸴ 0⦆ ·
+                    int64 fh1 ↦ hash_file_path⦅cand ⸴ h⦆ ·
+                    when fh1 ≽ 0 ⟦
+                        h ← fh1 ·
+                        h ← _qb_hash_local_imports⦅cand ⸴ h ⸴ depth ⊕ 1⦆ ·
+                        matched_file ← 1 ·
+                    ⟧
+                ⟧
+                when matched_file ≡ 0 ⟦
+                    pe_set_byte⦅cand ⸴ 0 ⸴ 46⦆ · pe_set_byte⦅cand ⸴ 1 ⸴ 113⦆ · pe_set_byte⦅cand ⸴ 2 ⸴ 112⦆ · pe_set_byte⦅cand ⸴ 3 ⸴ 107⦆ ·
+                    pe_set_byte⦅cand ⸴ 4 ⸴ 92⦆ · pe_set_byte⦅cand ⸴ 5 ⸴ 100⦆ · pe_set_byte⦅cand ⸴ 6 ⸴ 101⦆ · pe_set_byte⦅cand ⸴ 7 ⸴ 112⦆ ·
+                    pe_set_byte⦅cand ⸴ 8 ⸴ 115⦆ · pe_set_byte⦅cand ⸴ 9 ⸴ 92⦆ ·
+                    int64 mi2 ↦ 0 ·
+                    cycle mi2 ≺ mlen ⟦ pe_set_byte⦅cand ⸴ 10 ⊕ mi2 ⸴ pe_get_byte⦅buf ⸴ ms ⊕ mi2⦆⦆ · mi2 ← mi2 ⊕ 1 · ⟧
+                    pe_set_byte⦅cand ⸴ 10 ⊕ mlen ⸴ 46⦆ · pe_set_byte⦅cand ⸴ 11 ⊕ mlen ⸴ 121⦆ ·
+                    pe_set_byte⦅cand ⸴ 12 ⊕ mlen ⸴ 100⦆ · pe_set_byte⦅cand ⸴ 13 ⊕ mlen ⸴ 118⦆ ·
+                    pe_set_byte⦅cand ⸴ 14 ⊕ mlen ⸴ 0⦆ ·
+                    int64 fh2 ↦ hash_file_path⦅cand ⸴ h⦆ ·
+                    when fh2 ≽ 0 ⟦
+                        h ← fh2 ·
+                        h ← _qb_hash_local_imports⦅cand ⸴ h ⸴ depth ⊕ 1⦆ ·
+                        matched_file ← 1 ·
+                    ⟧
+                ⟧
+                when matched_file ≡ 0 ⟦
+                    int64 mi3 ↦ 0 ·
+                    cycle mi3 ≺ mlen ⟦ pe_set_byte⦅cand ⸴ mi3 ⸴ pe_get_byte⦅buf ⸴ ms ⊕ mi3⦆⦆ · mi3 ← mi3 ⊕ 1 · ⟧
+                    pe_set_byte⦅cand ⸴ mlen ⸴ 46⦆ · pe_set_byte⦅cand ⸴ mlen ⊕ 1 ⸴ 121⦆ ·
+                    pe_set_byte⦅cand ⸴ mlen ⊕ 2 ⸴ 100⦆ · pe_set_byte⦅cand ⸴ mlen ⊕ 3 ⸴ 118⦆ ·
+                    pe_set_byte⦅cand ⸴ mlen ⊕ 4 ⸴ 0⦆ ·
+                    int64 fh3 ↦ hash_file_path⦅cand ⸴ h⦆ ·
+                    when fh3 ≽ 0 ⟦
+                        h ← fh3 ·
+                        h ← _qb_hash_local_imports⦅cand ⸴ h ⸴ depth ⊕ 1⦆ ·
+                    ⟧
+                ⟧
+            ⟧
+        ⟧
+    ⟧
+    VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅cand ⸴ 0 ⸴ 32768⦆ ·
+    yield h ·
+⟧
+
+process _qb_tok_eq⦅int64 buf ⸴ int64 len ⸴ text lit⦆ → int64 ⟦
+    int64 i ↦ 0 ·
+    cycle i ≺ len ⟦
+        int64 c ↦ pe_get_byte⦅lit ⸴ i⦆ ·
+        when c ≡ 0 ∨ pe_get_byte⦅buf ⸴ i⦆ ≠ c ⟦ yield 0 · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    when pe_get_byte⦅lit ⸴ len⦆ ≠ 0 ⟦ yield 0 · ⟧
+    yield 1 ·
 ⟧
 
 process parse_cli_manifest⦅int64 cmd ⸴ int64 man_buf⦆ → int64 ⟦
-    // Returns flags: bit0=has_clean
+    // Returns flags: bit0=clean, bit1=check_only, bit2=exec_build
     int64 i ↦ 0 ·
     cycle pe_get_byte⦅cmd ⸴ i⦆ ≡ 32 ⟦ i ← i ⊕ 1 · ⟧
     when pe_get_byte⦅cmd ⸴ i⦆ ≡ 34 ⟦
@@ -73,15 +207,14 @@ process parse_cli_manifest⦅int64 cmd ⸴ int64 man_buf⦆ → int64 ⟦
     ⟧ otherwise ⟦
         cycle pe_get_byte⦅cmd ⸴ i⦆ ≻ 32 ⟦ i ← i ⊕ 1 · ⟧
     ⟧
-    // Default manifest: "qadav.toml"
-    pe_set_u32⦅man_buf ⸴ 0 ⸴ 1633968497⦆ · // qada
-    pe_set_u32⦅man_buf ⸴ 4 ⸴ 1869885046⦆ · // v.to
-    pe_set_u16⦅man_buf ⸴ 8 ⸴ 27757⦆ ·      // ml
+    pe_set_u32⦅man_buf ⸴ 0 ⸴ 1633968497⦆ ·
+    pe_set_u32⦅man_buf ⸴ 4 ⸴ 1869885046⦆ ·
+    pe_set_u16⦅man_buf ⸴ 8 ⸴ 27757⦆ ·
     pe_set_byte⦅man_buf ⸴ 10 ⸴ 0⦆ ·
 
-    int64 tok ↦ qadav_alloc⦅512⦆ ·
+    int64 tok ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
     int64 has_man ↦ 0 ·
-    int64 is_clean ↦ 0 ·
+    int64 flags ↦ 0 ·
     int64 done ↦ 0 ·
     cycle done ≡ 0 ⟦
         cycle pe_get_byte⦅cmd ⸴ i⦆ ≻ 0 ∧ pe_get_byte⦅cmd ⸴ i⦆ ≼ 32 ⟦ i ← i ⊕ 1 · ⟧
@@ -103,33 +236,86 @@ process parse_cli_manifest⦅int64 cmd ⸴ int64 man_buf⦆ → int64 ⟦
                 ⟧
             ⟧
             pe_set_byte⦅tok ⸴ tl ⸴ 0⦆ ·
-            when tl ≡ 7 ∧ pe_get_byte⦅tok ⸴ 0⦆ ≡ 45 ∧ pe_get_byte⦅tok ⸴ 2⦆ ≡ 99 ∧ pe_get_byte⦅tok ⸴ 6⦆ ≡ 110 ⟦
-                is_clean ← 1 ·
+            when _qb_tok_eq⦅tok ⸴ tl ⸴ "--clean"⦆ ≡ 1 ⟦
+                flags ← flags | 1 ·
             ⟧ otherwise ⟦
-                when pe_get_byte⦅tok ⸴ 0⦆ ≠ 45 ∧ has_man ≡ 0 ⟦
-                    int64 ci ↦ 0 ·
-                    cycle ci ≼ tl ⟦ pe_set_byte⦅man_buf ⸴ ci ⸴ pe_get_byte⦅tok ⸴ ci⦆⦆ · ci ← ci ⊕ 1 · ⟧
-                    has_man ← 1 ·
+                when _qb_tok_eq⦅tok ⸴ tl ⸴ "--check-only"⦆ ≡ 1 ⟦
+                    flags ← flags | 2 ·
+                ⟧ otherwise ⟦
+                    when _qb_tok_eq⦅tok ⸴ tl ⸴ "--build"⦆ ≡ 1 ⟦
+                        flags ← flags | 4 ·
+                    ⟧ otherwise ⟦
+                        when pe_get_byte⦅tok ⸴ 0⦆ ≠ 45 ∧ has_man ≡ 0 ⟦
+                            int64 ci ↦ 0 ·
+                            cycle ci ≼ tl ⟦ pe_set_byte⦅man_buf ⸴ ci ⸴ pe_get_byte⦅tok ⸴ ci⦆⦆ · ci ← ci ⊕ 1 · ⟧
+                            has_man ← 1 ·
+                        ⟧
+                    ⟧
                 ⟧
             ⟧
         ⟧
     ⟧
-    yield is_clean ·
+    when tok ≠ 0 ⟦ VirtualFree⦅tok ⸴ 0 ⸴ 32768⦆ · ⟧
+    yield flags ·
+⟧
+
+process _qb_run_compile⦅int64 entry_cstr⦆ → int64 ⟦
+    int64 cmd ↦ VirtualAlloc⦅0 ⸴ 1024 ⸴ 12288 ⸴ 4⦆ ·
+    int64 si ↦ VirtualAlloc⦅0 ⸴ 128 ⸴ 12288 ⸴ 4⦆ ·
+    int64 pi ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 ec_ptr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when cmd ≡ 0 ∨ si ≡ 0 ∨ pi ≡ 0 ∨ ec_ptr ≡ 0 ⟦
+        when cmd ≠ 0 ⟦ VirtualFree⦅cmd ⸴ 0 ⸴ 32768⦆ · ⟧
+        when si ≠ 0 ⟦ VirtualFree⦅si ⸴ 0 ⸴ 32768⦆ · ⟧
+        when pi ≠ 0 ⟦ VirtualFree⦅pi ⸴ 0 ⸴ 32768⦆ · ⟧
+        when ec_ptr ≠ 0 ⟦ VirtualFree⦅ec_ptr ⸴ 0 ⸴ 32768⦆ · ⟧
+        yield 0 ⊖ 1 ·
+    ⟧
+    text pfx ↦ "bin\\qyn_native.exe " ·
+    int64 pos ↦ 0 ·
+    cycle pe_get_byte⦅pfx ⸴ pos⦆ ≠ 0 ⟦ pe_set_byte⦅cmd ⸴ pos ⸴ pe_get_byte⦅pfx ⸴ pos⦆⦆ · pos ← pos ⊕ 1 · ⟧
+    int64 ei ↦ 0 ·
+    cycle pe_get_byte⦅entry_cstr ⸴ ei⦆ ≠ 0 ⟦ pe_set_byte⦅cmd ⸴ pos ⸴ pe_get_byte⦅entry_cstr ⸴ ei⦆⦆ · pos ← pos ⊕ 1 · ei ← ei ⊕ 1 · ⟧
+    text sfx ↦ " -I .qpk\\deps -I stdlib -I internal\\qadav_native --ir-backend -o qadav_build_out.exe" ·
+    int64 si2 ↦ 0 ·
+    cycle pe_get_byte⦅sfx ⸴ si2⦆ ≠ 0 ⟦ pe_set_byte⦅cmd ⸴ pos ⸴ pe_get_byte⦅sfx ⸴ si2⦆⦆ · pos ← pos ⊕ 1 · si2 ← si2 ⊕ 1 · ⟧
+    pe_set_byte⦅cmd ⸴ pos ⸴ 0⦆ ·
+    pe_set_u32⦅si ⸴ 0 ⸴ 104⦆ ·
+    int64 ok ↦ CreateProcessA⦅0 ⸴ cmd ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ si ⸴ pi⦆ ·
+    int64 rc ↦ 0 ⊖ 1 ·
+    when ok ≠ 0 ⟦
+        int64 hp ↦ pe_get_byte⦅pi ⸴ 0⦆ ⊕ (pe_get_byte⦅pi ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 3⦆ ⊗ 16777216) ⊕ ((pe_get_byte⦅pi ⸴ 4⦆ ⊕ (pe_get_byte⦅pi ⸴ 5⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 6⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 7⦆ ⊗ 16777216)) ⊗ 4294967296) ·
+        int64 ht ↦ pe_get_byte⦅pi ⸴ 8⦆ ⊕ (pe_get_byte⦅pi ⸴ 9⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 10⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 11⦆ ⊗ 16777216) ⊕ ((pe_get_byte⦅pi ⸴ 12⦆ ⊕ (pe_get_byte⦅pi ⸴ 13⦆ ⊗ 256) ⊕ (pe_get_byte⦅pi ⸴ 14⦆ ⊗ 65536) ⊕ (pe_get_byte⦅pi ⸴ 15⦆ ⊗ 16777216)) ⊗ 4294967296) ·
+        WaitForSingleObject⦅hp ⸴ 60000⦆ ·
+        GetExitCodeProcess⦅hp ⸴ ec_ptr⦆ ·
+        rc ← pe_get_byte⦅ec_ptr ⸴ 0⦆ ·
+        CloseHandle⦅hp⦆ ·
+        when ht ≠ 0 ⟦ CloseHandle⦅ht⦆ · ⟧
+    ⟧
+    VirtualFree⦅cmd ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅si ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅pi ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅ec_ptr ⸴ 0 ⸴ 32768⦆ ·
+    yield rc ·
 ⟧
 
 process main⦅⦆ → int64 ⟦
     int64 cmd ↦ GetCommandLineA⦅⦆ ·
-    int64 man_path ↦ qadav_alloc⦅512⦆ ·
-    int64 is_clean ↦ parse_cli_manifest⦅cmd ⸴ man_path⦆ ·
+    int64 man_path ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    int64 flags ↦ parse_cli_manifest⦅cmd ⸴ man_path⦆ ·
+    int64 is_clean ↦ flags & 1 ·
+    int64 is_check_only ↦ (flags >> 1) & 1 ·
+    int64 do_build ↦ (flags >> 2) & 1 ·
 
     int64 gen_rd ↦ 0 ⊖ 2147483648 ·
     int64 hm ↦ CreateFileA⦅man_path ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    VirtualFree⦅man_path ⸴ 0 ⸴ 32768⦆ ·
     when hm ≡ (0 ⊖ 1) ⟦
         emit "[qadav_build] ERROR: Manifest not found\n" ·
         yield 2 ·
     ⟧
-    int64 mbuf ↦ qadav_alloc⦅65536⦆ ·
-    int64 nr ↦ qadav_alloc⦅16⦆ ·
+    int64 mbuf ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
+    int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
     int64 mlen ↦ 0 ·
     int64 rd_done ↦ 0 ·
     cycle rd_done ≡ 0 ∧ mlen ≺ 65000 ⟦
@@ -139,15 +325,20 @@ process main⦅⦆ → int64 ⟦
         when ok ≡ 0 ∨ ch ≡ 0 ⟦ rd_done ← 1 · ⟧ otherwise ⟦ mlen ← mlen ⊕ ch · ⟧
     ⟧
     CloseHandle⦅hm⦆ ·
-    when mlen ≼ 0 ⟦ yield 3 · ⟧
+    VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
+    when mlen ≼ 0 ⟦
+        VirtualFree⦅mbuf ⸴ 0 ⸴ 32768⦆ ·
+        yield 3 ·
+    ⟧
 
-    // Parse lines: section tracking (0=none, 1=package, 2=dependencies, 3=build)
     int64 sec ↦ 0 ·
     int64 has_name ↦ 0 ·
     int64 has_entry ↦ 0 ·
     int64 dep_cnt ↦ 0 ·
     int64 fp_hash ↦ fnv1a_buf⦅1469598103934665603 ⸴ mbuf ⸴ mlen⦆ ·
-    int64 pbuf ↦ qadav_alloc⦅512⦆ ·
+    int64 pbuf ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    int64 entry_buf ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_byte⦅entry_buf ⸴ 0 ⸴ 0⦆ ·
 
     int64 pos ↦ 0 ·
     when mlen ≽ 3 ∧ pe_get_byte⦅mbuf ⸴ 0⦆ ≡ 239 ∧ pe_get_byte⦅mbuf ⸴ 1⦆ ≡ 187 ∧ pe_get_byte⦅mbuf ⸴ 2⦆ ≡ 191 ⟦
@@ -163,13 +354,11 @@ process main⦅⦆ → int64 ⟦
         when ls ≺ le ∧ pe_get_byte⦅mbuf ⸴ ls⦆ ≠ 35 ⟦
             int64 c0 ↦ pe_get_byte⦅mbuf ⸴ ls⦆ ·
             when c0 ≡ 91 ⟦
-                // Section header
                 int64 c1 ↦ pe_get_byte⦅mbuf ⸴ ls ⊕ 1⦆ ·
-                when c1 ≡ 112 ⟦ sec ← 1 · ⟧ // [package]
-                when c1 ≡ 100 ⟦ sec ← 2 · ⟧ // [dependencies]
-                when c1 ≡ 98 ⟦ sec ← 3 · ⟧  // [build]
+                when c1 ≡ 112 ⟦ sec ← 1 · ⟧
+                when c1 ≡ 100 ⟦ sec ← 2 · ⟧
+                when c1 ≡ 98 ⟦ sec ← 3 · ⟧
             ⟧ otherwise ⟦
-                // key = "value"
                 int64 eqp ↦ ls ·
                 cycle eqp ≺ le ∧ pe_get_byte⦅mbuf ⸴ eqp⦆ ≠ 61 ⟦ eqp ← eqp ⊕ 1 · ⟧
                 when eqp ≺ le ⟦
@@ -178,10 +367,9 @@ process main⦅⦆ → int64 ⟦
                     int64 ve ↦ le ·
                     cycle ve ≻ vs ∧ (pe_get_byte⦅mbuf ⸴ ve ⊖ 1⦆ ≡ 32 ∨ pe_get_byte⦅mbuf ⸴ ve ⊖ 1⦆ ≡ 34) ⟦ ve ← ve ⊖ 1 · ⟧
                     int64 vlen ↦ ve ⊖ vs ·
-                    when sec ≡ 1 ∧ pe_get_byte⦅mbuf ⸴ ls⦆ ≡ 110 ⟦ has_name ← 1 · ⟧ // name
-                    when sec ≡ 0 ∧ pe_get_byte⦅mbuf ⸴ ls⦆ ≡ 110 ∧ pe_get_byte⦅mbuf ⸴ ls ⊕ 1⦆ ≡ 97 ⟦ has_name ← 1 · ⟧ // qadav.pkg name
+                    when sec ≡ 1 ∧ pe_get_byte⦅mbuf ⸴ ls⦆ ≡ 110 ⟦ has_name ← 1 · ⟧
+                    when sec ≡ 0 ∧ pe_get_byte⦅mbuf ⸴ ls⦆ ≡ 110 ∧ pe_get_byte⦅mbuf ⸴ ls ⊕ 1⦆ ≡ 97 ⟦ has_name ← 1 · ⟧
                     when (sec ≡ 0 ∧ (le ⊖ ls) ≻ 5 ∧ pe_get_byte⦅mbuf ⸴ ls⦆ ≡ 100 ∧ pe_get_byte⦅mbuf ⸴ ls ⊕ 1⦆ ≡ 101 ∧ pe_get_byte⦅mbuf ⸴ ls ⊕ 2⦆ ≡ 112 ∧ pe_get_byte⦅mbuf ⸴ ls ⊕ 3⦆ ≡ 46) ⟦
-                        // qadav.pkg dep.<name> = "<constraint>" -> resolve to .qpk\deps\<name>.ydv
                         int64 dn_s ↦ ls ⊕ 4 ·
                         int64 dn_e ↦ dn_s ·
                         cycle dn_e ≺ eqp ∧ pe_get_byte⦅mbuf ⸴ dn_e⦆ ≠ 32 ∧ pe_get_byte⦅mbuf ⸴ dn_e⦆ ≠ 9 ⟦ dn_e ← dn_e ⊕ 1 · ⟧
@@ -190,7 +378,6 @@ process main⦅⦆ → int64 ⟦
                             emit "[qadav_build] SECURITY ERROR: Unsafe dependency name\n" ·
                             yield 4 ·
                         ⟧
-                        // Build ".qpk\deps\<name>.ydv"
                         pe_set_byte⦅pbuf ⸴ 0 ⸴ 46⦆ · pe_set_byte⦅pbuf ⸴ 1 ⸴ 113⦆ · pe_set_byte⦅pbuf ⸴ 2 ⸴ 112⦆ · pe_set_byte⦅pbuf ⸴ 3 ⸴ 107⦆ ·
                         pe_set_byte⦅pbuf ⸴ 4 ⸴ 92⦆ · pe_set_byte⦅pbuf ⸴ 5 ⸴ 100⦆ · pe_set_byte⦅pbuf ⸴ 6 ⸴ 101⦆ · pe_set_byte⦅pbuf ⸴ 7 ⸴ 112⦆ ·
                         pe_set_byte⦅pbuf ⸴ 8 ⸴ 115⦆ · pe_set_byte⦅pbuf ⸴ 9 ⸴ 92⦆ ·
@@ -205,26 +392,32 @@ process main⦅⦆ → int64 ⟦
                             yield 6 ·
                         ⟧
                         fp_hash ← dfh ·
+                        fp_hash ← _qb_hash_local_imports⦅pbuf ⸴ fp_hash ⸴ 0⦆ ·
                         dep_cnt ← dep_cnt ⊕ 1 ·
                     ⟧
                     when ((sec ≡ 0 ∨ sec ≡ 1) ∧ pe_get_byte⦅mbuf ⸴ ls⦆ ≡ 101 ∧ pe_get_byte⦅mbuf ⸴ ls ⊕ 1⦆ ≡ 110) ∨ sec ≡ 2 ⟦
-                        // entry or dependency path -> security check + hash file
                         when is_safe_rel_path⦅mbuf ⊕ vs ⸴ vlen⦆ ≡ 0 ⟦
                             emit "[qadav_build] SECURITY ERROR: Unsafe path traversal or absolute escape\n" ·
                             yield 4 ·
                         ⟧
                         int64 pi ↦ 0 ·
-                        cycle pi ≺ vlen ⟦
-                            pe_set_byte⦅pbuf ⸴ pi ⸴ pe_get_byte⦅mbuf ⸴ vs ⊕ pi⦆⦆ ·
+                        cycle pi ≺ vlen ∧ pi ≺ 500 ⟦
+                            int64 cb ↦ pe_get_byte⦅mbuf ⸴ vs ⊕ pi⦆ ·
+                            pe_set_byte⦅pbuf ⸴ pi ⸴ cb⦆ ·
+                            when (sec ≡ 0 ∨ sec ≡ 1) ∧ pe_get_byte⦅entry_buf ⸴ 0⦆ ≡ 0 ⟦
+                                pe_set_byte⦅entry_buf ⸴ pi ⸴ cb⦆ ·
+                            ⟧
                             pi ← pi ⊕ 1 ·
                         ⟧
-                        pe_set_byte⦅pbuf ⸴ vlen ⸴ 0⦆ ·
+                        pe_set_byte⦅pbuf ⸴ pi ⸴ 0⦆ ·
+                        when (sec ≡ 0 ∨ sec ≡ 1) ∧ pi ≻ 0 ⟦ pe_set_byte⦅entry_buf ⸴ pi ⸴ 0⦆ · ⟧
                         int64 fh ↦ hash_file_path⦅pbuf ⸴ fp_hash⦆ ·
                         when fh ≺ 0 ⟦
                             emit "[qadav_build] ERROR: Missing source/dependency file\n" ·
                             yield 6 ·
                         ⟧
                         fp_hash ← fh ·
+                        fp_hash ← _qb_hash_local_imports⦅pbuf ⸴ fp_hash ⸴ 0⦆ ·
                         when sec ≡ 0 ∨ sec ≡ 1 ⟦ has_entry ← 1 · ⟧
                         when sec ≡ 2 ⟦ dep_cnt ← dep_cnt ⊕ 1 · ⟧
                     ⟧
@@ -232,35 +425,35 @@ process main⦅⦆ → int64 ⟦
             ⟧
         ⟧
     ⟧
+    VirtualFree⦅mbuf ⸴ 0 ⸴ 32768⦆ ·
 
     when has_name ≡ 0 ∨ has_entry ≡ 0 ⟦
         emit "[qadav_build] ERROR: Manifest missing package name or entry\n" ·
         yield 3 ·
     ⟧
 
-    // Hash all transitive dependencies recorded in qadav.lock (read-only) so editing ANY transitive dep invalidates cache!
-    int64 qpk_lock ↦ qadav_alloc⦅32⦆ ·
-    pe_set_u32⦅qpk_lock ⸴ 0 ⸴ 1633968497⦆ · // qada
-    pe_set_u32⦅qpk_lock ⸴ 4 ⸴ 1869360758⦆ · // v.lo
-    pe_set_u16⦅qpk_lock ⸴ 8 ⸴ 27491⦆ ·      // ck
-    pe_set_byte⦅qpk_lock ⸴ 10 ⸴ 0⦆ ·
-    int64 hl_q ↦ CreateFileA⦅qpk_lock ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    // Fold compiler binary hash if present in CWD so compiler upgrades invalidate incremental cache
+    int64 h_comp ↦ hash_file_path⦅to_i64⦅"bin\\qyn_native.exe"⦆ ⸴ fp_hash⦆ ·
+    when h_comp ≽ 0 ⟦ fp_hash ← h_comp · ⟧
+
+    int64 hl_q ↦ CreateFileA⦅"qadav.lock" ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
     when hl_q ≠ (0 ⊖ 1) ⟦
-        int64 ql_buf ↦ qadav_alloc⦅32768⦆ ·
-        int64 ql_nr ↦ qadav_alloc⦅16⦆ ·
+        int64 ql_buf ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
+        int64 ql_nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
         int64 ql_len ↦ 0 ·
         int64 ql_done ↦ 0 ·
-        cycle ql_done ≡ 0 ∧ ql_len ≺ 32000 ⟦
-            pe_set_u32⦅ql_nr ⸴ 0 ⸴ 0⦆ ·
-            int64 ql_ok ↦ ReadFile⦅hl_q ⸴ ql_buf ⊕ ql_len ⸴ 32000 ⊖ ql_len ⸴ ql_nr ⸴ 0⦆ ·
-            int64 ql_ch ↦ pe_get_byte⦅ql_nr ⸴ 0⦆ ⊕ (pe_get_byte⦅ql_nr ⸴ 1⦆ ⊗ 256) ·
-            when ql_ok ≡ 0 ∨ ql_ch ≡ 0 ⟦ ql_done ← 1 · ⟧ otherwise ⟦ ql_len ← ql_len ⊕ ql_ch · ⟧
+        when ql_buf ≠ 0 ∧ ql_nr ≠ 0 ⟦
+            cycle ql_done ≡ 0 ∧ ql_len ≺ 65000 ⟦
+                pe_set_u32⦅ql_nr ⸴ 0 ⸴ 0⦆ ·
+                int64 ql_ok ↦ ReadFile⦅hl_q ⸴ ql_buf ⊕ ql_len ⸴ 65000 ⊖ ql_len ⸴ ql_nr ⸴ 0⦆ ·
+                int64 ql_ch ↦ pe_get_byte⦅ql_nr ⸴ 0⦆ ⊕ (pe_get_byte⦅ql_nr ⸴ 1⦆ ⊗ 256) ·
+                when ql_ok ≡ 0 ∨ ql_ch ≡ 0 ⟦ ql_done ← 1 · ⟧ otherwise ⟦ ql_len ← ql_len ⊕ ql_ch · ⟧
+            ⟧
         ⟧
         CloseHandle⦅hl_q⦆ ·
+        when ql_nr ≠ 0 ⟦ VirtualFree⦅ql_nr ⸴ 0 ⸴ 32768⦆ · ⟧
         when ql_len ≻ 0 ⟦
-            // Fold qadav.lock contents into build fingerprint
             fp_hash ← fnv1a_buf⦅fp_hash ⸴ ql_buf ⸴ ql_len⦆ ·
-            // Also hash every installed transitive dep file: dep|<name>|... -> .qpk\deps\<name>.ydv
             int64 lp ↦ 0 ·
             cycle lp ≺ ql_len ⟦
                 int64 lls ↦ lp ·
@@ -284,32 +477,26 @@ process main⦅⦆ → int64 ⟦
                         pe_set_byte⦅pbuf ⸴ 14 ⊕ nlen ⸴ 0⦆ ·
                         int64 tfh ↦ hash_file_path⦅pbuf ⸴ fp_hash⦆ ·
                         when tfh ≺ 0 ⟦
+                            VirtualFree⦅ql_buf ⸴ 0 ⸴ 32768⦆ ·
                             emit "[qadav_build] ERROR: Missing transitive dependency in .qpk\\deps\\\n" ·
                             yield 6 ·
                         ⟧
                         fp_hash ← tfh ·
+                        fp_hash ← _qb_hash_local_imports⦅pbuf ⸴ fp_hash ⸴ 0⦆ ·
                     ⟧
                 ⟧
             ⟧
         ⟧
+        when ql_buf ≠ 0 ⟦ VirtualFree⦅ql_buf ⸴ 0 ⸴ 32768⦆ · ⟧
     ⟧
-
-    // Use .qadav_build.cache (never overwrite qpk's SHA3-256 qadav.lock!)
-    int64 lock_name ↦ qadav_alloc⦅32⦆ ·
-    pe_set_byte⦅lock_name ⸴ 0 ⸴ 46⦆ · pe_set_byte⦅lock_name ⸴ 1 ⸴ 113⦆ · pe_set_byte⦅lock_name ⸴ 2 ⸴ 97⦆ ·
-    pe_set_byte⦅lock_name ⸴ 3 ⸴ 100⦆ · pe_set_byte⦅lock_name ⸴ 4 ⸴ 97⦆ · pe_set_byte⦅lock_name ⸴ 5 ⸴ 118⦆ ·
-    pe_set_byte⦅lock_name ⸴ 6 ⸴ 95⦆ · pe_set_byte⦅lock_name ⸴ 7 ⸴ 98⦆ · pe_set_byte⦅lock_name ⸴ 8 ⸴ 117⦆ ·
-    pe_set_byte⦅lock_name ⸴ 9 ⸴ 105⦆ · pe_set_byte⦅lock_name ⸴ 10 ⸴ 108⦆ · pe_set_byte⦅lock_name ⸴ 11 ⸴ 100⦆ ·
-    pe_set_byte⦅lock_name ⸴ 12 ⸴ 46⦆ · pe_set_byte⦅lock_name ⸴ 13 ⸴ 99⦆ · pe_set_byte⦅lock_name ⸴ 14 ⸴ 97⦆ ·
-    pe_set_byte⦅lock_name ⸴ 15 ⸴ 99⦆ · pe_set_byte⦅lock_name ⸴ 16 ⸴ 104⦆ · pe_set_byte⦅lock_name ⸴ 17 ⸴ 101⦆ ·
-    pe_set_byte⦅lock_name ⸴ 18 ⸴ 0⦆ ·
+    VirtualFree⦅pbuf ⸴ 0 ⸴ 32768⦆ ·
 
     int64 cache_hit ↦ 0 ·
     when is_clean ≡ 0 ⟦
-        int64 hl ↦ CreateFileA⦅lock_name ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+        int64 hl ↦ CreateFileA⦅".qadav_build.cache" ⸴ gen_rd ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
         when hl ≠ (0 ⊖ 1) ⟦
-            int64 lbuf ↦ qadav_alloc⦅16⦆ ·
-            int64 lnr ↦ qadav_alloc⦅16⦆ ·
+            int64 lbuf ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+            int64 lnr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
             pe_set_u32⦅lnr ⸴ 0 ⸴ 0⦆ ·
             ReadFile⦅hl ⸴ lbuf ⸴ 8 ⸴ lnr ⸴ 0⦆ ·
             CloseHandle⦅hl⦆ ·
@@ -321,26 +508,57 @@ process main⦅⦆ → int64 ⟦
                 mul ← mul ⊗ 256 ·
                 bi ← bi ⊕ 1 ·
             ⟧
+            VirtualFree⦅lbuf ⸴ 0 ⸴ 32768⦆ ·
+            VirtualFree⦅lnr ⸴ 0 ⸴ 32768⦆ ·
             when cached_fp ≡ fp_hash ⟦ cache_hit ← 1 · ⟧
         ⟧
     ⟧
 
     when cache_hit ≡ 1 ⟦
+        VirtualFree⦅entry_buf ⸴ 0 ⸴ 32768⦆ ·
         emit "[qadav_build] CACHE HIT (incremental build up-to-date) deps=" ·
         emit dep_cnt ·
         yield 0 ·
     ⟧
 
-    // Update qadav.lock with new fingerprint
-    int64 hw ↦ CreateFileA⦅lock_name ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
-    when hw ≠ (0 ⊖ 1) ⟦
-        int64 wbuf ↦ qadav_alloc⦅16⦆ ·
-        int64 wnr ↦ qadav_alloc⦅16⦆ ·
-        pe_set_u64⦅wbuf ⸴ 0 ⸴ fp_hash⦆ ·
-        WriteFile⦅hw ⸴ wbuf ⸴ 8 ⸴ wnr ⸴ 0⦆ ·
-        CloseHandle⦅hw⦆ ·
+    when do_build ≠ 0 ⟦
+        int64 brc ↦ _qb_run_compile⦅entry_buf⦆ ·
+        VirtualFree⦅entry_buf ⸴ 0 ⸴ 32768⦆ ·
+        when brc ≠ 0 ⟦
+            emit "[qadav_build] BUILD FAILED (cache not updated) rc=" ·
+            emit brc ·
+            yield brc ·
+        ⟧
+        int64 hw_b ↦ CreateFileA⦅".qadav_build.cache" ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+        when hw_b ≠ (0 ⊖ 1) ⟦
+            int64 wb ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+            int64 wn ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+            pe_set_u64⦅wb ⸴ 0 ⸴ fp_hash⦆ ·
+            WriteFile⦅hw_b ⸴ wb ⸴ 8 ⸴ wn ⸴ 0⦆ ·
+            CloseHandle⦅hw_b⦆ ·
+            VirtualFree⦅wb ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅wn ⸴ 0 ⸴ 32768⦆ ·
+        ⟧
+        emit "[qadav_build] BUILD OK (cache committed) deps=" ·
+        emit dep_cnt ·
+        yield 0 ·
     ⟧
-    emit "[qadav_build] CACHE MISS (lockfile updated, build required) deps=" ·
+
+    VirtualFree⦅entry_buf ⸴ 0 ⸴ 32768⦆ ·
+    when is_check_only ≡ 0 ⟦
+        int64 hw ↦ CreateFileA⦅".qadav_build.cache" ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+        when hw ≠ (0 ⊖ 1) ⟦
+            int64 wbuf ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+            int64 wnr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+            pe_set_u64⦅wbuf ⸴ 0 ⸴ fp_hash⦆ ·
+            WriteFile⦅hw ⸴ wbuf ⸴ 8 ⸴ wnr ⸴ 0⦆ ·
+            CloseHandle⦅hw⦆ ·
+            VirtualFree⦅wbuf ⸴ 0 ⸴ 32768⦆ ·
+            VirtualFree⦅wnr ⸴ 0 ⸴ 32768⦆ ·
+        ⟧
+        emit "[qadav_build] CACHE MISS (lockfile updated, build required) deps=" ·
+    ⟧ otherwise ⟦
+        emit "[qadav_build] CACHE MISS (check-only) deps=" ·
+    ⟧
     emit dep_cnt ·
     yield 10 ·
 ⟧
