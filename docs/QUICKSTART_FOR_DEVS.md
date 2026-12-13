@@ -1,4 +1,4 @@
-﻿# Qadav Developer Quickstart & SDK Guide
+# Qadav Developer Quickstart & SDK Guide
 # कादव डेवलपर त्वरित प्रारंभ एवं SDK मार्गदर्शिका
 
 Welcome to **Qadav (`.ydv`)**, an independent, self-hosted systems and AI programming language with zero external core dependencies (`C = 0`, `C++ = 0`, `Go = 0`, `Py = 0`, `Rust = 0`, `PS1 = 0` in `compiler/`, `stdlib/`, `tools/`, `internal/`, `.github/`).
