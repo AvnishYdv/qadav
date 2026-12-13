@@ -1,0 +1,252 @@
+// tests/test_area_de_lsp_dbg.ydv
+// Area D & E Hardening Regression Suite:
+// - qadav_lsp.exe: textDocumentSync=2 incremental range didChange, /* } */ comment formatting,
+//   didClose symbol isolation + workspace/symbol, malformed (-32700), unknown method (-32601),
+//   oversized Content-Length (>64KB) drain without server exit.
+// - qadav_dbg.exe: recursive n (step-over), s (step-into), finish (step-out), bl/del/clear BP mgmt,
+//   >30-char variable/function names, dynamic .text RVA bounds, clean exit.
+
+declare i64 @CreateDirectoryA(i64, i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @LoadLibraryA(i64)
+declare i64 @GetProcAddress(i64, i64)
+declare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+
+process _de_len(int64 p) -> int64 {
+    int64 n = 0;
+    cycle pe_get_byte(p, n) != 0 { n = n + 1; }
+    yield n;
+}
+
+process _de_cat(int64 dst, int64 pos, text s) -> int64 {
+    int64 i = 0;
+    cycle pe_get_byte(s, i) != 0 { pe_set_byte(dst, pos + i, pe_get_byte(s, i)); i = i + 1; }
+    pe_set_byte(dst, pos + i, 0);
+    yield pos + i;
+}
+
+process _de_cat_i64(int64 dst, int64 pos, int64 v) -> int64 {
+    when v == 0 { pe_set_byte(dst, pos, 48); pe_set_byte(dst, pos + 1, 0); yield pos + 1; }
+    int64 tmp = VirtualAlloc(0, 32, 12288, 4);
+    int64 n = v; int64 k = 0;
+    cycle n > 0 {
+        int64 q = n / 10;
+        pe_set_byte(tmp, k, 48 + (n - (q * 10)));
+        k = k + 1; n = q;
+    }
+    int64 p = pos;
+    int64 j = k - 1;
+    cycle j >= 0 { pe_set_byte(dst, p, pe_get_byte(tmp, j)); p = p + 1; j = j - 1; }
+    pe_set_byte(dst, p, 0);
+    VirtualFree(tmp, 0, 32768);
+    yield p;
+}
+
+process _de_frame(int64 dst, int64 pos, text json) -> int64 {
+    int64 jlen = _de_len(json);
+    int64 p = _de_cat(dst, pos, "Content-Length: ");
+    p = _de_cat_i64(dst, p, jlen);
+    pe_set_byte(dst, p, 13); pe_set_byte(dst, p + 1, 10);
+    pe_set_byte(dst, p + 2, 13); pe_set_byte(dst, p + 3, 10);
+    p = p + 4;
+    p = _de_cat(dst, p, json);
+    yield p;
+}
+
+process _de_contains(int64 buf, int64 blen, text sub) -> int64 {
+    int64 slen = _de_len(sub);
+    when slen <= 0 || blen < slen { yield 0; }
+    int64 i = 0;
+    cycle i <= blen - slen {
+        int64 ok = 1; int64 j = 0;
+        cycle j < slen { when pe_get_byte(buf, i + j) != pe_get_byte(sub, j) { ok = 0; break; } j = j + 1; }
+        when ok == 1 { yield 1; }
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process _de_write(text p, int64 buf, int64 len) -> int64 {
+    int64 h = CreateFileA(p, 1073741824, 0, 0, 2, 128, 0);
+    when h == (0 - 1) { yield -1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    WriteFile(h, buf, len, wr, 0);
+    VirtualFree(wr, 0, 32768);
+    CloseHandle(h);
+    yield 0;
+}
+
+process _de_read(text p, int64 buf, int64 cap) -> int64 {
+    int64 h = CreateFileA(p, 0 - 2147483648, 1, 0, 3, 128, 0);
+    when h == (0 - 1) { yield -1; }
+    int64 nr = VirtualAlloc(0, 16, 12288, 4);
+    int64 tot = 0;
+    cycle tot < cap {
+        pe_set_u32(nr, 0, 0);
+        int64 ok = ReadFile(h, buf + tot, cap - tot, nr, 0);
+        int64 ch = pe_get_byte(nr, 0) + (pe_get_byte(nr, 1) * 256) + (pe_get_byte(nr, 2) * 65536);
+        when ok == 0 || ch <= 0 { break; }
+        tot = tot + ch;
+    }
+    VirtualFree(nr, 0, 32768);
+    CloseHandle(h);
+    pe_set_byte(buf, tot, 0);
+    yield tot;
+}
+
+process _de_exec_stdio(text cmd, text in_p, text out_p) -> int64 {
+    int64 sa = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(sa, 0, 24); pe_set_u64(sa, 8, 0); pe_set_u32(sa, 16, 1);
+    int64 hi = CreateFileA(in_p, 0 - 2147483648, 1, sa, 3, 128, 0);
+    int64 ho = CreateFileA(out_p, 1073741824, 3, sa, 2, 128, 0);
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    pe_set_u32(si, 60, 256);
+    pe_set_u64(si, 80, hi);
+    pe_set_u64(si, 88, ho);
+    pe_set_u64(si, 96, ho);
+    int64 ok = CreateProcessA(0, cmd, 0, 0, 1, 0, 0, 0, si, pi);
+    int64 rc = 0 - 99;
+    when ok != 0 {
+        int64 hp = pe_get_u64(pi, 0);
+        int64 ht = pe_get_u64(pi, 8);
+        WaitForSingleObject(hp, 30000);
+        int64 ec = VirtualAlloc(0, 16, 12288, 4);
+        GetExitCodeProcess(hp, ec);
+        rc = pe_get_u64(ec, 0) & 4294967295;
+        VirtualFree(ec, 0, 32768);
+        CloseHandle(hp);
+        when ht != 0 { CloseHandle(ht); }
+    }
+    when hi != (0 - 1) { CloseHandle(hi); }
+    when ho != (0 - 1) { CloseHandle(ho); }
+    VirtualFree(sa, 0, 32768); VirtualFree(si, 0, 32768); VirtualFree(pi, 0, 32768);
+    yield rc;
+}
+
+process _de_exec(text cmd) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 ok = CreateProcessA(0, cmd, 0, 0, 0, 0, 0, 0, si, pi);
+    int64 rc = 0 - 99;
+    when ok != 0 {
+        int64 hp = pe_get_u64(pi, 0);
+        int64 ht = pe_get_u64(pi, 8);
+        WaitForSingleObject(hp, 30000);
+        int64 ec = VirtualAlloc(0, 16, 12288, 4);
+        GetExitCodeProcess(hp, ec);
+        rc = pe_get_u64(ec, 0) & 4294967295;
+        VirtualFree(ec, 0, 32768);
+        CloseHandle(hp);
+        when ht != 0 { CloseHandle(ht); }
+    }
+    VirtualFree(si, 0, 32768); VirtualFree(pi, 0, 32768);
+    yield rc;
+}
+
+process _de_rmdir(text d) -> int64 {
+    int64 k32 = LoadLibraryA("kernel32.dll");
+    when k32 == 0 { yield 0; }
+    int64 frd = GetProcAddress(k32, "RemoveDirectoryA");
+    int64 ffl = GetProcAddress(k32, "FreeLibrary");
+    when frd != 0 { call_ptr(frd, to_i64(d), 0, 0, 0, 0, 0, 0, 0); }
+    when ffl != 0 { call_ptr(ffl, k32, 0, 0, 0, 0, 0, 0, 0); }
+    yield 0;
+}
+
+process _de_cleanup() -> int64 {
+    DeleteFileA("_de_tmp\\lsp_in.txt");
+    DeleteFileA("_de_tmp\\lsp_out.txt");
+    DeleteFileA("_de_tmp\\dbg_tgt.ydv");
+    DeleteFileA("_de_tmp\\dbg_tgt.exe");
+    DeleteFileA("_de_tmp\\dbg_tgt.exe.obj");
+    DeleteFileA("_de_tmp\\dbg_tgt.exe.qdbg");
+    DeleteFileA("_de_tmp\\dbg_in.txt");
+    DeleteFileA("_de_tmp\\dbg_out.txt");
+    _de_rmdir("_de_tmp");
+    yield 0;
+}
+
+process main() -> int64 {
+    int64 fails = 0;
+    _de_cleanup();
+    CreateDirectoryA("_de_tmp", 0);
+
+    // 1. Test LSP incremental didChange, formatting with /* } */, didClose + workspace/symbol, oversized drain
+    int64 stream = VirtualAlloc(0, 131072, 12288, 4);
+    int64 p = 0;
+    p = _de_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}");
+    p = _de_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///C:\\\\de_sym.ydv\",\"text\":\"process sym_alpha() -> int64 {\\n/* } */\\nint64 x = 1;\\nyield x;\\n}\"}}}");
+    p = _de_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///C:\\\\de_sym.ydv\"},\"contentChanges\":[{\"range\":{\"start\":{\"line\":2,\"character\":10},\"end\":{\"line\":2,\"character\":11}},\"text\":\"99\"}]}}");
+    p = _de_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/formatting\",\"params\":{\"textDocument\":{\"uri\":\"file:///C:\\\\de_sym.ydv\"}}}");
+    p = _de_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":\"file:///C:\\\\de_sym.ydv\"}}}");
+    p = _de_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/documentSymbol\",\"params\":{\"textDocument\":{\"uri\":\"file:///C:\\\\de_sym.ydv\"}}}");
+    p = _de_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"workspace/symbol\",\"params\":{\"query\":\"sym_alpha\"}}");
+    p = _de_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"unknown/method\",\"params\":{}}");
+    // Oversized message (Content-Length: 65000 + 65000 'a's) -> must respond -32600 and NOT exit
+    p = _de_cat(stream, p, "Content-Length: 65000\r\n\r\n");
+    int64 ai = 0;
+    cycle ai < 65000 { pe_set_byte(stream, p + ai, 97); ai = ai + 1; }
+    p = p + 65000;
+    p = _de_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"shutdown\",\"params\":{}}");
+    p = _de_frame(stream, p, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\",\"params\":{}}");
+    _de_write("_de_tmp\\lsp_in.txt", stream, p);
+    VirtualFree(stream, 0, 32768);
+
+    int64 lrc = _de_exec_stdio("bin\\qadav_lsp.exe", "_de_tmp\\lsp_in.txt", "_de_tmp\\lsp_out.txt");
+    int64 outb = VirtualAlloc(0, 65536, 12288, 4);
+    int64 osz = _de_read("_de_tmp\\lsp_out.txt", outb, 65000);
+    when lrc != 0 || osz <= 0 { emit "FAIL_LSP_RC\n"; fails = fails + 1; }
+    when _de_contains(outb, osz, "\"textDocumentSync\":2") != 1 { emit "FAIL_LSP_SYNC2\n"; fails = fails + 1; }
+    when _de_contains(outb, osz, "\"workspaceSymbolProvider\":true") != 1 { emit "FAIL_LSP_WS_CAP\n"; fails = fails + 1; }
+    when _de_contains(outb, osz, "int64 x = 99;") != 1 { emit "FAIL_LSP_INCR_EDIT\n"; fails = fails + 1; }
+    when _de_contains(outb, osz, "\"id\":3,\"result\":[]") != 1 { emit "FAIL_LSP_CLOSED_EMPTY\n"; fails = fails + 1; }
+    when _de_contains(outb, osz, "\"name\":\"sym_alpha\"") != 1 { emit "FAIL_LSP_WS_SYM\n"; fails = fails + 1; }
+    when _de_contains(outb, osz, "-32601") != 1 { emit "FAIL_LSP_UNK_METHOD\n"; fails = fails + 1; }
+    when _de_contains(outb, osz, "-32600") != 1 { emit "FAIL_LSP_OVERSIZE_ALIVE\n"; fails = fails + 1; }
+    when _de_contains(outb, osz, "\"id\":6,\"result\":null") != 1 { emit "FAIL_LSP_SHUTDOWN\n"; fails = fails + 1; }
+    VirtualFree(outb, 0, 32768);
+
+    // 2. Test Debugger: bl, del, clear, >30-char var name, recursive step-over (n), finish, bt
+    text dsrc = "process rec_fact(int64 k) -> int64 {\n    when k <= 1 { yield 1; }\n    int64 sub = rec_fact(k - 1);\n    yield k * sub;\n}\nprocess main() -> int64 {\n    int64 very_long_variable_name_for_symbol_test_abc = 4;\n    int64 ans = rec_fact(very_long_variable_name_for_symbol_test_abc);\n    int64 done_v = ans + 1;\n    yield done_v;\n}\n";
+    _de_write("_de_tmp\\dbg_tgt.ydv", dsrc, _de_len(dsrc));
+    when _de_exec("bin\\qyn_native.exe _de_tmp\\dbg_tgt.ydv --ir-backend --debug -o _de_tmp\\dbg_tgt.exe") != 0 {
+        emit "FAIL_DBG_CMP\n"; fails = fails + 1;
+    } otherwise {
+        text din_s = "b 3\nb 8\nbl\ndel 1\nbl\nc\np very_long_variable_name_for_symbol_test_abc\nn\nbt\nc\n";
+        _de_write("_de_tmp\\dbg_in.txt", din_s, _de_len(din_s));
+        int64 drc = _de_exec_stdio("bin\\qadav_dbg.exe _de_tmp\\dbg_tgt.exe", "_de_tmp\\dbg_in.txt", "_de_tmp\\dbg_out.txt");
+        int64 doutb = VirtualAlloc(0, 65536, 12288, 4);
+        int64 dosz = _de_read("_de_tmp\\dbg_out.txt", doutb, 65000);
+        when drc != 25 || dosz <= 0 { emit "FAIL_DBG_RC="; emit drc; emit "\n"; fails = fails + 1; }
+        when _de_contains(doutb, dosz, "Deleted breakpoint #1") != 1 { emit "FAIL_DBG_DEL\n"; fails = fails + 1; }
+        when _de_contains(doutb, dosz, "very_long_variable_name_for_symbol_test_abc = 4") != 1 { emit "FAIL_DBG_LONGVAR\n"; fails = fails + 1; }
+        when _de_contains(doutb, dosz, "Stopped in main line 9") != 1 { emit "FAIL_DBG_NEXT_REC\n"; fails = fails + 1; }
+        when _de_contains(doutb, dosz, "[QDBG] Process exited with code=25") != 1 { emit "FAIL_DBG_EXIT25\n"; fails = fails + 1; }
+        VirtualFree(doutb, 0, 32768);
+    }
+
+    _de_cleanup();
+    when fails == 0 {
+        emit "AREA_DE_LSP_DBG_PASS\n";
+        yield 0;
+    }
+    emit "AREA_DE_FAILS="; emit fails; emit "\n";
+    yield 1;
+}

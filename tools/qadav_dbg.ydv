@@ -17,6 +17,7 @@ declare i64 @TerminateProcess(i64, i64)
 declare i64 @LoadLibraryA(i64)
 declare i64 @GetProcAddress(i64, i64)
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @call_ptr(i64, i64, i64, i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
 declare i64 @pe_get_u64(i64, i64)
@@ -78,6 +79,7 @@ process _d_emit_cstr⦅int64 p⦆ → int64 ⟦
         int64 h ↦ GetStdHandle⦅0 ⊖ 11⦆ ·
         int64 wr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
         WriteFile⦅h ⸴ p ⸴ n ⸴ wr ⸴ 0⦆ ·
+        VirtualFree⦅wr ⸴ 0 ⸴ 32768⦆ ·
     ⟧
     yield 0 ·
 ⟧
@@ -86,7 +88,9 @@ process _d_emit_i64⦅int64 v⦆ → int64 ⟦
     int64 buf ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
     when v ≡ 0 ⟦
         pe_set_byte⦅buf ⸴ 0 ⸴ 48⦆ · pe_set_byte⦅buf ⸴ 1 ⸴ 0⦆ ·
-        _d_emit_cstr⦅buf⦆ · yield 0 ·
+        _d_emit_cstr⦅buf⦆ ·
+        VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ·
     ⟧
     int64 n ↦ v ·
     int64 pos ↦ 0 ·
@@ -102,6 +106,8 @@ process _d_emit_i64⦅int64 v⦆ → int64 ⟦
     cycle k ≽ 0 ⟦ pe_set_byte⦅buf ⸴ pos ⸴ pe_get_byte⦅tmp ⸴ k⦆⦆ · pos ← pos ⊕ 1 · k ← k ⊖ 1 · ⟧
     pe_set_byte⦅buf ⸴ pos ⸴ 0⦆ ·
     _d_emit_cstr⦅buf⦆ ·
+    VirtualFree⦅tmp ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
     yield 0 ·
 ⟧
 
@@ -124,6 +130,7 @@ process _d_emit_hex⦅int64 v⦆ → int64 ⟦
     ⟧
     pe_set_byte⦅buf ⸴ pos ⸴ 0⦆ ·
     _d_emit_cstr⦅buf⦆ ·
+    VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
     yield 0 ·
 ⟧
 
@@ -193,13 +200,13 @@ process _d_parse_args⦅int64 cmd ⸴ int64 a1 ⸴ int64 a2 ⸴ int64 a3⦆ → 
 // +112: temp_bp_orig (u8)
 // +120: temp_bp_active (i64)
 // +128: stopped_in_trap (i64)
-// +136: fns_buf (16384B: stride 64B: +0=fn_id, +8=start_pc, +16=end_pc, +24=decl_line, +32=name[32])
+// +136: fns_buf (24576B: stride 96B: +0=fn_id, +8=start_pc, +16=end_pc, +24=decl_line, +32=name[64])
 // +144: fns_cnt
 // +152: lines_buf (262144B: stride 24B: +0=fn_id, +8=line, +16=pc)
 // +160: lines_cnt
-// +168: vars_buf (131072B: stride 64B: +0=fn_id, +8=ty, +16=reg, +24=spill, +32=name[32])
+// +168: vars_buf (196608B: stride 96B: +0=fn_id, +8=ty, +16=reg, +24=spill, +32=name[64])
 // +176: vars_cnt
-// +184: bps_buf (4096B: stride 32B: +0=active, +8=line, +16=fn_id, +24=va, +28=orig_byte)
+// +184: bps_buf (4096B: stride 48B: +0=active, +8=line, +16=fn_id, +24=va, +32=orig_byte)
 // +192: bps_cnt
 // +200: fn_OpenThread
 // +208: fn_GetThreadContext
@@ -214,6 +221,10 @@ process _d_parse_args⦅int64 cmd ⸴ int64 a1 ⸴ int64 a2 ⸴ int64 a3⦆ → 
 // +280: nr_buf (16B)
 // +288: names_pool (unused)
 // +296: hIn (stdin)
+// +304: step_start_rbp
+// +312: text_rva (dynamic PE .text RVA, default 4096)
+// +320: code_end_va (img_base + text_rva + size_of_code)
+// +328: rearm_trap (1 if continuing past __rt_bounds_trap)
 
 process _dbg_load_symbols⦅int64 st ⸴ int64 qpath⦆ → int64 ⟦
     int64 gen_rd ↦ 0 ⊖ 2147483648 ·
@@ -225,6 +236,8 @@ process _dbg_load_symbols⦅int64 st ⸴ int64 qpath⦆ → int64 ⟦
     int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
     ReadFile⦅h ⸴ buf ⸴ sz ⸴ nr ⸴ 0⦆ ·
     CloseHandle⦅h⦆ ·
+    int64 fs ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    int64 fl ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
 
     int64 fns_buf ↦ pe_get_u64⦅st ⸴ 136⦆ ·
     int64 lines_buf ↦ pe_get_u64⦅st ⸴ 152⦆ ·
@@ -237,9 +250,6 @@ process _dbg_load_symbols⦅int64 st ⸴ int64 qpath⦆ → int64 ⟦
         cycle p ≺ sz ∧ (pe_get_byte⦅buf ⸴ p⦆ ≡ 10 ∨ pe_get_byte⦅buf ⸴ p⦆ ≡ 13) ⟦ p ← p ⊕ 1 · ⟧
         int64 ll ↦ le ⊖ ls ·
         when ll ≻ 3 ∧ pe_get_byte⦅buf ⸴ ls⦆ ≠ 35 ⟦
-            // Split up to 6 fields by '|' (124)
-            int64 fs ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
-            int64 fl ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
             int64 fc ↦ 0 ·
             int64 fp ↦ ls ·
             pe_set_u64⦅fs ⸴ 0 ⸴ ls⦆ ·
@@ -261,14 +271,14 @@ process _dbg_load_symbols⦅int64 st ⸴ int64 qpath⦆ → int64 ⟦
             when tag_l ≡ 2 ∧ pe_get_byte⦅buf ⸴ tag_s⦆ ≡ 70 ∧ pe_get_byte⦅buf ⸴ tag_s ⊕ 1⦆ ≡ 78 ∧ fc ≽ 6 ⟦
                 int64 fcnt ↦ pe_get_u64⦅st ⸴ 144⦆ ·
                 when fcnt ≺ 250 ⟦
-                    int64 fo ↦ fcnt ⊗ 64 ·
+                    int64 fo ↦ fcnt ⊗ 96 ·
                     pe_set_u64⦅fns_buf ⸴ fo ⸴ _d_parse_i64⦅buf ⊕ pe_get_u64⦅fs ⸴ 8⦆ ⸴ pe_get_u64⦅fl ⸴ 8⦆⦆⦆ ·
                     pe_set_u64⦅fns_buf ⸴ fo ⊕ 8 ⸴ _d_parse_i64⦅buf ⊕ pe_get_u64⦅fs ⸴ 16⦆ ⸴ pe_get_u64⦅fl ⸴ 16⦆⦆⦆ ·
                     pe_set_u64⦅fns_buf ⸴ fo ⊕ 16 ⸴ _d_parse_i64⦅buf ⊕ pe_get_u64⦅fs ⸴ 24⦆ ⸴ pe_get_u64⦅fl ⸴ 24⦆⦆⦆ ·
                     pe_set_u64⦅fns_buf ⸴ fo ⊕ 24 ⸴ _d_parse_i64⦅buf ⊕ pe_get_u64⦅fs ⸴ 32⦆ ⸴ pe_get_u64⦅fl ⸴ 32⦆⦆⦆ ·
                     int64 nso ↦ pe_get_u64⦅fs ⸴ 40⦆ ·
                     int64 nsl ↦ pe_get_u64⦅fl ⸴ 40⦆ ·
-                    when nsl ≻ 30 ⟦ nsl ← 30 · ⟧
+                    when nsl ≻ 62 ⟦ nsl ← 62 · ⟧
                     int64 ni ↦ 0 ·
                     cycle ni ≺ nsl ⟦ pe_set_byte⦅fns_buf ⸴ fo ⊕ 32 ⊕ ni ⸴ pe_get_byte⦅buf ⸴ nso ⊕ ni⦆⦆ · ni ← ni ⊕ 1 · ⟧
                     pe_set_byte⦅fns_buf ⸴ fo ⊕ 32 ⊕ nsl ⸴ 0⦆ ·
@@ -290,14 +300,14 @@ process _dbg_load_symbols⦅int64 st ⸴ int64 qpath⦆ → int64 ⟦
             when tag_l ≡ 3 ∧ pe_get_byte⦅buf ⸴ tag_s⦆ ≡ 86 ∧ pe_get_byte⦅buf ⸴ tag_s ⊕ 1⦆ ≡ 65 ∧ fc ≽ 6 ⟦
                 int64 vcnt ↦ pe_get_u64⦅st ⸴ 176⦆ ·
                 when vcnt ≺ 2000 ⟦
-                    int64 vo ↦ vcnt ⊗ 64 ·
+                    int64 vo ↦ vcnt ⊗ 96 ·
                     pe_set_u64⦅vars_buf ⸴ vo ⸴ _d_parse_i64⦅buf ⊕ pe_get_u64⦅fs ⸴ 8⦆ ⸴ pe_get_u64⦅fl ⸴ 8⦆⦆⦆ ·
                     pe_set_u64⦅vars_buf ⸴ vo ⊕ 8 ⸴ _d_parse_i64⦅buf ⊕ pe_get_u64⦅fs ⸴ 16⦆ ⸴ pe_get_u64⦅fl ⸴ 16⦆⦆⦆ ·
                     pe_set_u64⦅vars_buf ⸴ vo ⊕ 16 ⸴ _d_parse_i64⦅buf ⊕ pe_get_u64⦅fs ⸴ 24⦆ ⸴ pe_get_u64⦅fl ⸴ 24⦆⦆⦆ ·
                     pe_set_u64⦅vars_buf ⸴ vo ⊕ 24 ⸴ _d_parse_i64⦅buf ⊕ pe_get_u64⦅fs ⸴ 32⦆ ⸴ pe_get_u64⦅fl ⸴ 32⦆⦆⦆ ·
                     int64 vso ↦ pe_get_u64⦅fs ⸴ 40⦆ ·
                     int64 vsl ↦ pe_get_u64⦅fl ⸴ 40⦆ ·
-                    when vsl ≻ 30 ⟦ vsl ← 30 · ⟧
+                    when vsl ≻ 62 ⟦ vsl ← 62 · ⟧
                     int64 vi ↦ 0 ·
                     cycle vi ≺ vsl ⟦ pe_set_byte⦅vars_buf ⸴ vo ⊕ 32 ⊕ vi ⸴ pe_get_byte⦅buf ⸴ vso ⊕ vi⦆⦆ · vi ← vi ⊕ 1 · ⟧
                     pe_set_byte⦅vars_buf ⸴ vo ⊕ 32 ⊕ vsl ⸴ 0⦆ ·
@@ -310,6 +320,8 @@ process _dbg_load_symbols⦅int64 st ⸴ int64 qpath⦆ → int64 ⟦
             ⟧
         ⟧
     ⟧
+    VirtualFree⦅fs ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅fl ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
     yield 0 ·
 ⟧
 
@@ -370,14 +382,46 @@ process _dbg_set_ctx⦅int64 st⦆ → int64 ⟦
     yield ok ·
 ⟧
 
-// --- Symbol Lookup Helpers ---
+// --- PE Section & Symbol Lookup Helpers ---
+
+process _dbg_read_pe_text_bounds⦅int64 st ⸴ int64 img_base⦆ → int64 ⟦
+    // Default fallback RVA=4096, size=16MB if PE header read fails
+    int64 trva ↦ 4096 ·
+    int64 tsz ↦ 16777216 ·
+    int64 hdr ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
+    when hdr ≠ 0 ⟦
+        when _dbg_read_mem⦅st ⸴ img_base ⸴ hdr ⸴ 512⦆ ≠ 0 ⟦
+            when pe_get_byte⦅hdr ⸴ 0⦆ ≡ 77 ∧ pe_get_byte⦅hdr ⸴ 1⦆ ≡ 90 ⟦
+                int64 e_lfanew ↦ _d_u32⦅hdr ⸴ 60⦆ ·
+                when e_lfanew ≽ 64 ∧ e_lfanew ≺ 400 ⟦
+                    int64 pe_b ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
+                    when pe_b ≠ 0 ⟦
+                        when _dbg_read_mem⦅st ⸴ img_base ⊕ e_lfanew ⸴ pe_b ⸴ 256⦆ ≠ 0 ⟦
+                            when pe_get_byte⦅pe_b ⸴ 0⦆ ≡ 80 ∧ pe_get_byte⦅pe_b ⸴ 1⦆ ≡ 69 ⟦
+                                int64 base_code ↦ _d_u32⦅pe_b ⸴ 44⦆ ·
+                                int64 sz_code ↦ _d_u32⦅pe_b ⸴ 28⦆ ·
+                                when base_code ≽ 512 ∧ base_code ≺ 268435456 ⟦ trva ← base_code · ⟧
+                                when sz_code ≻ 0 ∧ sz_code ≺ 268435456 ⟦ tsz ← sz_code · ⟧
+                            ⟧
+                        ⟧
+                        VirtualFree⦅pe_b ⸴ 0 ⸴ 32768⦆ ·
+                    ⟧
+                ⟧
+            ⟧
+        ⟧
+        VirtualFree⦅hdr ⸴ 0 ⸴ 32768⦆ ·
+    ⟧
+    pe_set_u64⦅st ⸴ 312 ⸴ trva⦆ ·
+    pe_set_u64⦅st ⸴ 320 ⸴ img_base ⊕ trva ⊕ tsz⦆ ·
+    yield trva ·
+⟧
 
 process _dbg_find_fn_by_rva⦅int64 st ⸴ int64 rva⦆ → int64 ⟦
     int64 fns_buf ↦ pe_get_u64⦅st ⸴ 136⦆ ·
     int64 fcnt ↦ pe_get_u64⦅st ⸴ 144⦆ ·
     int64 i ↦ 0 ·
     cycle i ≺ fcnt ⟦
-        int64 fo ↦ i ⊗ 64 ·
+        int64 fo ↦ i ⊗ 96 ·
         int64 s ↦ pe_get_u64⦅fns_buf ⸴ fo ⊕ 8⦆ ·
         int64 e ↦ pe_get_u64⦅fns_buf ⸴ fo ⊕ 16⦆ ·
         when rva ≽ s ∧ rva ≺ e ⟦ yield pe_get_u64⦅fns_buf ⸴ fo⦆ · ⟧
@@ -391,7 +435,7 @@ process _dbg_fn_name_ptr⦅int64 st ⸴ int64 fn_id⦆ → int64 ⟦
     int64 fcnt ↦ pe_get_u64⦅st ⸴ 144⦆ ·
     int64 i ↦ 0 ·
     cycle i ≺ fcnt ⟦
-        int64 fo ↦ i ⊗ 64 ·
+        int64 fo ↦ i ⊗ 96 ·
         when pe_get_u64⦅fns_buf ⸴ fo⦆ ≡ fn_id ⟦ yield fns_buf ⊕ fo ⊕ 32 · ⟧
         i ← i ⊕ 1 ·
     ⟧
@@ -448,7 +492,9 @@ process _dbg_set_bp_line_safe⦅int64 st ⸴ int64 line_num⦆ → int64 ⟦
     int64 fn_id ↦ pe_get_u64⦅lines_buf ⸴ lo⦆ ·
     int64 pc_off ↦ pe_get_u64⦅lines_buf ⸴ lo ⊕ 16⦆ ·
     int64 img_base ↦ pe_get_u64⦅st ⸴ 24⦆ ·
-    int64 va ↦ img_base ⊕ 4096 ⊕ pc_off ·
+    int64 trva ↦ pe_get_u64⦅st ⸴ 312⦆ ·
+    when trva ≼ 0 ⟦ trva ← 4096 · ⟧
+    int64 va ↦ img_base ⊕ trva ⊕ pc_off ·
     int64 bps ↦ pe_get_u64⦅st ⸴ 184⦆ ·
     int64 bcnt ↦ pe_get_u64⦅st ⸴ 192⦆ ·
     int64 bi ↦ 0 ·
@@ -497,6 +543,10 @@ process _dbg_lookup_bp48⦅int64 st ⸴ int64 va⦆ → int64 ⟦
 ⟧
 
 process _dbg_set_temp_bp⦅int64 st ⸴ int64 va⦆ → int64 ⟦
+    when pe_get_u64⦅st ⸴ 120⦆ ≡ 1 ⟦
+        _dbg_write_byte⦅st ⸴ pe_get_u64⦅st ⸴ 104⦆ ⸴ pe_get_u64⦅st ⸴ 112⦆⦆ ·
+        pe_set_u64⦅st ⸴ 120 ⸴ 0⦆ ·
+    ⟧
     when _dbg_lookup_bp48⦅st ⸴ va⦆ ≽ 0 ⟦ yield 0 · ⟧ // user bp already covers va
     int64 orig ↦ _dbg_read_byte⦅st ⸴ va⦆ ·
     when orig ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
@@ -504,6 +554,67 @@ process _dbg_set_temp_bp⦅int64 st ⸴ int64 va⦆ → int64 ⟦
     pe_set_u64⦅st ⸴ 104 ⸴ va⦆ ·
     pe_set_u64⦅st ⸴ 112 ⸴ orig⦆ ·
     pe_set_u64⦅st ⸴ 120 ⸴ 1⦆ ·
+    yield 0 ·
+⟧
+
+process _dbg_list_bps⦅int64 st⦆ → int64 ⟦
+    int64 bps ↦ pe_get_u64⦅st ⸴ 184⦆ ·
+    int64 bcnt ↦ pe_get_u64⦅st ⸴ 192⦆ ·
+    int64 shown ↦ 0 ·
+    int64 bi ↦ 0 ·
+    cycle bi ≺ bcnt ⟦
+        int64 bo ↦ bi ⊗ 48 ·
+        when pe_get_u64⦅bps ⸴ bo⦆ ≡ 1 ⟦
+            emit "  #" · _d_emit_i64⦅bi ⊕ 1⦆ · emit " line " · _d_emit_i64⦅pe_get_u64⦅bps ⸴ bo ⊕ 8⦆⦆ ·
+            int64 fnp ↦ _dbg_fn_name_ptr⦅st ⸴ pe_get_u64⦅bps ⸴ bo ⊕ 16⦆⦆ ·
+            when fnp ≠ 0 ⟦ emit " (" · _d_emit_cstr⦅fnp⦆ · emit ")" · ⟧
+            emit "\n" ·
+            shown ← shown ⊕ 1 ·
+        ⟧
+        bi ← bi ⊕ 1 ·
+    ⟧
+    when shown ≡ 0 ⟦ emit "  (no active breakpoints)\n" · ⟧
+    yield 0 ·
+⟧
+
+process _dbg_del_bp⦅int64 st ⸴ int64 bp_num1⦆ → int64 ⟦
+    int64 bcnt ↦ pe_get_u64⦅st ⸴ 192⦆ ·
+    when bp_num1 ≼ 0 ∨ bp_num1 ≻ bcnt ⟦
+        emit "[QDBG] ERROR: invalid breakpoint id\n" ·
+        yield 0 ⊖ 1 ·
+    ⟧
+    int64 bi ↦ bp_num1 ⊖ 1 ·
+    int64 bps ↦ pe_get_u64⦅st ⸴ 184⦆ ·
+    int64 bo ↦ bi ⊗ 48 ·
+    when pe_get_u64⦅bps ⸴ bo⦆ ≡ 0 ⟦
+        emit "[QDBG] Breakpoint #" · _d_emit_i64⦅bp_num1⦆ · emit " already deleted\n" ·
+        yield 0 ·
+    ⟧
+    _dbg_write_byte⦅st ⸴ pe_get_u64⦅bps ⸴ bo ⊕ 24⦆ ⸴ pe_get_u64⦅bps ⸴ bo ⊕ 32⦆⦆ ·
+    pe_set_u64⦅bps ⸴ bo ⸴ 0⦆ ·
+    when pe_get_u64⦅st ⸴ 64⦆ ≡ bi ⟦ pe_set_u64⦅st ⸴ 64 ⸴ 0 ⊖ 1⦆ · ⟧
+    when pe_get_u64⦅st ⸴ 72⦆ ≡ bi ⟦ pe_set_u64⦅st ⸴ 72 ⸴ 0 ⊖ 1⦆ · ⟧
+    emit "[QDBG] Deleted breakpoint #" · _d_emit_i64⦅bp_num1⦆ · emit "\n" ·
+    yield 0 ·
+⟧
+
+process _dbg_clear_bps⦅int64 st⦆ → int64 ⟦
+    int64 bps ↦ pe_get_u64⦅st ⸴ 184⦆ ·
+    int64 bcnt ↦ pe_get_u64⦅st ⸴ 192⦆ ·
+    int64 cleared ↦ 0 ·
+    int64 bi ↦ 0 ·
+    cycle bi ≺ bcnt ⟦
+        int64 bo ↦ bi ⊗ 48 ·
+        when pe_get_u64⦅bps ⸴ bo⦆ ≡ 1 ⟦
+            _dbg_write_byte⦅st ⸴ pe_get_u64⦅bps ⸴ bo ⊕ 24⦆ ⸴ pe_get_u64⦅bps ⸴ bo ⊕ 32⦆⦆ ·
+            pe_set_u64⦅bps ⸴ bo ⸴ 0⦆ ·
+            cleared ← cleared ⊕ 1 ·
+        ⟧
+        bi ← bi ⊕ 1 ·
+    ⟧
+    pe_set_u64⦅st ⸴ 64 ⸴ 0 ⊖ 1⦆ ·
+    pe_set_u64⦅st ⸴ 72 ⸴ 0 ⊖ 1⦆ ·
+    emit "[QDBG] Cleared " · _d_emit_i64⦅cleared⦆ · emit " breakpoint(s)\n" ·
     yield 0 ·
 ⟧
 
@@ -574,7 +685,7 @@ process _dbg_cmd_locals⦅int64 st ⸴ int64 cur_fn⦆ → int64 ⟦
     int64 shown ↦ 0 ·
     int64 i ↦ 0 ·
     cycle i ≺ vcnt ⟦
-        int64 vo ↦ i ⊗ 64 ·
+        int64 vo ↦ i ⊗ 96 ·
         when pe_get_u64⦅vars_buf ⸴ vo⦆ ≡ cur_fn ⟦
             _dbg_print_var_entry⦅st ⸴ vo⦆ ·
             shown ← shown ⊕ 1 ·
@@ -591,7 +702,7 @@ process _dbg_cmd_print_var⦅int64 st ⸴ int64 cur_fn ⸴ int64 name_p ⸴ int6
     int64 vcnt ↦ pe_get_u64⦅st ⸴ 176⦆ ·
     int64 i ↦ 0 ·
     cycle i ≺ vcnt ⟦
-        int64 vo ↦ i ⊗ 64 ·
+        int64 vo ↦ i ⊗ 96 ·
         when pe_get_u64⦅vars_buf ⸴ vo⦆ ≡ cur_fn ⟦
             int64 vn_p ↦ vars_buf ⊕ vo ⊕ 32 ·
             when _d_cstr_len⦅vn_p⦆ ≡ name_len ∧ _d_bytes_eq⦅vn_p ⸴ name_p ⸴ name_len⦆ ≡ 1 ⟦
@@ -617,6 +728,11 @@ process _dbg_print_loc_line⦅int64 st ⸴ int64 frame_idx ⸴ int64 fn_id ⸴ i
 process _dbg_cmd_bt⦅int64 st⦆ → int64 ⟦
     int64 ctx ↦ pe_get_u64⦅st ⸴ 264⦆ ·
     int64 img_base ↦ pe_get_u64⦅st ⸴ 24⦆ ·
+    int64 trva ↦ pe_get_u64⦅st ⸴ 312⦆ ·
+    when trva ≼ 0 ⟦ trva ← 4096 · ⟧
+    int64 code_start ↦ img_base ⊕ trva ·
+    int64 code_end ↦ pe_get_u64⦅st ⸴ 320⦆ ·
+    when code_end ≼ code_start ⟦ code_end ← code_start ⊕ 16777216 · ⟧
     int64 in_trap ↦ pe_get_u64⦅st ⸴ 128⦆ ·
     int64 rip ↦ pe_get_u64⦅ctx ⸴ 248⦆ ·
     int64 rsp ↦ pe_get_u64⦅ctx ⸴ 152⦆ ·
@@ -627,14 +743,14 @@ process _dbg_cmd_bt⦅int64 st⦆ → int64 ⟦
         // Stopped at first byte of __rt_bounds_trap before push prologue: [RSP] is caller ret_addr
         when _dbg_read_u64⦅st ⸴ rsp ⸴ fbuf⦆ ≠ 0 ⟦
             int64 cret ↦ pe_get_u64⦅fbuf ⸴ 0⦆ ·
-            int64 crva ↦ cret ⊖ img_base ⊖ 4096 ⊖ 1 ·
+            int64 crva ↦ cret ⊖ code_start ⊖ 1 ·
             int64 cfn ↦ _dbg_find_fn_by_rva⦅st ⸴ crva⦆ ·
             int64 cln ↦ _dbg_find_line_by_rva⦅st ⸴ cfn ⸴ crva⦆ ·
             _dbg_print_loc_line⦅st ⸴ fr ⸴ cfn ⸴ cln ⸴ crva⦆ ·
             fr ← fr ⊕ 1 ·
         ⟧
     ⟧ otherwise ⟦
-        int64 rva0 ↦ rip ⊖ img_base ⊖ 4096 ·
+        int64 rva0 ↦ rip ⊖ code_start ·
         int64 fn0 ↦ _dbg_find_fn_by_rva⦅st ⸴ rva0⦆ ·
         int64 ln0 ↦ _dbg_find_line_by_rva⦅st ⸴ fn0 ⸴ rva0⦆ ·
         _dbg_print_loc_line⦅st ⸴ fr ⸴ fn0 ⸴ ln0 ⸴ rva0⦆ ·
@@ -645,16 +761,17 @@ process _dbg_cmd_bt⦅int64 st⦆ → int64 ⟦
         when _dbg_read_mem⦅st ⸴ rbp ⸴ fbuf ⸴ 72⦆ ≡ 0 ⟦ break · ⟧
         int64 next_rbp ↦ pe_get_u64⦅fbuf ⸴ 0⦆ ·
         int64 ret_ip ↦ pe_get_u64⦅fbuf ⸴ 64⦆ ·
-        when ret_ip ≺ (img_base ⊕ 4096) ⟦ break · ⟧
-        int64 rrva ↦ ret_ip ⊖ img_base ⊖ 4096 ⊖ 1 ·
+        when ret_ip ≺ code_start ∨ ret_ip ≽ code_end ⟦ break · ⟧
+        int64 rrva ↦ ret_ip ⊖ code_start ⊖ 1 ·
         int64 rfn ↦ _dbg_find_fn_by_rva⦅st ⸴ rrva⦆ ·
         when rfn ≺ 0 ⟦ break · ⟧
         int64 rln ↦ _dbg_find_line_by_rva⦅st ⸴ rfn ⸴ rrva⦆ ·
         _dbg_print_loc_line⦅st ⸴ fr ⸴ rfn ⸴ rln ⸴ rrva⦆ ·
-        when next_rbp ≼ rbp ⟦ break · ⟧
+        when next_rbp ≼ rbp ∨ (next_rbp ⊖ rbp) ≻ 1048576 ⟦ break · ⟧
         rbp ← next_rbp ·
         fr ← fr ⊕ 1 ·
     ⟧
+    VirtualFree⦅fbuf ⸴ 0 ⸴ 32768⦆ ·
     yield 0 ·
 ⟧
 
@@ -677,7 +794,10 @@ process _dbg_repl⦅int64 st ⸴ int64 cur_fn ⸴ int64 cur_line⦆ → int64 �
             when ch ≡ 10 ⟦ break · ⟧
             when ch ≠ 13 ⟦ pe_set_byte⦅lbuf ⸴ len ⸴ ch⦆ · len ← len ⊕ 1 · ⟧
         ⟧
-        when eof ≡ 1 ∧ len ≡ 0 ⟦ yield 5 · ⟧
+        when eof ≡ 1 ∧ len ≡ 0 ⟦
+            VirtualFree⦅lbuf ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅chb ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
+            yield 5 ·
+        ⟧
         pe_set_byte⦅lbuf ⸴ len ⸴ 0⦆ ·
         int64 p ↦ 0 ·
         cycle p ≺ len ∧ (pe_get_byte⦅lbuf ⸴ p⦆ ≡ 32 ∨ pe_get_byte⦅lbuf ⸴ p⦆ ≡ 9) ⟦ p ← p ⊕ 1 · ⟧
@@ -693,14 +813,36 @@ process _dbg_repl⦅int64 st ⸴ int64 cur_fn ⸴ int64 cur_line⦆ → int64 �
             int64 cmd ↦ lbuf ⊕ cs ·
             int64 c0 ↦ pe_get_byte⦅cmd ⸴ 0⦆ ·
 
-            when (cl ≡ 1 ∧ c0 ≡ 99) ∨ (cl ≡ 8 ∧ _d_bytes_eq⦅cmd ⸴ "continue" ⸴ 8⦆ ≡ 1) ⟦ yield 1 · ⟧
-            when (cl ≡ 1 ∧ c0 ≡ 115) ∨ (cl ≡ 4 ∧ _d_bytes_eq⦅cmd ⸴ "step" ⸴ 4⦆ ≡ 1) ⟦ yield 2 · ⟧
-            when (cl ≡ 1 ∧ c0 ≡ 110) ∨ (cl ≡ 4 ∧ _d_bytes_eq⦅cmd ⸴ "next" ⸴ 4⦆ ≡ 1) ⟦ yield 3 · ⟧
-            when (cl ≡ 6 ∧ _d_bytes_eq⦅cmd ⸴ "finish" ⸴ 6⦆ ≡ 1) ∨ (cl ≡ 3 ∧ _d_bytes_eq⦅cmd ⸴ "out" ⸴ 3⦆ ≡ 1) ⟦ yield 4 · ⟧
-            when (cl ≡ 1 ∧ c0 ≡ 113) ∨ (cl ≡ 4 ∧ _d_bytes_eq⦅cmd ⸴ "quit" ⸴ 4⦆ ≡ 1) ⟦ yield 5 · ⟧
+            when (cl ≡ 1 ∧ c0 ≡ 99) ∨ (cl ≡ 8 ∧ _d_bytes_eq⦅cmd ⸴ "continue" ⸴ 8⦆ ≡ 1) ⟦
+                VirtualFree⦅lbuf ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅chb ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
+                yield 1 ·
+            ⟧
+            when (cl ≡ 1 ∧ c0 ≡ 115) ∨ (cl ≡ 4 ∧ _d_bytes_eq⦅cmd ⸴ "step" ⸴ 4⦆ ≡ 1) ⟦
+                VirtualFree⦅lbuf ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅chb ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
+                yield 2 ·
+            ⟧
+            when (cl ≡ 1 ∧ c0 ≡ 110) ∨ (cl ≡ 4 ∧ _d_bytes_eq⦅cmd ⸴ "next" ⸴ 4⦆ ≡ 1) ⟦
+                VirtualFree⦅lbuf ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅chb ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
+                yield 3 ·
+            ⟧
+            when (cl ≡ 6 ∧ _d_bytes_eq⦅cmd ⸴ "finish" ⸴ 6⦆ ≡ 1) ∨ (cl ≡ 3 ∧ _d_bytes_eq⦅cmd ⸴ "out" ⸴ 3⦆ ≡ 1) ⟦
+                VirtualFree⦅lbuf ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅chb ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
+                yield 4 ·
+            ⟧
+            when (cl ≡ 1 ∧ c0 ≡ 113) ∨ (cl ≡ 4 ∧ _d_bytes_eq⦅cmd ⸴ "quit" ⸴ 4⦆ ≡ 1) ⟦
+                VirtualFree⦅lbuf ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅chb ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
+                yield 5 ·
+            ⟧
             when (cl ≡ 1 ∧ c0 ≡ 98) ∨ (cl ≡ 5 ∧ _d_bytes_eq⦅cmd ⸴ "break" ⸴ 5⦆ ≡ 1) ⟦
                 int64 bln ↦ _d_parse_i64⦅lbuf ⊕ as ⸴ al⦆ ·
                 _dbg_set_bp_line_safe⦅st ⸴ bln⦆ ·
+            ⟧ otherwise ⟦ when (cl ≡ 2 ∧ _d_bytes_eq⦅cmd ⸴ "bl" ⸴ 2⦆ ≡ 1) ∨ (cl ≡ 4 ∧ _d_bytes_eq⦅cmd ⸴ "list" ⸴ 4⦆ ≡ 1) ⟦
+                _dbg_list_bps⦅st⦆ ·
+            ⟧ otherwise ⟦ when (cl ≡ 1 ∧ c0 ≡ 100) ∨ (cl ≡ 3 ∧ _d_bytes_eq⦅cmd ⸴ "del" ⸴ 3⦆ ≡ 1) ⟦
+                int64 bid ↦ _d_parse_i64⦅lbuf ⊕ as ⸴ al⦆ ·
+                _dbg_del_bp⦅st ⸴ bid⦆ ·
+            ⟧ otherwise ⟦ when cl ≡ 5 ∧ _d_bytes_eq⦅cmd ⸴ "clear" ⸴ 5⦆ ≡ 1 ⟦
+                _dbg_clear_bps⦅st⦆ ·
             ⟧ otherwise ⟦ when cl ≡ 2 ∧ _d_bytes_eq⦅cmd ⸴ "bt" ⸴ 2⦆ ≡ 1 ⟦
                 _dbg_cmd_bt⦅st⦆ ·
             ⟧ otherwise ⟦ when cl ≡ 6 ∧ _d_bytes_eq⦅cmd ⸴ "locals" ⸴ 6⦆ ≡ 1 ⟦
@@ -709,27 +851,35 @@ process _dbg_repl⦅int64 st ⸴ int64 cur_fn ⸴ int64 cur_line⦆ → int64 �
                 when al ≼ 0 ⟦ emit "[QDBG] Usage: p <var>\n" · ⟧
                 otherwise ⟦ _dbg_cmd_print_var⦅st ⸴ cur_fn ⸴ lbuf ⊕ as ⸴ al⦆ · ⟧
             ⟧ otherwise ⟦
-                emit "[QDBG] Unknown command. Commands: b <line>, c, s, n, finish, bt, locals, p <var>, q\n" ·
-            ⟧ ⟧ ⟧ ⟧
+                emit "[QDBG] Unknown command. Commands: b <line>, bl, del <id>, clear, c, s, n, finish, bt, locals, p <var>, q\n" ·
+            ⟧ ⟧ ⟧ ⟧ ⟧ ⟧ ⟧
         ⟧
     ⟧
+    VirtualFree⦅lbuf ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅chb ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
     yield 5 ·
 ⟧
 
 // Applies REPL action before calling ContinueDebugEvent
 process _dbg_apply_action⦅int64 st ⸴ int64 act ⸴ int64 cur_fn ⸴ int64 cur_line⦆ → int64 ⟦
     int64 ctx ↦ pe_get_u64⦅st ⸴ 264⦆ ·
-    int64 bps ↦ pe_get_u64⦅st ⸴ 184⦆ ·
     int64 paused_bp ↦ pe_get_u64⦅st ⸴ 64⦆ ·
     int64 in_trap ↦ pe_get_u64⦅st ⸴ 128⦆ ·
+    int64 img_base ↦ pe_get_u64⦅st ⸴ 24⦆ ·
+    int64 trva ↦ pe_get_u64⦅st ⸴ 312⦆ ·
+    when trva ≼ 0 ⟦ trva ← 4096 · ⟧
+    int64 code_start ↦ img_base ⊕ trva ·
+    int64 code_end ↦ pe_get_u64⦅st ⸴ 320⦆ ·
+    when code_end ≼ code_start ⟦ code_end ← code_start ⊕ 16777216 · ⟧
+
+    int64 need_tf ↦ 0 ·
     when in_trap ≡ 1 ∧ act ≠ 5 ⟦
-        int64 img_base ↦ pe_get_u64⦅st ⸴ 24⦆ ·
-        int64 trap_va ↦ img_base ⊕ 4096 ⊕ pe_get_u64⦅st ⸴ 32⦆ ·
+        int64 trap_va ↦ code_start ⊕ pe_get_u64⦅st ⸴ 32⦆ ·
         _dbg_write_byte⦅st ⸴ trap_va ⸴ pe_get_u64⦅st ⸴ 40⦆⦆ ·
         pe_set_u64⦅st ⸴ 48 ⸴ 0⦆ ·
         pe_set_u64⦅st ⸴ 128 ⸴ 0⦆ ·
+        pe_set_u64⦅st ⸴ 328 ⸴ 1⦆ ·
         pe_set_u64⦅st ⸴ 80 ⸴ 0⦆ ·
-        yield 0 ·
+        need_tf ← 1 ·
     ⟧
     when act ≡ 5 ⟦
         TerminateProcess⦅pe_get_u64⦅st ⸴ 0⦆ ⸴ 0⦆ ·
@@ -739,35 +889,56 @@ process _dbg_apply_action⦅int64 st ⸴ int64 act ⸴ int64 cur_fn ⸴ int64 cu
     when paused_bp ≽ 0 ⟦
         pe_set_u64⦅st ⸴ 72 ⸴ paused_bp⦆ ·
         pe_set_u64⦅st ⸴ 64 ⸴ 0 ⊖ 1⦆ ·
-        pe_set_u32⦅ctx ⸴ 68 ⸴ _d_u32⦅ctx ⸴ 68⦆ | 256⦆ ·
-        _dbg_set_ctx⦅st⦆ ·
+        need_tf ← 1 ·
     ⟧
     when act ≡ 1 ⟦
-        pe_set_u64⦅st ⸴ 80 ⸴ 0⦆ ·
+        when in_trap ≡ 0 ⟦ pe_set_u64⦅st ⸴ 80 ⸴ 0⦆ · ⟧
+        when need_tf ≡ 1 ⟦
+            pe_set_u32⦅ctx ⸴ 68 ⸴ _d_u32⦅ctx ⸴ 68⦆ | 256⦆ ·
+            _dbg_set_ctx⦅st⦆ ·
+        ⟧
         yield 0 ·
     ⟧
     when act ≡ 2 ∨ act ≡ 3 ⟦
         when act ≡ 2 ⟦ pe_set_u64⦅st ⸴ 80 ⸴ 1⦆ · ⟧ otherwise ⟦ pe_set_u64⦅st ⸴ 80 ⸴ 2⦆ · ⟧
         pe_set_u64⦅st ⸴ 88 ⸴ cur_fn⦆ ·
         pe_set_u64⦅st ⸴ 96 ⸴ cur_line⦆ ·
-        when paused_bp ≺ 0 ⟦
+        pe_set_u64⦅st ⸴ 304 ⸴ pe_get_u64⦅ctx ⸴ 160⦆⦆ ·
+        pe_set_u32⦅ctx ⸴ 68 ⸴ _d_u32⦅ctx ⸴ 68⦆ | 256⦆ ·
+        _dbg_set_ctx⦅st⦆ ·
+        yield 0 ·
+    ⟧
+    when act ≡ 4 ⟦
+        // Finish (step out): validate [RBP + 64] or [RSP] against executable code bounds before setting temp_bp
+        int64 rbp ↦ pe_get_u64⦅ctx ⸴ 160⦆ ·
+        int64 rsp_f ↦ pe_get_u64⦅ctx ⸴ 152⦆ ·
+        int64 ret_buf ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+        int64 ret_va ↦ 0 ·
+        when _dbg_read_u64⦅st ⸴ rbp ⊕ 64 ⸴ ret_buf⦆ ≠ 0 ⟦
+            int64 cand_va ↦ pe_get_u64⦅ret_buf ⸴ 0⦆ ·
+            when cand_va ≽ code_start ∧ cand_va ≺ code_end ⟦ ret_va ← cand_va · ⟧
+        ⟧
+        when ret_va ≡ 0 ∧ _dbg_read_u64⦅st ⸴ rsp_f ⸴ ret_buf⦆ ≠ 0 ⟦
+            int64 cand_sp ↦ pe_get_u64⦅ret_buf ⸴ 0⦆ ·
+            when cand_sp ≽ code_start ∧ cand_sp ≺ code_end ⟦ ret_va ← cand_sp · ⟧
+        ⟧
+        VirtualFree⦅ret_buf ⸴ 0 ⸴ 32768⦆ ·
+        when ret_va ≠ 0 ⟦
+            pe_set_u64⦅st ⸴ 80 ⸴ 3⦆ ·
+            _dbg_set_temp_bp⦅st ⸴ ret_va⦆ ·
+        ⟧ otherwise ⟦
+            emit "[QDBG] Warning: caller return address outside target .text; continuing\n" ·
+            pe_set_u64⦅st ⸴ 80 ⸴ 0⦆ ·
+        ⟧
+        when need_tf ≡ 1 ⟦
             pe_set_u32⦅ctx ⸴ 68 ⸴ _d_u32⦅ctx ⸴ 68⦆ | 256⦆ ·
             _dbg_set_ctx⦅st⦆ ·
         ⟧
         yield 0 ·
     ⟧
-    when act ≡ 4 ⟦
-        // Finish (step out): set temp_bp at caller return address [RBP + 64]
-        int64 rbp ↦ pe_get_u64⦅ctx ⸴ 160⦆ ·
-        int64 ret_buf ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
-        when _dbg_read_u64⦅st ⸴ rbp ⊕ 64 ⸴ ret_buf⦆ ≠ 0 ⟦
-            int64 ret_va ↦ pe_get_u64⦅ret_buf ⸴ 0⦆ ·
-            pe_set_u64⦅st ⸴ 80 ⸴ 3⦆ ·
-            _dbg_set_temp_bp⦅st ⸴ ret_va⦆ ·
-        ⟧ otherwise ⟦
-            pe_set_u64⦅st ⸴ 80 ⸴ 0⦆ ·
-        ⟧
-        yield 0 ·
+    when need_tf ≡ 1 ⟦
+        pe_set_u32⦅ctx ⸴ 68 ⸴ _d_u32⦅ctx ⸴ 68⦆ | 256⦆ ·
+        _dbg_set_ctx⦅st⦆ ·
     ⟧
     yield 0 ·
 ⟧
@@ -800,14 +971,15 @@ process main⦅⦆ → int64 ⟦
     pe_set_u64⦅st ⸴ 32 ⸴ 0 ⊖ 1⦆ ·
     pe_set_u64⦅st ⸴ 64 ⸴ 0 ⊖ 1⦆ ·
     pe_set_u64⦅st ⸴ 72 ⸴ 0 ⊖ 1⦆ ·
-    pe_set_u64⦅st ⸴ 136 ⸴ VirtualAlloc⦅0 ⸴ 16384 ⸴ 12288 ⸴ 4⦆⦆ ·
+    pe_set_u64⦅st ⸴ 136 ⸴ VirtualAlloc⦅0 ⸴ 24576 ⸴ 12288 ⸴ 4⦆⦆ ·
     pe_set_u64⦅st ⸴ 152 ⸴ VirtualAlloc⦅0 ⸴ 262144 ⸴ 12288 ⸴ 4⦆⦆ ·
-    pe_set_u64⦅st ⸴ 168 ⸴ VirtualAlloc⦅0 ⸴ 131072 ⸴ 12288 ⸴ 4⦆⦆ ·
+    pe_set_u64⦅st ⸴ 168 ⸴ VirtualAlloc⦅0 ⸴ 196608 ⸴ 12288 ⸴ 4⦆⦆ ·
     pe_set_u64⦅st ⸴ 184 ⸴ VirtualAlloc⦅0 ⸴ 8192 ⸴ 12288 ⸴ 4⦆⦆ ·
     pe_set_u64⦅st ⸴ 264 ⸴ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆⦆ ·
     pe_set_u64⦅st ⸴ 272 ⸴ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆⦆ ·
     pe_set_u64⦅st ⸴ 280 ⸴ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆⦆ ·
     pe_set_u64⦅st ⸴ 296 ⸴ GetStdHandle⦅0 ⊖ 10⦆⦆ ·
+    pe_set_u64⦅st ⸴ 312 ⸴ 4096⦆ ·
 
     int64 k32 ↦ LoadLibraryA⦅"kernel32.dll"⦆ ·
     when k32 ≡ 0 ⟦ emit "[QDBG] FATAL: LoadLibraryA kernel32 failed\n" · yield 2 · ⟧
@@ -836,6 +1008,9 @@ process main⦅⦆ → int64 ⟦
         int64 code_n ↦ _d_u32⦅ec_n ⸴ 0⦆ ·
         emit "[QDBG] Target exited normally with code=" · _d_emit_i64⦅code_n⦆ · emit "\n" ·
         CloseHandle⦅pe_get_u64⦅pi ⸴ 8⦆⦆ · CloseHandle⦅hp_n⦆ ·
+        VirtualFree⦅ec_n ⸴ 0 ⸴ 32768⦆ ·
+        int64 fn_fl1 ↦ GetProcAddress⦅k32 ⸴ "FreeLibrary"⦆ ·
+        when fn_fl1 ≠ 0 ⟦ call_ptr⦅fn_fl1 ⸴ k32 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ · ⟧
         yield code_n ·
     ⟧
 
@@ -869,9 +1044,10 @@ process main⦅⦆ → int64 ⟦
             pe_set_u64⦅st ⸴ 0 ⸴ pe_get_u64⦅de ⸴ 24⦆⦆ ·
             int64 img_b ↦ pe_get_u64⦅de ⸴ 40⦆ ·
             pe_set_u64⦅st ⸴ 24 ⸴ img_b⦆ ·
+            int64 trva_c ↦ _dbg_read_pe_text_bounds⦅st ⸴ img_b⦆ ·
             int64 toff ↦ pe_get_u64⦅st ⸴ 32⦆ ·
             when toff ≽ 0 ⟦
-                int64 tva ↦ img_b ⊕ 4096 ⊕ toff ·
+                int64 tva ↦ img_b ⊕ trva_c ⊕ toff ·
                 int64 torig ↦ _dbg_read_byte⦅st ⸴ tva⦆ ·
                 when torig ≽ 0 ∧ _dbg_write_byte⦅st ⸴ tva ⸴ 204⦆ ≠ 0 ⟦
                     pe_set_u64⦅st ⸴ 40 ⸴ torig⦆ ·
@@ -904,8 +1080,11 @@ process main⦅⦆ → int64 ⟦
                     when _dbg_apply_action⦅st ⸴ act_i ⸴ 0 ⊖ 1 ⸴ 0⦆ ≡ 5 ⟦ running ← 0 · ⟧
                 ⟧ otherwise ⟦
                     int64 img_b2 ↦ pe_get_u64⦅st ⸴ 24⦆ ·
+                    int64 trva2 ↦ pe_get_u64⦅st ⸴ 312⦆ ·
+                    when trva2 ≼ 0 ⟦ trva2 ← 4096 · ⟧
+                    int64 code_s2 ↦ img_b2 ⊕ trva2 ·
                     int64 trap_off ↦ pe_get_u64⦅st ⸴ 32⦆ ·
-                    int64 trap_va ↦ img_b2 ⊕ 4096 ⊕ trap_off ·
+                    int64 trap_va ↦ code_s2 ⊕ trap_off ·
                     int64 handled_bp ↦ 0 ·
 
                     when trap_off ≽ 0 ∧ pe_get_u64⦅st ⸴ 48⦆ ≡ 1 ∧ ex_addr ≡ trap_va ⟦
@@ -919,10 +1098,11 @@ process main⦅⦆ → int64 ⟦
                         int64 rb_ret ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
                         int64 tfn ↦ 0 ⊖ 1 · int64 tln ↦ 0 ·
                         when _dbg_read_u64⦅st ⸴ rsp_t ⸴ rb_ret⦆ ≠ 0 ⟦
-                            int64 rva_t ↦ pe_get_u64⦅rb_ret ⸴ 0⦆ ⊖ img_b2 ⊖ 4096 ⊖ 1 ·
+                            int64 rva_t ↦ pe_get_u64⦅rb_ret ⸴ 0⦆ ⊖ code_s2 ⊖ 1 ·
                             tfn ← _dbg_find_fn_by_rva⦅st ⸴ rva_t⦆ ·
                             tln ← _dbg_find_line_by_rva⦅st ⸴ tfn ⸴ rva_t⦆ ·
                         ⟧
+                        VirtualFree⦅rb_ret ⸴ 0 ⸴ 32768⦆ ·
                         emit "[QDBG] TRAP: ARRAY_BOUNDS_OOB" ·
                         when tfn ≽ 0 ⟦
                             emit " in " · _d_emit_cstr⦅_dbg_fn_name_ptr⦅st ⸴ tfn⦆⦆ ·
@@ -942,14 +1122,14 @@ process main⦅⦆ → int64 ⟦
                         _dbg_get_ctx⦅st⦆ ·
                         int64 ctx_h ↦ pe_get_u64⦅st ⸴ 264⦆ ·
                         pe_set_u64⦅ctx_h ⸴ 248 ⸴ tva_h⦆ ·
-                        int64 rva_h ↦ tva_h ⊖ img_b2 ⊖ 4096 ·
+                        int64 rva_h ↦ tva_h ⊖ code_s2 ·
                         int64 fn_h ↦ _dbg_find_fn_by_rva⦅st ⸴ rva_h⦆ ·
                         int64 ln_h ↦ _dbg_find_line_by_rva⦅st ⸴ fn_h ⸴ rva_h⦆ ·
                         int64 sm_h ↦ pe_get_u64⦅st ⸴ 80⦆ ·
                         int64 need_stop ↦ 0 ·
                         when sm_h ≡ 3 ⟦ need_stop ← 1 · ⟧
                         when sm_h ≡ 1 ∧ fn_h ≽ 0 ∧ ln_h ≻ 0 ∧ (fn_h ≠ pe_get_u64⦅st ⸴ 88⦆ ∨ ln_h ≠ pe_get_u64⦅st ⸴ 96⦆) ⟦ need_stop ← 1 · ⟧
-                        when sm_h ≡ 2 ∧ fn_h ≽ 0 ∧ ln_h ≻ 0 ∧ fn_h ≡ pe_get_u64⦅st ⸴ 88⦆ ∧ ln_h ≠ pe_get_u64⦅st ⸴ 96⦆ ⟦ need_stop ← 1 · ⟧
+                        when sm_h ≡ 2 ∧ fn_h ≽ 0 ∧ ln_h ≻ 0 ∧ fn_h ≡ pe_get_u64⦅st ⸴ 88⦆ ∧ ln_h ≠ pe_get_u64⦅st ⸴ 96⦆ ∧ pe_get_u64⦅ctx_h ⸴ 160⦆ ≽ pe_get_u64⦅st ⸴ 304⦆ ⟦ need_stop ← 1 · ⟧
                         when need_stop ≡ 1 ⟦
                             _dbg_set_ctx⦅st⦆ ·
                             pe_set_u64⦅st ⸴ 80 ⸴ 0⦆ ·
@@ -996,31 +1176,49 @@ process main⦅⦆ → int64 ⟦
                 int64 rearm ↦ pe_get_u64⦅st ⸴ 72⦆ ·
                 when rearm ≽ 0 ⟦
                     int64 bps_s ↦ pe_get_u64⦅st ⸴ 184⦆ ·
-                    _dbg_write_byte⦅st ⸴ pe_get_u64⦅bps_s ⸴ (rearm ⊗ 48) ⊕ 24⦆ ⸴ 204⦆ ·
+                    when pe_get_u64⦅bps_s ⸴ rearm ⊗ 48⦆ ≡ 1 ⟦
+                        _dbg_write_byte⦅st ⸴ pe_get_u64⦅bps_s ⸴ (rearm ⊗ 48) ⊕ 24⦆ ⸴ 204⦆ ·
+                    ⟧
                     pe_set_u64⦅st ⸴ 72 ⸴ 0 ⊖ 1⦆ ·
+                ⟧
+                when pe_get_u64⦅st ⸴ 328⦆ ≡ 1 ⟦
+                    int64 tr_va ↦ pe_get_u64⦅st ⸴ 24⦆ ⊕ pe_get_u64⦅st ⸴ 312⦆ ⊕ pe_get_u64⦅st ⸴ 32⦆ ·
+                    when _dbg_write_byte⦅st ⸴ tr_va ⸴ 204⦆ ≠ 0 ⟦ pe_set_u64⦅st ⸴ 48 ⸴ 1⦆ · ⟧
+                    pe_set_u64⦅st ⸴ 328 ⸴ 0⦆ ·
                 ⟧
                 int64 sm_s ↦ pe_get_u64⦅st ⸴ 80⦆ ·
                 when sm_s ≡ 1 ∨ sm_s ≡ 2 ⟦
                     int64 rip_s ↦ pe_get_u64⦅ctx_s ⸴ 248⦆ ·
+                    int64 rbp_s ↦ pe_get_u64⦅ctx_s ⸴ 160⦆ ·
                     int64 img_bs ↦ pe_get_u64⦅st ⸴ 24⦆ ·
-                    int64 rva_s ↦ rip_s ⊖ img_bs ⊖ 4096 ·
+                    int64 trva_s ↦ pe_get_u64⦅st ⸴ 312⦆ ·
+                    when trva_s ≼ 0 ⟦ trva_s ← 4096 · ⟧
+                    int64 code_ss ↦ img_bs ⊕ trva_s ·
+                    int64 code_es ↦ pe_get_u64⦅st ⸴ 320⦆ ·
+                    when code_es ≼ code_ss ⟦ code_es ← code_ss ⊕ 16777216 · ⟧
+                    int64 rva_s ↦ rip_s ⊖ code_ss ·
                     int64 fn_s ↦ _dbg_find_fn_by_rva⦅st ⸴ rva_s⦆ ·
                     int64 ln_s ↦ _dbg_find_line_by_rva⦅st ⸴ fn_s ⸴ rva_s⦆ ·
                     int64 s_fn0 ↦ pe_get_u64⦅st ⸴ 88⦆ ·
                     int64 s_ln0 ↦ pe_get_u64⦅st ⸴ 96⦆ ·
+                    int64 s_rbp0 ↦ pe_get_u64⦅st ⸴ 304⦆ ·
                     int64 do_stop ↦ 0 ·
                     int64 did_tbp ↦ 0 ·
-                    when fn_s ≺ 0 ∨ (sm_s ≡ 2 ∧ fn_s ≠ s_fn0) ⟦
-                        // Stepped into runtime helper/system code or callee while stepping OVER: set temp_bp at [RSP]
+                    when fn_s ≺ 0 ∨ (sm_s ≡ 2 ∧ (fn_s ≠ s_fn0 ∨ rbp_s ≺ s_rbp0)) ⟦
+                        // Stepped into runtime helper or callee (including recursive call): read [RSP] only if valid code address inside .text
                         int64 rsp_s ↦ pe_get_u64⦅ctx_s ⸴ 152⦆ ·
                         int64 rb_s ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
                         when _dbg_read_u64⦅st ⸴ rsp_s ⸴ rb_s⦆ ≠ 0 ⟦
                             int64 rva_ret ↦ pe_get_u64⦅rb_s ⸴ 0⦆ ·
-                            when rva_ret ≽ (img_bs ⊕ 4096) ⟦
-                                _dbg_set_temp_bp⦅st ⸴ rva_ret⦆ ·
-                                did_tbp ← 1 ·
+                            when rva_ret ≽ code_ss ∧ rva_ret ≺ code_es ⟦
+                                int64 ret_rva_rel ↦ rva_ret ⊖ code_ss ⊖ 1 ·
+                                when _dbg_find_fn_by_rva⦅st ⸴ ret_rva_rel⦆ ≽ 0 ⟦
+                                    _dbg_set_temp_bp⦅st ⸴ rva_ret⦆ ·
+                                    did_tbp ← 1 ·
+                                ⟧
                             ⟧
                         ⟧
+                        VirtualFree⦅rb_s ⸴ 0 ⸴ 32768⦆ ·
                     ⟧ otherwise ⟦
                         when ln_s ≻ 0 ∧ (fn_s ≠ s_fn0 ∨ ln_s ≠ s_ln0) ⟦ do_stop ← 1 · ⟧
                     ⟧
@@ -1043,7 +1241,9 @@ process main⦅⦆ → int64 ⟦
                 when first_ch ≡ 0 ∨ ex_code ≡ 3221225477 ∨ ex_code ≡ 3221225620 ⟦
                     _dbg_get_ctx⦅st⦆ ·
                     int64 ctx_c ↦ pe_get_u64⦅st ⸴ 264⦆ ·
-                    int64 rva_c ↦ ex_addr ⊖ pe_get_u64⦅st ⸴ 24⦆ ⊖ 4096 ·
+                    int64 trva_c2 ↦ pe_get_u64⦅st ⸴ 312⦆ ·
+                    when trva_c2 ≼ 0 ⟦ trva_c2 ← 4096 · ⟧
+                    int64 rva_c ↦ ex_addr ⊖ pe_get_u64⦅st ⸴ 24⦆ ⊖ trva_c2 ·
                     int64 fn_c ↦ _dbg_find_fn_by_rva⦅st ⸴ rva_c⦆ ·
                     int64 ln_c ↦ _dbg_find_line_by_rva⦅st ⸴ fn_c ⸴ rva_c⦆ ·
                     emit "[QDBG] TRAP: Exception code=" · _d_emit_hex⦅ex_code⦆ ·
@@ -1065,6 +1265,14 @@ process main⦅⦆ → int64 ⟦
 
     CloseHandle⦅pe_get_u64⦅pi ⸴ 8⦆⦆ ·
     CloseHandle⦅pe_get_u64⦅pi ⸴ 0⦆⦆ ·
+    VirtualFree⦅pe_get_u64⦅st ⸴ 136⦆ ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅pe_get_u64⦅st ⸴ 152⦆ ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅pe_get_u64⦅st ⸴ 168⦆ ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅pe_get_u64⦅st ⸴ 184⦆ ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅pe_get_u64⦅st ⸴ 264⦆ ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅pe_get_u64⦅st ⸴ 272⦆ ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅pe_get_u64⦅st ⸴ 280⦆ ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅st ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅de ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅si ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅pi ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅qdbg_path ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅a1 ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅a2 ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅a3 ⸴ 0 ⸴ 32768⦆ ·
+    int64 fn_fl2 ↦ GetProcAddress⦅k32 ⸴ "FreeLibrary"⦆ ·
+    when fn_fl2 ≠ 0 ⟦ call_ptr⦅fn_fl2 ⸴ k32 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ · ⟧
     emit "[QDBG] Session ended.\n" ·
     yield exit_code ·
 ⟧
