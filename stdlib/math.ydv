@@ -170,6 +170,71 @@ process gcd_i64⦅int64 a ⸴ int64 b⦆ → int64 ⟦
     yield x ·
 ⟧
 
+process lcm_i64⦅int64 a ⸴ int64 b⦆ → int64 ⟦
+    when a ≡ 0 ∨ b ≡ 0 ⟦ yield 0 · ⟧
+    int64 g ↦ gcd_i64⦅a ⸴ b⦆ ·
+    when g ≼ 0 ⟦ yield 0 · ⟧
+    int64 aa ↦ abs_i64⦅a⦆ ·
+    int64 bb ↦ abs_i64⦅b⦆ ·
+    yield (aa ⊘ g) ⊗ bb ·
+⟧
+
+process _math_ieee_bits⦅float64 x⦆ → int64 ⟦
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ⟦ yield 0 · ⟧
+    pe_set_f64⦅buf ⸴ 0 ⸴ x⦆ ·
+    int64 bits ↦ pe_get_u64⦅buf ⸴ 0⦆ ·
+    VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+    yield bits ·
+⟧
+
+process _math_f64_from_bits⦅int64 bits⦆ → float64 ⟦
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ⟦ yield 0.0 · ⟧
+    pe_set_u64⦅buf ⸴ 0 ⸴ bits⦆ ·
+    float64 val ↦ pe_get_f64⦅buf ⸴ 0⦆ ·
+    VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+    yield val ·
+⟧
+
+process isnan_f64⦅float64 x⦆ → int64 ⟦
+    when x ≠ x ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process isinf_f64⦅float64 x⦆ → int64 ⟦
+    when x ≠ x ⟦ yield 0 · ⟧
+    int64 bits ↦ _math_ieee_bits⦅x⦆ ·
+    int64 mag ↦ bits & 9223372036854775807 ·
+    when mag ≡ 9218868437227405312 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process floor_f64⦅float64 x⦆ → float64 ⟦
+    when x ≠ x ∨ isinf_f64⦅x⦆ ≠ 0 ⟦ yield x · ⟧
+    when x ≽ 4503599627370496.0 ∨ x ≼ (0.0 ⊖ 4503599627370496.0) ⟦ yield x · ⟧
+    int64 t ↦ to_i64⦅x⦆ ·
+    float64 tf ↦ t ⊗ 1.0 ·
+    when x ≺ 0.0 ∧ tf ≠ x ⟦ yield tf ⊖ 1.0 · ⟧
+    yield tf ·
+⟧
+
+process ceil_f64⦅float64 x⦆ → float64 ⟦
+    when x ≠ x ∨ isinf_f64⦅x⦆ ≠ 0 ⟦ yield x · ⟧
+    when x ≽ 4503599627370496.0 ∨ x ≼ (0.0 ⊖ 4503599627370496.0) ⟦ yield x · ⟧
+    int64 t ↦ to_i64⦅x⦆ ·
+    float64 tf ↦ t ⊗ 1.0 ·
+    when x ≻ 0.0 ∧ tf ≠ x ⟦ yield tf ⊕ 1.0 · ⟧
+    yield tf ·
+⟧
+
+process round_f64⦅float64 x⦆ → float64 ⟦
+    when x ≠ x ∨ isinf_f64⦅x⦆ ≠ 0 ⟦ yield x · ⟧
+    when x ≽ 4503599627370496.0 ∨ x ≼ (0.0 ⊖ 4503599627370496.0) ⟦ yield x · ⟧
+    when x ≽ 0.0 ⟦ yield floor_f64⦅x ⊕ 0.5⦆ · ⟧
+    yield ceil_f64⦅x ⊖ 0.5⦆ ·
+⟧
+
 process is_prime_i64⦅int64 n⦆ → int64 ⟦
     when n ≼ 1 ⟦ yield 0 · ⟧
     when n ≼ 3 ⟦ yield 1 · ⟧
@@ -304,6 +369,7 @@ process _math_cos_core⦅float64 t⦆ → float64 ⟦
 ⟧
 
 process _math_reduce_pi⦅float64 x⦆ → float64 ⟦
+    when x ≠ x ∨ x ≻ 1000000000000000.0 ∨ x ≺ (0.0 ⊖ 1000000000000000.0) ⟦ yield 0.0 · ⟧
     float64 two_pi ↦ 6.283185307179586 ·
     float64 pi_v ↦ 3.141592653589793 ·
     float64 y ↦ x ·
@@ -312,8 +378,10 @@ process _math_reduce_pi⦅float64 x⦆ → float64 ⟦
         float64 qf ↦ q ·
         y ← y ⊖ (qf ⊗ two_pi) ·
     ⟧
-    cycle y ≻ pi_v ⟦ y ← y ⊖ two_pi · ⟧
-    cycle y ≺ (0.0 ⊖ pi_v) ⟦ y ← y ⊕ two_pi · ⟧
+    int64 guard ↦ 0 ·
+    cycle (y ≻ pi_v) ∧ guard ≺ 8 ⟦ y ← y ⊖ two_pi · guard ← guard ⊕ 1 · ⟧
+    guard ← 0 ·
+    cycle (y ≺ (0.0 ⊖ pi_v)) ∧ guard ≺ 8 ⟦ y ← y ⊕ two_pi · guard ← guard ⊕ 1 · ⟧
     yield y ·
 ⟧
 
@@ -353,6 +421,146 @@ process cos_f64⦅float64 x⦆ → float64 ⟦
         yield _math_sin_core⦅half_pi ⊖ y⦆ ·
     ⟧
     yield _math_cos_core⦅y⦆ ·
+⟧
+
+process tan_f64⦅float64 x⦆ → float64 ⟦
+    float64 c ↦ cos_f64⦅x⦆ ·
+    when c ≡ 0.0 ⟦ yield sin_f64⦅x⦆ ⊘ c · ⟧
+    yield sin_f64⦅x⦆ ⊘ c ·
+⟧
+
+process exp_f64⦅float64 x⦆ → float64 ⟦
+    when x ≠ x ⟦ yield x · ⟧
+    when x ≻ 709.78 ⟦ yield _math_f64_from_bits⦅9218868437227405312⦆ · ⟧
+    when x ≺ (0.0 ⊖ 745.13) ⟦ yield 0.0 · ⟧
+    float64 ln2 ↦ 0.6931471805599453 ·
+    float64 kf ↦ round_f64⦅x ⊘ ln2⦆ ·
+    int64 k ↦ to_i64⦅kf⦆ ·
+    float64 r ↦ x ⊖ (kf ⊗ ln2) ·
+    float64 term ↦ 1.0 ·
+    float64 sum ↦ 1.0 ·
+    int64 i ↦ 1 ·
+    cycle i ≼ 14 ⟦
+        term ← (term ⊗ r) ⊘ (i ⊗ 1.0) ·
+        sum ← sum ⊕ term ·
+        i ← i ⊕ 1 ·
+    ⟧
+    when k ≻ 0 ⟦
+        int64 j ↦ 0 ·
+        cycle j ≺ k ⟦ sum ← sum ⊗ 2.0 · j ← j ⊕ 1 · ⟧
+    ⟧ otherwise ⟦
+        when k ≺ 0 ⟦
+            int64 jn ↦ 0 ·
+            int64 kn ↦ 0 ⊖ k ·
+            cycle jn ≺ kn ⟦ sum ← sum ⊗ 0.5 · jn ← jn ⊕ 1 · ⟧
+        ⟧
+    ⟧
+    yield sum ·
+⟧
+
+process ln_f64⦅float64 x⦆ → float64 ⟦
+    when x ≠ x ⟦ yield x · ⟧
+    when x ≺ 0.0 ⟦ yield _math_f64_from_bits⦅9221120237041090560⦆ · ⟧
+    when x ≡ 0.0 ⟦ yield _math_f64_from_bits⦅0 ⊖ 4503599627370496⦆ · ⟧
+    when isinf_f64⦅x⦆ ≠ 0 ⟦ yield x · ⟧
+    float64 y ↦ x ·
+    int64 k ↦ 0 ·
+    float64 sqrt2_hi ↦ 1.414213562373095 ·
+    float64 sqrt2_lo ↦ 0.7071067811865475 ·
+    cycle y ≻ sqrt2_hi ⟦ y ← y ⊗ 0.5 · k ← k ⊕ 1 · ⟧
+    cycle y ≺ sqrt2_lo ⟦ y ← y ⊗ 2.0 · k ← k ⊖ 1 · ⟧
+    float64 u ↦ (y ⊖ 1.0) ⊘ (y ⊕ 1.0) ·
+    float64 u2 ↦ u ⊗ u ·
+    float64 term ↦ u ·
+    float64 acc ↦ u ·
+    int64 n ↦ 3 ·
+    cycle n ≼ 21 ⟦
+        term ← term ⊗ u2 ·
+        acc ← acc ⊕ (term ⊘ (n ⊗ 1.0)) ·
+        n ← n ⊕ 2 ·
+    ⟧
+    float64 ln2 ↦ 0.6931471805599453 ·
+    yield (2.0 ⊗ acc) ⊕ ((k ⊗ 1.0) ⊗ ln2) ·
+⟧
+
+process log2_f64⦅float64 x⦆ → float64 ⟦
+    yield ln_f64⦅x⦆ ⊘ 0.6931471805599453 ·
+⟧
+
+process log10_f64⦅float64 x⦆ → float64 ⟦
+    yield ln_f64⦅x⦆ ⊘ 2.302585092994046 ·
+⟧
+
+process tanh_f64⦅float64 x⦆ → float64 ⟦
+    when x ≠ x ⟦ yield x · ⟧
+    when x ≻ 20.0 ⟦ yield 1.0 · ⟧
+    when x ≺ (0.0 ⊖ 20.0) ⟦ yield 0.0 ⊖ 1.0 · ⟧
+    float64 e2x ↦ exp_f64⦅2.0 ⊗ x⦆ ·
+    yield (e2x ⊖ 1.0) ⊘ (e2x ⊕ 1.0) ·
+⟧
+
+process atan_f64⦅float64 x⦆ → float64 ⟦
+    when x ≠ x ⟦ yield x · ⟧
+    float64 half_pi ↦ 1.5707963267948966 ·
+    float64 sign ↦ 1.0 ·
+    float64 y ↦ x ·
+    when y ≺ 0.0 ⟦ sign ← 0.0 ⊖ 1.0 · y ← 0.0 ⊖ y · ⟧
+    when y ≻ 10000000000000000.0 ⟦ yield sign ⊗ half_pi · ⟧
+    int64 inv ↦ 0 ·
+    when y ≻ 1.0 ⟦ y ← 1.0 ⊘ y · inv ← 1 · ⟧
+    float64 offset ↦ 0.0 ·
+    when y ≻ 0.2679491924311227 ⟦
+        float64 s3 ↦ 1.7320508075688772 ·
+        y ← ((y ⊗ s3) ⊖ 1.0) ⊘ (s3 ⊕ y) ·
+        offset ← 0.5235987755982989 ·
+    ⟧
+    float64 y2 ↦ y ⊗ y ·
+    float64 term ↦ y ·
+    float64 acc ↦ y ·
+    float64 sgn ↦ 0.0 ⊖ 1.0 ·
+    int64 k ↦ 3 ·
+    cycle k ≼ 21 ⟦
+        term ← term ⊗ y2 ·
+        acc ← acc ⊕ (sgn ⊗ (term ⊘ (k ⊗ 1.0))) ·
+        sgn ← 0.0 ⊖ sgn ·
+        k ← k ⊕ 2 ·
+    ⟧
+    float64 res ↦ acc ⊕ offset ·
+    when inv ≠ 0 ⟦ res ← half_pi ⊖ res · ⟧
+    yield sign ⊗ res ·
+⟧
+
+process atan2_f64⦅float64 y ⸴ float64 x⦆ → float64 ⟦
+    when y ≠ y ∨ x ≠ x ⟦ yield 0.0 ⊘ 0.0 · ⟧
+    float64 pi_v ↦ 3.141592653589793 ·
+    float64 half_pi ↦ 1.5707963267948966 ·
+    when x ≻ 0.0 ⟦ yield atan_f64⦅y ⊘ x⦆ · ⟧
+    when x ≺ 0.0 ⟦
+        when y ≽ 0.0 ⟦ yield atan_f64⦅y ⊘ x⦆ ⊕ pi_v · ⟧
+        yield atan_f64⦅y ⊘ x⦆ ⊖ pi_v ·
+    ⟧
+    when y ≻ 0.0 ⟦ yield half_pi · ⟧
+    when y ≺ 0.0 ⟦ yield 0.0 ⊖ half_pi · ⟧
+    yield 0.0 ·
+⟧
+
+process pow_f64⦅float64 base ⸴ float64 exp⦆ → float64 ⟦
+    when exp ≡ 0.0 ⟦ yield 1.0 · ⟧
+    when base ≠ base ∨ exp ≠ exp ⟦ yield 0.0 ⊘ 0.0 · ⟧
+    when base ≡ 1.0 ⟦ yield 1.0 · ⟧
+    when base ≡ 0.0 ⟦
+        when exp ≺ 0.0 ⟦ yield 1.0 ⊘ 0.0 · ⟧
+        yield 0.0 ·
+    ⟧
+    when base ≺ 0.0 ⟦
+        float64 fl ↦ floor_f64⦅exp⦆ ·
+        when fl ≠ exp ⟦ yield 0.0 ⊘ 0.0 · ⟧
+        int64 ei ↦ to_i64⦅exp⦆ ·
+        float64 ap ↦ exp_f64⦅exp ⊗ ln_f64⦅0.0 ⊖ base⦆⦆ ·
+        when (ei & 1) ≠ 0 ⟦ yield 0.0 ⊖ ap · ⟧
+        yield ap ·
+    ⟧
+    yield exp_f64⦅exp ⊗ ln_f64⦅base⦆⦆ ·
 ⟧
 
 // Real float64 N-Body gravitational simulation using _math_sqrt and symmetric force accumulation.
@@ -467,6 +675,7 @@ process nbody_bench_f64⦅int64 n_bodies ⸴ int64 steps⦆ → float64 ⟦
 // In-place Radix-2 Cooley-Tukey DIT FFT on N complex points (re, im of length >= n, n power of 2).
 // Returns 0 on success, -1 on invalid arguments.
 process fft_radix2_f64⦅array<float64> re ⸴ array<float64> im ⸴ int64 n⦆ → int64 ⟦
+    when to_i64⦅re⦆ ≡ 0 ∨ to_i64⦅im⦆ ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when n ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when (n & (n ⊖ 1)) ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when arr_len⦅re⦆ ≺ n ∨ arr_len⦅im⦆ ≺ n ⟦ yield 0 ⊖ 1 · ⟧
@@ -474,6 +683,7 @@ process fft_radix2_f64⦅array<float64> re ⸴ array<float64> im ⸴ int64 n⦆ 
 
     int64 re_dp ↦ pe_get_u64⦅re ⸴ 0⦆ ·
     int64 im_dp ↦ pe_get_u64⦅im ⸴ 0⦆ ·
+    when re_dp ≡ 0 ∨ im_dp ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
 
     // Bit-reversal permutation (raw 64-bit pointer swap)
     int64 i ↦ 1 ·
@@ -537,6 +747,11 @@ process fft_radix2_f64⦅array<float64> re ⸴ array<float64> im ⸴ int64 n⦆ 
     int64 half_max ↦ n >> 1 ·
     int64 tw_rp ↦ VirtualAlloc⦅0 ⸴ n ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
     int64 tw_ip ↦ VirtualAlloc⦅0 ⸴ n ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    when tw_rp ≡ 0 ∨ tw_ip ≡ 0 ⟦
+        when tw_rp ≠ 0 ⟦ VirtualFree⦅tw_rp ⸴ 0 ⸴ 32768⦆ · ⟧
+        when tw_ip ≠ 0 ⟦ VirtualFree⦅tw_ip ⸴ 0 ⸴ 32768⦆ · ⟧
+        yield 0 ⊖ 2 ·
+    ⟧
 
     float64 two_pi ↦ 6.283185307179586 ·
     float64 base_ang ↦ (0.0 ⊖ two_pi) ⊘ (n ⊗ 1.0) ·
@@ -573,9 +788,12 @@ process fft_radix2_f64⦅array<float64> re ⸴ array<float64> im ⸴ int64 n⦆ 
 
     int64 has_avx2 ↦ (cpuid_leaf7_ebx⦅⦆ & 32) ≠ 0 ·
     int64 fft_desc ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
-    pe_set_u64⦅fft_desc ⸴ 0 ⸴ re_dp⦆ ·
-    pe_set_u64⦅fft_desc ⸴ 8 ⸴ im_dp⦆ ·
-    pe_set_u64⦅fft_desc ⸴ 32 ⸴ n⦆ ·
+    when fft_desc ≡ 0 ⟦ has_avx2 ← 0 · ⟧
+    otherwise ⟦
+        pe_set_u64⦅fft_desc ⸴ 0 ⸴ re_dp⦆ ·
+        pe_set_u64⦅fft_desc ⸴ 8 ⸴ im_dp⦆ ·
+        pe_set_u64⦅fft_desc ⸴ 32 ⸴ n⦆ ·
+    ⟧
 
     int64 len ↦ 8 ·
     cycle len ≼ n ⟦
@@ -614,7 +832,7 @@ process fft_radix2_f64⦅array<float64> re ⸴ array<float64> im ⸴ int64 n⦆ 
         ⟧
         len ← len << 1 ·
     ⟧
-    VirtualFree⦅fft_desc ⸴ 0 ⸴ 32768⦆ ·
+    when fft_desc ≠ 0 ⟦ VirtualFree⦅fft_desc ⸴ 0 ⸴ 32768⦆ · ⟧
     VirtualFree⦅tw_rp ⸴ 0 ⸴ 32768⦆ ·
     VirtualFree⦅tw_ip ⸴ 0 ⸴ 32768⦆ ·
     yield 0 ·

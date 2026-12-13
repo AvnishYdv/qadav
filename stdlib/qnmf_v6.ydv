@@ -19,6 +19,7 @@ process _qv6_alloc_f64(int64 n) -> array<float64> {
     int64 cnt = n;
     when cnt <= 0 { cnt = 1; }
     int64 mem = VirtualAlloc(0, 32 + ((cnt + 1) * 8), 12288, 4);
+    when mem == 0 { yield 0; }
     pe_set_u64(mem, 0, mem + 32);
     pe_set_u64(mem, 8, cnt);
     pe_set_u64(mem, 16, cnt);
@@ -29,6 +30,7 @@ process _qv6_alloc_i64(int64 n) -> array<int64> {
     int64 cnt = n;
     when cnt <= 0 { cnt = 1; }
     int64 mem = VirtualAlloc(0, 32 + ((cnt + 1) * 8), 12288, 4);
+    when mem == 0 { yield 0; }
     pe_set_u64(mem, 0, mem + 32);
     pe_set_u64(mem, 8, cnt);
     pe_set_u64(mem, 16, cnt);
@@ -251,6 +253,37 @@ process qv6_new(int64 vocab, int64 d_model, int64 n_heads, int64 d_ff, int64 max
     int64 g_elems = (7 * ms * dm) + (2 * ms * nh) + (nh * dh * dh) + (dh * dh) + vocab + w_elems;
     int64 slab_bytes = 4096 + ((w_elems + f_elems + i_elems + g_elems + 128) * 8) + (96 * 32);
     int64 sc = VirtualAlloc(0, slab_bytes, 12288, 4);
+    when sc == 0 {
+        array<float64> zf = 0; array<int64> zi = 0;
+        QnmfV6Fwd ef = record_init QnmfV6Fwd {
+            pos_table = zf, x_buf = zf, q_buf = zf, k_buf = zf, v_buf = zf, qh_buf = zf, kh_buf = zf,
+            inv_nq_buf = zf, inv_nk_buf = zf, gamma_buf = zf, beta_buf = zf, p_buf = zf, delta_buf = zf,
+            m_hist = zf, m_state = zf, r_buf = zf, u_buf = zf, rms_inv_buf = zf, nu_norm_buf = zf, nu_buf = zf,
+            ff_gp_buf = zf, ff_g_buf = zf, ff_up_buf = zf, ff_h_buf = zf, y_buf = zf, logits_buf = zf
+        };
+        QnmfV6Inf ei = record_init QnmfV6Inf {
+            inf_x = zf, inf_q = zf, inf_k = zf, inf_v = zf, inf_r = zf, inf_u = zf, inf_nu = zf,
+            inf_g = zf, inf_up = zf, inf_y = zf, inf_logits = zf
+        };
+        QnmfV6Grads eg = record_init QnmfV6Grads {
+            dy_buf = zf, du_buf = zf, dr_buf = zf, dm_next = zf, dm_tot = zf, dq_buf = zf, dk_buf = zf, dv_buf = zf,
+            dgamma_buf = zf, dbeta_buf = zf, dx_buf = zf, dl_buf = zf, g_tok_emb = zf, g_wq = zf, g_wk = zf, g_wv = zf,
+            g_wo = zf, g_w_gamma = zf, g_b_gamma = zf, g_w_beta = zf, g_b_beta = zf, g_rms1 = zf,
+            g_w_ff_gate = zf, g_w_ff_up = zf, g_w_ff_down = zf, g_w_out = zf, g_b_out = zf
+        };
+        QnmfV6Q8 eq8 = record_init QnmfV6Q8 {
+            ready = 0, q_wq = zi, s_wq = 1.0, q_wk = zi, s_wk = 1.0, q_wv = zi, s_wv = 1.0, q_wo = zi, s_wo = 1.0,
+            q_ff_gate = zi, s_ff_g = 1.0, q_ff_up = zi, s_ff_u = 1.0, q_ff_down = zi, s_ff_d = 1.0, q_w_out = zi, s_out = 1.0
+        };
+        yield record_init QnmfV6Model {
+            vocab_size = 0, d_model = 0, n_heads = 0, d_head = 0, d_ff = 0, max_seq = 0,
+            use_delta = 1, use_gates = 1, use_pos = 1, adam_step = 0,
+            tok_emb = zf, wq = zf, wk = zf, wv = zf, wo = zf,
+            w_gamma = zf, b_gamma = zf, w_beta = zf, b_beta = zf,
+            rms1_g = zf, w_ff_gate = zf, w_ff_up = zf, w_ff_down = zf,
+            w_out = zf, b_out = zf, fwd = ef, inf = ei, gr = eg, q8 = eq8
+        };
+    }
     pe_set_u64(sc, 0, sc + 64);
 
     array<float64> tok_emb = _qv6_bump_f64(sc, vocab * dm);
@@ -404,6 +437,35 @@ process qv6_new(int64 vocab, int64 d_model, int64 n_heads, int64 d_ff, int64 max
         rms1_g = rms1_g, w_ff_gate = w_ff_gate, w_ff_up = w_ff_up, w_ff_down = w_ff_down,
         w_out = w_out, b_out = b_out, fwd = fwd, inf = inf, gr = gr, q8 = q8
     };
+}
+
+process _qv6_free_slab_arr(array<int64> a) -> int64 {
+    int64 p = to_i64(a);
+    when p != 0 { VirtualFree(p, 0, 32768); }
+    yield 0;
+}
+
+process qv6_free(QnmfV6Model m) -> int64 {
+    when to_i64(m) == 0 || m.d_model <= 0 { yield 0; }
+    QnmfV6Q8 q8 = m.q8;
+    when to_i64(q8) != 0 {
+        _qv6_free_slab_arr(q8.q_wq);
+        _qv6_free_slab_arr(q8.q_wk);
+        _qv6_free_slab_arr(q8.q_wv);
+        _qv6_free_slab_arr(q8.q_wo);
+        _qv6_free_slab_arr(q8.q_ff_gate);
+        _qv6_free_slab_arr(q8.q_ff_up);
+        _qv6_free_slab_arr(q8.q_ff_down);
+        _qv6_free_slab_arr(q8.q_w_out);
+        q8.ready = 0;
+    }
+    int64 tok_hdr = to_i64(m.tok_emb);
+    when tok_hdr > 64 {
+        VirtualFree(tok_hdr - 64, 0, 32768);
+    }
+    m.d_model = 0;
+    m.vocab_size = 0;
+    yield 0;
 }
 
 // Training Forward Pass (saves m_hist and intermediate activations for exact 2-pass BPTT)

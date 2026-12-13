@@ -3,9 +3,11 @@
 // Pure Qadav Source — Zero C, Zero Go, Zero Python
 
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
 declare i64 @pe_get_u64(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
 
 process _str_is_null⦅int64 p⦆ → int64 ⟦
     when p ≡ 0 ⟦ yield 1 · ⟧
@@ -31,20 +33,20 @@ process str_byte_len⦅text s⦆ → int64 ⟦
 process utf8_is_valid⦅text s⦆ → int64 ⟦
     when _str_is_null⦅s⦆ ≡ 1 ⟦ yield 0 · ⟧
     int64 i ↦ 0 ·
-    cycle i ≺ 1048576 ⟦
+    cycle i ≺ 16777216 ⟦
         int64 b0 ↦ pe_get_byte⦅s ⸴ i⦆ ·
         when b0 ≡ 0 ⟦ yield 1 · ⟧
         when b0 ≺ 128 ⟦
             i ← i ⊕ 1 ·
         ⟧ otherwise ⟦
             when b0 ≽ 194 ∧ b0 ≼ 223 ⟦
-                when i ⊕ 1 ≽ 1048576 ⟦ yield 0 · ⟧
+                when i ⊕ 1 ≽ 16777216 ⟦ yield 0 · ⟧
                 int64 b1 ↦ pe_get_byte⦅s ⸴ i ⊕ 1⦆ ·
                 when b1 ≺ 128 ∨ b1 ≻ 191 ⟦ yield 0 · ⟧
                 i ← i ⊕ 2 ·
             ⟧ otherwise ⟦
                 when b0 ≽ 224 ∧ b0 ≼ 239 ⟦
-                    when i ⊕ 2 ≽ 1048576 ⟦ yield 0 · ⟧
+                    when i ⊕ 2 ≽ 16777216 ⟦ yield 0 · ⟧
                     int64 b1_3 ↦ pe_get_byte⦅s ⸴ i ⊕ 1⦆ ·
                     when b1_3 ≺ 128 ∨ b1_3 ≻ 191 ⟦ yield 0 · ⟧
                     when b0 ≡ 224 ∧ b1_3 ≺ 160 ⟦ yield 0 · ⟧
@@ -54,7 +56,7 @@ process utf8_is_valid⦅text s⦆ → int64 ⟦
                     i ← i ⊕ 3 ·
                 ⟧ otherwise ⟦
                     when b0 ≽ 240 ∧ b0 ≼ 244 ⟦
-                        when i ⊕ 3 ≽ 1048576 ⟦ yield 0 · ⟧
+                        when i ⊕ 3 ≽ 16777216 ⟦ yield 0 · ⟧
                         int64 b1_4 ↦ pe_get_byte⦅s ⸴ i ⊕ 1⦆ ·
                         when b1_4 ≺ 128 ∨ b1_4 ≻ 191 ⟦ yield 0 · ⟧
                         when b0 ≡ 240 ∧ b1_4 ≺ 144 ⟦ yield 0 · ⟧
@@ -71,7 +73,7 @@ process utf8_is_valid⦅text s⦆ → int64 ⟦
             ⟧
         ⟧
     ⟧
-    yield 1 ·
+    yield 0 ·
 ⟧
 
 process utf8_char_count⦅text s⦆ → int64 ⟦
@@ -280,8 +282,9 @@ process _str_eq_range⦅text haystack ⸴ int64 pos ⸴ text needle ⸴ int64 nl
 // Fast SWAR 64-bit word-at-a-time substring search with explicit lengths.
 // Returns byte offset of first occurrence, or -1 if not found.
 process str_find_fast_n⦅text haystack ⸴ int64 hlen ⸴ text needle ⸴ int64 nlen⦆ → int64 ⟦
-    when _str_is_null⦅needle⦆ ≡ 1 ∨ nlen ≼ 0 ⟦ yield 0 · ⟧
-    when _str_is_null⦅haystack⦆ ≡ 1 ∨ hlen ≺ nlen ⟦ yield 0 ⊖ 1 · ⟧
+    when _str_is_null⦅haystack⦆ ≡ 1 ∨ hlen ≺ 0 ∨ nlen ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when _str_is_null⦅needle⦆ ≡ 1 ∨ nlen ≡ 0 ⟦ yield 0 · ⟧
+    when hlen ≺ nlen ⟦ yield 0 ⊖ 1 · ⟧
 
     int64 b0 ↦ pe_get_byte⦅needle ⸴ 0⦆ ·
     int64 mask01 ↦ 72340172838076673 ·
@@ -425,4 +428,205 @@ process str_hash_fnv1a_cstr⦅text s⦆ → int64 ⟦
     when _str_is_null⦅s⦆ ≡ 1 ⟦ yield 0 ⊖ 3750763034362895579 · ⟧
     int64 n ↦ str_byte_len_fast⦅s⦆ ·
     yield str_hash_fnv1a⦅s ⸴ n⦆ ·
+⟧
+
+// ============================================================================
+// Allocation, Slicing, Trimming, Splitting & Safe Number Conversion
+// ============================================================================
+
+process text_free⦅text s⦆ → int64 ⟦
+    int64 p ↦ to_i64⦅s⦆ ·
+    when p ≡ 0 ⟦ yield 0 · ⟧
+    yield VirtualFree⦅p ⸴ 0 ⸴ 32768⦆ ·
+⟧
+
+process str_slice⦅text s ⸴ int64 start ⸴ int64 len⦆ → text ⟦
+    when _str_is_null⦅s⦆ ≡ 1 ∨ start ≺ 0 ∨ len ≼ 0 ⟦ yield "" · ⟧
+    int64 slen ↦ str_byte_len_fast⦅s⦆ ·
+    when start ≽ slen ⟦ yield "" · ⟧
+    int64 take ↦ len ·
+    when start ⊕ take ≻ slen ⟦ take ← slen ⊖ start · ⟧
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ take ⊕ 1 ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ⟦ yield "" · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ take ⟦
+        pe_set_byte⦅buf ⸴ i ⸴ pe_get_byte⦅s ⸴ start ⊕ i⦆⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    pe_set_byte⦅buf ⸴ take ⸴ 0⦆ ·
+    yield buf ·
+⟧
+
+process substr⦅text s ⸴ int64 start ⸴ int64 len⦆ → text ⟦
+    yield str_slice⦅s ⸴ start ⸴ len⦆ ·
+⟧
+
+process _str_is_space⦅int64 b⦆ → int64 ⟦
+    when b ≡ 32 ∨ b ≡ 9 ∨ b ≡ 10 ∨ b ≡ 13 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process str_trim⦅text s⦆ → text ⟦
+    when _str_is_null⦅s⦆ ≡ 1 ⟦ yield "" · ⟧
+    int64 slen ↦ str_byte_len_fast⦅s⦆ ·
+    int64 l ↦ 0 ·
+    cycle l ≺ slen ∧ _str_is_space⦅pe_get_byte⦅s ⸴ l⦆⦆ ≡ 1 ⟦ l ← l ⊕ 1 · ⟧
+    int64 r ↦ slen ·
+    cycle r ≻ l ∧ _str_is_space⦅pe_get_byte⦅s ⸴ r ⊖ 1⦆⦆ ≡ 1 ⟦ r ← r ⊖ 1 · ⟧
+    yield str_slice⦅s ⸴ l ⸴ r ⊖ l⦆ ·
+⟧
+
+process str_ends_with⦅text s ⸴ text suffix⦆ → int64 ⟦
+    when _str_is_null⦅s⦆ ≡ 1 ∨ _str_is_null⦅suffix⦆ ≡ 1 ⟦ yield 0 · ⟧
+    int64 slen ↦ str_byte_len_fast⦅s⦆ ·
+    int64 flen ↦ str_byte_len_fast⦅suffix⦆ ·
+    when flen ≻ slen ⟦ yield 0 · ⟧
+    int64 off ↦ slen ⊖ flen ·
+    int64 i ↦ 0 ·
+    cycle i ≺ flen ⟦
+        when pe_get_byte⦅s ⸴ off ⊕ i⦆ ≠ pe_get_byte⦅suffix ⸴ i⦆ ⟦ yield 0 · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 1 ·
+⟧
+
+process str_contains⦅text s ⸴ text needle⦆ → int64 ⟦
+    when _str_is_null⦅s⦆ ≡ 1 ∨ _str_is_null⦅needle⦆ ≡ 1 ⟦ yield 0 · ⟧
+    when str_find_fast⦅s ⸴ needle⦆ ≽ 0 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+process str_split⦅text s ⸴ int64 delim_byte⦆ → array<text> ⟦
+    int64 cnt ↦ 1 ·
+    int64 slen ↦ 0 ·
+    when _str_is_null⦅s⦆ ≡ 0 ⟦
+        slen ← str_byte_len_fast⦅s⦆ ·
+        int64 i ↦ 0 ·
+        cycle i ≺ slen ⟦
+            when pe_get_byte⦅s ⸴ i⦆ ≡ delim_byte ⟦ cnt ← cnt ⊕ 1 · ⟧
+            i ← i ⊕ 1 ·
+        ⟧
+    ⟧
+    int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 data ↦ VirtualAlloc⦅0 ⸴ (cnt ⊕ 1) << 3 ⸴ 12288 ⸴ 4⦆ ·
+    when hdr ≡ 0 ∨ data ≡ 0 ⟦
+        when hdr ≠ 0 ⟦ VirtualFree⦅hdr ⸴ 0 ⸴ 32768⦆ · ⟧
+        when data ≠ 0 ⟦ VirtualFree⦅data ⸴ 0 ⸴ 32768⦆ · ⟧
+        yield 0 ·
+    ⟧
+    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ ·
+    pe_set_u64⦅hdr ⸴ 8 ⸴ cnt⦆ ·
+    pe_set_u64⦅hdr ⸴ 16 ⸴ cnt⦆ ·
+    when _str_is_null⦅s⦆ ≡ 1 ⟦
+        pe_set_u64⦅data ⸴ 0 ⸴ to_i64⦅""⦆⦆ ·
+        yield hdr ·
+    ⟧
+    int64 start ↦ 0 ·
+    int64 idx ↦ 0 ·
+    int64 k ↦ 0 ·
+    cycle k ≼ slen ⟦
+        int64 at_end ↦ 0 ·
+        when k ≡ slen ⟦ at_end ← 1 · ⟧ otherwise ⟦ when pe_get_byte⦅s ⸴ k⦆ ≡ delim_byte ⟦ at_end ← 1 · ⟧ ⟧
+        when at_end ≡ 1 ⟦
+            text part ↦ str_slice⦅s ⸴ start ⸴ k ⊖ start⦆ ·
+            pe_set_u64⦅data ⸴ idx << 3 ⸴ to_i64⦅part⦆⦆ ·
+            idx ← idx ⊕ 1 ·
+            start ← k ⊕ 1 ·
+        ⟧
+        k ← k ⊕ 1 ·
+    ⟧
+    yield hdr ·
+⟧
+
+process int_to_text⦅int64 v⦆ → text ⟦
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ⟦ yield "" · ⟧
+    when v ≡ 0 ⟦
+        pe_set_byte⦅buf ⸴ 0 ⸴ 48⦆ ·
+        pe_set_byte⦅buf ⸴ 1 ⸴ 0⦆ ·
+        yield buf ·
+    ⟧
+    int64 int64_min ↦ (0 ⊖ 9223372036854775807) ⊖ 1 ·
+    when v ≡ int64_min ⟦
+        text mstr ↦ "-9223372036854775808" ·
+        int64 mi ↦ 0 ·
+        cycle mi ≺ 20 ⟦
+            pe_set_byte⦅buf ⸴ mi ⸴ pe_get_byte⦅mstr ⸴ mi⦆⦆ ·
+            mi ← mi ⊕ 1 ·
+        ⟧
+        pe_set_byte⦅buf ⸴ 20 ⸴ 0⦆ ·
+        yield buf ·
+    ⟧
+    int64 tmp ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    when tmp ≡ 0 ⟦
+        VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+        yield "" ·
+    ⟧
+    int64 n ↦ v ·
+    int64 pos ↦ 0 ·
+    when n ≺ 0 ⟦
+        pe_set_byte⦅buf ⸴ pos ⸴ 45⦆ ·
+        pos ← pos ⊕ 1 ·
+        n ← 0 ⊖ n ·
+    ⟧
+    int64 tlen ↦ 0 ·
+    cycle n ≻ 0 ⟦
+        int64 q ↦ n ⊘ 10 ·
+        int64 rem ↦ n ⊖ (q ⊗ 10) ·
+        pe_set_byte⦅tmp ⸴ tlen ⸴ 48 ⊕ rem⦆ ·
+        tlen ← tlen ⊕ 1 ·
+        n ← q ·
+    ⟧
+    int64 k ↦ 0 ·
+    cycle k ≺ tlen ⟦
+        pe_set_byte⦅buf ⸴ pos ⊕ k ⸴ pe_get_byte⦅tmp ⸴ tlen ⊖ 1 ⊖ k⦆⦆ ·
+        k ← k ⊕ 1 ·
+    ⟧
+    pe_set_byte⦅buf ⸴ pos ⊕ tlen ⸴ 0⦆ ·
+    VirtualFree⦅tmp ⸴ 0 ⸴ 32768⦆ ·
+    yield buf ·
+⟧
+
+process str_parse_i64⦅text s ⸴ int64 out_ok_ptr⦆ → int64 ⟦
+    when out_ok_ptr ≠ 0 ⟦ pe_set_u64⦅out_ok_ptr ⸴ 0 ⸴ 0⦆ · ⟧
+    when _str_is_null⦅s⦆ ≡ 1 ⟦ yield 0 · ⟧
+    int64 i ↦ 0 ·
+    cycle _str_is_space⦅pe_get_byte⦅s ⸴ i⦆⦆ ≡ 1 ⟦ i ← i ⊕ 1 · ⟧
+    int64 neg ↦ 0 ·
+    int64 b0 ↦ pe_get_byte⦅s ⸴ i⦆ ·
+    when b0 ≡ 45 ⟦ neg ← 1 · i ← i ⊕ 1 · ⟧ otherwise ⟦ when b0 ≡ 43 ⟦ i ← i ⊕ 1 · ⟧ ⟧
+    int64 bdig ↦ pe_get_byte⦅s ⸴ i⦆ ·
+    when bdig ≺ 48 ∨ bdig ≻ 57 ⟦ yield 0 · ⟧
+    int64 acc ↦ 0 ·
+    int64 lim_div ↦ 922337203685477580 ·
+    cycle 1 ≡ 1 ⟦
+        int64 c ↦ pe_get_byte⦅s ⸴ i⦆ ·
+        when c ≺ 48 ∨ c ≻ 57 ⟦ break · ⟧
+        int64 d ↦ c ⊖ 48 ·
+        when acc ≻ lim_div ⟦ yield 0 · ⟧
+        when acc ≡ lim_div ⟦
+            when neg ≡ 0 ∧ d ≻ 7 ⟦ yield 0 · ⟧
+            when neg ≡ 1 ∧ d ≻ 8 ⟦ yield 0 · ⟧
+        ⟧
+        acc ← (acc ⊗ 10) ⊕ d ·
+        i ← i ⊕ 1 ·
+    ⟧
+    cycle _str_is_space⦅pe_get_byte⦅s ⸴ i⦆⦆ ≡ 1 ⟦ i ← i ⊕ 1 · ⟧
+    when pe_get_byte⦅s ⸴ i⦆ ≠ 0 ⟦ yield 0 · ⟧
+    when out_ok_ptr ≠ 0 ⟦ pe_set_u64⦅out_ok_ptr ⸴ 0 ⸴ 1⦆ · ⟧
+    when neg ≡ 1 ⟦
+        when acc ≡ 0 ⊖ 9223372036854775808 ⟦ yield acc · ⟧
+        yield 0 ⊖ acc ·
+    ⟧
+    yield acc ·
+⟧
+
+process text_to_int⦅text s ⸴ int64 fallback⦆ → int64 ⟦
+    int64 ok_ptr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when ok_ptr ≡ 0 ⟦ yield fallback · ⟧
+    int64 val ↦ str_parse_i64⦅s ⸴ ok_ptr⦆ ·
+    int64 ok ↦ pe_get_u64⦅ok_ptr ⸴ 0⦆ ·
+    VirtualFree⦅ok_ptr ⸴ 0 ⸴ 32768⦆ ·
+    when ok ≡ 0 ⟦ yield fallback · ⟧
+    yield val ·
 ⟧

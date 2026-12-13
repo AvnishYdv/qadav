@@ -71,7 +71,9 @@ process csv_parse_int_field⦅text line ⸴ int64 target_col⦆ → int64 ⟦
                         neg ← 1 ·
                     ⟧ otherwise ⟦
                         when ch ≽ 48 ∧ ch ≼ 57 ⟦
-                            val ← (val ⊗ 10) ⊕ (ch ⊖ 48) ·
+                            int64 d ↦ ch ⊖ 48 ·
+                            when val ≻ 922337203685477580 ∨ (val ≡ 922337203685477580 ∧ ((neg ≡ 0 ∧ d ≻ 7) ∨ (neg ≡ 1 ∧ d ≻ 8))) ⟦ yield 0 · ⟧
+                            val ← (val ⊗ 10) ⊕ d ·
                         ⟧
                     ⟧
                 ⟧
@@ -80,7 +82,10 @@ process csv_parse_int_field⦅text line ⸴ int64 target_col⦆ → int64 ⟦
         i ← i ⊕ 1 ·
         ch ← pe_get_byte⦅line ⸴ i⦆ ·
     ⟧
-    when neg ≡ 1 ⟦ yield 0 ⊖ val · ⟧
+    when neg ≡ 1 ⟦
+        when val ≡ 0 ⊖ 9223372036854775808 ⟦ yield val · ⟧
+        yield 0 ⊖ val ·
+    ⟧
     yield val ·
 ⟧
 
@@ -268,30 +273,41 @@ process csv_write_i64_row⦅array<int64> vals ⸴ int64 n_cols ⸴ int64 out_buf
             pos ← pos ⊕ 1 ·
         ⟧
         int64 v ↦ vals[c] ·
-        when v ≺ 0 ∧ pos ⊕ 1 ≺ max_bytes ⟦
-            pe_set_byte⦅out_buf ⸴ pos ⸴ 45⦆ ·
-            pos ← pos ⊕ 1 ·
-            v ← 0 ⊖ v ·
-        ⟧
-        when v ≡ 0 ⟦
-            when pos ⊕ 1 ≺ max_bytes ⟦ pe_set_byte⦅out_buf ⸴ pos ⸴ 48⦆ · pos ← pos ⊕ 1 · ⟧
-        ⟧ otherwise ⟦
-            int64 rev_start ↦ pos ·
-            cycle v ≻ 0 ∧ pos ⊕ 1 ≺ max_bytes ⟦
-                int64 q ↦ v ⊘ 10 ·
-                int64 rem ↦ v ⊖ (q ⊗ 10) ·
-                pe_set_byte⦅out_buf ⸴ pos ⸴ 48 ⊕ rem⦆ ·
+        int64 int64_min ↦ (0 ⊖ 9223372036854775807) ⊖ 1 ·
+        when v ≡ int64_min ⟦
+            text mstr ↦ "-9223372036854775808" ·
+            int64 mi ↦ 0 ·
+            cycle mi ≺ 20 ∧ pos ⊕ 1 ≺ max_bytes ⟦
+                pe_set_byte⦅out_buf ⸴ pos ⸴ pe_get_byte⦅mstr ⸴ mi⦆⦆ ·
                 pos ← pos ⊕ 1 ·
-                v ← q ·
+                mi ← mi ⊕ 1 ·
             ⟧
-            int64 lo ↦ rev_start ·
-            int64 hi ↦ pos ⊖ 1 ·
-            cycle lo ≺ hi ⟦
-                int64 tmp ↦ pe_get_byte⦅out_buf ⸴ lo⦆ ·
-                pe_set_byte⦅out_buf ⸴ lo ⸴ pe_get_byte⦅out_buf ⸴ hi⦆⦆ ·
-                pe_set_byte⦅out_buf ⸴ hi ⸴ tmp⦆ ·
-                lo ← lo ⊕ 1 ·
-                hi ← hi ⊖ 1 ·
+        ⟧ otherwise ⟦
+            when v ≺ 0 ∧ pos ⊕ 1 ≺ max_bytes ⟦
+                pe_set_byte⦅out_buf ⸴ pos ⸴ 45⦆ ·
+                pos ← pos ⊕ 1 ·
+                v ← 0 ⊖ v ·
+            ⟧
+            when v ≡ 0 ⟦
+                when pos ⊕ 1 ≺ max_bytes ⟦ pe_set_byte⦅out_buf ⸴ pos ⸴ 48⦆ · pos ← pos ⊕ 1 · ⟧
+            ⟧ otherwise ⟦
+                int64 rev_start ↦ pos ·
+                cycle v ≻ 0 ∧ pos ⊕ 1 ≺ max_bytes ⟦
+                    int64 q ↦ v ⊘ 10 ·
+                    int64 rem ↦ v ⊖ (q ⊗ 10) ·
+                    pe_set_byte⦅out_buf ⸴ pos ⸴ 48 ⊕ rem⦆ ·
+                    pos ← pos ⊕ 1 ·
+                    v ← q ·
+                ⟧
+                int64 lo ↦ rev_start ·
+                int64 hi ↦ pos ⊖ 1 ·
+                cycle lo ≺ hi ⟦
+                    int64 tmp ↦ pe_get_byte⦅out_buf ⸴ lo⦆ ·
+                    pe_set_byte⦅out_buf ⸴ lo ⸴ pe_get_byte⦅out_buf ⸴ hi⦆⦆ ·
+                    pe_set_byte⦅out_buf ⸴ hi ⸴ tmp⦆ ·
+                    lo ← lo ⊕ 1 ·
+                    hi ← hi ⊖ 1 ·
+                ⟧
             ⟧
         ⟧
         c ← c ⊕ 1 ·

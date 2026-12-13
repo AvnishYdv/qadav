@@ -3,6 +3,11 @@
 // Hash primitive: NIST FIPS-202 SHA3-256 (sha3_256_bytes)
 import sha3
 
+declare i64 @LoadLibraryA(i64)
+declare i64 @GetProcAddress(i64, i64)
+declare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @atomic_add64(i64, i64)
+
 // 64-bit XorShift Pseudo-Random Generator
 process wots_xorshift64⦅int64 state⦆ → int64 ⟦
     int64 s1 ↦ state ^ ⦅state ⊗ 13⦆ ·
@@ -130,10 +135,44 @@ process wots_verify_buf⦅int64 pk_buf ⸴ int64 msg_hash_ptr ⸴ int64 sig_buf�
 ⟧
 
 // Compatibility bridges for MCTP (kp layout: [0..1087]=sk, [1088..2175]=pk)
+// Uses OS CSPRNG (BCryptGenRandom with BCRYPT_USE_SYSTEM_PREFERRED_RNG=2) instead of fixed seed.
 process qadav_lamport_keygen⦅int64 kp⦆ → int64 ⟦
-    int64 seed ↦ qadav_alloc⦅32⦆ ·
-    pe_set_u64⦅seed ⸴ 0 ⸴ 123456789⦆ ·
-    yield wots_keygen_buf⦅seed ⸴ kp ⸴ kp ⊕ 1088⦆ ·
+    when kp ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 seed ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
+    when seed ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 h_bc ↦ LoadLibraryA⦅"bcrypt.dll"⦆ ·
+    int64 h_k32 ↦ LoadLibraryA⦅"kernel32.dll"⦆ ·
+    when h_bc ≡ 0 ⟦
+        when h_k32 ≠ 0 ⟦
+            int64 fn_fl0 ↦ GetProcAddress⦅h_k32 ⸴ "FreeLibrary"⦆ ·
+            when fn_fl0 ≠ 0 ⟦ call_ptr⦅fn_fl0 ⸴ h_k32 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ · ⟧
+        ⟧
+        VirtualFree⦅seed ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ⊖ 2 ·
+    ⟧
+    int64 fn_rng ↦ GetProcAddress⦅h_bc ⸴ "BCryptGenRandom"⦆ ·
+    int64 st ↦ 0 ⊖ 1 ·
+    when fn_rng ≠ 0 ⟦
+        st ← call_ptr⦅fn_rng ⸴ 0 ⸴ seed ⸴ 32 ⸴ 2 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ ·
+    ⟧
+    when h_k32 ≠ 0 ⟦
+        int64 fn_fl ↦ GetProcAddress⦅h_k32 ⸴ "FreeLibrary"⦆ ·
+        when fn_fl ≠ 0 ⟦
+            call_ptr⦅fn_fl ⸴ h_bc ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ ·
+            call_ptr⦅fn_fl ⸴ h_k32 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ ·
+        ⟧
+    ⟧
+    when st ≠ 0 ⟦
+        pe_set_u64⦅seed ⸴ 0 ⸴ 0⦆ · pe_set_u64⦅seed ⸴ 8 ⸴ 0⦆ ·
+        pe_set_u64⦅seed ⸴ 16 ⸴ 0⦆ · pe_set_u64⦅seed ⸴ 24 ⸴ 0⦆ ·
+        VirtualFree⦅seed ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ⊖ 3 ·
+    ⟧
+    int64 rc ↦ wots_keygen_buf⦅seed ⸴ kp ⸴ kp ⊕ 1088⦆ ·
+    pe_set_u64⦅seed ⸴ 0 ⸴ 0⦆ · pe_set_u64⦅seed ⸴ 8 ⸴ 0⦆ ·
+    pe_set_u64⦅seed ⸴ 16 ⸴ 0⦆ · pe_set_u64⦅seed ⸴ 24 ⸴ 0⦆ ·
+    VirtualFree⦅seed ⸴ 0 ⸴ 32768⦆ ·
+    yield rc ·
 ⟧
 
 process qadav_lamport_sign⦅int64 kp ⸴ int64 root_ptr ⸴ int64 sig_ptr⦆ → int64 ⟦

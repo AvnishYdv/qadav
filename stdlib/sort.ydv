@@ -241,6 +241,7 @@ process _par_af_worker(int64 arg) -> int64 {
     int64 bp = fast_get_u64(arg, 24);
     int64 tid = fast_get_u64(arg, 32);
     int64 stk = VirtualAlloc(0, 32768, 12288, 4);
+    when stk == 0 { yield 1; }
     int64 bk = tid;
     cycle bk < 256 {
         int64 b_lo = lo_base;
@@ -263,6 +264,7 @@ process par_sort_i64(array<int64> a, int64 n) -> int64 {
     when len <= 1 { yield 0; }
     int64 a_dp = pe_get_u64(a, 0);
     int64 stk = VirtualAlloc(0, 32768, 12288, 4);
+    when stk == 0 { yield -1; }
     when len < 65536 {
         _af_msb_sort(a_dp, 0, len, 7, stk);
         VirtualFree(stk, 0, 32768);
@@ -334,32 +336,46 @@ process par_sort_i64(array<int64> a, int64 n) -> int64 {
             when bp > 0 {
                 int64 args = VirtualAlloc(0, 256, 12288, 4);
                 int64 ths = VirtualAlloc(0, 32, 12288, 4);
-                int64 wfn = fn_addr(_par_af_worker);
-                int64 wt = 1;
-                cycle wt < 4 {
-                    int64 ab = args + (wt * 48);
-                    fast_set_u64(ab, 0, a_dp);
-                    fast_set_u64(ab, 8, ends);
-                    fast_set_u64(ab, 16, 0);
-                    fast_set_u64(ab, 24, bp);
-                    fast_set_u64(ab, 32, wt);
-                    fast_set_u64(ths, wt << 3, CreateThread(0, 0, wfn, ab, 0, 0));
-                    wt = wt + 1;
+                when args == 0 || ths == 0 {
+                    when args != 0 { VirtualFree(args, 0, 32768); }
+                    when ths != 0 { VirtualFree(ths, 0, 32768); }
+                    int64 seq_bk = 0;
+                    cycle seq_bk < 256 {
+                        int64 b_lo = 0;
+                        when seq_bk > 0 { b_lo = fast_get_u64(ends, (seq_bk - 1) << 3); }
+                        int64 b_hi = fast_get_u64(ends, seq_bk << 3);
+                        when (b_hi - b_lo) > 1 { _af_msb_sort(a_dp, b_lo, b_hi, bp - 1, stk); }
+                        seq_bk = seq_bk + 1;
+                    }
+                } otherwise {
+                    int64 wfn = fn_addr(_par_af_worker);
+                    int64 wt = 1;
+                    cycle wt < 4 {
+                        int64 ab = args + (wt * 48);
+                        fast_set_u64(ab, 0, a_dp);
+                        fast_set_u64(ab, 8, ends);
+                        fast_set_u64(ab, 16, 0);
+                        fast_set_u64(ab, 24, bp);
+                        fast_set_u64(ab, 32, wt);
+                        fast_set_u64(ab, 48, 0);
+                        fast_set_u64(ths, wt << 3, CreateThread(0, 0, wfn, ab, 0, 0));
+                        wt = wt + 1;
+                    }
+                    fast_set_u64(args, 0, a_dp);
+                    fast_set_u64(args, 8, ends);
+                    fast_set_u64(args, 16, 0);
+                    fast_set_u64(args, 24, bp);
+                    fast_set_u64(args, 32, 0);
+                    _par_af_worker(args);
+                    wt = 1;
+                    cycle wt < 4 {
+                        int64 h = fast_get_u64(ths, wt << 3);
+                        when h != 0 { WaitForSingleObject(h, 30000); CloseHandle(h); }
+                        wt = wt + 1;
+                    }
+                    VirtualFree(ths, 0, 32768);
+                    VirtualFree(args, 0, 32768);
                 }
-                fast_set_u64(args, 0, a_dp);
-                fast_set_u64(args, 8, ends);
-                fast_set_u64(args, 16, 0);
-                fast_set_u64(args, 24, bp);
-                fast_set_u64(args, 32, 0);
-                _par_af_worker(args);
-                wt = 1;
-                cycle wt < 4 {
-                    int64 h = fast_get_u64(ths, wt << 3);
-                    when h != 0 { WaitForSingleObject(h, 30000); CloseHandle(h); }
-                    wt = wt + 1;
-                }
-                VirtualFree(ths, 0, 32768);
-                VirtualFree(args, 0, 32768);
             }
             done_top = 1;
         }

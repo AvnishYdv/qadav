@@ -243,14 +243,33 @@ process http_find_header_end⦅int64 buf ⸴ int64 len⦆ → int64 ⟦
     yield 0 ⊖ 1 ·
 ⟧
 
+process _http_match_cl_hdr⦅int64 buf ⸴ int64 pos⦆ → int64 ⟦
+    when (pe_get_byte⦅buf ⸴ pos⦆ | 32) ≠ 99 ⟦ yield 0 · ⟧
+    when (pe_get_byte⦅buf ⸴ pos ⊕ 1⦆ | 32) ≠ 111 ⟦ yield 0 · ⟧
+    when (pe_get_byte⦅buf ⸴ pos ⊕ 2⦆ | 32) ≠ 110 ⟦ yield 0 · ⟧
+    when (pe_get_byte⦅buf ⸴ pos ⊕ 3⦆ | 32) ≠ 116 ⟦ yield 0 · ⟧
+    when (pe_get_byte⦅buf ⸴ pos ⊕ 4⦆ | 32) ≠ 101 ⟦ yield 0 · ⟧
+    when (pe_get_byte⦅buf ⸴ pos ⊕ 5⦆ | 32) ≠ 110 ⟦ yield 0 · ⟧
+    when (pe_get_byte⦅buf ⸴ pos ⊕ 6⦆ | 32) ≠ 116 ⟦ yield 0 · ⟧
+    when pe_get_byte⦅buf ⸴ pos ⊕ 7⦆ ≠ 45 ⟦ yield 0 · ⟧
+    when (pe_get_byte⦅buf ⸴ pos ⊕ 8⦆ | 32) ≠ 108 ⟦ yield 0 · ⟧
+    when (pe_get_byte⦅buf ⸴ pos ⊕ 9⦆ | 32) ≠ 101 ⟦ yield 0 · ⟧
+    when (pe_get_byte⦅buf ⸴ pos ⊕ 10⦆ | 32) ≠ 110 ⟦ yield 0 · ⟧
+    when (pe_get_byte⦅buf ⸴ pos ⊕ 11⦆ | 32) ≠ 103 ⟦ yield 0 · ⟧
+    when (pe_get_byte⦅buf ⸴ pos ⊕ 12⦆ | 32) ≠ 116 ⟦ yield 0 · ⟧
+    when (pe_get_byte⦅buf ⸴ pos ⊕ 13⦆ | 32) ≠ 104 ⟦ yield 0 · ⟧
+    when pe_get_byte⦅buf ⸴ pos ⊕ 14⦆ ≠ 58 ⟦ yield 0 · ⟧
+    yield 1 ·
+⟧
+
 process http_parse_content_length⦅int64 buf ⸴ int64 hdr_end⦆ → int64 ⟦
     when buf ≡ 0 ∨ hdr_end ≺ 16 ⟦ yield 0 ⊖ 1 · ⟧
     int64 lim ↦ hdr_end ⊖ 15 ·
+    int64 found_val ↦ 0 ⊖ 1 ·
     int64 i ↦ 0 ·
     cycle i ≺ lim ⟦
         when i ≡ 0 ∨ pe_get_byte⦅buf ⸴ i ⊖ 1⦆ ≡ 10 ⟦
-            when (pe_get_byte⦅buf ⸴ i⦆ | 32) ≡ 99 ∧ (pe_get_byte⦅buf ⸴ i ⊕ 1⦆ | 32) ≡ 111 ∧ (pe_get_byte⦅buf ⸴ i ⊕ 2⦆ | 32) ≡ 110 ∧ (pe_get_byte⦅buf ⸴ i ⊕ 3⦆ | 32) ≡ 116 ⟦
-                when (pe_get_byte⦅buf ⸴ i ⊕ 7⦆) ≡ 45 ∧ (pe_get_byte⦅buf ⸴ i ⊕ 8⦆ | 32) ≡ 108 ∧ (pe_get_byte⦅buf ⸴ i ⊕ 14⦆) ≡ 58 ⟦
+            when _http_match_cl_hdr⦅buf ⸴ i⦆ ≡ 1 ⟦
                 int64 p ↦ i ⊕ 15 ·
                 cycle p ≺ hdr_end ∧ (pe_get_byte⦅buf ⸴ p⦆ ≡ 32 ∨ pe_get_byte⦅buf ⸴ p⦆ ≡ 9) ⟦
                     p ← p ⊕ 1 ·
@@ -260,18 +279,24 @@ process http_parse_content_length⦅int64 buf ⸴ int64 hdr_end⦆ → int64 ⟦
                 cycle p ≺ hdr_end ⟦
                     int64 ch ↦ pe_get_byte⦅buf ⸴ p⦆ ·
                     when ch ≺ 48 ∨ ch ≻ 57 ⟦ break · ⟧
-                    val ← (val ⊗ 10) ⊕ (ch ⊖ 48) ·
+                    int64 d ↦ ch ⊖ 48 ·
+                    when val ≻ 922337203685477580 ∨ (val ≡ 922337203685477580 ∧ d ≻ 7) ⟦ yield 0 ⊖ 1 · ⟧
+                    val ← (val ⊗ 10) ⊕ d ·
                     digs ← digs ⊕ 1 ·
                     p ← p ⊕ 1 ·
                 ⟧
-                when digs ≻ 0 ⟦ yield val · ⟧
-                yield 0 ⊖ 1 ·
-            ⟧
+                when digs ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+                cycle p ≺ hdr_end ∧ (pe_get_byte⦅buf ⸴ p⦆ ≡ 32 ∨ pe_get_byte⦅buf ⸴ p⦆ ≡ 9) ⟦
+                    p ← p ⊕ 1 ·
+                ⟧
+                when p ≺ hdr_end ∧ pe_get_byte⦅buf ⸴ p⦆ ≠ 13 ∧ pe_get_byte⦅buf ⸴ p⦆ ≠ 10 ⟦ yield 0 ⊖ 1 · ⟧
+                when found_val ≽ 0 ⟦ yield 0 ⊖ 1 · ⟧
+                found_val ← val ·
             ⟧
         ⟧
         i ← i ⊕ 1 ·
     ⟧
-    yield 0 ⊖ 1 ·
+    yield found_val ·
 ⟧
 
 process http_fill_sockaddr_ipv4⦅int64 sa ⸴ int64 port ⸴ int64 a ⸴ int64 b ⸴ int64 c ⸴ int64 d⦆ → int64 ⟦
@@ -313,10 +338,6 @@ process http_recv_message⦅int64 sock ⸴ int64 buf ⸴ int64 cap⦆ → int64 
             yield 0 ⊖ 1 ·
         ⟧
         total ← total ⊕ n ·
-        when total ≽ 4 ∧ pe_get_byte⦅buf ⸴ total ⊖ 4⦆ ≡ 13 ∧ pe_get_byte⦅buf ⸴ total ⊖ 3⦆ ≡ 10 ∧ pe_get_byte⦅buf ⸴ total ⊖ 2⦆ ≡ 13 ∧ pe_get_byte⦅buf ⸴ total ⊖ 1⦆ ≡ 10 ⟦
-            pe_set_byte⦅buf ⸴ total ⸴ 0⦆ ·
-            yield total ·
-        ⟧
         hdr_end ← http_find_header_end⦅buf ⸴ total⦆ ·
     ⟧
     int64 clen ↦ http_parse_content_length⦅buf ⸴ hdr_end⦆ ·
@@ -356,6 +377,11 @@ process _http_bench_server_worker⦅int64 ctx⦆ → int64 ⟦
     _http_enable_nodelay⦅csock⦆ ·
 
     int64 srv_mem ↦ VirtualAlloc⦅0 ⸴ 9216 ⸴ 12288 ⸴ 4⦆ ·
+    when srv_mem ≡ 0 ⟦
+        closesocket⦅csock⦆ ·
+        pe_set_u64⦅ctx ⸴ 48 ⸴ 1⦆ ·
+        yield 1 ·
+    ⟧
     int64 rx_buf ↦ srv_mem ·
     int64 tx_buf ↦ srv_mem ⊕ 4096 ·
     int64 body_buf ↦ srv_mem ⊕ 8192 ·
@@ -551,6 +577,13 @@ process http_serve_keepalive_conn(int64 csock, int64 handler_fn, int64 max_reqs)
     int64 tx_buf = VirtualAlloc(0, 8192, 12288, 4);
     int64 body_buf = VirtualAlloc(0, 4096, 12288, 4);
     int64 status_buf = VirtualAlloc(0, 16, 12288, 4);
+    when rx_buf == 0 || tx_buf == 0 || body_buf == 0 || status_buf == 0 {
+        when rx_buf != 0 { VirtualFree(rx_buf, 0, 32768); }
+        when tx_buf != 0 { VirtualFree(tx_buf, 0, 32768); }
+        when body_buf != 0 { VirtualFree(body_buf, 0, 32768); }
+        when status_buf != 0 { VirtualFree(status_buf, 0, 32768); }
+        yield 0;
+    }
     int64 served = 0;
     int64 i = 0;
     cycle i < max_reqs {
@@ -576,14 +609,27 @@ process http_serve_keepalive_conn(int64 csock, int64 handler_fn, int64 max_reqs)
     yield served;
 }
 
+// Free heap string allocated by http_build_get or http_build_response
+process http_free(text s) -> int64 {
+    int64 p = to_i64(s);
+    when p == 0 { yield 0; }
+    yield VirtualFree(p, 0, 32768);
+}
+
 // Windows Schannel TLS (Secur32.dll) live credential-handle probe for HTTPS/TLS 1.2+1.3
 process http_schannel_tls_probe() -> int64 {
     // SCHANNEL_CRED (v4 = 4 at +0, grbitEnabledProtocols = 0x00000A80 (TLS 1.2) at +56)
     int64 scred = VirtualAlloc(0, 128, 12288, 4);
-    pe_set_u32(scred, 0, 4);
-    pe_set_u32(scred, 56, 2688);
     int64 cred_h = VirtualAlloc(0, 32, 12288, 4);
     int64 ts = VirtualAlloc(0, 16, 12288, 4);
+    when scred == 0 || cred_h == 0 || ts == 0 {
+        when scred != 0 { VirtualFree(scred, 0, 32768); }
+        when cred_h != 0 { VirtualFree(cred_h, 0, 32768); }
+        when ts != 0 { VirtualFree(ts, 0, 32768); }
+        yield 0;
+    }
+    pe_set_u32(scred, 0, 4);
+    pe_set_u32(scred, 56, 2688);
     // SECPKG_CRED_OUTBOUND = 2 (9 arguments including ptsExpiry)
     int64 rc = AcquireCredentialsHandleA(0, "Microsoft Unified Security Protocol Provider", 2, 0, scred, 0, 0, cred_h, ts);
     when rc == 0 {

@@ -1,27 +1,70 @@
 // stdlib/vec.ydv
-// Qadav Standard Library: Generic Dynamic Vector Vec<T> (M92)
-// Pure Qadav Source — uses native array<T> + Option<T>
+// Qadav Standard Library: Generic Dynamic Vector Vec<T> (M92, leak-free V2)
+// Pure Qadav Source — uses VirtualAlloc-backed array<T> + Option<T>
 
 import option ·
 
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
 
 record Vec<T> ⟦
     data ↦ array<T> ·
 ⟧
 
+process _vec_alloc_arr<T>⦅int64 cap⦆ → array<T> ⟦
+    int64 safe_c ↦ cap ·
+    when safe_c ≺ 4 ⟦ safe_c ← 4 · ⟧
+    int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    when hdr ≡ 0 ⟦ yield 0 · ⟧
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ (safe_c ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ⟦
+        VirtualFree⦅hdr ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ·
+    ⟧
+    pe_set_u64⦅hdr ⸴ 0 ⸴ buf⦆ ·
+    pe_set_u64⦅hdr ⸴ 8 ⸴ 0⦆ ·
+    pe_set_u64⦅hdr ⸴ 16 ⸴ safe_c⦆ ·
+    yield hdr ·
+⟧
+
 process vec_new<T>⦅⦆ → Vec<T> ⟦
-    array<T> a ↦ [] ·
+    array<T> a ↦ _vec_alloc_arr<T>⦅16⦆ ·
     Vec<T> v ↦ record_init Vec<T> ⟦ data ↦ a ⟧ ·
     yield v ·
 ⟧
 
 process vec_len<T>⦅Vec<T> v⦆ → int64 ⟦
+    when to_i64⦅v⦆ ≡ 0 ∨ to_i64⦅v.data⦆ ≡ 0 ⟦ yield 0 · ⟧
     yield arr_len⦅v.data⦆ ·
 ⟧
 
 process vec_push<T>⦅Vec<T> v ⸴ T item⦆ → int64 ⟦
-    yield arr_push⦅v.data ⸴ item⦆ ·
+    when to_i64⦅v⦆ ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    array<T> d ↦ v.data ·
+    int64 hd ↦ to_i64⦅d⦆ ·
+    when hd ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 len ↦ pe_get_u64⦅hd ⸴ 8⦆ ·
+    int64 cap ↦ pe_get_u64⦅hd ⸴ 16⦆ ·
+    int64 dp ↦ pe_get_u64⦅hd ⸴ 0⦆ ·
+    when len ≽ cap ∨ dp ≡ 0 ⟦
+        int64 new_cap ↦ cap ⊗ 2 ·
+        when new_cap ≺ 16 ⟦ new_cap ← 16 · ⟧
+        int64 nbuf ↦ VirtualAlloc⦅0 ⸴ (new_cap ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+        when nbuf ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        int64 i ↦ 0 ·
+        cycle i ≺ len ⟦
+            pe_set_u64⦅nbuf ⸴ i ⊗ 8 ⸴ pe_get_u64⦅dp ⸴ i ⊗ 8⦆⦆ ·
+            i ← i ⊕ 1 ·
+        ⟧
+        pe_set_u64⦅hd ⸴ 0 ⸴ nbuf⦆ ·
+        pe_set_u64⦅hd ⸴ 16 ⸴ new_cap⦆ ·
+        when dp ≠ 0 ⟦ VirtualFree⦅dp ⸴ 0 ⸴ 32768⦆ · ⟧
+    ⟧
+    pe_set_u64⦅hd ⸴ 8 ⸴ len ⊕ 1⦆ ·
+    d[len] ← item ·
+    yield len ⊕ 1 ·
 ⟧
 
 process vec_get<T>⦅Vec<T> v ⸴ int64 idx⦆ → T ⟦
@@ -30,6 +73,9 @@ process vec_get<T>⦅Vec<T> v ⸴ int64 idx⦆ → T ⟦
 ⟧
 
 process vec_get_opt<T>⦅Vec<T> v ⸴ int64 idx⦆ → Option<T> ⟦
+    when to_i64⦅v⦆ ≡ 0 ∨ to_i64⦅v.data⦆ ≡ 0 ⟦
+        yield variant_init Option<T> ⦅ None ⦆ ·
+    ⟧
     int64 n ↦ arr_len⦅v.data⦆ ·
     when idx ≺ 0 ∨ idx ≽ n ⟦
         yield variant_init Option<T> ⦅ None ⦆ ·
@@ -39,6 +85,7 @@ process vec_get_opt<T>⦅Vec<T> v ⸴ int64 idx⦆ → Option<T> ⟦
 ⟧
 
 process vec_set<T>⦅Vec<T> v ⸴ int64 idx ⸴ T item⦆ → int64 ⟦
+    when to_i64⦅v⦆ ≡ 0 ∨ to_i64⦅v.data⦆ ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 n ↦ arr_len⦅v.data⦆ ·
     when idx ≺ 0 ∨ idx ≽ n ⟦ yield 0 ⊖ 1 · ⟧
     array<T> d ↦ v.data ·
@@ -47,6 +94,9 @@ process vec_set<T>⦅Vec<T> v ⸴ int64 idx ⸴ T item⦆ → int64 ⟦
 ⟧
 
 process vec_pop<T>⦅Vec<T> v⦆ → Option<T> ⟦
+    when to_i64⦅v⦆ ≡ 0 ∨ to_i64⦅v.data⦆ ≡ 0 ⟦
+        yield variant_init Option<T> ⦅ None ⦆ ·
+    ⟧
     int64 n ↦ arr_len⦅v.data⦆ ·
     when n ≼ 0 ⟦
         yield variant_init Option<T> ⦅ None ⦆ ·
@@ -58,7 +108,24 @@ process vec_pop<T>⦅Vec<T> v⦆ → Option<T> ⟦
 ⟧
 
 process vec_clear<T>⦅Vec<T> v⦆ → int64 ⟦
+    when to_i64⦅v⦆ ≡ 0 ∨ to_i64⦅v.data⦆ ≡ 0 ⟦ yield 0 · ⟧
     array<T> d ↦ v.data ·
     pe_set_u64⦅d ⸴ 8 ⸴ 0⦆ ·
+    yield 0 ·
+⟧
+
+process vec_free<T>⦅Vec<T> v⦆ → int64 ⟦
+    when to_i64⦅v⦆ ≡ 0 ⟦ yield 0 · ⟧
+    int64 hd ↦ to_i64⦅v.data⦆ ·
+    when hd ≠ 0 ⟦
+        int64 dp ↦ pe_get_u64⦅hd ⸴ 0⦆ ·
+        when dp ≠ 0 ⟦
+            VirtualFree⦅dp ⸴ 0 ⸴ 32768⦆ ·
+            pe_set_u64⦅hd ⸴ 0 ⸴ 0⦆ ·
+        ⟧
+        VirtualFree⦅hd ⸴ 0 ⸴ 32768⦆ ·
+    ⟧
+    array<T> z ↦ 0 ·
+    v.data ← z ·
     yield 0 ·
 ⟧

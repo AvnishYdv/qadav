@@ -1,0 +1,228 @@
+// tests/test_area_c_stdlib_hardening.ydv
+// Area C Comprehensive Standard Library & Security/Memory Hardening Regression Suite
+
+import io ·
+import time ·
+import string ·
+import math ·
+import statistics ·
+import linear_algebra ·
+import filesystem ·
+import vec ·
+import map ·
+import set ·
+import http ·
+import json ·
+import csv ·
+import ed25519 ·
+import sha3 ·
+import wots ·
+import qnmf_v6 ·
+import qnmf_v8 ·
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _ac_absf(float64 x) -> float64 {
+    when x < 0.0 { yield -x; }
+    yield x;
+}
+
+process main() -> int64 {
+    int64 fails = 0;
+
+    // 1. Map & TextMap (rehash + free + duplicate removal)
+    TextMap<int64> tm = tmap_new<int64>();
+    array<text> tm_keys = [];
+    int64 mi = 0;
+    cycle mi < 40 {
+        text ks = int_to_text(mi);
+        arr_push(tm_keys, ks);
+        tmap_put<int64>(tm, ks, mi * 10);
+        mi = mi + 1;
+    }
+    when tmap_has<int64>(tm, "25") != 1 { emit "FAIL_TMAP_HAS\n"; fails = fails + 1; }
+    when tmap_remove<int64>(tm, "25") != 1 || tmap_has<int64>(tm, "25") != 0 { emit "FAIL_TMAP_REM\n"; fails = fails + 1; }
+    tmap_free<int64>(tm);
+    tmap_free<int64>(tm); // double-free must be safe no-op
+    mi = 0;
+    cycle mi < 40 { text_free(tm_keys[mi]); mi = mi + 1; }
+
+    Map<int64, int64> gm = map_new<int64, int64>();
+    mi = 0;
+    cycle mi < 40 { map_put<int64, int64>(gm, mi, mi * 7); mi = mi + 1; }
+    when map_len<int64, int64>(gm) != 40 { emit "FAIL_MAP_LEN\n"; fails = fails + 1; }
+    map_free<int64, int64>(gm);
+    map_free<int64, int64>(gm);
+
+    // 2. Statistics (population vs sample + arbitrary length)
+    array<float64> s4 = [2.0, 4.0, 4.0, 4.0];
+    when _ac_absf(mean_4(s4) - 3.5) > 0.0001 { emit "FAIL_MEAN4\n"; fails = fails + 1; }
+    when _ac_absf(variance_4(s4) - 0.75) > 0.0001 { emit "FAIL_VAR4\n"; fails = fails + 1; }
+    when _ac_absf(variance_sample_4(s4) - 1.0) > 0.0001 { emit "FAIL_VARS4\n"; fails = fails + 1; }
+    when _ac_absf(std_dev_4(s4) - 1.0) > 0.0001 { emit "FAIL_STD4\n"; fails = fails + 1; }
+    array<float64> short2 = [1.0, 2.0];
+    when mean_4(short2) != 0.0 { emit "FAIL_SHORT4\n"; fails = fails + 1; }
+
+    array<float64> s6 = [10.0, 2.0, 8.0, 4.0, 6.0, 12.0];
+    when _ac_absf(stats_mean(s6) - 7.0) > 0.0001 { emit "FAIL_SMEAN\n"; fails = fails + 1; }
+    when _ac_absf(stats_min(s6) - 2.0) > 0.0001 || _ac_absf(stats_max(s6) - 12.0) > 0.0001 { emit "FAIL_SMINMAX\n"; fails = fails + 1; }
+    when _ac_absf(stats_median(s6) - 7.0) > 0.0001 { emit "FAIL_SMED_EVEN\n"; fails = fails + 1; }
+    array<float64> s5 = [9.0, 1.0, 5.0, 3.0, 7.0];
+    when _ac_absf(stats_median(s5) - 5.0) > 0.0001 { emit "FAIL_SMED_ODD\n"; fails = fails + 1; }
+
+    // 3. Linear algebra arbitrary length + short guard
+    when dot_product_4(short2, s4) != 0.0 { emit "FAIL_LA_SHORT\n"; fails = fails + 1; }
+    array<float64> va = [3.0, 4.0, 0.0];
+    array<float64> vb = [1.0, 2.0, 5.0];
+    when _ac_absf(vec_dot(va, vb) - 11.0) > 0.0001 { emit "FAIL_VDOT\n"; fails = fails + 1; }
+    when _ac_absf(vec_norm_l2(va) - 5.0) > 0.0001 { emit "FAIL_VNORM\n"; fails = fails + 1; }
+    array<float64> vs = vec_add(va, vb);
+    when _ac_absf(vs[0] - 4.0) > 0.0001 || _ac_absf(vs[2] - 5.0) > 0.0001 { emit "FAIL_VADD\n"; fails = fails + 1; }
+    array<float64> matA = [1.0, 2.0, 3.0, 4.0];
+    array<float64> matB = [5.0, 6.0, 7.0, 8.0];
+    array<float64> matC = mat_mul(matA, 2, 2, matB, 2);
+    when _ac_absf(matC[0] - 19.0) > 0.0001 || _ac_absf(matC[3] - 50.0) > 0.0001 { emit "FAIL_MATMUL\n"; fails = fails + 1; }
+
+    // 4. String completeness + INT64_MIN + overflow safety
+    int64 imin = (0 - 9223372036854775807) - 1;
+    text tmin = int_to_text(imin);
+    when text_equals(tmin, "-9223372036854775808") != affirm { emit "FAIL_I2T_MIN\n"; fails = fails + 1; }
+    text_free(tmin);
+    when text_to_int("  -9223372036854775808  ", 99) != imin { emit "FAIL_T2I_MIN\n"; fails = fails + 1; }
+    when text_to_int("9223372036854775808", -1) != -1 { emit "FAIL_T2I_OVF\n"; fails = fails + 1; }
+    text sl = str_slice("  hello,qadav!  ", 2, 11);
+    when text_equals(sl, "hello,qadav") != affirm { emit "FAIL_SLICE\n"; fails = fails + 1; }
+    text_free(sl);
+    text tr = str_trim(" \t qadav \r\n");
+    when text_equals(tr, "qadav") != affirm { emit "FAIL_TRIM\n"; fails = fails + 1; }
+    text_free(tr);
+    when str_ends_with("test.ydv", ".ydv") != 1 || str_ends_with("test.ydv", ".rs") != 0 { emit "FAIL_ENDS\n"; fails = fails + 1; }
+    when str_contains("qadav language", "lang") != 1 { emit "FAIL_CONTAINS\n"; fails = fails + 1; }
+    array<text> sp = str_split("a,bb,ccc", 44);
+    when arr_len(sp) != 3 || text_equals(sp[1], "bb") != affirm { emit "FAIL_SPLIT\n"; fails = fails + 1; }
+    when str_find_fast_n(0, 4, "", 0) != -1 { emit "FAIL_FIND_NULL\n"; fails = fails + 1; }
+
+    // 5. Math functions + IEEE/null checks
+    when lcm_i64(12, 18) != 36 { emit "FAIL_LCM\n"; fails = fails + 1; }
+    when _ac_absf(floor_f64(-2.3) + 3.0) > 0.0001 || _ac_absf(ceil_f64(-2.3) + 2.0) > 0.0001 { emit "FAIL_FLCEIL\n"; fails = fails + 1; }
+    when _ac_absf(exp_f64(1.0) - e()) > 0.000001 { emit "FAIL_EXP\n"; fails = fails + 1; }
+    when _ac_absf(ln_f64(exp_f64(2.5)) - 2.5) > 0.000001 { emit "FAIL_LN\n"; fails = fails + 1; }
+    when _ac_absf(log2_f64(8.0) - 3.0) > 0.000001 || _ac_absf(log10_f64(1000.0) - 3.0) > 0.000001 { emit "FAIL_LOG\n"; fails = fails + 1; }
+    when _ac_absf(tan_f64(0.7853981633974483) - 1.0) > 0.00001 { emit "FAIL_TAN\n"; fails = fails + 1; }
+    when _ac_absf(atan_f64(1.0) - 0.7853981633974483) > 0.00001 { emit "FAIL_ATAN\n"; fails = fails + 1; }
+    when _ac_absf(pow_f64(2.0, 10.0) - 1024.0) > 0.001 { emit "FAIL_POW\n"; fails = fails + 1; }
+    array<float64> nfft = 0;
+    array<float64> nfft2 = 0;
+    when fft_radix2_f64(nfft, nfft2, 8) != -1 { emit "FAIL_FFT_NULL\n"; fails = fails + 1; }
+
+    // 6. Filesystem + paths + env + list_dir
+    text cwd = fs_getcwd();
+    when str_byte_len(cwd) <= 0 { emit "FAIL_GETCWD\n"; fails = fails + 1; }
+    fs_free_buf(to_i64(cwd));
+    when fs_setenv("QADAV_AREA_C_ENV", "ok_v") != 0 { emit "FAIL_SETENV\n"; fails = fails + 1; }
+    text ev = fs_getenv("QADAV_AREA_C_ENV");
+    when text_equals(ev, "ok_v") != affirm { emit "FAIL_GETENV\n"; fails = fails + 1; }
+    fs_free_buf(to_i64(ev));
+    when fs_is_dir("stdlib") != 1 || fs_is_dir("stdlib\\map.ydv") != 0 { emit "FAIL_ISDIR\n"; fails = fails + 1; }
+    text dlist = fs_list_dir("stdlib");
+    when str_contains(dlist, "map.ydv") != 1 { emit "FAIL_LISTDIR\n"; fails = fails + 1; }
+    fs_free_buf(to_i64(dlist));
+    text pj = path_join("stdlib", "map.ydv");
+    text pb = path_basename(pj);
+    text pd = path_dirname(pj);
+    text px = path_ext(pj);
+    when text_equals(pb, "map.ydv") != affirm || text_equals(pd, "stdlib") != affirm || text_equals(px, ".ydv") != affirm {
+        emit "FAIL_PATH\n"; fails = fails + 1;
+    }
+    fs_free_buf(to_i64(pj)); fs_free_buf(to_i64(pb)); fs_free_buf(to_i64(pd)); fs_free_buf(to_i64(px));
+    text ftmp1 = "_area_c_tmp1.txt";
+    text ftmp2 = "_area_c_tmp2.txt";
+    when fs_write_text(ftmp1, "hello-area-c") != 12 { emit "FAIL_FS_WR\n"; fails = fails + 1; }
+    when fs_rename(ftmp1, ftmp2) != 0 || fs_exists(ftmp1) != 0 || fs_size(ftmp2) != 12 { emit "FAIL_FS_REN\n"; fails = fails + 1; }
+    text fread = fs_read_text(ftmp2);
+    when text_equals(fread, "hello-area-c") != affirm { emit "FAIL_FS_RD\n"; fails = fails + 1; }
+    fs_free_buf(to_i64(fread));
+    fs_delete(ftmp2);
+
+    // 7. Time + IO
+    int64 um = time_unix_ms();
+    text iso = time_utc_iso();
+    when um < 1700000000000 || str_byte_len(iso) != 20 || pe_get_byte(iso, 19) != 90 { emit "FAIL_TIME_UTC\n"; fails = fails + 1; }
+    fs_free_buf(to_i64(iso));
+    when time_sleep_ms(-1) != -1 { emit "FAIL_SLEEP_NEG\n"; fails = fails + 1; }
+
+    // 8. HTTP / JSON / CSV hardening
+    text fake_cl = "GET / HTTP/1.1\r\nContXXXX-Length: 10\r\n\r\n";
+    when http_parse_content_length(to_i64(fake_cl), str_byte_len(fake_cl)) != -1 { emit "FAIL_HTTP_FAKECL\n"; fails = fails + 1; }
+    text dup_cl = "POST / HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\n";
+    when http_parse_content_length(to_i64(dup_cl), str_byte_len(dup_cl)) != -1 { emit "FAIL_HTTP_DUPCL\n"; fails = fails + 1; }
+    text ok_cl = "POST / HTTP/1.1\r\nContent-Length: 42\r\n\r\n";
+    when http_parse_content_length(to_i64(ok_cl), str_byte_len(ok_cl)) != 42 { emit "FAIL_HTTP_OKCL\n"; fails = fails + 1; }
+
+    when json_get_int("{\"k\":12abc}", "k", -99) != -99 { emit "FAIL_JSON_GARBAGE\n"; fails = fails + 1; }
+    when json_get_int("{\"k\":9223372036854775808}", "k", -99) != -99 { emit "FAIL_JSON_OVF\n"; fails = fails + 1; }
+    when json_get_int("{\"k\":-9223372036854775808}", "k", 0) != imin { emit "FAIL_JSON_MIN\n"; fails = fails + 1; }
+    when _ac_absf(json_get_f64("{\"v\":-3.5e1}", "v", 0.0) + 35.0) > 0.001 { emit "FAIL_JSON_F64\n"; fails = fails + 1; }
+    when json_validate("{\"u\":\"\\u004") != 0 { emit "FAIL_JSON_U4\n"; fails = fails + 1; }
+
+    int64 cbuf = VirtualAlloc(0, 128, 12288, 4);
+    array<int64> crow = [imin, 0, 42];
+    int64 cn = csv_write_i64_row(crow, 3, cbuf, 128);
+    when cn <= 0 || text_equals(cbuf, "-9223372036854775808,0,42\n") != affirm { emit "FAIL_CSV_MIN\n"; fails = fails + 1; }
+    when csv_parse_int_field(cbuf, 0) != imin || csv_parse_int_field("9223372036854775808,1", 0) != 0 { emit "FAIL_CSV_PARSE\n"; fails = fails + 1; }
+    VirtualFree(cbuf, 0, 32768);
+
+    // 9. Vec/Set free + CSPRNG + Ed25519 torsion rejection + WOTS non-fixed seed + RSCA + Deep QNMF free
+    Vec<int64> v = vec_new<int64>();
+    int64 vi = 0;
+    cycle vi < 40 { vec_push<int64>(v, vi); vi = vi + 1; }
+    when vec_len<int64>(v) != 40 || vec_get<int64>(v, 39) != 39 { emit "FAIL_VEC_GROW\n"; fails = fails + 1; }
+    vec_free<int64>(v);
+
+    Set<int64> st = set_new<int64>();
+    set_add<int64>(st, 100);
+    when set_has<int64>(st, 100) != 1 { emit "FAIL_SET\n"; fails = fails + 1; }
+    set_free<int64>(st);
+
+    int64 r1 = csprng_i64();
+    int64 r2 = csprng_i64();
+    when r1 == r2 { emit "FAIL_CSPRNG\n"; fails = fails + 1; }
+
+    // Identity public key [0x01, 0, ... 0] must be rejected even with arbitrary signature bytes
+    int64 bad_pk = VirtualAlloc(0, 64, 12288, 4);
+    int64 bad_sig = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_byte(bad_pk, 0, 1);
+    pe_set_byte(bad_sig, 0, 1);
+    when ed25519_verify(to_i64("abc"), 3, bad_pk, bad_sig) != 0 { emit "FAIL_ED_TORSION\n"; fails = fails + 1; }
+    VirtualFree(bad_pk, 0, 32768);
+    VirtualFree(bad_sig, 0, 32768);
+
+    // WOTS keygen uses OS CSPRNG (two calls yield distinct PKs) and validates genuine sig
+    int64 kp1 = VirtualAlloc(0, 2200, 12288, 4);
+    int64 kp2 = VirtualAlloc(0, 2200, 12288, 4);
+    int64 wmsg = VirtualAlloc(0, 32, 12288, 4);
+    int64 wsig = VirtualAlloc(0, 1088, 12288, 4);
+    when qadav_lamport_keygen(kp1) != 0 || qadav_lamport_keygen(kp2) != 0 { emit "FAIL_WOTS_KG\n"; fails = fails + 1; }
+    when pe_get_u64(kp1, 1088) == pe_get_u64(kp2, 1088) { emit "FAIL_WOTS_FIXEDSEED\n"; fails = fails + 1; }
+    pe_set_u64(wmsg, 0, 424242);
+    qadav_lamport_sign(kp1, wmsg, wsig);
+    when qadav_lamport_verify(kp1 + 1088, wmsg, wsig) != 1 { emit "FAIL_WOTS_VFY\n"; fails = fails + 1; }
+    VirtualFree(kp1, 0, 32768); VirtualFree(kp2, 0, 32768);
+    VirtualFree(wmsg, 0, 32768); VirtualFree(wsig, 0, 32768);
+
+    QnmfV8DeepStack ds = qv8_deep_new(8, 16, 2, 16, 8, 2, 42);
+    when ds.n_layers != 2 { emit "FAIL_DEEP_NEW\n"; fails = fails + 1; }
+    qv8_deep_free(ds);
+
+    when fails == 0 {
+        emit "AREA_C_STDLIB_HARDENING_PASS\n";
+        yield 0;
+    }
+    emit "AREA_C_FAILS="; emit fails; emit "\n";
+    yield 1;
+}

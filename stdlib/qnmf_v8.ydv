@@ -1052,6 +1052,20 @@ process qv8_deep_new(int64 vocab, int64 d_model, int64 n_heads, int64 d_ff, int6
     int64 b_sv = (sv + 1) * 8;
     int64 tot_slab = 64 + hdr_bytes + (7 * b_sm) + b_sf + b_sv;
     int64 desc = VirtualAlloc(0, tot_slab, 12288, 4);
+    when desc == 0 {
+        qv6_free(c0);
+        qv6_free(c1);
+        when nl >= 3 { qv6_free(c2); }
+        when nl >= 4 { qv6_free(c3); }
+        array<float64> z_arr = 0;
+        yield record_init QnmfV8DeepStack {
+            n_layers = 0, vocab_size = 0, d_model = 0, n_heads = 0, d_ff = 0, max_seq = 0,
+            l0 = c0, l1 = c1, l2 = c2, l3 = c3,
+            x_stream = z_arr, q_batch = z_arr, k_batch = z_arr, v_batch = z_arr,
+            r_batch = z_arr, o_batch = z_arr, ff1_batch = z_arr, ff2_batch = z_arr,
+            logits_batch = z_arr, mm_desc = 0
+        };
+    }
     int64 h0 = desc + 64;
     int64 d0 = h0 + hdr_bytes;
     int64 p_xs = h0;       pe_set_u64(p_xs, 0, d0); pe_set_u64(p_xs, 8, sm); pe_set_u64(p_xs, 16, sm); d0 = d0 + b_sm;
@@ -1089,10 +1103,17 @@ process qv8_deep_new(int64 vocab, int64 d_model, int64 n_heads, int64 d_ff, int6
 }
 
 process qv8_deep_free(QnmfV8DeepStack s) -> int64 {
+    when to_i64(s) == 0 { yield 0; }
+    int64 nl = s.n_layers;
+    when nl >= 1 { qv6_free(s.l0); }
+    when nl >= 2 { qv6_free(s.l1); }
+    when nl >= 3 { qv6_free(s.l2); }
+    when nl >= 4 { qv6_free(s.l3); }
     when s.mm_desc != 0 {
         VirtualFree(s.mm_desc, 0, 32768);
         s.mm_desc = 0;
     }
+    s.n_layers = 0;
     yield 0;
 }
 

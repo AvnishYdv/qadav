@@ -1,7 +1,42 @@
 // stdlib/linear_algebra.ydv
-// Qadav Standard Library: 4-Element Linear Algebra Operations (Native .ydv)
+// Qadav Standard Library: Linear Algebra Operations (Fixed-4 + Arbitrary-Length Native .ydv)
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _la_alloc_f64_arr⦅int64 n⦆ → array<float64> ⟦
+    when n ≺ 0 ∨ n ≻ 1152921504606846974 ⟦ yield 0 · ⟧
+    int64 safe_n ↦ n ·
+    when safe_n ≺ 1 ⟦ safe_n ← 1 · ⟧
+    int64 hdr ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    when hdr ≡ 0 ⟦ yield 0 · ⟧
+    int64 data ↦ VirtualAlloc⦅0 ⸴ (safe_n ⊕ 1) ⊗ 8 ⸴ 12288 ⸴ 4⦆ ·
+    when data ≡ 0 ⟦
+        VirtualFree⦅hdr ⸴ 0 ⸴ 32768⦆ ·
+        yield 0 ·
+    ⟧
+    pe_set_u64⦅hdr ⸴ 0 ⸴ data⦆ ·
+    pe_set_u64⦅hdr ⸴ 8 ⸴ n⦆ ·
+    pe_set_u64⦅hdr ⸴ 16 ⸴ safe_n⦆ ·
+    yield hdr ·
+⟧
+
+process _la_sqrt⦅float64 v⦆ → float64 ⟦
+    when v ≼ 0.0 ⟦ yield 0.0 · ⟧
+    float64 x ↦ v ·
+    when x ≺ 1.0 ⟦ x ← 1.0 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ 32 ⟦
+        x ← 0.5 ⊗ (x ⊕ (v ⊘ x)) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield x ·
+⟧
 
 process dot_product_4⦅array<float64> a ⸴ array<float64> b⦆ → float64 ⟦
+    when to_i64⦅a⦆ ≡ 0 ∨ to_i64⦅b⦆ ≡ 0 ⟦ yield 0.0 · ⟧
+    when arr_len⦅a⦆ ≺ 4 ∨ arr_len⦅b⦆ ≺ 4 ⟦ yield 0.0 · ⟧
     float64 acc ↦ 0.0 ·
     int64 i ↦ 0 ·
     cycle i ≺ 4 ⟦
@@ -13,6 +48,8 @@ process dot_product_4⦅array<float64> a ⸴ array<float64> b⦆ → float64 ⟦
 
 process vec_add_4⦅array<float64> a ⸴ array<float64> b⦆ → array<float64> ⟦
     array<float64> out ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    when to_i64⦅a⦆ ≡ 0 ∨ to_i64⦅b⦆ ≡ 0 ⟦ yield out · ⟧
+    when arr_len⦅a⦆ ≺ 4 ∨ arr_len⦅b⦆ ≺ 4 ⟦ yield out · ⟧
     int64 i ↦ 0 ·
     cycle i ≺ 4 ⟦
         out[i] ← a[i] ⊕ b[i] ·
@@ -23,10 +60,131 @@ process vec_add_4⦅array<float64> a ⸴ array<float64> b⦆ → array<float64> 
 
 process vec_scale_4⦅array<float64> a ⸴ float64 s⦆ → array<float64> ⟦
     array<float64> out ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    when to_i64⦅a⦆ ≡ 0 ∨ arr_len⦅a⦆ ≺ 4 ⟦ yield out · ⟧
     int64 i ↦ 0 ·
     cycle i ≺ 4 ⟦
         out[i] ← a[i] ⊗ s ·
         i ← i ⊕ 1 ·
+    ⟧
+    yield out ·
+⟧
+
+process vec_dot⦅array<float64> a ⸴ array<float64> b⦆ → float64 ⟦
+    when to_i64⦅a⦆ ≡ 0 ∨ to_i64⦅b⦆ ≡ 0 ⟦ yield 0.0 · ⟧
+    int64 n ↦ arr_len⦅a⦆ ·
+    when n ≼ 0 ∨ arr_len⦅b⦆ ≠ n ⟦ yield 0.0 · ⟧
+    float64 acc ↦ 0.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        acc ← acc ⊕ (a[i] ⊗ b[i]) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield acc ·
+⟧
+
+process vec_add⦅array<float64> a ⸴ array<float64> b⦆ → array<float64> ⟦
+    when to_i64⦅a⦆ ≡ 0 ∨ to_i64⦅b⦆ ≡ 0 ⟦ yield _la_alloc_f64_arr⦅0⦆ · ⟧
+    int64 n ↦ arr_len⦅a⦆ ·
+    when n ≼ 0 ∨ arr_len⦅b⦆ ≠ n ⟦ yield _la_alloc_f64_arr⦅0⦆ · ⟧
+    array<float64> out ↦ _la_alloc_f64_arr⦅n⦆ ·
+    when to_i64⦅out⦆ ≡ 0 ⟦ yield out · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        out[i] ← a[i] ⊕ b[i] ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield out ·
+⟧
+
+process vec_sub⦅array<float64> a ⸴ array<float64> b⦆ → array<float64> ⟦
+    when to_i64⦅a⦆ ≡ 0 ∨ to_i64⦅b⦆ ≡ 0 ⟦ yield _la_alloc_f64_arr⦅0⦆ · ⟧
+    int64 n ↦ arr_len⦅a⦆ ·
+    when n ≼ 0 ∨ arr_len⦅b⦆ ≠ n ⟦ yield _la_alloc_f64_arr⦅0⦆ · ⟧
+    array<float64> out ↦ _la_alloc_f64_arr⦅n⦆ ·
+    when to_i64⦅out⦆ ≡ 0 ⟦ yield out · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        out[i] ← a[i] ⊖ b[i] ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield out ·
+⟧
+
+process vec_scale⦅array<float64> a ⸴ float64 s⦆ → array<float64> ⟦
+    when to_i64⦅a⦆ ≡ 0 ⟦ yield _la_alloc_f64_arr⦅0⦆ · ⟧
+    int64 n ↦ arr_len⦅a⦆ ·
+    when n ≼ 0 ⟦ yield _la_alloc_f64_arr⦅0⦆ · ⟧
+    array<float64> out ↦ _la_alloc_f64_arr⦅n⦆ ·
+    when to_i64⦅out⦆ ≡ 0 ⟦ yield out · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        out[i] ← a[i] ⊗ s ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield out ·
+⟧
+
+process vec_norm_l2⦅array<float64> a⦆ → float64 ⟦
+    when to_i64⦅a⦆ ≡ 0 ⟦ yield 0.0 · ⟧
+    int64 n ↦ arr_len⦅a⦆ ·
+    when n ≼ 0 ⟦ yield 0.0 · ⟧
+    float64 acc ↦ 0.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        float64 v ↦ a[i] ·
+        acc ← acc ⊕ (v ⊗ v) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield _la_sqrt⦅acc⦆ ·
+⟧
+
+process mat_vec_mul⦅array<float64> mat ⸴ int64 rows ⸴ int64 cols ⸴ array<float64> vec⦆ → array<float64> ⟦
+    when to_i64⦅mat⦆ ≡ 0 ∨ to_i64⦅vec⦆ ≡ 0 ∨ rows ≼ 0 ∨ cols ≼ 0 ⟦ yield _la_alloc_f64_arr⦅0⦆ · ⟧
+    when arr_len⦅vec⦆ ≠ cols ∨ rows ≻ (1152921504606846974 ⊘ cols) ∨ arr_len⦅mat⦆ ≺ (rows ⊗ cols) ⟦ yield _la_alloc_f64_arr⦅0⦆ · ⟧
+    array<float64> out ↦ _la_alloc_f64_arr⦅rows⦆ ·
+    when to_i64⦅out⦆ ≡ 0 ⟦ yield out · ⟧
+    int64 r ↦ 0 ·
+    cycle r ≺ rows ⟦
+        float64 acc ↦ 0.0 ·
+        int64 base ↦ r ⊗ cols ·
+        int64 c ↦ 0 ·
+        cycle c ≺ cols ⟦
+            acc ← acc ⊕ (mat[base ⊕ c] ⊗ vec[c]) ·
+            c ← c ⊕ 1 ·
+        ⟧
+        out[r] ← acc ·
+        r ← r ⊕ 1 ·
+    ⟧
+    yield out ·
+⟧
+
+process mat_mul⦅array<float64> a ⸴ int64 a_rows ⸴ int64 a_cols ⸴ array<float64> b ⸴ int64 b_cols⦆ → array<float64> ⟦
+    when to_i64⦅a⦆ ≡ 0 ∨ to_i64⦅b⦆ ≡ 0 ∨ a_rows ≼ 0 ∨ a_cols ≼ 0 ∨ b_cols ≼ 0 ⟦ yield _la_alloc_f64_arr⦅0⦆ · ⟧
+    when a_rows ≻ (1152921504606846974 ⊘ a_cols) ∨ a_cols ≻ (1152921504606846974 ⊘ b_cols) ∨ a_rows ≻ (1152921504606846974 ⊘ b_cols) ⟦ yield _la_alloc_f64_arr⦅0⦆ · ⟧
+    when arr_len⦅a⦆ ≺ (a_rows ⊗ a_cols) ∨ arr_len⦅b⦆ ≺ (a_cols ⊗ b_cols) ⟦ yield _la_alloc_f64_arr⦅0⦆ · ⟧
+    array<float64> out ↦ _la_alloc_f64_arr⦅a_rows ⊗ b_cols⦆ ·
+    when to_i64⦅out⦆ ≡ 0 ⟦ yield out · ⟧
+    int64 r ↦ 0 ·
+    cycle r ≺ a_rows ⟦
+        int64 abase ↦ r ⊗ a_cols ·
+        int64 cbase ↦ r ⊗ b_cols ·
+        int64 c ↦ 0 ·
+        cycle c ≺ b_cols ⟦
+            out[cbase ⊕ c] ← 0.0 ·
+            c ← c ⊕ 1 ·
+        ⟧
+        int64 k ↦ 0 ·
+        cycle k ≺ a_cols ⟦
+            float64 av ↦ a[abase ⊕ k] ·
+            int64 bbase ↦ k ⊗ b_cols ·
+            c ← 0 ·
+            cycle c ≺ b_cols ⟦
+                out[cbase ⊕ c] ← out[cbase ⊕ c] ⊕ (av ⊗ b[bbase ⊕ c]) ·
+                c ← c ⊕ 1 ·
+            ⟧
+            k ← k ⊕ 1 ·
+        ⟧
+        r ← r ⊕ 1 ·
     ⟧
     yield out ·
 ⟧

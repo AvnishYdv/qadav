@@ -966,6 +966,8 @@ process _sc_muladd⦅int64 s32 ⸴ int64 a32 ⸴ int64 b32 ⸴ int64 c32⦆ → 
     _sc_reduce⦅prod⦆ ·
     i ← 0 ·
     cycle i ≺ 32 ⟦ pe_set_byte⦅s32 ⸴ i ⸴ pe_get_byte⦅prod ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+    i ← 0 ·
+    cycle i ≺ 64 ⟦ pe_set_byte⦅prod ⸴ i ⸴ 0⦆ · i ← i ⊕ 1 · ⟧
     VirtualFree⦅prod ⸴ 0 ⸴ 32768⦆ ·
     yield 0 ·
 ⟧
@@ -996,22 +998,53 @@ process ed25519_keygen_from_seed⦅int64 seed32 ⸴ int64 pk32 ⸴ int64 sk64⦆
         pe_set_byte⦅sk64 ⸴ i ⊕ 32 ⸴ pe_get_byte⦅pk32 ⸴ i⦆⦆ ·
         i ← i ⊕ 1 ·
     ⟧
+    i ← 0 ·
+    cycle i ≺ 64 ⟦ pe_set_byte⦅az ⸴ i ⸴ 0⦆ · i ← i ⊕ 1 · ⟧
     VirtualFree⦅az ⸴ 0 ⸴ 32768⦆ ·
     VirtualFree⦅pt ⸴ 0 ⸴ 32768⦆ ·
     VirtualFree⦅ctx ⸴ 0 ⸴ 32768⦆ ·
     yield 0 ·
 ⟧
 
-process ed25519_keygen_csprng⦅int64 pk32 ⸴ int64 sk64⦆ → int64 ⟦
-    when pk32 ≡ 0 ∨ sk64 ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+// OS Cryptographic Random Number Generator (Win32 BCryptGenRandom)
+process csprng_bytes⦅int64 dst ⸴ int64 len⦆ → int64 ⟦
+    when dst ≡ 0 ∨ len ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when len ≡ 0 ⟦ yield 0 · ⟧
     int64 hb ↦ LoadLibraryA⦅"bcrypt.dll"⦆ ·
     when hb ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
     int64 fn_rng ↦ GetProcAddress⦅hb ⸴ "BCryptGenRandom"⦆ ·
-    when fn_rng ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
+    int64 st ↦ 0 ⊖ 3 ·
+    when fn_rng ≠ 0 ⟦
+        st ← call_ptr⦅fn_rng ⸴ 0 ⸴ dst ⸴ len ⸴ 2 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ ·
+    ⟧
+    int64 k32 ↦ LoadLibraryA⦅"kernel32.dll"⦆ ·
+    when k32 ≠ 0 ⟦
+        int64 fn_fl ↦ GetProcAddress⦅k32 ⸴ "FreeLibrary"⦆ ·
+        when fn_fl ≠ 0 ⟦
+            call_ptr⦅fn_fl ⸴ hb ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ ·
+            call_ptr⦅fn_fl ⸴ k32 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ ·
+        ⟧
+    ⟧
+    when st ≠ 0 ⟦ yield 0 ⊖ 4 · ⟧
+    yield 0 ·
+⟧
+
+process csprng_i64⦅⦆ → int64 ⟦
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ⟦ yield 0 · ⟧
+    int64 rc ↦ csprng_bytes⦅buf ⸴ 8⦆ ·
+    int64 v ↦ pe_get_u64⦅buf ⸴ 0⦆ ·
+    pe_set_u64⦅buf ⸴ 0 ⸴ 0⦆ ·
+    VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
+    when rc ≠ 0 ⟦ yield 0 · ⟧
+    yield v ·
+⟧
+
+process ed25519_keygen_csprng⦅int64 pk32 ⸴ int64 sk64⦆ → int64 ⟦
+    when pk32 ≡ 0 ∨ sk64 ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 seed32 ↦ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆ ·
     when seed32 ≡ 0 ⟦ yield 0 ⊖ 4 · ⟧
-    // BCRYPT_USE_SYSTEM_PREFERRED_RNG = 2
-    int64 st ↦ call_ptr⦅fn_rng ⸴ 0 ⸴ seed32 ⸴ 32 ⸴ 2 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ ·
+    int64 st ↦ csprng_bytes⦅seed32 ⸴ 32⦆ ·
     when st ≠ 0 ⟦
         VirtualFree⦅seed32 ⸴ 0 ⸴ 32768⦆ ·
         yield 0 ⊖ 5 ·
@@ -1065,6 +1098,10 @@ process ed25519_sign⦅int64 msg ⸴ int64 msg_len ⸴ int64 sk64 ⸴ int64 sig6
 
     _sc_muladd⦅sig64 ⊕ 32 ⸴ hram ⸴ az ⸴ nonce⦆ ·
 
+    int64 zi ↦ 0 ·
+    cycle zi ≺ 128 ⟦ pe_set_byte⦅az ⸴ zi ⸴ 0⦆ · zi ← zi ⊕ 1 · ⟧
+    zi ← 0 ·
+    cycle zi ≺ 64 ⟦ pe_set_byte⦅hbuf ⸴ zi ⸴ 0⦆ · zi ← zi ⊕ 1 · ⟧
     VirtualFree⦅az ⸴ 0 ⸴ 32768⦆ ·
     VirtualFree⦅pt ⸴ 0 ⸴ 32768⦆ ·
     VirtualFree⦅ctx ⸴ 0 ⸴ 32768⦆ ·
@@ -1096,28 +1133,43 @@ process ed25519_verify⦅int64 msg ⸴ int64 msg_len ⸴ int64 pk32 ⸴ int64 si
     int64 valid ↦ 0 ·
 
     when _ge_p3_frombytes⦅ptA ⸴ pk32 ⸴ ctx⦆ ≡ 1 ∧ _ge_p3_frombytes⦅ptR ⸴ sig64 ⸴ ctx⦆ ≡ 1 ⟦
-        int64 i ↦ 0 ·
-        cycle i ≺ 32 ⟦ pe_set_byte⦅hbuf ⸴ i ⸴ pe_get_byte⦅sig64 ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
-        i ← 0 ·
-        cycle i ≺ 32 ⟦ pe_set_byte⦅hbuf ⸴ 32 ⊕ i ⸴ pe_get_byte⦅pk32 ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
-        i ← 0 ·
-        cycle i ≺ msg_len ⟦ pe_set_byte⦅hbuf ⸴ 64 ⊕ i ⸴ pe_get_byte⦅msg ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
-        sha512_bytes⦅hbuf ⸴ 64 ⊕ msg_len ⸴ hbuf⦆ ·
-        _sc_reduce⦅hbuf⦆ ·
-
-        _ge_scalarmult⦅ptLHS ⸴ sig64 ⊕ 32 ⸴ ctx ⊕ 240 ⸴ ctx⦆ ·
-        _ge_scalarmult⦅ptHA ⸴ hbuf ⸴ ptA ⸴ ctx⦆ ·
-        _ge_p3_add⦅ptRHS ⸴ ptR ⸴ ptHA ⸴ ctx⦆ ·
-
-        _ge_p3_tobytes⦅hbuf ⸴ ptLHS ⸴ ctx⦆ ·
-        _ge_p3_tobytes⦅hbuf ⊕ 32 ⸴ ptRHS ⸴ ctx⦆ ·
-        int64 diff ↦ 0 ·
-        i ← 0 ·
-        cycle i ≺ 32 ⟦
-            diff ← diff | (pe_get_byte⦅hbuf ⸴ i⦆ ^ pe_get_byte⦅hbuf ⸴ 32 ⊕ i⦆) ·
-            i ← i ⊕ 1 ·
+        // Reject identity / low-order torsion public keys: verify [8]A is non-identity
+        int64 sc8 ↦ hbuf ·
+        int64 i8 ↦ 0 ·
+        cycle i8 ≺ 32 ⟦ pe_set_byte⦅sc8 ⸴ i8 ⸴ 0⦆ · i8 ← i8 ⊕ 1 · ⟧
+        pe_set_byte⦅sc8 ⸴ 0 ⸴ 8⦆ ·
+        _ge_scalarmult⦅ptHA ⸴ sc8 ⸴ ptA ⸴ ctx⦆ ·
+        _ge_p3_tobytes⦅hbuf ⸴ ptHA ⸴ ctx⦆ ·
+        int64 non_torsion ↦ (pe_get_byte⦅hbuf ⸴ 0⦆ ^ 1) | (pe_get_byte⦅hbuf ⸴ 31⦆ & 127) ·
+        int64 tbi ↦ 1 ·
+        cycle tbi ≺ 31 ⟦
+            non_torsion ← non_torsion | pe_get_byte⦅hbuf ⸴ tbi⦆ ·
+            tbi ← tbi ⊕ 1 ·
         ⟧
-        when diff ≡ 0 ⟦ valid ← 1 · ⟧
+        when non_torsion ≠ 0 ⟦
+            int64 i ↦ 0 ·
+            cycle i ≺ 32 ⟦ pe_set_byte⦅hbuf ⸴ i ⸴ pe_get_byte⦅sig64 ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+            i ← 0 ·
+            cycle i ≺ 32 ⟦ pe_set_byte⦅hbuf ⸴ 32 ⊕ i ⸴ pe_get_byte⦅pk32 ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+            i ← 0 ·
+            cycle i ≺ msg_len ⟦ pe_set_byte⦅hbuf ⸴ 64 ⊕ i ⸴ pe_get_byte⦅msg ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+            sha512_bytes⦅hbuf ⸴ 64 ⊕ msg_len ⸴ hbuf⦆ ·
+            _sc_reduce⦅hbuf⦆ ·
+
+            _ge_scalarmult⦅ptLHS ⸴ sig64 ⊕ 32 ⸴ ctx ⊕ 240 ⸴ ctx⦆ ·
+            _ge_scalarmult⦅ptHA ⸴ hbuf ⸴ ptA ⸴ ctx⦆ ·
+            _ge_p3_add⦅ptRHS ⸴ ptR ⸴ ptHA ⸴ ctx⦆ ·
+
+            _ge_p3_tobytes⦅hbuf ⸴ ptLHS ⸴ ctx⦆ ·
+            _ge_p3_tobytes⦅hbuf ⊕ 32 ⸴ ptRHS ⸴ ctx⦆ ·
+            int64 diff ↦ 0 ·
+            i ← 0 ·
+            cycle i ≺ 32 ⟦
+                diff ← diff | (pe_get_byte⦅hbuf ⸴ i⦆ ^ pe_get_byte⦅hbuf ⸴ 32 ⊕ i⦆) ·
+                i ← i ⊕ 1 ·
+            ⟧
+            when diff ≡ 0 ⟦ valid ← 1 · ⟧
+        ⟧
     ⟧
 
     VirtualFree⦅ctx ⸴ 0 ⸴ 32768⦆ ·

@@ -1,5 +1,16 @@
 // stdlib/io.ydv
-// Qadav Standard Library: Console I/O Helpers (hardened M116)
+// Qadav Standard Library: Console I/O Helpers (hardened)
+
+declare i64 @GetStdHandle(i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_f64(i64, i64, f64)
 
 process _io_is_null⦅int64 p⦆ → int64 ⟦
     when p ≡ 0 ⟦ yield 1 · ⟧
@@ -15,4 +26,110 @@ process emit_text_val⦅text msg⦆ → int64 ⟦
 process emit_int_val⦅int64 n⦆ → int64 ⟦
     emit n ·
     yield 0 ·
+⟧
+
+process emit_logic⦅logic b⦆ → int64 ⟦
+    when b ≡ affirm ⟦
+        emit "affirm" ·
+    ⟧ otherwise ⟦
+        emit "deny" ·
+    ⟧
+    yield 0 ·
+⟧
+
+process _io_f64_bits⦅float64 v⦆ → int64 ⟦
+    int64 b ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when b ≡ 0 ⟦ yield 0 · ⟧
+    pe_set_f64⦅b ⸴ 0 ⸴ v⦆ ·
+    int64 bits ↦ pe_get_u64⦅b ⸴ 0⦆ ·
+    VirtualFree⦅b ⸴ 0 ⸴ 32768⦆ ·
+    yield bits ·
+⟧
+
+process emit_f64⦅float64 v⦆ → int64 ⟦
+    when v ≠ v ⟦
+        emit "NaN" ·
+        yield 0 ·
+    ⟧
+    int64 bits ↦ _io_f64_bits⦅v⦆ ·
+    when (bits & 9223372036854775807) ≡ 9218868437227405312 ⟦
+        when bits ≺ 0 ⟦ emit "-Inf" · ⟧ otherwise ⟦ emit "Inf" · ⟧
+        yield 0 ·
+    ⟧
+    float64 x ↦ v ·
+    when x ≺ 0.0 ⟦
+        emit "-" ·
+        x ← 0.0 ⊖ x ·
+    ⟧
+    when x ≻ 9000000000000.0 ⟦
+        emit ">9e12" ·
+        yield 0 ·
+    ⟧
+    int64 scaled ↦ to_i64⦅(x ⊗ 1000000.0) ⊕ 0.5⦆ ·
+    int64 whole ↦ scaled ⊘ 1000000 ·
+    int64 frac ↦ scaled ⊖ (whole ⊗ 1000000) ·
+    emit whole ·
+    emit "." ·
+    when frac ≺ 100000 ⟦ emit "0" · ⟧
+    when frac ≺ 10000 ⟦ emit "0" · ⟧
+    when frac ≺ 1000 ⟦ emit "0" · ⟧
+    when frac ≺ 100 ⟦ emit "0" · ⟧
+    when frac ≺ 10 ⟦ emit "0" · ⟧
+    emit frac ·
+    yield 0 ·
+⟧
+
+process eprint_text⦅text msg⦆ → int64 ⟦
+    when _io_is_null⦅msg⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 herr ↦ GetStdHandle⦅0 ⊖ 12⦆ ·
+    when herr ≡ 0 ∨ herr ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 1 · ⟧
+    int64 len ↦ 0 ·
+    cycle pe_get_byte⦅msg ⸴ len⦆ ≠ 0 ⟦ len ← len ⊕ 1 · ⟧
+    when len ≡ 0 ⟦ yield 0 · ⟧
+    int64 nw ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when nw ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    int64 written ↦ 0 ·
+    int64 err ↦ 0 ·
+    cycle written ≺ len ⟦
+        pe_set_u32⦅nw ⸴ 0 ⸴ 0⦆ ·
+        int64 ok ↦ WriteFile⦅herr ⸴ to_i64⦅msg⦆ ⊕ written ⸴ len ⊖ written ⸴ nw ⸴ 0⦆ ·
+        int64 got ↦ pe_get_byte⦅nw ⸴ 0⦆ ⊕ (pe_get_byte⦅nw ⸴ 1⦆ ⊗ 256) ⊕ (pe_get_byte⦅nw ⸴ 2⦆ ⊗ 65536) ⊕ (pe_get_byte⦅nw ⸴ 3⦆ ⊗ 16777216) ·
+        when ok ≡ 0 ∨ got ≼ 0 ⟦ err ← 1 · break · ⟧
+        written ← written ⊕ got ·
+    ⟧
+    VirtualFree⦅nw ⸴ 0 ⸴ 32768⦆ ·
+    when err ≠ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    yield written ·
+⟧
+
+process read_line⦅⦆ → text ⟦
+    int64 hin ↦ GetStdHandle⦅0 ⊖ 10⦆ ·
+    when hin ≡ 0 ∨ hin ≡ (0 ⊖ 1) ⟦ yield "" · ⟧
+    int64 cap ↦ 4096 ·
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ cap ⸴ 12288 ⸴ 4⦆ ·
+    int64 nr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    int64 ch ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ∨ nr ≡ 0 ∨ ch ≡ 0 ⟦
+        when buf ≠ 0 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · ⟧
+        when nr ≠ 0 ⟦ VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ · ⟧
+        when ch ≠ 0 ⟦ VirtualFree⦅ch ⸴ 0 ⸴ 32768⦆ · ⟧
+        yield "" ·
+    ⟧
+    int64 len ↦ 0 ·
+    cycle len ≺ cap ⊖ 1 ⟦
+        pe_set_u32⦅nr ⸴ 0 ⸴ 0⦆ ·
+        int64 ok ↦ ReadFile⦅hin ⸴ ch ⸴ 1 ⸴ nr ⸴ 0⦆ ·
+        int64 got ↦ pe_get_byte⦅nr ⸴ 0⦆ ·
+        when ok ≡ 0 ∨ got ≡ 0 ⟦ break · ⟧
+        int64 b ↦ pe_get_byte⦅ch ⸴ 0⦆ ·
+        when b ≡ 10 ⟦ break · ⟧
+        when b ≠ 13 ⟦
+            pe_set_byte⦅buf ⸴ len ⸴ b⦆ ·
+            len ← len ⊕ 1 ·
+        ⟧
+    ⟧
+    pe_set_byte⦅buf ⸴ len ⸴ 0⦆ ·
+    VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅ch ⸴ 0 ⸴ 32768⦆ ·
+    yield buf ·
 ⟧

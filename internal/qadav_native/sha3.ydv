@@ -3,6 +3,8 @@
 // Specification: FIPS 202 SHA3-256 (rate = 1088 bits / 136 bytes, output = 256 bits / 32 bytes)
 
 declare i64 @qadav_alloc(i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 declare i64 @pe_get_u64(i64, i64)
@@ -193,7 +195,8 @@ process _sha3_sponge_absorb⦅int64 msg_ptr ⸴ int64 msg_len ⸴ int64 rate_byt
     ⟧
 
     // 2. Final partial block (rem < rate_bytes) with 64-bit word copy + clean byte tail + pad10*1
-    int64 blk ↦ qadav_alloc⦅144⦆ ·
+    int64 blk ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
+    when blk ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 zb ↦ 0 ·
     cycle zb ≺ rate_bytes ⟦ pe_set_u64⦅blk ⸴ zb ⸴ 0⦆ · zb ← zb ⊕ 8 · ⟧
 
@@ -225,6 +228,7 @@ process _sha3_sponge_absorb⦅int64 msg_ptr ⸴ int64 msg_len ⸴ int64 rate_byt
         pe_set_u64⦅st_buf ⸴ lf ⸴ fold_s ^ flane⦆ ·
         lf ← lf ⊕ 8 ·
     ⟧
+    VirtualFree⦅blk ⸴ 0 ⸴ 32768⦆ ·
     keccak_f1600_buf⦅st_buf⦆ ·
     yield 0 ·
 ⟧
@@ -234,7 +238,10 @@ process sha3_256_bytes⦅int64 msg_ptr ⸴ int64 msg_len⦆ → Sha3Digest ⟦
     when msg_len ≺ 0 ∨ (msg_ptr ≡ 0 ∧ msg_len ≻ 0) ⟦
         yield record_init Sha3Digest ⟦ w0 ↦ 0 ⸴ w1 ↦ 0 ⸴ w2 ↦ 0 ⸴ w3 ↦ 0 ⟧ ·
     ⟧
-    int64 st_buf ↦ qadav_alloc⦅400⦆ ·
+    int64 st_buf ↦ VirtualAlloc⦅0 ⸴ 400 ⸴ 12288 ⸴ 4⦆ ·
+    when st_buf ≡ 0 ⟦
+        yield record_init Sha3Digest ⟦ w0 ↦ 0 ⸴ w1 ↦ 0 ⸴ w2 ↦ 0 ⸴ w3 ↦ 0 ⟧ ·
+    ⟧
     _sha3_sponge_absorb⦅msg_ptr ⸴ msg_len ⸴ 136 ⸴ st_buf⦆ ·
     Sha3Digest dig ↦ record_init Sha3Digest ⟦
         w0 ↦ pe_get_u64⦅st_buf ⸴ 0⦆ ⸴
@@ -242,6 +249,7 @@ process sha3_256_bytes⦅int64 msg_ptr ⸴ int64 msg_len⦆ → Sha3Digest ⟦
         w2 ↦ pe_get_u64⦅st_buf ⸴ 16⦆ ⸴
         w3 ↦ pe_get_u64⦅st_buf ⸴ 24⦆
     ⟧ ·
+    VirtualFree⦅st_buf ⸴ 0 ⸴ 32768⦆ ·
     yield dig ·
 ⟧
 
@@ -253,7 +261,13 @@ process sha3_512_bytes⦅int64 msg_ptr ⸴ int64 msg_len⦆ → Sha3_512Digest �
             w4 ↦ 0 ⸴ w5 ↦ 0 ⸴ w6 ↦ 0 ⸴ w7 ↦ 0
         ⟧ ·
     ⟧
-    int64 st_buf ↦ qadav_alloc⦅400⦆ ·
+    int64 st_buf ↦ VirtualAlloc⦅0 ⸴ 400 ⸴ 12288 ⸴ 4⦆ ·
+    when st_buf ≡ 0 ⟦
+        yield record_init Sha3_512Digest ⟦
+            w0 ↦ 0 ⸴ w1 ↦ 0 ⸴ w2 ↦ 0 ⸴ w3 ↦ 0 ⸴
+            w4 ↦ 0 ⸴ w5 ↦ 0 ⸴ w6 ↦ 0 ⸴ w7 ↦ 0
+        ⟧ ·
+    ⟧
     _sha3_sponge_absorb⦅msg_ptr ⸴ msg_len ⸴ 72 ⸴ st_buf⦆ ·
     Sha3_512Digest dig ↦ record_init Sha3_512Digest ⟦
         w0 ↦ pe_get_u64⦅st_buf ⸴ 0⦆ ⸴
@@ -265,6 +279,7 @@ process sha3_512_bytes⦅int64 msg_ptr ⸴ int64 msg_len⦆ → Sha3_512Digest �
         w6 ↦ pe_get_u64⦅st_buf ⸴ 48⦆ ⸴
         w7 ↦ pe_get_u64⦅st_buf ⸴ 56⦆
     ⟧ ·
+    VirtualFree⦅st_buf ⸴ 0 ⸴ 32768⦆ ·
     yield dig ·
 ⟧
 

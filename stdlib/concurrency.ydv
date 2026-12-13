@@ -172,6 +172,10 @@ process chan_destroy⦅int64 ch⦆ → int64 ⟦
         cpu_pause⦅⦆ ·
         wait_spins ← wait_spins ⊕ 1 ·
     ⟧
+    when atomic_add64⦅ch ⊕ 32 ⸴ 0⦆ ≻ 0 ⟦
+        atomic_cas64⦅ch ⊕ 40 ⸴ 0 ⸴ 1128812878⦆ ·
+        yield 0 ⊖ 2 ·
+    ⟧
     int64 ok ↦ VirtualFree⦅ch ⸴ 0 ⸴ 32768⦆ ·
     yield ok ·
 ⟧
@@ -685,15 +689,22 @@ process conc_pool_destroy(int64 pool) -> int64 {
     when pool == 0 { yield 0; }
     atomic_add64(pool + 384, 1);
     atomic_add64(pool, 1);
+    int64 timed_out = 0;
     int64 w = 1;
     cycle w <= 3 {
         int64 h = pe_get_u64(pool + 128 + (w * 64), 16);
         when h != 0 {
-            WaitForSingleObject(h, 5000);
-            CloseHandle(h);
+            int64 wr = WaitForSingleObject(h, 5000);
+            when wr != 0 {
+                timed_out = 1;
+            } otherwise {
+                CloseHandle(h);
+                pe_set_u64(pool + 128 + (w * 64), 16, 0);
+            }
         }
         w = w + 1;
     }
+    when timed_out != 0 { yield -2; }
     VirtualFree(pool, 0, 32768);
     yield 0;
 }

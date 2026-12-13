@@ -1,18 +1,26 @@
 // stdlib/time.ydv
-// Qadav Standard Library: Native Win32 Time & Duration Utilities (M92 + QPC)
+// Qadav Standard Library: Native Win32 Time, Unix Epoch & Duration Utilities
 
 declare i64 @GetTickCount64()
 declare void @Sleep(i64)
 declare i64 @QueryPerformanceCounter(i64)
 declare i64 @QueryPerformanceFrequency(i64)
+declare i64 @LoadLibraryA(i64)
+declare i64 @GetProcAddress(i64, i64)
+declare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64, i64, i64)
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
 
 process _time_read_u64(int64 p, int64 off) -> int64 {
     int64 lo = pe_get_byte(p, off) + (pe_get_byte(p, off + 1) * 256) + (pe_get_byte(p, off + 2) * 65536) + (pe_get_byte(p, off + 3) * 16777216);
     int64 hi = pe_get_byte(p, off + 4) + (pe_get_byte(p, off + 5) * 256) + (pe_get_byte(p, off + 6) * 65536) + (pe_get_byte(p, off + 7) * 16777216);
     yield lo + (hi * 4294967296);
+}
+
+process _time_read_u16(int64 p, int64 off) -> int64 {
+    yield pe_get_byte(p, off) + (pe_get_byte(p, off + 1) * 256);
 }
 
 process time_now_us() -> int64 {
@@ -40,8 +48,93 @@ process time_elapsed_ms(int64 start_ms) -> int64 {
 }
 
 process time_sleep_ms(int64 ms) -> int64 {
+    when ms < 0 { yield -1; }
     when ms > 0 {
         Sleep(ms);
     }
     yield 0;
+}
+
+// UTC milliseconds since Unix epoch (1970-01-01T00:00:00Z) via Win32 GetSystemTimeAsFileTime
+process time_unix_ms() -> int64 {
+    int64 k32 = LoadLibraryA("kernel32.dll");
+    when k32 == 0 { yield -1; }
+    int64 fn_ft = GetProcAddress(k32, "GetSystemTimeAsFileTime");
+    int64 fn_fl = GetProcAddress(k32, "FreeLibrary");
+    when fn_ft == 0 {
+        when fn_fl != 0 { call_ptr(fn_fl, k32, 0, 0, 0, 0, 0, 0, 0); }
+        yield -1;
+    }
+    int64 buf = VirtualAlloc(0, 16, 12288, 4);
+    when buf == 0 {
+        when fn_fl != 0 { call_ptr(fn_fl, k32, 0, 0, 0, 0, 0, 0, 0); }
+        yield -1;
+    }
+    call_ptr(fn_ft, buf, 0, 0, 0, 0, 0, 0, 0);
+    int64 ft = _time_read_u64(buf, 0);
+    VirtualFree(buf, 0, 32768);
+    when fn_fl != 0 { call_ptr(fn_fl, k32, 0, 0, 0, 0, 0, 0, 0); }
+    int64 epoch_diff = 116444736000000000;
+    when ft < epoch_diff { yield 0; }
+    yield (ft - epoch_diff) / 10000;
+}
+
+process _time_put2(int64 dst, int64 off, int64 v) -> int64 {
+    int64 tens = (v / 10) % 10;
+    int64 ones = v % 10;
+    pe_set_byte(dst, off, 48 + tens);
+    pe_set_byte(dst, off + 1, 48 + ones);
+    yield 0;
+}
+
+// UTC ISO-8601 timestamp ("YYYY-MM-DDTHH:MM:SSZ") in a heap buffer
+process time_utc_iso() -> text {
+    int64 k32 = LoadLibraryA("kernel32.dll");
+    when k32 == 0 { yield ""; }
+    int64 fn_ft = GetProcAddress(k32, "GetSystemTimeAsFileTime");
+    int64 fn_st = GetProcAddress(k32, "FileTimeToSystemTime");
+    int64 fn_fl = GetProcAddress(k32, "FreeLibrary");
+    when fn_ft == 0 || fn_st == 0 {
+        when fn_fl != 0 { call_ptr(fn_fl, k32, 0, 0, 0, 0, 0, 0, 0); }
+        yield "";
+    }
+    int64 tmp = VirtualAlloc(0, 64, 12288, 4);
+    int64 out = VirtualAlloc(0, 32, 12288, 4);
+    when tmp == 0 || out == 0 {
+        when tmp != 0 { VirtualFree(tmp, 0, 32768); }
+        when out != 0 { VirtualFree(out, 0, 32768); }
+        when fn_fl != 0 { call_ptr(fn_fl, k32, 0, 0, 0, 0, 0, 0, 0); }
+        yield "";
+    }
+    call_ptr(fn_ft, tmp, 0, 0, 0, 0, 0, 0, 0);
+    int64 ok = call_ptr(fn_st, tmp, tmp + 16, 0, 0, 0, 0, 0, 0);
+    int64 yr = _time_read_u16(tmp, 16);
+    int64 mo = _time_read_u16(tmp, 18);
+    int64 dy = _time_read_u16(tmp, 22);
+    int64 hr = _time_read_u16(tmp, 24);
+    int64 mn = _time_read_u16(tmp, 26);
+    int64 sc = _time_read_u16(tmp, 28);
+    VirtualFree(tmp, 0, 32768);
+    when fn_fl != 0 { call_ptr(fn_fl, k32, 0, 0, 0, 0, 0, 0, 0); }
+    when ok == 0 {
+        VirtualFree(out, 0, 32768);
+        yield "";
+    }
+    pe_set_byte(out, 0, 48 + ((yr / 1000) % 10));
+    pe_set_byte(out, 1, 48 + ((yr / 100) % 10));
+    pe_set_byte(out, 2, 48 + ((yr / 10) % 10));
+    pe_set_byte(out, 3, 48 + (yr % 10));
+    pe_set_byte(out, 4, 45);
+    _time_put2(out, 5, mo);
+    pe_set_byte(out, 7, 45);
+    _time_put2(out, 8, dy);
+    pe_set_byte(out, 10, 84);
+    _time_put2(out, 11, hr);
+    pe_set_byte(out, 13, 58);
+    _time_put2(out, 14, mn);
+    pe_set_byte(out, 16, 58);
+    _time_put2(out, 17, sc);
+    pe_set_byte(out, 19, 90);
+    pe_set_byte(out, 20, 0);
+    yield out;
 }
