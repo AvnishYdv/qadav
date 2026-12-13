@@ -1,9 +1,13 @@
 // tools/qadav_boot.ydv
 // Pure-Qadav 3-Stage Self-Hosting Bootstrapper (Zero PowerShell, Zero External Tools)
-// Build: bootstrap/stage0/qyn_stage0_seed.exe tools/qadav_boot.ydv -I internal/qadav_native --ir-backend -o bin/qadav_boot.exe
+// Supports Stage0-independent self-hosting (--self-host, default when bin/qyn_native.exe exists)
+// and explicit recoverable cold-start seeding (--from-seed, or automatic when bin/qyn_native.exe is absent).
+// Build (Stage0-free): bin/qyn_native.exe tools/qadav_boot.ydv -I internal/qadav_native --ir-backend -o bin/qadav_boot.exe
+// Build (cold-start):  bootstrap/stage0/qyn_stage0_seed.exe tools/qadav_boot.ydv -I internal/qadav_native --ir-backend -o bin/qadav_boot.exe
 
 import sha3;
 
+declare i64 @GetCommandLineA()
 declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
 declare i64 @WaitForSingleObject(i64, i64)
 declare i64 @GetExitCodeProcess(i64, i64)
@@ -139,9 +143,179 @@ process _boot_bytes_eq(int64 a, int64 b, int64 n) -> int64 {
     yield 1;
 }
 
+process _boot_cstr_cat(int64 dst, int64 pos, text src) -> int64 {
+    int64 i = 0;
+    cycle pe_get_byte(src, i) != 0 {
+        pe_set_byte(dst, pos + i, pe_get_byte(src, i));
+        i = i + 1;
+    }
+    pe_set_byte(dst, pos + i, 0);
+    yield pos + i;
+}
+
+process _boot_tok_eq(int64 a, int64 len_a, text b) -> int64 {
+    int64 i = 0;
+    cycle i < len_a {
+        int64 cb = pe_get_byte(b, i);
+        when cb == 0 { yield 0; }
+        when pe_get_byte(a, i) != cb { yield 0; }
+        i = i + 1;
+    }
+    when pe_get_byte(b, len_a) != 0 { yield 0; }
+    yield 1;
+}
+
+process _boot_cmd_has_flag(int64 cmd, text flag) -> int64 {
+    when cmd == 0 { yield 0; }
+    int64 i = 0;
+    int64 idx = 0;
+    cycle pe_get_byte(cmd, i) != 0 {
+        cycle pe_get_byte(cmd, i) > 0 && pe_get_byte(cmd, i) <= 32 { i = i + 1; }
+        when pe_get_byte(cmd, i) == 0 { break; }
+        int64 start = i;
+        when pe_get_byte(cmd, i) == 34 {
+            i = i + 1;
+            start = i;
+            cycle pe_get_byte(cmd, i) != 0 && pe_get_byte(cmd, i) != 34 { i = i + 1; }
+            int64 tlen = i - start;
+            when idx > 0 && _boot_tok_eq(cmd + start, tlen, flag) == 1 { yield 1; }
+            when pe_get_byte(cmd, i) == 34 { i = i + 1; }
+        } otherwise {
+            cycle pe_get_byte(cmd, i) > 32 { i = i + 1; }
+            int64 tlen2 = i - start;
+            when idx > 0 && _boot_tok_eq(cmd + start, tlen2, flag) == 1 { yield 1; }
+        }
+        idx = idx + 1;
+    }
+    yield 0;
+}
+
+process _boot_cmd_get_opt(int64 cmd, text key, int64 out_buf, int64 cap) -> int64 {
+    when cmd == 0 || out_buf == 0 || cap < 2 { yield 0; }
+    int64 i = 0;
+    int64 idx = 0;
+    int64 want_val = 0;
+    cycle pe_get_byte(cmd, i) != 0 {
+        cycle pe_get_byte(cmd, i) > 0 && pe_get_byte(cmd, i) <= 32 { i = i + 1; }
+        when pe_get_byte(cmd, i) == 0 { break; }
+        int64 start = i;
+        int64 tlen = 0;
+        when pe_get_byte(cmd, i) == 34 {
+            i = i + 1;
+            start = i;
+            cycle pe_get_byte(cmd, i) != 0 && pe_get_byte(cmd, i) != 34 { i = i + 1; }
+            tlen = i - start;
+            when pe_get_byte(cmd, i) == 34 { i = i + 1; }
+        } otherwise {
+            cycle pe_get_byte(cmd, i) > 32 { i = i + 1; }
+            tlen = i - start;
+        }
+        when want_val == 1 {
+            when tlen <= 0 || tlen >= cap { yield 0 - 1; }
+            int64 k = 0;
+            cycle k < tlen {
+                pe_set_byte(out_buf, k, pe_get_byte(cmd, start + k));
+                k = k + 1;
+            }
+            pe_set_byte(out_buf, tlen, 0);
+            yield 1;
+        }
+        when idx > 0 && _boot_tok_eq(cmd + start, tlen, key) == 1 {
+            want_val = 1;
+        }
+        idx = idx + 1;
+    }
+    yield 0;
+}
+
+process _boot_file_exists(text path) -> int64 {
+    int64 h = CreateFileA(path, 0 - 2147483648, 1, 0, 3, 128, 0);
+    when h == (0 - 1) || h == 0 { yield 0; }
+    CloseHandle(h);
+    yield 1;
+}
+
 process main() -> int64 {
+    int64 cmd = GetCommandLineA();
+    int64 force_self = _boot_cmd_has_flag(cmd, "--self-host");
+    int64 force_seed = _boot_cmd_has_flag(cmd, "--from-seed");
+    when force_self == 1 && force_seed == 1 {
+        emit "ERR_CONFLICTING_FLAGS";
+        yield 12;
+    }
+
+    int64 compiler_buf = VirtualAlloc(0, 1024, 12288, 4);
+    int64 cmd1 = VirtualAlloc(0, 2048, 12288, 4);
+    when compiler_buf == 0 || cmd1 == 0 {
+        when compiler_buf != 0 { VirtualFree(compiler_buf, 0, 32768); }
+        when cmd1 != 0 { VirtualFree(cmd1, 0, 32768); }
+        yield 4;
+    }
+
+    int64 custom_rc = _boot_cmd_get_opt(cmd, "--compiler", compiler_buf, 1020);
+    when custom_rc < 0 {
+        VirtualFree(compiler_buf, 0, 32768); VirtualFree(cmd1, 0, 32768);
+        emit "ERR_INVALID_COMPILER_ARG";
+        yield 13;
+    }
+
+    int64 use_seed = 0;
+    when custom_rc == 1 {
+        when _boot_file_exists(compiler_buf) != 1 {
+            VirtualFree(compiler_buf, 0, 32768); VirtualFree(cmd1, 0, 32768);
+            emit "FAIL_CUSTOM_COMPILER_MISSING";
+            yield 10;
+        }
+        use_seed = 0;
+    } otherwise {
+        when force_self == 1 {
+            when _boot_file_exists("bin\\qyn_native.exe") != 1 {
+                VirtualFree(compiler_buf, 0, 32768); VirtualFree(cmd1, 0, 32768);
+                emit "FAIL_SELFHOST_NO_COMPILER";
+                yield 10;
+            }
+            _boot_cstr_cat(compiler_buf, 0, "bin\\qyn_native.exe");
+            use_seed = 0;
+        } otherwise {
+            when force_seed == 1 {
+                when _boot_file_exists("bootstrap\\stage0\\qyn_stage0_seed.exe") != 1 {
+                    VirtualFree(compiler_buf, 0, 32768); VirtualFree(cmd1, 0, 32768);
+                    emit "FAIL_SEED_MISSING";
+                    yield 11;
+                }
+                _boot_cstr_cat(compiler_buf, 0, "bootstrap\\stage0\\qyn_stage0_seed.exe");
+                use_seed = 1;
+            } otherwise {
+                when _boot_file_exists("bin\\qyn_native.exe") == 1 {
+                    _boot_cstr_cat(compiler_buf, 0, "bin\\qyn_native.exe");
+                    use_seed = 0;
+                } otherwise {
+                    when _boot_file_exists("bootstrap\\stage0\\qyn_stage0_seed.exe") != 1 {
+                        VirtualFree(compiler_buf, 0, 32768); VirtualFree(cmd1, 0, 32768);
+                        emit "FAIL_NO_COMPILER_OR_SEED";
+                        yield 11;
+                    }
+                    _boot_cstr_cat(compiler_buf, 0, "bootstrap\\stage0\\qyn_stage0_seed.exe");
+                    use_seed = 1;
+                }
+            }
+        }
+    }
+
     emit "=== Qadav Pure-Native 3-Stage Self-Hosting Bootstrap ===";
-    int64 rc1 = _boot_exec("bootstrap\\stage0\\qyn_stage0_seed.exe compiler\\qyn_native.ydv -I compiler --ir-backend -o bin\\qyn_stage1.exe");
+    when use_seed == 0 {
+        emit "BOOTSTRAP_MODE:STAGE0_INDEPENDENT";
+        emit "BOOTSTRAP_SEED_USED:NONE";
+    } otherwise {
+        emit "BOOTSTRAP_MODE:RECOVERABLE_STAGE0_SEED";
+        emit "BOOTSTRAP_SEED_USED:bootstrap\\stage0\\qyn_stage0_seed.exe";
+    }
+
+    int64 p = _boot_cstr_cat(cmd1, 0, compiler_buf);
+    _boot_cstr_cat(cmd1, p, " compiler\\qyn_native.ydv -I compiler --ir-backend -o bin\\qyn_stage1.exe");
+    int64 rc1 = _boot_exec(cmd1);
+    VirtualFree(compiler_buf, 0, 32768);
+    VirtualFree(cmd1, 0, 32768);
     when rc1 != 0 { emit "FAIL_STAGE1"; _boot_cleanup(); yield 1; }
 
     int64 rc2 = _boot_exec("bin\\qyn_stage1.exe compiler\\qyn_native.ydv -I compiler --ir-backend -o bin\\qyn_stage2.exe");
@@ -199,6 +373,10 @@ process main() -> int64 {
     emit "BOOTSTRAP_SHA3_W1:"; emit d3.w1;
     emit "BOOTSTRAP_SHA3_W2:"; emit d3.w2;
     emit "BOOTSTRAP_SHA3_W3:"; emit d3.w3;
-    emit "[OK] Pure-Qadav 3-stage bootstrap fixed-point verified (Stage0 seed used).";
+    when use_seed == 0 {
+        emit "[OK] Pure-Qadav Stage0-independent 3-stage bootstrap fixed-point verified (ZERO Stage0 invoked).";
+    } otherwise {
+        emit "[OK] Pure-Qadav recoverable Stage0 seed 3-stage bootstrap fixed-point verified.";
+    }
     yield 0;
 }
