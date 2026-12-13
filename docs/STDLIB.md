@@ -1,135 +1,21 @@
-# Qadav Standard Library Specification (stdlib)
+# Qadav Standard Library Reference (`stdlib/`)
 
-## 1. Overview
-The Qadav Standard Library (`stdlib/`) provides essential mathematical, diagnostic, linear algebra, statistical, and text utilities implemented entirely in pure Qadav syntax (`.ydv`). It contains zero external dependencies, zero libc headers, and strictly adheres to Qadav native grammar.
+The Qadav Standard Library consists of **48** pure-`.ydv` modules in `stdlib/`, compiling natively with `--ir-backend` and zero libc / C / Go / Python dependencies.
 
-## 2. Modules
+## Module Inventory (48 Modules)
 
-### 2.1 `math` (`stdlib/math.ydv`)
-Foundational mathematical constants and scalar functions.
+| Category | Modules | Key Capabilities & Hardening |
+|---|---|---|
+| **Core I/O & System** | `io.ydv`, `string.ydv`, `filesystem.ydv`, `time.ydv`, `concurrency.ydv` | `emit_text`/`emit_i64`/`emit_f64` (IEEE-754 bit check), `read_line`; UTF-8 validator (16MB fail-closed) + `str_{slice,trim,contains,split,parse_i64}`; `GetFileSizeEx` 64-bit file I/O + `fs_{free_buf,getcwd,getenv,setenv,is_dir,rename,list_dir}` + `path_*`; `time_now_us`, `time_unix_ms`, `time_utc_iso`; `CreateThread` pool & channels with `EBUSY (-2)` destroy guards |
+| **Memory & Collections** | `memory.ydv`, `automem.ydv`, `collections.ydv`, `collections_rt.ydv`, `map.ydv`, `set.ydv`, `vec.ydv`, `iterator.ydv`, `option.ydv`, `result.ydv` | `QRegion` arena, `QSlab` generation-tagged slab pool, `SafeBuffer`, `MemTracker` + `ProvPtr`, `AutoHeap` RC/cycle GC, `Map<K,V>`/`TextMap`, `Set<T>`, `Vec` (grow-before-write bounds-safe), `Option<T>`, `Result<T,E>` |
+| **Math, Linear Algebra & Algorithms** | `math.ydv`, `statistics.ydv`, `linear_algebra.ydv`, `sort.ydv`, `graph.ydv` | `isnan_f64`, `isinf_f64`, `floor/ceil/round/exp/ln/log2/log10/tan/tanh/atan/atan2/pow_f64`, `fft_radix2_f64` (12-XMM/AVX2), `gcd`/`lcm_i64`; `stats_{mean,variance_pop,variance_sample,std_dev,min,max,median}`; `vec_*`, `mat_vec_mul`, `mat_mul`; 2-pass cache-resident `radix_sort_i64`; 1-bit L1 bitset BFS & Dijkstra |
+| **Data, Networking & Security** | `json.ydv`, `csv.ydv`, `codec.ydv`, `http.ydv`, `ed25519.ydv`, `semver.ydv` | Overflow/`INT64_MIN`/delimiter-hardened `json_*`/`csv_*`; RFC 8032 `ed25519` (`BCryptGenRandom` CSPRNG, secret zeroization, `[8]A` small-order rejection); `http` full 15-byte `Content-Length` parser + Schannel TLS; SemVer 2.0 parser/matcher |
+| **AI, QNMF, AVX2 & Extensions** | `ai_ir.ydv`, `avx2_ai.ydv`, `memory_ai.ydv`, `nn_native.ydv`, `tensor_ir.ydv`, `transformer_native.ydv`, `qnmf_v4.ydv`, `qnmf_v5.ydv`, `qnmf_v6.ydv`, `qnmf_v7.ydv`, `qnmf_v8.ydv`, `qnmf_agent.ydv`, `qnmf_cognition.ydv`, `qnmf_lowcost.ydv`, `qnmf_p9_research.ydv`, `unified_lcm.ydv`, `quantum_ai.ydv`, `quantum_neutral.ydv`, `dist_sched.ydv`, `patents_ext.ydv`, `inference_engine.ydv`, `qadav_dll_exports.ydv` | `QNMF-v4..v8+` continual state-space models, `SGR-SM` / `AMDER`, `ECRA` confidence abstention, `QERA` SHA3-256 attestation, `NativeMLP` / `NativeTransformer` baselines, AVX2/FMA linear+ReLU, and defensive patent primitives |
 
-```qadav
-process pi⦅⦆ → float64 ⟦
-    yield 3.141592653589793 ·
-⟧
+## Verification Commands
 
-process e⦅⦆ → float64 ⟦
-    yield 2.718281828459045 ·
-⟧
-
-process sqrt2⦅⦆ → float64 ⟦
-    yield 1.414213562373095 ·
-⟧
-
-process abs_f64⦅float64 x⦆ → float64 ⟦
-    when x ≺ 0.0 ⟦
-        yield ⊖x ·
-    ⟧
-    yield x ·
-⟧
-
-process sign_f64⦅float64 x⦆ → float64 ⟦
-    when x ≺ 0.0 ⟦
-        yield ⊖1.0 ·
-    ⟧
-    when x ≻ 0.0 ⟦
-        yield 1.0 ·
-    ⟧
-    yield 0.0 ·
-⟧
+```cmd
+bin\qadav_stdlib_verify.exe
+bin\qyn_native.exe tests\test_stdlib_audit_mission3.ydv -I stdlib --ir-backend -o bin\_m3.exe && bin\_m3.exe
+bin\qyn_native.exe tests\test_area_c_stdlib_hardening.ydv -I stdlib -I internal\qadav_native --ir-backend -o bin\_c.exe && bin\_c.exe
 ```
-
-### 2.2 `io` (`stdlib/io.ydv`)
-Diagnostic and stream output helpers wrapping native `emit`.
-
-```qadav
-process emit_text_val⦅text msg⦆ → int64 ⟦
-    emit msg ·
-    yield 0 ·
-⟧
-
-process emit_int_val⦅int64 n⦆ → int64 ⟦
-    emit n ·
-    yield 0 ·
-⟧
-```
-
-### 2.3 `linear_algebra` (`stdlib/linear_algebra.ydv`)
-Concrete 4-element vector operations utilizing native tensor arithmetic operators.
-
-```qadav
-process dot_product_4⦅tensor⟨float64⟩⟬4⟭ a⸴ tensor⟨float64⟩⟬4⟭ b⦆ → float64 ⟦
-    yield ∑ ⦅a ⊗ b⦆ ·
-⟧
-
-process vec_add_4⦅tensor⟨float64⟩⟬4⟭ a⸴ tensor⟨float64⟩⟬4⟭ b⦆ → tensor⟨float64⟩⟬4⟭ ⟦
-    yield a ⊕ b ·
-⟧
-
-process vec_scale_4⦅tensor⟨float64⟩⟬4⟭ a⸴ float64 s⦆ → tensor⟨float64⟩⟬4⟭ ⟦
-    yield a ⊗ s ·
-⟧
-```
-
-### 2.4 `statistics` (`stdlib/statistics.ydv`)
-Concrete statistical calculations (mean and sample variance) for 4-element vectors.
-
-```qadav
-process mean_4⦅tensor⟨float64⟩⟬4⟭ x⦆ → float64 ⟦
-    float64 s ↦ ∑ x ·
-    yield s ⊘ 4.0 ·
-⟧
-
-process variance_4⦅tensor⟨float64⟩⟬4⟭ x⦆ → float64 ⟦
-    float64 m ↦ mean_4⦅x⦆ ·
-    tensor⟨float64⟩⟬4⟭ dev ↦ x ⊖ m ·
-    tensor⟨float64⟩⟬4⟭ sq ↦ dev ⊗ dev ·
-    float64 sum_sq ↦ ∑ sq ·
-    yield sum_sq ⊘ 4.0 ·
-⟧
-```
-
-### 2.5 `string` (`stdlib/string.ydv`)
-String concatenation, equality comparison, and empty-check utilities.
-
-```qadav
-process text_concat⦅text a⸴ text b⦆ → text ⟦
-    yield a ⊕ b ·
-⟧
-
-process text_equals⦅text a⸴ text b⦆ → logic ⟦
-    when a ≡ b ⟦
-        yield ⊤ ·
-    ⟧
-    yield ⊥ ·
-⟧
-
-process is_empty_text⦅text s⦆ → logic ⟦
-    when s ≡ "" ⟦
-        yield ⊤ ·
-    ⟧
-    yield ⊥ ·
-⟧
-```
-
-## 3. Tooling and Verification
-The compiler CLI provides standard library commands:
-- `qyn stdlib list`: Enumerates registered standard library modules.
-- `qyn stdlib build`: Parses and type-checks all standard library modules.
-
-## 4. Cognitive Memory Consolidation & QEC Integration
-Standard library modules integrate with Qadav native cognitive primitives:
-- Prime-symbolic mappings used in `stdlib/math.ydv` align with semantic coordinates generated during `consolidate episodic into semantic` memory promotion.
-- Diagnostic I/O routines in `stdlib/io.ydv` interface with verified quantum syndrome measurement pipelines (`syndrome`, `verify_syndrome`, `correct`).
-
-## 5. Scoped Access & Safe Tool Integration
-Standard library routines operate securely across privacy and capability boundaries:
-- `recall_scoped` operations protect confidential agent memory during standard library analytics.
-- `tool_register` and `tool_call` allow standard library functions to be safely invoked with formal QERA attestation.
-
-## 6. Type-Tagged Proofs & Calibrated Abstention Integration
-Standard library algorithms support formal attestation and epistemic bounds:
-- `certified_reason` statements can attach formal mathematical witnesses to computations executed by standard library modules (e.g. `stdlib/math.ydv` or `stdlib/linear_algebra.ydv`).
-- `abstain_check` policies protect critical analytics against low-confidence reasoning results, cleanly executing `retry`, `escalate`, or `refuse` without crashing or triggering quantum decoherence.
-
-

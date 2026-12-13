@@ -1,140 +1,73 @@
 ﻿# Qadav Developer Quickstart & SDK Guide
 # कादव डेवलपर त्वरित प्रारंभ एवं SDK मार्गदर्शिका
 
-Welcome to **Qadav (`.ydv`)**, the sovereign, quantum-native AGI systems programming language built from scratch with zero external runtime dependencies (`C = 0`, `Go = 0`, `Py = 0`).
+Welcome to **Qadav (`.ydv`)**, an independent, self-hosted systems and AI programming language with zero external core dependencies (`C = 0`, `C++ = 0`, `Go = 0`, `Py = 0`, `Rust = 0`, `PS1 = 0` in `compiler/`, `stdlib/`, `tools/`, `internal/`, `.github/`).
 
-This quickstart guide helps new developers set up the toolchain, write their first program, understand Qadav's mathematical notation, run formal safety proofs, build multi-target binaries, and connect outputs to web, desktop, and cloud frontends.
+This quickstart guide shows how to verify the native Windows x64 toolchain, compile and run `.ydv` programs, manage packages with `qpk.exe`, and integrate Qadav's JSON-RPC 2.0 LSP (`qadav_lsp.exe`).
 
 ---
 
-## 1. Installation & Environment Setup (3 Simple Steps)
+## 1. Quick Verification & First Build (Pure `cmd.exe`)
 
-### Step 1: Download or Clone the Repository
-```powershell
+### Step 1: Clone or Inspect the Repository
+```cmd
 git clone https://github.com/AvnishYdv/qadav.git
 cd qadav
 ```
 
-### Step 2: Run the One-Click Windows Installer
-Double-click `install_qadav.bat` or run from PowerShell:
-
-```powershell
-# Installs qyn.exe (compiler), qpk.exe, stdlib, runtime & VS Code extension
-# and safely adds %LOCALAPPDATA%\Qadav\bin to your User PATH
-powershell -ExecutionPolicy Bypass -File .\scripts\install_qadav.ps1
+### Step 2: Check Live Toolchain Health (`qyn_cli.exe doctor`)
+```cmd
+bin\qyn_cli.exe doctor
 ```
 
-**What this automatically configures:**
-- Copies compiler `qyn.exe`, package manager `qpk.exe`, stdlib, and runtime to `%LOCALAPPDATA%\Qadav\bin`.
-- Idempotently adds `%LOCALAPPDATA%\Qadav\bin` to your User `PATH` (no duplicate entries).
-- Registers `.ydv` file type metadata in Windows Registry (`HKCU\Software\Classes\.ydv` -> `QadavSourceFile`).
-- Auto-detects and installs `qadav-lang` extension to `%USERPROFILE%\.vscode\extensions` and `%USERPROFILE%\.cursor\extensions`.
+Expected diagnostic summary checks live presence of `bin\qyn_native.exe`, `bin\qadav_boot.exe`, `bootstrap\stage0\qyn_stage0_seed.exe`, `bin\qadav_build.exe`, `bin\qyn_cli.exe`, `bin\qadav_lsp.exe`, `bin\qadav_dbg.exe`, and `bin\qpk.exe`.
 
-Verify the installation in any terminal:
+### Step 3: Build & Run Immediately
+```cmd
+:: Unified CLI run
+bin\qyn_cli.exe run examples\real_apps\app01_cli_calc.ydv
 
-```powershell
-qyn --version
-qyn doctor
+:: Or compile directly with Unified IR + AVX2/FMA
+bin\qyn_native.exe examples\real_apps\app01_cli_calc.ydv -I stdlib --ir-backend -o bin\app01.exe
+bin\app01.exe
 ```
 
-### Step 3: Scaffold & Open in IDE (VS Code / Cursor / Compatible)
-In ANY folder across your machine, run:
+### 1.2 Native LSP & Editor Setup (`bin\qadav_lsp.exe`)
 
-```powershell
-qadav-new my_first_agent
-code my_first_agent
-```
-Press **`Ctrl+Shift+B`** to automatically build and run the complete multi-tier cognitive & security verification suite!
+Qadav's native LSP (`bin\qadav_lsp.exe`) communicates over stdio using JSON-RPC 2.0 (`Content-Length` framing) with `textDocumentSync: 2` incremental updates, `documentSymbol`, `workspace/symbol`, `hover`, `definition`, `references`, `rename`, Unicode-aware `formatting`, and `codeAction`. Editor syntax assets live in `editors/vscode/`.
 
-Expected diagnostic output:
-```
-qyn 1.0.0-LTS (Phase 11 Complete | Self-Hosted x86_64-windows | C=0, Native=.ydv:62, Selfhost=.ydv:6, ExternalTools=0)
-[DOCTOR] Compiler Binary: bin\qyn.exe (self-hosted, 6/6 .ydv stages)
-[DOCTOR] Native Modules:  62/62 modules active in internal\qadav_native\
-[DOCTOR] Language Server: Native LSP active (JSON-RPC 2.0 / stdio)
-[DOCTOR] C Exceptions:    0/0 (100% Pure Qadav — C-Free Bootstrap Complete)
-[DOCTOR] Host CPU AVX2:   SUPPORTED (ymm0-ymm15 enabled)
-[DOCTOR] Quantum Engine:  1024-Qubit Aaronson-Gottesman Stabilizer Tableau + ZX-Calculus Rewriter
-[DOCTOR] Backend Toolchain: Native Qadav x86_64 Emitter + PE32+/COFF Linker (0 external tools)
-[DOCTOR] System Status:   HEALTHY — ready for native compilation
-```
-
-### 1.2 Installing the IDE Extension (VS Code / Open VSX / Antigravity / Cursor)
-
-Qadav includes a full-featured extension and file-icon theme in `editors/vscode/`:
-
-```powershell
-# Install directly via the VS Code CLI
-code --install-extension editors\vscode\qadav-lang-1.0.0.vsix
-
-# Or in Antigravity / Cursor / VSCodium:
-# Extensions View (Ctrl+Shift+X) -> Click '...' -> 'Install from VSIX...' -> select editors\vscode\qadav-lang-1.0.0.vsix
-```
-
-The extension provides:
-- **Shri Krishna Bansuri File Icon:** Custom high-contrast vector file icon (`qadav-bansuri.svg` / `qadav-bansuri.png`) with golden bamboo body, 6 playing finger holes, and Mor Pankh (peacock feather) crest, rendering legibly across dark and light themes at 16x16 and 24x24 tree sizes.
-- **Icon Theme Selection:** `File > Preferences > Theme > File Icon Theme > Qadav Bansuri Icons`.
-- **Full Syntax Highlighting:** Highlighting for all Qadav keywords, types, annotations, and mathematical Unicode operators (`↦`, `←`, `⟦ ⟧`, `·`, `⊕`, `⊗`, `≺`, `≡`).
-- **Native Language Server Protocol (`qyn lsp`):** Real-time JSON-RPC 2.0 diagnostics, completion items, and hover signatures over stdio.
-- **Productive Code Snippets:** 20+ built-in snippets for instantaneous Unicode entry.
-
-### 1.3 Multi-IDE & External Editor Setup Guide
-
-Qadav's native LSP architecture (`bin\qyn.exe lsp`) operates entirely over standard input/output (stdio) with zero external server dependencies, making it directly compatible with all modern editors:
-
-#### A. Google Antigravity & Cursor
-1. Install `editors/vscode/qadav-lang-1.0.0.vsix` via the Extensions panel (`Install from VSIX...`).
-2. Open Settings (`Ctrl+,`) and verify `qadav.compilerPath` points to your `bin\qyn.exe`.
-3. Select `Qadav Bansuri Icons` under File Icon Themes.
-
-#### B. Neovim (Built-in LSP Client)
-Add the following to your `init.lua`:
+#### Neovim (Built-in LSP Client)
 ```lua
 vim.api.nvim_create_autocmd("FileType", {
   pattern = "qadav",
   callback = function()
     vim.lsp.start({
       name = "qadav-lsp",
-      cmd = { "C:\\Users\\avnis\\Downloads\\Qadav\\bin\\qyn.exe", "lsp" },
-      root_dir = vim.fs.dirname(vim.fs.find({ ".git", "qpk.toml" }, { upward = true })[1]),
+      cmd = { "bin\\qadav_lsp.exe" },
+      root_dir = vim.fs.dirname(vim.fs.find({ ".git", "qadav.pkg", "qadav.toml" }, { upward = true })[1]),
     })
   end,
 })
 vim.filetype.add({ extension = { ydv = "qadav" } })
 ```
 
-#### C. Emacs (`eglot` or `lsp-mode`)
-Add to `init.el`:
+#### Emacs (`eglot`)
 ```elisp
 (add-to-list 'auto-mode-alist '("\\.ydv\\'" . qadav-mode))
 (with-eval-after-load 'eglot
   (add-to-list 'eglot-server-programs
-               '(qadav-mode . ("bin/qyn.exe" "lsp"))))
+               '(qadav-mode . ("bin/qadav_lsp.exe"))))
 ```
 
-#### D. Standalone File Icon Asset
-The standalone vector master icon is preserved in `assets/icons/qadav-bansuri.svg` (and rasterized `assets/icons/qadav-bansuri.png`) for desktop shortcuts, web portals, or custom IDE file associations.
-
-### 1.4 Scaffolding a New Qadav AI Project with One Command
-
-Qadav includes an automated project generation script in `scripts/new_ai_project.ps1` that generates a ready-to-run, fully configured AI and cognitive application:
-
-```powershell
-# Scaffold a new AI project named 'my_agent' under 'projects/'
-powershell -ExecutionPolicy Bypass -File .\scripts\new_ai_project.ps1 -ProjectName "my_agent" -Destination "projects"
-
-# Navigate and build
-cd projects\my_agent
-qyn check src\main.ydv
-qyn build src\main.ydv -o bin\my_agent.exe
-.\bin\my_agent.exe
+### 1.3 Scaffold & Manage a Package Project (`qyn_cli` & `qpk`)
+```cmd
+bin\qyn_cli.exe new my_agent
+cd my_agent
+..\bin\qpk.exe init
+..\bin\qyn_cli.exe check src\main.ydv
+..\bin\qyn_cli.exe build src\main.ydv -o my_agent.exe
+my_agent.exe
 ```
-
-The generated project structure includes:
-- `qadav.pkg`: Declarative package manager manifest with PCC attestation.
-- `src/main.ydv`: Connected implementation of QNMF Bilateral Encoding, ECRA Risk Abstention, and Vishwanath Invariant Guards.
-- `tests/verify.ps1`: Automated typecheck and build regression script.
-- `README.md`: Project-specific architectural quickstart.
 
 ---
 

@@ -1,85 +1,34 @@
-# Safe Tool Orchestration Specification
-## Milestone M5.8 (Qadav Phase 5)
+# Qadav Native Toolchain & Safe Tool Orchestration Specification
+
+Every component of the Qadav toolchain is implemented purely in Qadav (`.ydv`) inside `tools/` and `compiler/`, with **0** C, C++, Go, Rust, Python, or PowerShell source dependencies.
 
 ---
 
-### 1. Abstract & Executive Summary
+## 1. Pure-Qadav Developer Toolchain (`tools/`)
 
-Autonomous AI agents requiring native execution capabilities present severe safety risks if allowed unrestricted or unmonitored computer access. **Safe Tool Orchestration (M5.8)** establishes a cryptographically governed, permission-bounded execution harness integrated directly into Qadav's Rust/C runtime and LLVM compiler.
-
-Every tool registered in Qadav is bound to a Quantum-Entangled Ethical Hamiltonian (QEEH) boundary, strict pre-conditions, and post-conditions. Crucially, tool invocations are natively attested into Quantum-Entangled Reasoning Attestation (QERA — Invention #11) chains, providing mathematically verifiable, tamper-evident audit trails of every tool interaction.
-
----
-
-### 2. Architectural Design
-
-1. **Mandatory Ethical Gating:** Prior to executing any tool action, the runtime evaluates Hamiltonian penalty bounds against the tool identifier and invocation context.
-2. **Deterministic Pre- and Post-Conditions:** Inputs and outputs are strictly validated against invariant constraints before and after execution.
-3. **Automatic QERA Reasoning Step Logging:** When an audit chain is provided to `tool_call`, the runtime records a `QADAV_OP_VERIFY` reasoning step:
-   $$\text{step\_commitment} = \text{SHA3-256}(\text{step\_id} \parallel \text{rdtsc} \parallel \text{tool\_name} \parallel \text{result\_hash} \parallel \text{boundary\_hash} \parallel \text{confidence} = 1.0)$$
-4. **Active Decoherence on Unauthorized Invocations:** If an unauthorized tool execution or boundary breach is attempted, the runtime triggers active decoherence and aborts execution immediately.
+| Tool Source | Binary | Verified Capabilities |
+|---|---|---|
+| `compiler/qyn_native.ydv` | `bin/qyn_native.exe` | Unified IR (`--ir-backend`), multi-file `import`/`-I`, `--check`, `--dll` (`.edata`), `--link` COFF linker, `--debug` (`.qdbg v2`), `--mem-debug`, `--stdin`, PE32+ ASLR (`0x8160`) |
+| `tools/qadav_boot.ydv` | `bin/qadav_boot.exe` | Stage0-independent `--self-host` & Windows CNG SHA-256-verified `--from-seed` 3-stage fixed-point bootstrap (`Stage1 == Stage2 == Stage3`), temp `.obj` cleanup |
+| `tools/qadav_build.ydv` | `bin/qadav_build.exe` | Manifest (`qadav.toml` / `qadav.pkg`) fingerprinting, recursive local `import` invalidation, `.qpk\deps\` hashing, `--check-only`, `--build`, `--clean` |
+| `tools/qyn_cli.ydv` | `bin/qyn_cli.exe` | `new`, `init`, `build`, `run`, `test`, `bench`, `check`, `clean`, `version`, `doctor`; forwards `-o`, `-I`, `--debug`, `--mem-debug`; cleans stale `.obj` artifacts |
+| `tools/qadav_lsp.ydv` | `bin/qadav_lsp.exe` | JSON-RPC 2.0 stdio server (`textDocumentSync: 2` incremental + full `didChange`, UTF-16 positions, Unicode `⟦ ⟧` & `/* */` aware formatter/spans, `documentSymbol`, `workspace/symbol`, `hover`, `definition`, `references`, `rename`, `codeAction`, multi-diagnostic compiler checks, safe `>64KB` frame drain) |
+| `tools/qadav_dbg.ydv` | `bin/qadav_dbg.exe` | Win32 `DEBUG_ONLY_THIS_PROCESS` hardware INT3 (`0xCC`) / TF (`0x100`) debugger reading `.qdbg v2` & dynamic PE `.text` bounds; commands `b`, `bl`/`list`, `del`/`d`, `clear`, `c`, `s`, `n` (frame-RBP recursive safe), `finish`, `bt`, `locals`, `p`, `q` |
+| `tools/qpk_cli.ydv` | `bin/qpk.exe` | Package manager with SemVer 2.0 (`stdlib/semver.ydv`), DAG cycle/conflict detection, RFC 8032 Ed25519 keyring (`key trust`/`rotate`/`revoke` with case-insensitive hex & rotated-key resurrection block), domain+length-framed `QPK2` SHA3-256 lockfile, `--require-signed` downgrade prevention, atomic staging/rollback/recover, and Schannel TLS (`Secur32.dll`) |
+| `tools/qadav_release.ydv` | `bin/qadav_release.exe` | Standalone Windows x64 SDK packager with FIPS-202 SHA3-256 `MANIFEST_SHA3.txt` |
 
 ---
 
-### 3. Syntax & Grammar
+## 2. Language-Level Safe Tool Orchestration (`tool_register` / `tool_call`)
 
-In Qadav source files (`.ydv`):
+Qadav source syntax provides native permission-bounded tool invocation contracts:
 
-#### 3.1 Tool Registration Declaration
-```ydv
+```qadav
 tool_register file_scanner with tool_auth pre ⟦ 1 ⟧ post ⟦ 1 ⟧ ·
-```
-
-#### 3.2 Tool Call Statement with QERA Audit
-```ydv
-tool_call file_scanner⦅"/var/log/kernel.log"⦆ audit audit_ledger ·
-```
-
-#### 3.3 Dynamic Audit Verification
-```ydv
+tool_call file_scanner⦅"app.log"⦆ audit audit_ledger ·
 verify_chain audit_ledger ·
 ```
 
----
-
-### 4. Zero-Libc C Runtime Interface
-
-Defined in `internal/runtime/qadav_tools.h` and `internal/runtime/qadav_tools.c`:
-
-```c
-typedef struct qadav_tool_entry {
-    char          name[64];
-    unsigned char boundary_hash[32];
-    void*         boundary;
-    int           has_pre;
-    int           has_post;
-} qadav_tool_entry;
-
-typedef struct qadav_tool_registry {
-    int              count;
-    qadav_tool_entry tools[QADAV_MAX_TOOLS];
-} qadav_tool_registry;
-
-int qadav_tool_register(const char* name, void* boundary, int has_pre, int has_post);
-int qadav_tool_call(const char* name, void* caller_boundary, const char* arg, void* audit_chain);
-void qadav_tools_reset(void);
-```
-
----
-
-### 5. Verification & Test Evidence
-
-Safe Tool Orchestration is verified by:
-- Runtime Test: `TestToolRegisterAndCall` in `internal/runtime/crypto_test.go`
-- Static Type Checker: `internal/checker/tools_checker_test.go`
-- End-to-End Execution: `examples/tool_demo.ydv` (Passes and prints `Tool orchestration with QERA attestation verified`)
-
----
-
-### 6. Post-Condition Failure Handling (Fix F20)
-
-In M5.9/M5.10 hardening, tool execution recovery semantics were formalized:
-- **Graceful Failure (`qadav_tool_call` returns `-4`)**: When a tool post-condition check fails (`has_post == 2` or `"fail_post"` argument), the runtime detects invalid post-state and returns `-4`.
-- **Audit Step Omission**: When post-conditions fail, the step is explicitly **not** appended to the QERA reasoning chain. This guarantees that unverified or corrupted tool outputs never acquire cryptographic attestation.
-- **No Quantum Decoherence**: Unlike intentional cryptographic tampering or boundary violations, a failed tool post-condition does not trigger quantum decoherence or abort the process. This allows upstream cognitive orchestration to initiate calibrated retries, alternate tool selection, or principled abstention. Verified via `TestToolPostConditionFailure`.
-
+- **Pre/Post-Condition Checks:** Tool arguments and return state are validated against bounds before committing to the audit ledger.
+- **QERA Attestation (`stdlib/patents_ext.ydv`):** Attested reasoning steps link SHA3-256 hardware commitments (`op=42 keccak_f1600_hw`) over step IDs, state hashes, and calibrated confidence, failing closed on tamper (`0xDEADBEEF`).
+- **Verification Gates:** Verified by `tests/test_25_patents_full.ydv`, `tests/qadav_zero_loophole_audit.ydv`, and `tests/test_area_de_lsp_dbg.ydv` / `tests/test_area_f_qpk_security.ydv` using pure Qadav native executables (zero C/Go/Python/LLVM dependencies).

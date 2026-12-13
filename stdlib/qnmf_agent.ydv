@@ -15,7 +15,7 @@ declare i64 @GetFileSize(i64, i64)
 declare i64 @CloseHandle(i64)
 declare i64 @LoadLibraryA(i64)
 declare i64 @GetProcAddress(i64, i64)
-declare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64, i64, i64)
 declare i64 @pe_get_u64(i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
 declare void @pe_set_f64(i64, i64, f64)
@@ -292,17 +292,28 @@ process qnmf_agent_load_checkpoint_mmap(QnmfAgent ag, text path) -> int64 {
     int64 fn_cfm = GetProcAddress(hk32, "CreateFileMappingA");
     int64 fn_mv = GetProcAddress(hk32, "MapViewOfFile");
     int64 fn_umv = GetProcAddress(hk32, "UnmapViewOfFile");
-    when fn_cfm == 0 || fn_mv == 0 || fn_umv == 0 { CloseHandle(hf); yield 0 - 4; }
+    int64 fn_fl = GetProcAddress(hk32, "FreeLibrary");
+    when fn_cfm == 0 || fn_mv == 0 || fn_umv == 0 {
+        when hk32 != 0 && fn_fl != 0 { call_ptr(fn_fl, hk32, 0, 0, 0, 0, 0, 0, 0); }
+        CloseHandle(hf); yield 0 - 4;
+    }
 
     // PAGE_READONLY = 2
-    int64 hmap = call_ptr(fn_cfm, hf, 0, 2, 0, total_len, 0);
-    when hmap == 0 { CloseHandle(hf); yield 0 - 2; }
+    int64 hmap = call_ptr(fn_cfm, hf, 0, 2, 0, total_len, 0, 0, 0);
+    when hmap == 0 {
+        when fn_fl != 0 { call_ptr(fn_fl, hk32, 0, 0, 0, 0, 0, 0, 0); }
+        CloseHandle(hf); yield 0 - 2;
+    }
     // FILE_MAP_READ = 4
-    int64 view = call_ptr(fn_mv, hmap, 4, 0, 0, total_len, 0);
-    when view == 0 { CloseHandle(hmap); CloseHandle(hf); yield 0 - 2; }
+    int64 view = call_ptr(fn_mv, hmap, 4, 0, 0, total_len, 0, 0, 0);
+    when view == 0 {
+        when fn_fl != 0 { call_ptr(fn_fl, hk32, 0, 0, 0, 0, 0, 0, 0); }
+        CloseHandle(hmap); CloseHandle(hf); yield 0 - 2;
+    }
 
     when pe_get_u64(view, 0) != 5858707938850111815 || pe_get_u64(view, 8) != dm {
-        call_ptr(fn_umv, view, 0, 0, 0, 0, 0);
+        call_ptr(fn_umv, view, 0, 0, 0, 0, 0, 0, 0);
+        when fn_fl != 0 { call_ptr(fn_fl, hk32, 0, 0, 0, 0, 0, 0, 0); }
         CloseHandle(hmap);
         CloseHandle(hf);
         yield 0 - 3;
@@ -310,7 +321,8 @@ process qnmf_agent_load_checkpoint_mmap(QnmfAgent ag, text path) -> int64 {
 
     Sha3Digest dig = sha3_256_bytes(view, payload_len);
     when dig.w0 != pe_get_u64(view, payload_len) || dig.w1 != pe_get_u64(view, payload_len + 8) || dig.w2 != pe_get_u64(view, payload_len + 16) || dig.w3 != pe_get_u64(view, payload_len + 24) {
-        call_ptr(fn_umv, view, 0, 0, 0, 0, 0);
+        call_ptr(fn_umv, view, 0, 0, 0, 0, 0, 0, 0);
+        when fn_fl != 0 { call_ptr(fn_fl, hk32, 0, 0, 0, 0, 0, 0, 0); }
         CloseHandle(hmap);
         CloseHandle(hf);
         ag.tamper_trapped = 1;
@@ -331,7 +343,8 @@ process qnmf_agent_load_checkpoint_mmap(QnmfAgent ag, text path) -> int64 {
     ag.qera_w0 = pe_get_u64(view, 24);
     ag.tamper_trapped = 0;
 
-    call_ptr(fn_umv, view, 0, 0, 0, 0, 0);
+    call_ptr(fn_umv, view, 0, 0, 0, 0, 0, 0, 0);
+    when fn_fl != 0 { call_ptr(fn_fl, hk32, 0, 0, 0, 0, 0, 0, 0); }
     CloseHandle(hmap);
     CloseHandle(hf);
     yield 0;

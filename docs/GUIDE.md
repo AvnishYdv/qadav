@@ -8,9 +8,9 @@ Welcome to the definitive guide for designing, declaring, training, and predicti
 
 ## 1. Introduction / परिचय
 
-Qadav introduces native, first-class neural network declarations and online training paradigms integrated directly into its quantum-native syntax. Unlike conventional programming languages that delegate tensor math and neural backpropagation to massive multi-gigabyte Python frameworks, Qadav compiles deep neural operations directly to LLVM IR backed by a zero-libc runtime.
+Qadav introduces native, first-class neural network declarations and online training paradigms integrated alongside its pure-Qadav standard library (`stdlib/nn_native.ydv`, `stdlib/qnmf_v8.ydv`). Qadav compiles directly via its self-hosted Unified IR and native Win64 x86-64 backend (plus ELF64 / Mach-O 64 emitters) with zero Python or external runtime dependencies.
 
-कादव क्वांटम-नेटिव सिंटैक्स में न्यूरल नेटवर्क और ऑनलाइन प्रशिक्षण (online training) को फर्स्ट-क्लास नागरिक बनाता है। पारंपरिक भाषाओं की तरह पायथन और भारी-भरकम लाइब्रेरियों पर निर्भर रहने के बजाय, कादव सीधे LLVM IR में शून्य-लाइबसी (zero-libc) रनटाइम के साथ कंपाइल होता है।
+कादव न्यूरल नेटवर्क और ऑनलाइन प्रशिक्षण (online training) को शुद्ध-कादव (`stdlib/nn_native.ydv`, `stdlib/qnmf_v8.ydv`) और नेटिव Unified IR + Win64 x86-64 बैकएंड के साथ बिना किसी बाहरी डिपेंडेंसी के निष्पादित करता है।
 
 ---
 
@@ -1186,7 +1186,9 @@ CTSA establishes a cryptographic attestation certificate proving that type safet
 
 ---
 
-## 47. Self-Hosted Codegen Workflow (M8.4a → M8.4g)
+## 47. Historical Bootstrap Archive Note (Superseded by Current Unified IR Self-Hosting)
+
+The historical M8.4 section below documents early bootstrap experiments prior to the Unified IR (`compiler/qyn_native.ydv`, `compiler/qyn_ir.ydv`) self-hosting fixed point (`Stage1 == Stage2 == Stage3`, `1,183,232 B`, verified via `bin\qadav_boot.exe` with `0` Go/LLVM dependencies).
 
 Milestone M8.4 series progressively built real dynamic codegen in Qadav:
 
@@ -1385,7 +1387,9 @@ CTSA establishes a cryptographic attestation certificate proving that type safet
 
 ---
 
-## 47. Self-Hosted Codegen Workflow (M8.4a → M8.4g)
+## 47. Historical Bootstrap Archive Note (Superseded by Current Unified IR Self-Hosting)
+
+The historical M8.4 section below documents early bootstrap experiments prior to the Unified IR (`compiler/qyn_native.ydv`, `compiler/qyn_ir.ydv`) self-hosting fixed point (`Stage1 == Stage2 == Stage3`, `1,183,232 B`, verified via `bin\qadav_boot.exe` with `0` Go/LLVM dependencies).
 
 Milestone M8.4 series progressively built real dynamic codegen in Qadav:
 
@@ -1582,7 +1586,9 @@ CTSA establishes a cryptographic attestation certificate proving that type safet
 
 ---
 
-## 47. Self-Hosted Codegen Workflow (M8.4a → M8.4g)
+## 47. Historical Bootstrap Archive Note (Superseded by Current Unified IR Self-Hosting)
+
+The historical M8.4 section below documents early bootstrap experiments prior to the Unified IR (`compiler/qyn_native.ydv`, `compiler/qyn_ir.ydv`) self-hosting fixed point (`Stage1 == Stage2 == Stage3`, `1,183,232 B`, verified via `bin\qadav_boot.exe` with `0` Go/LLVM dependencies).
 
 Milestone M8.4 series progressively built real dynamic codegen in Qadav:
 
