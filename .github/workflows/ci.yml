@@ -127,6 +127,7 @@ jobs:
           bin\qyn_native.exe tests\emit_cross_bins.ydv -I internal\qadav_native --ir-backend -o bin\emit_cross_bins.exe || exit /b 1
           bin\emit_cross_bins.exe || exit /b 1
           bin\qyn_native.exe tests\test_m124_3_linux_elf64.ydv -I stdlib -I internal\qadav_native --target linux-x64 --ir-backend -o bin\qadav_linux_m124_3 || exit /b 1
+          bin\qyn_native.exe tests\test_m124_2_linux_runtime.ydv -I stdlib -I internal\qadav_native --target linux-x64 --ir-backend -o bin\qadav_linux_m124_2 || exit /b 1
 
       - name: Upload Cross-Platform Emitted Binaries
         uses: actions/upload-artifact@v4
@@ -135,6 +136,7 @@ jobs:
           path: |
             bin/qadav_linux_hello
             bin/qadav_linux_m124_3
+            bin/qadav_linux_m124_2
             bin/qadav_macos_hello
 
   verify-linux-elf64:
@@ -172,6 +174,15 @@ jobs:
             which strace >/dev/null 2>&1 && strace -f ./bin/qadav_linux_m124_3 || true
           fi
           test "$rc2" -eq 42
+          file bin/qadav_linux_m124_2
+          readelf -h bin/qadav_linux_m124_2
+          chmod +x bin/qadav_linux_m124_2
+          set +e
+          strace -f -e trace=execve,openat,read,write,close,unlinkat,mmap,mprotect,munmap,clock_gettime,exit,exit_group ./bin/qadav_linux_m124_2
+          rc3=$?
+          set -e
+          echo "Linux ELF64 M124.2 exit code: $rc3"
+          test "$rc3" -eq 42
 
   verify-macos-macho64:
     needs: emit-cross-platform
