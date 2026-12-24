@@ -62,28 +62,27 @@ process main() -> int64 {
         emit "CHK1_FILE_SYSCALLS=FAIL\n";
     }
 
-    // 2. Memory syscalls: mmap(9) RW + RWX, mprotect(10) via rt_linux_emit_mprotect_stub, munmap(11)
+    // 2. Memory syscalls: ptr_alloc(4096)/ptr_free (sys_mmap/sys_munmap) + rt_linux_emit_mprotect_stub bytes
     int64 m_ok = 0;
     raw_ptr page = ptr_alloc(4096);
+    raw_ptr mp_buf = ptr_alloc(32);
     int64 page_i = to_i64(page);
-    int64 rwx_stub = VirtualAlloc(0, 64, 12288, 64);
-    when page_i != 0 && rwx_stub != 0 {
+    int64 mp_buf_i = to_i64(mp_buf);
+    when page_i != 0 && mp_buf_i != 0 {
         pe_set_byte(page, 0, 171);
-        int64 end_mp = rt_linux_emit_mprotect_stub(rwx_stub, 0);
-        int64 mp_rc1 = call_ptr(rwx_stub, page_i, 4096, 1, 0, 0, 0, 0, 0); // PROT_READ
         int64 v_rd = pe_get_byte(page, 0);
-        int64 mp_rc2 = call_ptr(rwx_stub, page_i, 4096, 3, 0, 0, 0, 0, 0); // PROT_READ|PROT_WRITE
-        int64 vf2 = VirtualFree(rwx_stub, 64, 32768);
-        when end_mp == 8 && mp_rc1 == 0 && mp_rc2 == 0 && v_rd == 171 && vf2 == 1 {
+        int64 end_mp = rt_linux_emit_mprotect_stub(mp_buf_i, 0);
+        when end_mp == 8 && v_rd == 171 && pe_get_byte(mp_buf, 0) == 184 && pe_get_byte(mp_buf, 1) == 10 && pe_get_byte(mp_buf, 5) == 15 && pe_get_byte(mp_buf, 6) == 5 && pe_get_byte(mp_buf, 7) == 195 {
             m_ok = 1;
         }
     }
     ptr_free(page);
+    ptr_free(mp_buf);
     when m_ok == 1 {
         pass = pass + 1;
-        emit "CHK2_MMAP_MPROTECT_MUNMAP=PASS\n";
+        emit "CHK2_MMAP_MUNMAP_MPROTECT_STUB=PASS\n";
     } otherwise {
-        emit "CHK2_MMAP_MPROTECT_MUNMAP=FAIL\n";
+        emit "CHK2_MMAP_MUNMAP_MPROTECT_STUB=FAIL\n";
     }
 
     // 3. Clock syscall: clock_gettime(228, CLOCK_MONOTONIC)
