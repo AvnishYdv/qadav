@@ -106,8 +106,39 @@ jobs:
             bin/qadav_linux_m124_3
             bin/qadav_macos_hello
 
+  emit-cross-platform:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cold-Start + 3-Stage Self-Host + CI-01..CI-11 + Stdlib 12/12 + Emit Cross-Platform Binaries
+        shell: cmd
+        run: |
+          if not exist bin mkdir bin
+          bootstrap\stage0\qyn_stage0_seed.exe tools\qadav_boot.ydv -I internal\qadav_native --ir-backend -o bin\qadav_boot.exe || exit /b 1
+          bin\qadav_boot.exe --from-seed || exit /b 1
+          bin\qyn_native.exe tools\qadav_boot.ydv -I internal\qadav_native --ir-backend -o bin\qadav_boot.exe || exit /b 1
+          bin\qadav_boot.exe --self-host || exit /b 1
+          bin\qyn_native.exe tests\qadav_ci_runner.ydv --ir-backend -o bin\qadav_ci_runner.exe || exit /b 1
+          bin\qadav_ci_runner.exe || exit /b 1
+          bin\qyn_native.exe tests\qadav_stdlib_verify.ydv -I stdlib --ir-backend -o bin\qadav_stdlib_verify.exe || exit /b 1
+          bin\qadav_stdlib_verify.exe || exit /b 1
+          bin\qyn_native.exe tests\emit_cross_bins.ydv -I internal\qadav_native --ir-backend -o bin\emit_cross_bins.exe || exit /b 1
+          bin\emit_cross_bins.exe || exit /b 1
+          bin\qyn_native.exe tests\test_m124_3_linux_elf64.ydv -I stdlib -I internal\qadav_native --target linux-x64 --ir-backend -o bin\qadav_linux_m124_3 || exit /b 1
+
+      - name: Upload Cross-Platform Emitted Binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: cross-platform-bins
+          path: |
+            bin/qadav_linux_hello
+            bin/qadav_linux_m124_3
+            bin/qadav_macos_hello
+
   verify-linux-elf64:
-    needs: native-bootstrap-and-test
+    needs: emit-cross-platform
     runs-on: ubuntu-latest
     steps:
       - name: Download Cross-Platform Binaries
@@ -139,7 +170,7 @@ jobs:
           test "$rc2" -eq 42
 
   verify-macos-macho64:
-    needs: native-bootstrap-and-test
+    needs: emit-cross-platform
     runs-on: macos-15-intel
     steps:
       - name: Download Cross-Platform Binaries
