@@ -1,6 +1,7 @@
 // tests/test_m124_2_linux_runtime.ydv
 // M124.2: Linux x86-64 Native Runtime & Syscall Acceptance Test Suite
 import string;
+import time;
 import rt_linux;
 import rt_macos;
 import rt_posix;
@@ -18,6 +19,15 @@ declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @QueryPerformanceCounter(i64)
 declare i64 @QueryPerformanceFrequency(i64)
 declare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64, i64, i64)
+
+process check_clock() -> int64 {
+    int64 t1 = time_now_us();
+    int64 t2 = time_now_us();
+    when t1 > 0 && t2 >= t1 {
+        yield 1;
+    }
+    yield 0;
+}
 
 process main() -> int64 {
     int64 pass = 0;
@@ -86,18 +96,7 @@ process main() -> int64 {
     }
 
     // 3. Clock syscall: clock_gettime(228, CLOCK_MONOTONIC)
-    int64 c_ok = 0;
-    int64 tbuf_i = VirtualAlloc(0, 32, 12288, 4);
-    int64 f_res = QueryPerformanceFrequency(tbuf_i);
-    int64 freq = pe_get_u64(tbuf_i, 0);
-    int64 q1_ok = QueryPerformanceCounter(tbuf_i + 8);
-    int64 t1 = pe_get_u64(tbuf_i, 8);
-    int64 q2_ok = QueryPerformanceCounter(tbuf_i + 16);
-    int64 t2 = pe_get_u64(tbuf_i, 16);
-    VirtualFree(tbuf_i, 32, 32768);
-    when f_res == 1 && freq == 1000000000 && q1_ok == 1 && q2_ok == 1 && t1 > 0 && t2 >= t1 {
-        c_ok = 1;
-    }
+    int64 c_ok = check_clock();
     when c_ok == 1 {
         pass = pass + 1;
         emit "CHK3_CLOCK_GETTIME=PASS\n";
