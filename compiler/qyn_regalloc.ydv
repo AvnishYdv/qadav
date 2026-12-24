@@ -453,7 +453,11 @@ process regalloc_run⦅IRModule m ⸴ int64 max_regs⦆ → RegAllocResult ⟦
                 ⟧
             ⟧ otherwise ⟦
             int64 r_lim ↦ max_regs ·
-            when ir_get_u32⦅call_clob ⸴ cur ⊗ 4⦆ ≡ 1 ∧ r_lim ≻ 7 ⟦ r_lim ← 7 · ⟧
+            int64 is_sysv_clob ↦ 0 ·
+            when ir_get_u32⦅call_clob ⸴ cur ⊗ 4⦆ ≡ 1 ⟦
+                when r_lim ≻ 7 ⟦ r_lim ← 7 · ⟧
+                when m.target_abi ≡ 1 ⟦ is_sysv_clob ← 1 · ⟧
+            ⟧
             int64 free_r ↦ 999999 ·
             // Destructive-operand register coalescing: if cur is defined at st by a 2-addr GPR op
             // whose s1 dies at st (iv_end[s1] == st) and s1 != s2, reuse s1's physical GPR directly.
@@ -466,7 +470,7 @@ process regalloc_run⦅IRModule m ⸴ int64 max_regs⦆ → RegAllocResult ⟦
                     int64 cs2_c ↦ ir_get_i32⦅m.insts ⸴ coff_c ⊕ 16⦆ ·
                     when cdst_c ≡ cur ∧ cs1_c ≽ 0 ∧ cs1_c ≺ n ∧ cs1_c ≠ cs2_c ∧ ir_get_u32⦅iv_end ⸴ cs1_c ⊗ 4⦆ ≡ st ⟦
                         int64 sr_c ↦ ir_get_u32⦅v_reg ⸴ cs1_c ⊗ 4⦆ ·
-                        when sr_c ≺ r_lim ∧ ir_get_u32⦅reg_owner ⸴ sr_c ⊗ 4⦆ ≡ cs1_c ⟦
+                        when sr_c ≺ r_lim ∧ ir_get_u32⦅reg_owner ⸴ sr_c ⊗ 4⦆ ≡ cs1_c ∧ (is_sysv_clob ≡ 0 ∨ (sr_c ≠ 1 ∧ sr_c ≠ 2)) ⟦
                             free_r ← sr_c ·
                         ⟧
                     ⟧
@@ -479,12 +483,12 @@ process regalloc_run⦅IRModule m ⸴ int64 max_regs⦆ → RegAllocResult ⟦
                 when own ≺ n ⟦
                     when ir_get_u32⦅iv_end ⸴ own ⊗ 4⦆ ≺ st ⟦
                         pe_set_u32⦅reg_owner ⸴ rj ⊗ 4 ⸴ 999999⦆ ·
-                        when free_r ≡ 999999 ∧ rj ≺ r_lim ⟦ free_r ← rj · ⟧
+                        when free_r ≡ 999999 ∧ rj ≺ r_lim ∧ (is_sysv_clob ≡ 0 ∨ (rj ≠ 1 ∧ rj ≠ 2)) ⟦ free_r ← rj · ⟧
                     ⟧ otherwise ⟦
                         when free_r ≠ rj ⟦ active_cnt ← active_cnt ⊕ 1 · ⟧
                     ⟧
                 ⟧ otherwise ⟦
-                    when free_r ≡ 999999 ∧ rj ≺ r_lim ⟦ free_r ← rj · ⟧
+                    when free_r ≡ 999999 ∧ rj ≺ r_lim ∧ (is_sysv_clob ≡ 0 ∨ (rj ≠ 1 ∧ rj ≠ 2)) ⟦ free_r ← rj · ⟧
                 ⟧
                 rj ← rj ⊕ 1 ·
             ⟧
@@ -498,13 +502,15 @@ process regalloc_run⦅IRModule m ⸴ int64 max_regs⦆ → RegAllocResult ⟦
                 int64 best_end ↦ 0 ⊖ 1 ·
                 int64 rk ↦ 0 ·
                 cycle rk ≺ r_lim ⟦
-                    int64 o2 ↦ ir_get_u32⦅reg_owner ⸴ rk ⊗ 4⦆ ·
-                    int64 ou ↦ ir_get_u32⦅v_uses ⸴ o2 ⊗ 4⦆ ·
-                    int64 oe ↦ ir_get_u32⦅iv_end ⸴ o2 ⊗ 4⦆ ·
-                    when ou ≺ best_u ∨ (ou ≡ best_u ∧ oe ≻ best_end) ⟦
-                        best_u ← ou ·
-                        best_end ← oe ·
-                        best_r ← rk ·
+                    when is_sysv_clob ≡ 0 ∨ (rk ≠ 1 ∧ rk ≠ 2) ⟦
+                        int64 o2 ↦ ir_get_u32⦅reg_owner ⸴ rk ⊗ 4⦆ ·
+                        int64 ou ↦ ir_get_u32⦅v_uses ⸴ o2 ⊗ 4⦆ ·
+                        int64 oe ↦ ir_get_u32⦅iv_end ⸴ o2 ⊗ 4⦆ ·
+                        when ou ≺ best_u ∨ (ou ≡ best_u ∧ oe ≻ best_end) ⟦
+                            best_u ← ou ·
+                            best_end ← oe ·
+                            best_r ← rk ·
+                        ⟧
                     ⟧
                     rk ← rk ⊕ 1 ·
                 ⟧
