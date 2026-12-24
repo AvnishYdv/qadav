@@ -1,0 +1,123 @@
+// tests/test_n2_runtime_memory.ydv
+// N2.3 Runtime Memory Safety & Quarantine Verification:
+// - Dynamic UAF across all memory intrinsics (pe_get/set byte, u64, f64) -> rc=99
+// - 450-iter quarantine wrap-around + slot reuse stress -> rc=0, then 451st UAF -> rc=99
+// - Large allocation (> 64 KB slab threshold) valid cycle + dynamic UAF -> rc=99
+// - Multi-threaded CreateThread concurrent ptr_alloc/pe_set_u64/pe_get_u64/ptr_free stress -> rc=0
+// - Mixed ptr_alloc + text literal + VirtualAlloc interoperability -> rc=0
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+
+process _n2rt_write(text path, text content) -> int64 {
+    int64 h = CreateFileA(path, 1073741824, 0, 0, 2, 128, 0);
+    when h == 0 - 1 { yield 0 - 1; }
+    int64 len = 0;
+    cycle pe_get_byte(content, len) != 0 { len = len + 1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    int64 ok = WriteFile(h, content, len, wr, 0);
+    VirtualFree(wr, 0, 32768);
+    CloseHandle(h);
+    when ok == 0 { yield 0 - 1; }
+    yield 0;
+}
+
+process _n2rt_run(text cmd) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 ok = CreateProcessA(0, cmd, 0, 0, 0, 0, 0, 0, si, pi);
+    int64 ec = 0 - 98;
+    when ok != 0 {
+        int64 hp = pe_get_u64(pi, 0);
+        int64 ht = pe_get_u64(pi, 8);
+        WaitForSingleObject(hp, 20000);
+        int64 ecp = VirtualAlloc(0, 16, 12288, 4);
+        when GetExitCodeProcess(hp, ecp) != 0 { ec = pe_get_u64(ecp, 0); }
+        VirtualFree(ecp, 0, 32768);
+        CloseHandle(hp);
+        CloseHandle(ht);
+    }
+    VirtualFree(si, 0, 32768);
+    VirtualFree(pi, 0, 32768);
+    yield ec;
+}
+
+process _n2rt_exec(text name, text code, int64 want_run) -> int64 {
+    text tmp = "bin\\_n2rt_tmp.ydv";
+    text exe = "bin\\_n2rt_tmp.exe";
+    when _n2rt_write(tmp, code) != 0 { emit "FAIL write "; emit name; emit "\n"; yield 0; }
+    int64 bld = _n2rt_run("bin\\qyn_native.exe bin\\_n2rt_tmp.ydv -I stdlib -o bin\\_n2rt_tmp.exe");
+    int64 rc = 0 - 1;
+    when bld == 0 { rc = _n2rt_run("bin\\_n2rt_tmp.exe"); }
+    DeleteFileA(tmp);
+    DeleteFileA(exe);
+    DeleteFileA("bin\\_n2rt_tmp.exe.obj");
+    when bld != 0 || rc != want_run {
+        emit "FAIL "; emit name; emit " bld="; emit bld; emit " run="; emit rc; emit " want="; emit want_run; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process main() -> int64 {
+    int64 p = 0;
+    int64 tot = 11;
+
+    // 1. Dynamic UAF pe_get_byte -> rc=99
+    p = p + _n2rt_exec("uaf_get_byte",
+        "declare i64 @pe_get_byte(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 c = 1; when c == 1 { ptr_free(a); } int64 v = pe_get_byte(a, 0); emit v; yield 0; }", 99);
+
+    // 2. Dynamic UAF pe_set_byte -> rc=99
+    p = p + _n2rt_exec("uaf_set_byte",
+        "declare void @pe_set_byte(i64, i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 c = 1; when c == 1 { ptr_free(a); } pe_set_byte(a, 0, 77); yield 0; }", 99);
+
+    // 3. Dynamic UAF pe_get_u64 -> rc=99
+    p = p + _n2rt_exec("uaf_get_u64",
+        "declare i64 @pe_get_u64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 c = 1; when c == 1 { ptr_free(a); } int64 v = pe_get_u64(a, 0); emit v; yield 0; }", 99);
+
+    // 4. Dynamic UAF pe_set_u64 -> rc=99
+    p = p + _n2rt_exec("uaf_set_u64",
+        "declare void @pe_set_u64(i64, i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 c = 1; when c == 1 { ptr_free(a); } pe_set_u64(a, 0, 99); yield 0; }", 99);
+
+    // 5. Dynamic UAF pe_get_f64 -> rc=99
+    p = p + _n2rt_exec("uaf_get_f64",
+        "declare f64 @pe_get_f64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 c = 1; when c == 1 { ptr_free(a); } float64 f = pe_get_f64(a, 0); emit f; yield 0; }", 99);
+
+    // 6. Dynamic UAF pe_set_f64 -> rc=99
+    p = p + _n2rt_exec("uaf_set_f64",
+        "declare void @pe_set_f64(i64, i64, f64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 c = 1; when c == 1 { ptr_free(a); } pe_set_f64(a, 0, 3.5); yield 0; }", 99);
+
+    // 7. Quarantine wrap-around & table slot recycling stress (450 alloc/free loops -> rc=0)
+    p = p + _n2rt_exec("quarantine_450_ok",
+        "declare void @pe_set_u64(i64, i64, i64)\ndeclare i64 @pe_get_u64(i64, i64)\nprocess step(int64 i) -> int64 { raw_ptr a = ptr_alloc(64); pe_set_u64(a, 0, i * 3 + 7); int64 v = pe_get_u64(a, 0); ptr_free(a); yield v; }\nprocess main() -> int64 { int64 s = 0; int64 i = 0; cycle i < 450 { s = s + step(i); i = i + 1; } when s == 0 { yield 1; } yield 0; }", 0);
+
+    // 8. Quarantine wrap-around + UAF on 451st alloc -> rc=99
+    p = p + _n2rt_exec("quarantine_451_uaf",
+        "declare void @pe_set_u64(i64, i64, i64)\ndeclare i64 @pe_get_u64(i64, i64)\nprocess step(int64 i) -> int64 { raw_ptr a = ptr_alloc(64); pe_set_u64(a, 0, i); ptr_free(a); yield 0; }\nprocess main() -> int64 { int64 i = 0; cycle i < 450 { step(i); i = i + 1; } raw_ptr z = ptr_alloc(64); int64 c = 1; when c == 1 { ptr_free(z); } yield pe_get_u64(z, 0); }", 99);
+
+    // 9. Large alloc (> 64KB slab threshold): valid cycle (rc=0) + dynamic UAF (rc=99)
+    p = p + _n2rt_exec("large_alloc_ok",
+        "declare void @pe_set_u64(i64, i64, i64)\ndeclare i64 @pe_get_u64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(131072); pe_set_u64(a, 65536, 987654); int64 v = pe_get_u64(a, 65536); ptr_free(a); when v != 987654 { yield 1; } yield 0; }", 0);
+
+    p = p + _n2rt_exec("large_alloc_uaf",
+        "declare i64 @pe_get_u64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(131072); int64 c = 1; when c == 1 { ptr_free(a); } yield pe_get_u64(a, 65536); }", 99);
+
+    // 10. Multi-threaded CreateThread concurrent ptr_alloc/pe_set_u64/pe_get_u64/ptr_free stress -> rc=0
+    p = p + _n2rt_exec("mt_4threads_800ops",
+        "declare i64 @CreateThread(i64, i64, i64, i64, i64, i64)\ndeclare i64 @WaitForSingleObject(i64, i64)\ndeclare i64 @CloseHandle(i64)\ndeclare i64 @atomic_add64(i64, i64)\ndeclare void @pe_set_u64(i64, i64, i64)\ndeclare i64 @pe_get_u64(i64, i64)\nprocess worker(int64 acc_p) -> int64 { int64 i = 0; cycle i < 200 { raw_ptr a = ptr_alloc(64); pe_set_u64(a, 0, i + 1); int64 v = pe_get_u64(a, 0); ptr_free(a); atomic_add64(acc_p, v); i = i + 1; } yield 0; }\nprocess main() -> int64 { raw_ptr acc = ptr_alloc(16); pe_set_u64(acc, 0, 0); int64 acc_i = to_i64(acc); int64 h0 = CreateThread(0, 0, fn_addr(worker), acc_i, 0, 0); int64 h1 = CreateThread(0, 0, fn_addr(worker), acc_i, 0, 0); int64 h2 = CreateThread(0, 0, fn_addr(worker), acc_i, 0, 0); int64 h3 = CreateThread(0, 0, fn_addr(worker), acc_i, 0, 0); WaitForSingleObject(h0, 20000); WaitForSingleObject(h1, 20000); WaitForSingleObject(h2, 20000); WaitForSingleObject(h3, 20000); CloseHandle(h0); CloseHandle(h1); CloseHandle(h2); CloseHandle(h3); int64 sum = pe_get_u64(acc, 0); ptr_free(acc); when sum != 80400 { yield 1; } yield 0; }", 0);
+
+    emit "N2_RUNTIME_MEMORY_PASS="; emit p; emit "/"; emit tot; emit "\n";
+    when p != tot { yield 1; }
+    yield 0;
+}

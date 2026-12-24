@@ -1,53 +1,129 @@
 // internal/qadav_native/rt_linux.ydv
-// Qadav Native Linux Runtime Engine (Zero CRT, Zero Libc)
-// Target Architecture: C-Free Bootstrap Milestone M10.9P
+// Qadav Native Linux x86-64 System V ABI Syscall Runtime & Code Emitters (M124.2)
+// Pure Qadav Source — Zero CRT, Zero Libc
+// NOTE: Linux x86-64 `syscall` uses RDI, RSI, RDX, R10, R8, R9 and RAX=nr; clobbers RCX and R11.
 
-declare i64 @rt_linux_sb(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
 
-process rt_linux_int_to_str⦅int64 val ⸴ int64 buf_ptr⦆ → int64 ⟦
-    when buf_ptr ≡ 0 ⟦
-        yield 0 ·
-    ⟧
-    int64 zero ↦ 0 ·
-    int64 one ↦ 1 ·
-    int64 ten ↦ 10 ·
-    int64 ascii_zero ↦ 48 ·
-    int64 ascii_minus ↦ 45 ·
-    when val ≡ 0 ⟦
-        rt_linux_sb⦅buf_ptr ⸴ ascii_zero⦆ ·
-        yield 1 ·
-    ⟧
-    int64 is_neg ↦ 0 ·
-    int64 uv ↦ val ·
-    when val ≺ 0 ⟦
-        is_neg ← 1 ·
-        uv ← zero ⊖ val ·
-    ⟧
-    int64 uv_copy ↦ uv ·
-    int64 digit_count ↦ 0 ·
-    cycle uv_copy ≻ 0 ⟦
-        uv_copy ← uv_copy ⊘ ten ·
-        digit_count ← digit_count ⊕ one ·
-    ⟧
-    when is_neg ≻ 0 ⟦
-        rt_linux_sb⦅buf_ptr ⸴ ascii_minus⦆ ·
-    ⟧
-    int64 offset ↦ is_neg ⊕ digit_count ·
-    offset ← offset ⊖ one ·
-    cycle uv ≻ 0 ⟦
-        int64 quot ↦ uv ⊘ ten ·
-        int64 prod ↦ quot ⊗ ten ·
-        int64 rem ↦ uv ⊖ prod ·
-        int64 dchar ↦ ascii_zero ⊕ rem ·
-        int64 dest ↦ buf_ptr ⊕ offset ·
-        rt_linux_sb⦅dest ⸴ dchar⦆ ·
-        offset ← offset ⊖ one ·
-        uv ← quot ·
-    ⟧
-    int64 total_len ↦ is_neg ⊕ digit_count ·
-    yield total_len ·
-⟧
+// Linux x86-64 syscall numbers (stable kernel ABI)
+process linux_sys_read_nr() -> int64 { yield 0; }
+process linux_sys_write_nr() -> int64 { yield 1; }
+process linux_sys_close_nr() -> int64 { yield 3; }
+process linux_sys_mmap_nr() -> int64 { yield 9; }
+process linux_sys_mprotect_nr() -> int64 { yield 10; }
+process linux_sys_munmap_nr() -> int64 { yield 11; }
+process linux_sys_fork_nr() -> int64 { yield 57; }
+process linux_sys_execve_nr() -> int64 { yield 59; }
+process linux_sys_exit_nr() -> int64 { yield 60; }
+process linux_sys_wait4_nr() -> int64 { yield 61; }
+process linux_sys_clock_gettime_nr() -> int64 { yield 228; }
+process linux_sys_openat_nr() -> int64 { yield 257; }
+process linux_sys_mkdirat_nr() -> int64 { yield 258; }
+process linux_sys_unlinkat_nr() -> int64 { yield 263; }
 
-process rt_linux_target_kind⦅int64 stub⦆ → int64 ⟦
-    yield 0 ·
-⟧
+// Linux constants
+process linux_at_fdcwd() -> int64 { yield 0 - 100; }
+process linux_mmap_flags_anon() -> int64 { yield 34; } // MAP_PRIVATE(0x02) | MAP_ANONYMOUS(0x20)
+
+// Emit: mov eax, nr (B8 <u32>); syscall (0F 05); ret (C3) -> 8 bytes (for 0..3 arg syscalls in RDI, RSI, RDX)
+process rt_linux_emit_syscall3(int64 buf, int64 p, int64 nr) -> int64 {
+    pe_set_byte(buf, p, 184);
+    pe_set_u32(buf, p + 1, nr);
+    pe_set_byte(buf, p + 5, 15);
+    pe_set_byte(buf, p + 6, 5);
+    pe_set_byte(buf, p + 7, 195);
+    yield p + 8;
+}
+
+// Emit: mov r10, rcx (49 89 CA); mov eax, nr (B8 <u32>); syscall (0F 05); ret (C3) -> 11 bytes (for 4..6 arg syscalls)
+process rt_linux_emit_syscall6(int64 buf, int64 p, int64 nr) -> int64 {
+    pe_set_byte(buf, p, 73);
+    pe_set_byte(buf, p + 1, 137);
+    pe_set_byte(buf, p + 2, 202);
+    pe_set_byte(buf, p + 3, 184);
+    pe_set_u32(buf, p + 4, nr);
+    pe_set_byte(buf, p + 8, 15);
+    pe_set_byte(buf, p + 9, 5);
+    pe_set_byte(buf, p + 10, 195);
+    yield p + 11;
+}
+
+// Emit Linux sys_exit(rdi)
+process rt_linux_emit_exit_stub(int64 buf, int64 p) -> int64 {
+    yield rt_linux_emit_syscall3(buf, p, 60);
+}
+
+// Emit Linux sys_write(rdi=fd, rsi=buf, rdx=len)
+process rt_linux_emit_write_stub(int64 buf, int64 p) -> int64 {
+    yield rt_linux_emit_syscall3(buf, p, 1);
+}
+
+// Emit Linux sys_read(rdi=fd, rsi=buf, rdx=len)
+process rt_linux_emit_read_stub(int64 buf, int64 p) -> int64 {
+    yield rt_linux_emit_syscall3(buf, p, 0);
+}
+
+// Emit Linux sys_mmap(rdi=addr, rsi=len, rdx=prot, r10=flags, r8=fd, r9=off)
+process rt_linux_emit_mmap_stub(int64 buf, int64 p) -> int64 {
+    yield rt_linux_emit_syscall6(buf, p, 9);
+}
+
+// Emit Linux sys_munmap(rdi=addr, rsi=len)
+process rt_linux_emit_munmap_stub(int64 buf, int64 p) -> int64 {
+    yield rt_linux_emit_syscall3(buf, p, 11);
+}
+
+// Emit Linux sys_mprotect(rdi=addr, rsi=len, rdx=prot)
+process rt_linux_emit_mprotect_stub(int64 buf, int64 p) -> int64 {
+    yield rt_linux_emit_syscall3(buf, p, 10);
+}
+
+// Emit Linux sys_openat(rdi=dirfd, rsi=path, rdx=flags, r10=mode)
+process rt_linux_emit_openat_stub(int64 buf, int64 p) -> int64 {
+    yield rt_linux_emit_syscall6(buf, p, 257);
+}
+
+// Emit Linux sys_close(rdi=fd)
+process rt_linux_emit_close_stub(int64 buf, int64 p) -> int64 {
+    yield rt_linux_emit_syscall3(buf, p, 3);
+}
+
+// Emit Linux sys_wait4(rdi=pid, rsi=wstatus, rdx=options, r10=rusage)
+process rt_linux_emit_wait4_stub(int64 buf, int64 p) -> int64 {
+    yield rt_linux_emit_syscall6(buf, p, 61);
+}
+
+process rt_linux_int_to_str(int64 val, int64 buf_ptr) -> int64 {
+    when buf_ptr == 0 { yield 0; }
+    when val == 0 {
+        pe_set_byte(buf_ptr, 0, 48);
+        yield 1;
+    }
+    int64 is_neg = 0;
+    int64 uv = val;
+    when val < 0 {
+        is_neg = 1;
+        uv = 0 - val;
+    }
+    int64 uv_copy = uv;
+    int64 digit_count = 0;
+    cycle uv_copy > 0 {
+        uv_copy = uv_copy / 10;
+        digit_count = digit_count + 1;
+    }
+    when is_neg > 0 { pe_set_byte(buf_ptr, 0, 45); }
+    int64 offset = is_neg + digit_count - 1;
+    cycle uv > 0 {
+        int64 quot = uv / 10;
+        int64 rem = uv - (quot * 10);
+        pe_set_byte(buf_ptr, offset, 48 + rem);
+        offset = offset - 1;
+        uv = quot;
+    }
+    yield is_neg + digit_count;
+}
+
+process rt_linux_target_kind(int64 stub) -> int64 {
+    yield 1;
+}

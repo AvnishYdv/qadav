@@ -1,0 +1,121 @@
+// tests/test_m123_lexer_arith.ydv
+// M123: Lexer Numeric Literals (.5, 1., 0x, 0b, malformed) & Arithmetic Safety (/0, %0, INT64_MIN/-1)
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+
+process _m123_write(text path, text content) -> int64 {
+    int64 h = CreateFileA(path, 1073741824, 0, 0, 2, 128, 0);
+    when h == 0 - 1 { yield 0 - 1; }
+    int64 len = 0;
+    cycle pe_get_byte(content, len) != 0 { len = len + 1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    int64 ok = WriteFile(h, content, len, wr, 0);
+    VirtualFree(wr, 0, 32768);
+    CloseHandle(h);
+    when ok == 0 { yield 0 - 1; }
+    yield 0;
+}
+
+process _m123_run(text cmd) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 ok = CreateProcessA(0, cmd, 0, 0, 0, 0, 0, 0, si, pi);
+    int64 ec = 0 - 98;
+    when ok != 0 {
+        int64 hp = pe_get_u64(pi, 0);
+        int64 ht = pe_get_u64(pi, 8);
+        WaitForSingleObject(hp, 20000);
+        int64 ecp = VirtualAlloc(0, 16, 12288, 4);
+        when GetExitCodeProcess(hp, ecp) != 0 { ec = pe_get_u64(ecp, 0); }
+        VirtualFree(ecp, 0, 32768);
+        CloseHandle(hp);
+        CloseHandle(ht);
+    }
+    VirtualFree(si, 0, 32768);
+    VirtualFree(pi, 0, 32768);
+    yield ec;
+}
+
+process _m123_chk(text name, text code, int64 want_rc) -> int64 {
+    text tmp = "bin\\_m123_chk.ydv";
+    when _m123_write(tmp, code) != 0 { emit "FAIL write "; emit name; emit "\n"; yield 0; }
+    int64 rc_leg = _m123_run("bin\\qyn_native.exe bin\\_m123_chk.ydv --legacy-only-ir --check");
+    int64 rc_ir = _m123_run("bin\\qyn_native.exe bin\\_m123_chk.ydv --check --ir-backend");
+    DeleteFileA(tmp);
+    when rc_leg != want_rc || rc_ir != want_rc {
+        emit "FAIL chk "; emit name; emit " leg="; emit rc_leg; emit " ir="; emit rc_ir; emit " want="; emit want_rc; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process _m123_exec(text name, text code, int64 want_run) -> int64 {
+    text tmp = "bin\\_m123_run.ydv";
+    text exe = "bin\\_m123_run2.exe";
+    when _m123_write(tmp, code) != 0 { emit "FAIL write "; emit name; emit "\n"; yield 0; }
+    int64 bld = _m123_run("bin\\qyn_native.exe bin\\_m123_run.ydv --ir-backend -o bin\\_m123_run2.exe");
+    int64 rc = 0 - 1;
+    when bld == 0 { rc = _m123_run("bin\\_m123_run2.exe"); }
+    DeleteFileA(tmp);
+    DeleteFileA(exe);
+    DeleteFileA("bin\\_m123_run2.exe.obj");
+    when bld != 0 || rc != want_run {
+        emit "FAIL exec "; emit name; emit " bld="; emit bld; emit " run="; emit rc; emit " want="; emit want_run; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process main() -> int64 {
+    int64 p = 0;
+    int64 tot = 10;
+
+    // 1. In-process: .5, 1., .25e2, 0xFF, 0b1101, range 1..5 preserved
+    float64 f1 = .5;
+    float64 f2 = 1.;
+    float64 f3 = .25e2;
+    int64 h1 = 0x10;
+    int64 h2 = 0XFF;
+    int64 b1 = 0b1010;
+    int64 b2 = 0B1101;
+    int64 rsum = 0;
+    for i in 1..5 { rsum = rsum + i; }
+    int64 imin = 0 - 9223372036854775807 - 1;
+    int64 neg1 = 0 - 1;
+    int64 qmin = imin / neg1;
+    int64 rmin = imin % neg1;
+    when f1 == 0.5 && f2 == 1.0 && f3 == 25.0 && h1 == 16 && h2 == 255 && b1 == 10 && b2 == 13 && rsum == 10 && qmin == imin && rmin == 0 {
+        p = p + 1;
+    } otherwise {
+        emit "FAIL in-proc lexer/arith\n";
+    }
+
+    // 2. Malformed numeric literals -> rc=1 (Legacy == IR)
+    p = p + _m123_chk("bad_hex_empty", "process main() -> int64 { int64 x = 0x; yield x; }\n", 1);
+    p = p + _m123_chk("bad_hex_alpha", "process main() -> int64 { int64 x = 0x1G; yield x; }\n", 1);
+    p = p + _m123_chk("bad_bin_empty", "process main() -> int64 { int64 x = 0b; yield x; }\n", 1);
+    p = p + _m123_chk("bad_bin_digit", "process main() -> int64 { int64 x = 0b102; yield x; }\n", 1);
+    p = p + _m123_chk("bad_exp_empty", "process main() -> int64 { float64 x = 1e; yield 0; }\n", 1);
+    p = p + _m123_chk("bad_ld_exp", "process main() -> int64 { float64 x = .5e+; yield 0; }\n", 1);
+
+    // 3. Controlled runtime traps on / 0 and % 0 -> rc=99
+    p = p + _m123_exec("trap_div_zero", "process main() -> int64 { int64 a = 10; int64 b = 0; yield a / b; }\n", 99);
+    p = p + _m123_exec("trap_mod_zero", "process main() -> int64 { int64 a = 10; int64 b = 0; yield a % b; }\n", 99);
+    p = p + _m123_exec("noopt_safe_div", "process main() -> int64 { int64 a = 84; int64 b = 2; yield a / b; }\n", 42);
+
+    emit "M123_LEX_ARITH_PASS="; emit p; emit "/"; emit tot; emit "\n";
+    when p != tot { yield 1; }
+    yield 0;
+}

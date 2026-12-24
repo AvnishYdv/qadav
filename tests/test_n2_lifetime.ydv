@@ -1,0 +1,153 @@
+// tests/test_n2_lifetime.ydv
+// N2.2 Lifetime & Dangling Reference Verification:
+// - Returning direct borrow (`yield borrow x`) rejected (code=34)
+// - Returning stored borrow var (`raw_ptr r = borrow x; yield r;`) rejected (code=34)
+// - Returning mutable borrow (`yield borrow_mut x`) rejected (code=34)
+// - Outer variable assigned inner-scope borrow rejected (code=34)
+// - Conditional branch outer variable assigned inner borrow rejected (code=34)
+// - Inner reborrow stored into outer borrow exceeding lifetime rejected (code=34)
+// - Outer variable assigned inner non-move heap alias rejected (code=34)
+// - Outer variable assigned inner `move` ownership ACCEPTED & freed cleanly
+// - Inner borrow of outer variable ACCEPTED (inner shorter than outer)
+// - Full parity: --legacy-only --check == --check --ir-backend
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+
+process _n2l_write(text path, text content) -> int64 {
+    int64 h = CreateFileA(path, 1073741824, 0, 0, 2, 128, 0);
+    when h == 0 - 1 { yield 0 - 1; }
+    int64 len = 0;
+    cycle pe_get_byte(content, len) != 0 { len = len + 1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    int64 ok = WriteFile(h, content, len, wr, 0);
+    VirtualFree(wr, 0, 32768);
+    CloseHandle(h);
+    when ok == 0 { yield 0 - 1; }
+    yield 0;
+}
+
+process _n2l_run(text cmd) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 ok = CreateProcessA(0, cmd, 0, 0, 0, 0, 0, 0, si, pi);
+    int64 ec = 0 - 98;
+    when ok != 0 {
+        int64 hp = pe_get_u64(pi, 0);
+        int64 ht = pe_get_u64(pi, 8);
+        WaitForSingleObject(hp, 20000);
+        int64 ecp = VirtualAlloc(0, 16, 12288, 4);
+        when GetExitCodeProcess(hp, ecp) != 0 { ec = pe_get_u64(ecp, 0); }
+        VirtualFree(ecp, 0, 32768);
+        CloseHandle(hp);
+        CloseHandle(ht);
+    }
+    VirtualFree(si, 0, 32768);
+    VirtualFree(pi, 0, 32768);
+    yield ec;
+}
+
+process _n2l_chk(text name, text code, int64 want_leg, int64 want_ir) -> int64 {
+    text tmp = "bin\\_n2l_tmp.ydv";
+    when _n2l_write(tmp, code) != 0 { emit "FAIL write "; emit name; emit "\n"; yield 0; }
+    int64 rc_leg = _n2l_run("bin\\qyn_native.exe bin\\_n2l_tmp.ydv -I stdlib --legacy-only --check");
+    int64 rc_ir = _n2l_run("bin\\qyn_native.exe bin\\_n2l_tmp.ydv -I stdlib --check --ir-backend");
+    DeleteFileA(tmp);
+    when rc_leg != want_leg || rc_ir != want_ir {
+        emit "FAIL chk "; emit name; emit " leg="; emit rc_leg; emit "/"; emit want_leg;
+        emit " ir="; emit rc_ir; emit "/"; emit want_ir; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process _n2l_exec_both(text name, text code, int64 want_run) -> int64 {
+    text tmp = "bin\\_n2l_run.ydv";
+    text exe1 = "bin\\_n2l_r1.exe";
+    text exe2 = "bin\\_n2l_r2.exe";
+    when _n2l_write(tmp, code) != 0 { emit "FAIL write "; emit name; emit "\n"; yield 0; }
+    int64 b1 = _n2l_run("bin\\qyn_native.exe bin\\_n2l_run.ydv -I stdlib --legacy-only -o bin\\_n2l_r1.exe");
+    int64 r1 = 0 - 1;
+    when b1 == 0 { r1 = _n2l_run("bin\\_n2l_r1.exe"); }
+    int64 b2 = _n2l_run("bin\\qyn_native.exe bin\\_n2l_run.ydv -I stdlib --ir-backend -o bin\\_n2l_r2.exe");
+    int64 r2 = 0 - 1;
+    when b2 == 0 { r2 = _n2l_run("bin\\_n2l_r2.exe"); }
+    DeleteFileA(tmp);
+    DeleteFileA(exe1);
+    DeleteFileA(exe2);
+    DeleteFileA("bin\\_n2l_r2.exe.obj");
+    when b1 != 0 || r1 != want_run || b2 != 0 || r2 != want_run {
+        emit "FAIL exec "; emit name; emit " leg="; emit b1; emit ":"; emit r1;
+        emit " ir="; emit b2; emit ":"; emit r2; emit " want="; emit want_run; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process main() -> int64 {
+    int64 pass = 0;
+
+    // 1. Returning direct borrow rejected (code=34)
+    pass = pass + _n2l_chk("yield_direct_borrow",
+        "process leak() -> raw_ptr { raw_ptr p = ptr_alloc(16); yield borrow p; }\nprocess main() -> int64 { raw_ptr r = leak(); yield 0; }\n", 34, 34);
+
+    // 2. Returning local borrow variable rejected (code=34)
+    pass = pass + _n2l_chk("yield_borrow_var",
+        "process leak() -> raw_ptr { raw_ptr p = ptr_alloc(16); raw_ptr r = borrow p; yield r; }\nprocess main() -> int64 { raw_ptr x = leak(); yield 0; }\n", 34, 34);
+
+    // 3. Returning mutable borrow rejected (code=34)
+    pass = pass + _n2l_chk("yield_borrow_mut",
+        "process leak() -> raw_ptr { raw_ptr p = ptr_alloc(16); yield borrow_mut p; }\nprocess main() -> int64 { raw_ptr x = leak(); yield 0; }\n", 34, 34);
+
+    // 4. Outer variable assigned inner-scope borrow in standalone block rejected (code=34)
+    pass = pass + _n2l_chk("outer_var_inner_borrow_block",
+        "process main() -> int64 { raw_ptr outer_r = 0; { raw_ptr inner_p = ptr_alloc(16); outer_r = borrow inner_p; } yield 0; }\n", 34, 34);
+
+    // 5. Outer variable assigned inner-scope borrow inside when-branch rejected (code=34)
+    pass = pass + _n2l_chk("outer_var_inner_borrow_when",
+        "process main() -> int64 { int64 x = 0; int64 outer_r = borrow x; when 1 == 1 { int64 inner = 77; outer_r = borrow inner; } yield outer_r; }\n", 34, 34);
+
+    // 6. Outer variable assigned inner reborrow exceeding lifetime rejected (code=34)
+    pass = pass + _n2l_chk("outer_var_inner_reborrow",
+        "process main() -> int64 {\n  raw_ptr p = ptr_alloc(16);\n  raw_ptr r_out = 0;\n  {\n    raw_ptr r1 = borrow p;\n    r_out = borrow r1;\n  }\n  ptr_free(p);\n  yield 0;\n}\n", 34, 34);
+
+    // 7. Outer variable assigned non-move inner heap alias rejected (code=34)
+    pass = pass + _n2l_chk("outer_var_inner_nonmove_alias",
+        "process main() -> int64 { raw_ptr outer_p = 0; { raw_ptr inner_p = ptr_alloc(16); outer_p = inner_p; } yield 0; }\n", 34, 34);
+
+    // 8. Outer variable assigned `move` ownership from inner scope ACCEPTED + freed cleanly
+    pass = pass + _n2l_exec_both("move_inner_to_outer_ok",
+        "declare i64 @pe_get_byte(i64, i64)\ndeclare void @pe_set_byte(i64, i64, i64)\nprocess main() -> int64 {\n  raw_ptr outer_p = 0;\n  {\n    raw_ptr inner_p = ptr_alloc(16);\n    pe_set_byte(inner_p, 0, 88);\n    outer_p = move inner_p;\n  }\n  int64 v = pe_get_byte(outer_p, 0);\n  ptr_free(outer_p);\n  yield v;\n}\n", 88);
+
+    // 9. Inner scope borrowing outer variable ACCEPTED (valid shorter lifetime) + nested scope isolation
+    pass = pass + _n2l_exec_both("inner_borrow_outer_ok",
+        "declare i64 @pe_get_byte(i64, i64)\ndeclare void @pe_set_byte(i64, i64, i64)\nprocess main() -> int64 {\n  int64 outer_x = 12;\n  raw_ptr outer_p = ptr_alloc(16);\n  pe_set_byte(outer_p, 0, 33);\n  int64 sum = 0;\n  {\n    int64 rx = borrow outer_x;\n    raw_ptr rp = borrow outer_p;\n    sum = rx + pe_get_byte(rp, 0);\n  }\n  {\n    raw_ptr mp = borrow_mut outer_p;\n    pe_set_byte(mp, 0, 44);\n    sum = sum + pe_get_byte(mp, 0);\n  }\n  ptr_free(outer_p);\n  yield sum;\n}\n", 89);
+
+    // 10. Accessing inner variable outside exited block rejected (code=4)
+    pass = pass + _n2l_chk("inner_var_out_of_scope",
+        "process main() -> int64 { { int64 tmp = 9; } yield tmp; }\n", 4, 4);
+
+    // 11. Same variable name in sequential sibling scopes with borrows works cleanly
+    pass = pass + _n2l_exec_both("sibling_scope_shadow_borrow",
+        "declare i64 @pe_get_byte(i64, i64)\ndeclare void @pe_set_byte(i64, i64, i64)\nprocess main() -> int64 {\n  raw_ptr p = ptr_alloc(16);\n  pe_set_byte(p, 0, 19);\n  int64 a = 0;\n  {\n    raw_ptr r = borrow p;\n    a = a + pe_get_byte(r, 0);\n  }\n  {\n    raw_ptr r = borrow_mut p;\n    pe_set_byte(r, 0, 21);\n    a = a + pe_get_byte(r, 0);\n  }\n  ptr_free(p);\n  yield a;\n}\n", 40);
+
+    // 12. Valid function returning owned heap allocation accepted while returning borrow rejected
+    pass = pass + _n2l_exec_both("return_owned_ok",
+        "declare i64 @pe_get_byte(i64, i64)\ndeclare void @pe_set_byte(i64, i64, i64)\nprocess mk() -> raw_ptr { raw_ptr q = ptr_alloc(16); pe_set_byte(q, 0, 64); yield q; }\nprocess main() -> int64 { raw_ptr p = mk(); int64 v = pe_get_byte(p, 0); ptr_free(p); yield v; }\n", 64);
+
+    emit "N2_LIFETIME_PASS="; emit pass; emit "/12\n";
+    when pass != 12 { yield 1; }
+    yield 0;
+}

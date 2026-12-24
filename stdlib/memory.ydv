@@ -107,32 +107,33 @@ process region_alloc⦅QRegion r ⸴ int64 size_bytes⦆ → int64 ⟦
 // Branchless single-block fast-path bump allocator (eligible for leaf inlining)
 process region_alloc_fast⦅QRegion r ⸴ int64 size_bytes⦆ → int64 ⟦
     int64 r_addr ↦ to_i64⦅r⦆ ·
-    when r_addr ≼ 0 ∨ size_bytes ≼ 0 ∨ size_bytes ≻ 1073741824 ∨ fast_get_u64⦅r ⸴ 48⦆ ≠ 0 ⟦ yield 0 · ⟧
-    int64 off ↦ fast_get_u64⦅r ⸴ 16⦆ ·
-    int64 cap ↦ fast_get_u64⦅r ⸴ 8⦆ ·
-    int64 base ↦ fast_get_u64⦅r ⸴ 0⦆ ·
+    when r_addr ≼ 0 ∨ size_bytes ≼ 0 ∨ size_bytes ≻ 1073741824 ∨ fast_get_u64⦅r_addr ⸴ 48⦆ ≠ 0 ⟦ yield 0 · ⟧
+    int64 off ↦ fast_get_u64⦅r_addr ⸴ 16⦆ ·
+    int64 cap ↦ fast_get_u64⦅r_addr ⸴ 8⦆ ·
+    int64 base ↦ fast_get_u64⦅r_addr ⸴ 0⦆ ·
     when base ≼ 0 ∨ cap ≼ 0 ∨ off ≺ 0 ⟦ yield 0 · ⟧
     int64 aligned_sz ↦ (size_bytes ⊕ 15) & (0 ⊖ 16) ·
     int64 next_off ↦ off ⊕ aligned_sz ·
     when next_off ≺ off ⟦ yield 0 · ⟧
     int64 mask ↦ (next_off ≻ cap) ⊖ 1 ·
-    fast_set_u64⦅r ⸴ 16 ⸴ off ^ ((next_off ^ off) & mask)⦆ ·
+    fast_set_u64⦅r_addr ⸴ 16 ⸴ off ^ ((next_off ^ off) & mask)⦆ ·
     yield (base ⊕ off) & mask ·
 ⟧
 
 // Branchless single-block leaf reset (eligible for ir_opt_leaf_save + inline + SROA)
 process region_reset⦅QRegion r⦆ → int64 ⟦
-    int64 is_f ↦ fast_get_u64⦅r ⸴ 48⦆ ·
-    int64 b_ptr ↦ fast_get_u64⦅r ⸴ 0⦆ ·
-    int64 cap ↦ fast_get_u64⦅r ⸴ 8⦆ ·
-    int64 off ↦ fast_get_u64⦅r ⸴ 16⦆ ·
-    int64 ac ↦ fast_get_u64⦅r ⸴ 32⦆ ·
-    int64 rc ↦ fast_get_u64⦅r ⸴ 40⦆ ·
+    int64 r_addr ↦ to_i64⦅r⦆ ·
+    int64 is_f ↦ fast_get_u64⦅r_addr ⸴ 48⦆ ·
+    int64 b_ptr ↦ fast_get_u64⦅r_addr ⸴ 0⦆ ·
+    int64 cap ↦ fast_get_u64⦅r_addr ⸴ 8⦆ ·
+    int64 off ↦ fast_get_u64⦅r_addr ⸴ 16⦆ ·
+    int64 ac ↦ fast_get_u64⦅r_addr ⸴ 32⦆ ·
+    int64 rc ↦ fast_get_u64⦅r_addr ⸴ 40⦆ ·
     int64 bad ↦ (is_f ≠ 0) | (b_ptr ≼ 0) | (cap ≼ 0) ·
     int64 keep_m ↦ 0 ⊖ bad ·
-    fast_set_u64⦅r ⸴ 16 ⸴ off & keep_m⦆ ·
-    fast_set_u64⦅r ⸴ 32 ⸴ ac & keep_m⦆ ·
-    fast_set_u64⦅r ⸴ 40 ⸴ rc ⊕ (1 ⊖ bad)⦆ ·
+    fast_set_u64⦅r_addr ⸴ 16 ⸴ off & keep_m⦆ ·
+    fast_set_u64⦅r_addr ⸴ 32 ⸴ ac & keep_m⦆ ·
+    fast_set_u64⦅r_addr ⸴ 40 ⸴ rc ⊕ (1 ⊖ bad)⦆ ·
     yield 0 ⊖ bad ·
 ⟧
 

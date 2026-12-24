@@ -1,0 +1,155 @@
+// tests/test_n2_bounds.ydv
+// N2.4 Logical Allocation Bounds & Pointer Provenance Verification:
+// - Compile-time constant OOB rejection (code=37, legacy==IR parity) across byte/u16/u32/u64/f64
+// - Spanning accesses, negative offsets, constant-folded offsets, & pointer arithmetic provenance (q = p + 12)
+// - Valid in-bounds & back-in-bounds arithmetic (q = p + 12; r = q - 4) -> bld=0, run=0
+// - Dynamic OOB, negative, spanning, arithmetic provenance, & INT64_MAX overflow -> runtime trap rc=99
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+
+process _n2bd_write(text path, text content) -> int64 {
+    int64 h = CreateFileA(path, 1073741824, 0, 0, 2, 128, 0);
+    when h == 0 - 1 { yield 0 - 1; }
+    int64 len = 0;
+    cycle pe_get_byte(content, len) != 0 { len = len + 1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    int64 ok = WriteFile(h, content, len, wr, 0);
+    VirtualFree(wr, 0, 32768);
+    CloseHandle(h);
+    when ok == 0 { yield 0 - 1; }
+    yield 0;
+}
+
+process _n2bd_run(text cmd) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 ok = CreateProcessA(0, cmd, 0, 0, 0, 0, 0, 0, si, pi);
+    int64 ec = 0 - 98;
+    when ok != 0 {
+        int64 hp = pe_get_u64(pi, 0);
+        int64 ht = pe_get_u64(pi, 8);
+        WaitForSingleObject(hp, 20000);
+        int64 ecp = VirtualAlloc(0, 16, 12288, 4);
+        when GetExitCodeProcess(hp, ecp) != 0 { ec = pe_get_u64(ecp, 0); }
+        VirtualFree(ecp, 0, 32768);
+        CloseHandle(hp);
+        CloseHandle(ht);
+    }
+    VirtualFree(si, 0, 32768);
+    VirtualFree(pi, 0, 32768);
+    yield ec;
+}
+
+process _n2bd_chk(text name, text code, int64 want_rc) -> int64 {
+    text tmp = "bin\\_n2bd_chk.ydv";
+    when _n2bd_write(tmp, code) != 0 { emit "FAIL write "; emit name; emit "\n"; yield 0; }
+    int64 rc_leg = _n2bd_run("bin\\qyn_native.exe bin\\_n2bd_chk.ydv -I stdlib --legacy-only --check");
+    int64 rc_ir = _n2bd_run("bin\\qyn_native.exe bin\\_n2bd_chk.ydv -I stdlib --check --ir-backend");
+    DeleteFileA(tmp);
+    when rc_leg != want_rc || rc_ir != want_rc {
+        emit "FAIL chk "; emit name; emit " leg="; emit rc_leg; emit " ir="; emit rc_ir; emit " want="; emit want_rc; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process _n2bd_exec(text name, text code, int64 want_run) -> int64 {
+    text tmp = "bin\\_n2bd_run.ydv";
+    text exe = "bin\\_n2bd_run.exe";
+    when _n2bd_write(tmp, code) != 0 { emit "FAIL write "; emit name; emit "\n"; yield 0; }
+    int64 bld = _n2bd_run("bin\\qyn_native.exe bin\\_n2bd_run.ydv -I stdlib -o bin\\_n2bd_run.exe");
+    int64 rc = 0 - 1;
+    when bld == 0 { rc = _n2bd_run("bin\\_n2bd_run.exe"); }
+    DeleteFileA(tmp);
+    DeleteFileA(exe);
+    DeleteFileA("bin\\_n2bd_run.exe.obj");
+    when bld != 0 || rc != want_run {
+        emit "FAIL exec "; emit name; emit " bld="; emit bld; emit " run="; emit rc; emit " want="; emit want_run; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process main() -> int64 {
+    int64 p = 0;
+    int64 tot = 20;
+
+    // Static compile-time constant OOB (code=37, legacy==IR parity)
+    p = p + _n2bd_chk("static_get_byte_100",
+        "declare i64 @pe_get_byte(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(16); int64 v = pe_get_byte(a, 100); ptr_free(a); yield v; }", 37);
+
+    p = p + _n2bd_chk("static_get_byte_16",
+        "declare i64 @pe_get_byte(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(16); int64 v = pe_get_byte(a, 16); ptr_free(a); yield v; }", 37);
+
+    p = p + _n2bd_chk("static_get_byte_neg1",
+        "declare i64 @pe_get_byte(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(16); int64 v = pe_get_byte(a, -1); ptr_free(a); yield v; }", 37);
+
+    p = p + _n2bd_chk("static_get_byte_0sub1",
+        "declare i64 @pe_get_byte(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(16); int64 v = pe_get_byte(a, 0 - 1); ptr_free(a); yield v; }", 37);
+
+    p = p + _n2bd_chk("static_set_byte_16",
+        "declare void @pe_set_byte(i64, i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(16); pe_set_byte(a, 16, 1); ptr_free(a); yield 0; }", 37);
+
+    p = p + _n2bd_chk("static_set_u16_span",
+        "declare void @pe_set_u16(i64, i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(16); pe_set_u16(a, 15, 1); ptr_free(a); yield 0; }", 37);
+
+    p = p + _n2bd_chk("static_set_u32_span",
+        "declare void @pe_set_u32(i64, i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(16); pe_set_u32(a, 13, 1); ptr_free(a); yield 0; }", 37);
+
+    p = p + _n2bd_chk("static_get_u64_span_12",
+        "declare i64 @pe_get_u64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(12); int64 v = pe_get_u64(a, 8); ptr_free(a); yield v; }", 37);
+
+    p = p + _n2bd_chk("static_set_u64_span_16",
+        "declare void @pe_set_u64(i64, i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(16); pe_set_u64(a, 12, 1); ptr_free(a); yield 0; }", 37);
+
+    p = p + _n2bd_chk("static_get_f64_span",
+        "declare f64 @pe_get_f64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(16); float64 f = pe_get_f64(a, 12); ptr_free(a); yield 0; }", 37);
+
+    p = p + _n2bd_chk("static_set_f64_span",
+        "declare void @pe_set_f64(i64, i64, f64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(16); pe_set_f64(a, 12, 1.5); ptr_free(a); yield 0; }", 37);
+
+    p = p + _n2bd_chk("static_ptr_arith_prov",
+        "declare i64 @pe_get_u64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(16); raw_ptr q = a + 12; int64 v = pe_get_u64(q, 0); ptr_free(a); yield v; }", 37);
+
+    p = p + _n2bd_chk("static_const_fold_off",
+        "declare i64 @pe_get_byte(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(16); int64 v = pe_get_byte(a, 8 + 8); ptr_free(a); yield v; }", 37);
+
+    // Valid exact boundary & arithmetic back-in-bounds -> rc=0
+    p = p + _n2bd_exec("valid_exact_bounds_and_arith",
+        "declare void @pe_set_byte(i64, i64, i64)\ndeclare i64 @pe_get_byte(i64, i64)\ndeclare void @pe_set_u64(i64, i64, i64)\ndeclare i64 @pe_get_u64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(16); pe_set_u64(a, 8, 123456); raw_ptr q = a + 12; raw_ptr r = q - 4; int64 v = pe_get_u64(r, 0); pe_set_byte(a, 15, 77); int64 b = pe_get_byte(a, 15); ptr_free(a); when v != 123456 || b != 77 { yield 1; } yield 0; }", 0);
+
+    // Dynamic OOB / negative / spanning / arithmetic provenance / overflow -> rc=99
+    p = p + _n2bd_exec("dyn_subpage_oob_100",
+        "declare i64 @pe_get_byte(i64, i64)\nprocess main() -> int64 { int64 n = 16; int64 off = 100; raw_ptr a = ptr_alloc(n); int64 v = pe_get_byte(a, off); ptr_free(a); yield v; }", 99);
+
+    p = p + _n2bd_exec("dyn_neg_offset",
+        "declare i64 @pe_get_byte(i64, i64)\nprocess main() -> int64 { int64 n = 16; int64 off = 0 - 1; raw_ptr a = ptr_alloc(n); int64 v = pe_get_byte(a, off); ptr_free(a); yield v; }", 99);
+
+    p = p + _n2bd_exec("dyn_span_u64_12",
+        "declare i64 @pe_get_u64(i64, i64)\nprocess main() -> int64 { int64 n = 12; int64 off = 8; raw_ptr a = ptr_alloc(n); int64 v = pe_get_u64(a, off); ptr_free(a); yield v; }", 99);
+
+    p = p + _n2bd_exec("dyn_span_set_u64_16",
+        "declare void @pe_set_u64(i64, i64, i64)\nprocess main() -> int64 { int64 n = 16; int64 off = 12; raw_ptr a = ptr_alloc(n); pe_set_u64(a, off, 1); ptr_free(a); yield 0; }", 99);
+
+    p = p + _n2bd_exec("dyn_ptr_arith_prov",
+        "declare i64 @pe_get_u64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(16); int64 k = 12; raw_ptr q = a + k; int64 off = 0; int64 v = pe_get_u64(q, off); ptr_free(a); yield v; }", 99);
+
+    p = p + _n2bd_exec("dyn_int64_max_overflow",
+        "declare i64 @pe_get_u64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(16); int64 huge = 9223372036854775800; int64 v = pe_get_u64(a, huge); ptr_free(a); yield v; }", 99);
+
+    emit "N2_BOUNDS_PASS="; emit p; emit "/"; emit tot; emit "\n";
+    when p != tot { yield 1; }
+    yield 0;
+}

@@ -1,0 +1,182 @@
+// tests/test_n2_borrowing.ydv
+// N2.2 Borrowing Verification:
+// - Multiple shared borrows allowed (variable + call arguments)
+// - Mutable borrow exclusive vs shared & mutable conflict (code=19)
+// - Move/free/mutate owner while borrowed rejected (code=33)
+// - Freeing borrowed reference directly rejected (code=33)
+// - borrow_mut on const binding rejected (code=17)
+// - Reborrow rules: shared->shared allowed, shared->mut rejected (code=19)
+// - Record field & array element mutation rejected when borrowed or through shared borrow
+// - Borrow released on block/when scope exit, reassignment, & sequential call args
+// - Full parity: --legacy-only --check == --check --ir-backend
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+
+process _n2b_write(text path, text content) -> int64 {
+    int64 h = CreateFileA(path, 1073741824, 0, 0, 2, 128, 0);
+    when h == 0 - 1 { yield 0 - 1; }
+    int64 len = 0;
+    cycle pe_get_byte(content, len) != 0 { len = len + 1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    int64 ok = WriteFile(h, content, len, wr, 0);
+    VirtualFree(wr, 0, 32768);
+    CloseHandle(h);
+    when ok == 0 { yield 0 - 1; }
+    yield 0;
+}
+
+process _n2b_run(text cmd) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 ok = CreateProcessA(0, cmd, 0, 0, 0, 0, 0, 0, si, pi);
+    int64 ec = 0 - 98;
+    when ok != 0 {
+        int64 hp = pe_get_u64(pi, 0);
+        int64 ht = pe_get_u64(pi, 8);
+        WaitForSingleObject(hp, 20000);
+        int64 ecp = VirtualAlloc(0, 16, 12288, 4);
+        when GetExitCodeProcess(hp, ecp) != 0 { ec = pe_get_u64(ecp, 0); }
+        VirtualFree(ecp, 0, 32768);
+        CloseHandle(hp);
+        CloseHandle(ht);
+    }
+    VirtualFree(si, 0, 32768);
+    VirtualFree(pi, 0, 32768);
+    yield ec;
+}
+
+process _n2b_chk(text name, text code, int64 want_leg, int64 want_ir) -> int64 {
+    text tmp = "bin\\_n2b_tmp.ydv";
+    when _n2b_write(tmp, code) != 0 { emit "FAIL write "; emit name; emit "\n"; yield 0; }
+    int64 rc_leg = _n2b_run("bin\\qyn_native.exe bin\\_n2b_tmp.ydv -I stdlib --legacy-only --check");
+    int64 rc_ir = _n2b_run("bin\\qyn_native.exe bin\\_n2b_tmp.ydv -I stdlib --check --ir-backend");
+    DeleteFileA(tmp);
+    when rc_leg != want_leg || rc_ir != want_ir {
+        emit "FAIL chk "; emit name; emit " leg="; emit rc_leg; emit "/"; emit want_leg;
+        emit " ir="; emit rc_ir; emit "/"; emit want_ir; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process _n2b_exec_both(text name, text code, int64 want_run) -> int64 {
+    text tmp = "bin\\_n2b_run.ydv";
+    text exe1 = "bin\\_n2b_r1.exe";
+    text exe2 = "bin\\_n2b_r2.exe";
+    when _n2b_write(tmp, code) != 0 { emit "FAIL write "; emit name; emit "\n"; yield 0; }
+    int64 b1 = _n2b_run("bin\\qyn_native.exe bin\\_n2b_run.ydv -I stdlib --legacy-only -o bin\\_n2b_r1.exe");
+    int64 r1 = 0 - 1;
+    when b1 == 0 { r1 = _n2b_run("bin\\_n2b_r1.exe"); }
+    int64 b2 = _n2b_run("bin\\qyn_native.exe bin\\_n2b_run.ydv -I stdlib --ir-backend -o bin\\_n2b_r2.exe");
+    int64 r2 = 0 - 1;
+    when b2 == 0 { r2 = _n2b_run("bin\\_n2b_r2.exe"); }
+    DeleteFileA(tmp);
+    DeleteFileA(exe1);
+    DeleteFileA(exe2);
+    DeleteFileA("bin\\_n2b_r2.exe.obj");
+    when b1 != 0 || r1 != want_run || b2 != 0 || r2 != want_run {
+        emit "FAIL exec "; emit name; emit " leg="; emit b1; emit ":"; emit r1;
+        emit " ir="; emit b2; emit ":"; emit r2; emit " want="; emit want_run; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process main() -> int64 {
+    int64 pass = 0;
+
+    // 1. Multiple shared variable borrows + sequential mutable borrow after scope release
+    pass = pass + _n2b_exec_both("shared_multi_and_scope_release",
+        "declare i64 @pe_get_byte(i64, i64)\ndeclare void @pe_set_byte(i64, i64, i64)\nprocess rd2(raw_ptr a, raw_ptr b) -> int64 { yield pe_get_byte(a, 0) + pe_get_byte(b, 0); }\nprocess main() -> int64 {\n  raw_ptr p = ptr_alloc(16);\n  pe_set_byte(p, 0, 21);\n  int64 s = 0;\n  {\n    raw_ptr r1 = borrow p;\n    raw_ptr r2 = borrow(p);\n    s = pe_get_byte(r1, 0) + pe_get_byte(r2, 0);\n  }\n  {\n    raw_ptr m = borrow_mut p;\n    pe_set_byte(m, 0, 30);\n  }\n  s = s + rd2(borrow p, borrow p);\n  ptr_free(p);\n  yield s;\n}\n", 102);
+
+    // 2. Shared vs mutable variable conflict -> code=19
+    pass = pass + _n2b_chk("shared_then_mut_var",
+        "process main() -> int64 { raw_ptr p = ptr_alloc(16); raw_ptr r = borrow p; raw_ptr m = borrow_mut p; ptr_free(p); yield 0; }\n", 19, 19);
+
+    // 3. Mutable vs shared variable conflict -> code=19
+    pass = pass + _n2b_chk("mut_then_shared_var",
+        "process main() -> int64 { raw_ptr p = ptr_alloc(16); raw_ptr m = borrow_mut p; raw_ptr r = borrow p; ptr_free(p); yield 0; }\n", 19, 19);
+
+    // 4. Double mutable borrow variable conflict -> code=19
+    pass = pass + _n2b_chk("double_mut_var",
+        "process main() -> int64 { raw_ptr p = ptr_alloc(16); raw_ptr m1 = borrow_mut p; raw_ptr m2 = borrow_mut(p); ptr_free(p); yield 0; }\n", 19, 19);
+
+    // 5. Same-call double mutable borrow conflict -> code=19
+    pass = pass + _n2b_chk("call_double_mut",
+        "process f(raw_ptr a, raw_ptr b) -> int64 { yield 0; }\nprocess main() -> int64 { raw_ptr p = ptr_alloc(16); int64 v = f(borrow_mut p, borrow_mut p); ptr_free(p); yield v; }\n", 19, 19);
+
+    // 6. Same-call shared + mutable borrow conflict -> code=19
+    pass = pass + _n2b_chk("call_shared_and_mut",
+        "process f(raw_ptr a, raw_ptr b) -> int64 { yield 0; }\nprocess main() -> int64 { raw_ptr p = ptr_alloc(16); int64 v = f(borrow p, borrow_mut p); ptr_free(p); yield v; }\n", 19, 19);
+
+    // 7. Sequential mutable calls allowed + reborrow shared->shared allowed
+    pass = pass + _n2b_exec_both("seq_mut_calls_and_reborrow",
+        "declare i64 @pe_get_byte(i64, i64)\ndeclare void @pe_set_byte(i64, i64, i64)\nprocess add1(raw_ptr m) -> int64 { int64 v = pe_get_byte(m, 0); pe_set_byte(m, 0, v + 5); yield v + 5; }\nprocess main() -> int64 {\n  raw_ptr p = ptr_alloc(16);\n  pe_set_byte(p, 0, 10);\n  int64 a = add1(borrow_mut p);\n  int64 b = add1(borrow_mut p);\n  int64 c = 0;\n  {\n    raw_ptr r1 = borrow p;\n    raw_ptr r2 = borrow r1;\n    c = pe_get_byte(r2, 0);\n  }\n  ptr_free(p);\n  yield a + b + c;\n}\n", 55);
+
+    // 8. Reborrow shared -> mut rejected (code=19)
+    pass = pass + _n2b_chk("reborrow_shared_to_mut",
+        "process main() -> int64 { raw_ptr p = ptr_alloc(16); raw_ptr r = borrow p; raw_ptr m = borrow_mut r; yield 0; }\n", 19, 19);
+
+    // 9. Move while borrowed rejected (code=33)
+    pass = pass + _n2b_chk("move_while_borrowed",
+        "process main() -> int64 { raw_ptr p = ptr_alloc(16); raw_ptr r = borrow p; raw_ptr q = move p; yield 0; }\n", 33, 33);
+
+    // 10. Move inside call while temporarily borrowed rejected (code=33)
+    pass = pass + _n2b_chk("call_borrow_and_move",
+        "process f(raw_ptr a, raw_ptr b) -> int64 { yield 0; }\nprocess main() -> int64 { raw_ptr p = ptr_alloc(16); int64 x = f(borrow p, move p); yield x; }\n", 33, 33);
+
+    // 11. ptr_free owner while borrowed rejected (code=33)
+    pass = pass + _n2b_chk("free_owner_while_borrowed",
+        "process main() -> int64 { raw_ptr p = ptr_alloc(16); raw_ptr r = borrow p; ptr_free(p); yield 0; }\n", 33, 33);
+
+    // 12. ptr_free on borrowed ref directly rejected (code=33)
+    pass = pass + _n2b_chk("free_borrowed_ref",
+        "process main() -> int64 { raw_ptr p = ptr_alloc(16); raw_ptr r = borrow p; ptr_free(r); yield 0; }\n", 33, 33);
+
+    // 13. Reassign owner while borrowed rejected (code=33)
+    pass = pass + _n2b_chk("mutate_scalar_while_borrowed",
+        "process main() -> int64 { int64 x = 5; int64 r = borrow x; x = 9; yield r; }\n", 33, 33);
+
+    // 14. borrow_mut of const binding rejected (code=17)
+    pass = pass + _n2b_chk("borrow_mut_const",
+        "process main() -> int64 { const int64 c = 42; int64 m = borrow_mut c; yield m; }\n", 17, 17);
+
+    // 15. shared borrow of const binding allowed
+    pass = pass + _n2b_exec_both("shared_borrow_const_ok",
+        "process main() -> int64 { const int64 c = 42; int64 r = borrow c; int64 v = r + 0; yield v; }\n", 42);
+
+    // 16. Borrow after when/otherwise block released cleanly
+    pass = pass + _n2b_exec_both("when_branch_borrow_release",
+        "declare i64 @pe_get_byte(i64, i64)\ndeclare void @pe_set_byte(i64, i64, i64)\nprocess main() -> int64 {\n  raw_ptr p = ptr_alloc(16);\n  pe_set_byte(p, 0, 7);\n  when 1 == 1 {\n    raw_ptr m = borrow_mut p;\n    pe_set_byte(m, 0, 12);\n  } otherwise {\n    raw_ptr r = borrow p;\n  }\n  int64 out = 0;\n  {\n    raw_ptr m2 = borrow_mut p;\n    out = pe_get_byte(m2, 0);\n  }\n  ptr_free(p);\n  yield out;\n}\n", 12);
+
+    // 17. Reassigning borrow variable unlocks previous owner so ptr_free succeeds
+    pass = pass + _n2b_exec_both("reassign_borrow_unlocks_owner",
+        "declare i64 @pe_get_byte(i64, i64)\ndeclare void @pe_set_byte(i64, i64, i64)\nprocess main() -> int64 {\n  raw_ptr p1 = ptr_alloc(16);\n  raw_ptr p2 = ptr_alloc(16);\n  pe_set_byte(p2, 0, 55);\n  raw_ptr r = borrow p1;\n  r = borrow p2;\n  ptr_free(p1);\n  int64 v = pe_get_byte(r, 0);\n  r = 0;\n  ptr_free(p2);\n  yield v;\n}\n", 55);
+
+    // 18. Mutating array / record through immutable shared borrow rejected (code=19) + while borrowed rejected (code=33)
+    pass = pass + _n2b_chk("arr_mut_while_borrowed",
+        "process main() -> int64 { array<int64> a = [1, 2]; array<int64> ra = borrow a; a[0] = 9; yield 0; }\n", 33, 33);
+    pass = pass + _n2b_chk("arr_mut_through_shared_borrow",
+        "process main() -> int64 { array<int64> a = [1, 2]; array<int64> ra = borrow a; ra[0] = 9; yield 0; }\n", 19, 19);
+    pass = pass + _n2b_chk("rec_mut_while_borrowed",
+        "record Pt { x = int64; }\nprocess main() -> int64 { Pt p = record_init Pt { x = 1 }; Pt rp = borrow p; p.x = 2; yield 0; }\n", 33, 33);
+    pass = pass + _n2b_chk("rec_mut_through_shared_borrow",
+        "record Pt { x = int64; }\nprocess main() -> int64 { Pt p = record_init Pt { x = 1 }; Pt rp = borrow p; rp.x = 2; yield 0; }\n", 19, 19);
+
+    emit "N2_BORROWING_PASS="; emit pass; emit "/21\n";
+    when pass != 21 { yield 1; }
+    yield 0;
+}

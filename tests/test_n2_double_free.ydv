@@ -1,0 +1,137 @@
+// tests/test_n2_double_free.ydv
+// N2.3 Double-Free & Invalid-Free Verification (Static + Runtime):
+// - Static direct double-free rejected at compile time (code=35, parity legacy==IR)
+// - Static free-after-move rejected at compile time (code=36, parity legacy==IR)
+// - Static invalid free of non-owning ptr rejected at compile time (code=36, parity)
+// - Dynamic conditional double-free traps at runtime (rc=99)
+// - Dynamic loop double-free traps at runtime (rc=99)
+// - Dynamic cross-function double-free & invalid/interior free traps at runtime (rc=99)
+// - ptr_free(0) & conditional null ptr_free(p) remain safe no-ops (rc=0)
+// - Valid alloc -> use -> free lifecycle exits 0
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+
+process _n2df_write(text path, text content) -> int64 {
+    int64 h = CreateFileA(path, 1073741824, 0, 0, 2, 128, 0);
+    when h == 0 - 1 { yield 0 - 1; }
+    int64 len = 0;
+    cycle pe_get_byte(content, len) != 0 { len = len + 1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    int64 ok = WriteFile(h, content, len, wr, 0);
+    VirtualFree(wr, 0, 32768);
+    CloseHandle(h);
+    when ok == 0 { yield 0 - 1; }
+    yield 0;
+}
+
+process _n2df_run(text cmd) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 ok = CreateProcessA(0, cmd, 0, 0, 0, 0, 0, 0, si, pi);
+    int64 ec = 0 - 98;
+    when ok != 0 {
+        int64 hp = pe_get_u64(pi, 0);
+        int64 ht = pe_get_u64(pi, 8);
+        WaitForSingleObject(hp, 20000);
+        int64 ecp = VirtualAlloc(0, 16, 12288, 4);
+        when GetExitCodeProcess(hp, ecp) != 0 { ec = pe_get_u64(ecp, 0); }
+        VirtualFree(ecp, 0, 32768);
+        CloseHandle(hp);
+        CloseHandle(ht);
+    }
+    VirtualFree(si, 0, 32768);
+    VirtualFree(pi, 0, 32768);
+    yield ec;
+}
+
+process _n2df_chk(text name, text code, int64 want_rc) -> int64 {
+    text tmp = "bin\\_n2df_chk.ydv";
+    when _n2df_write(tmp, code) != 0 { emit "FAIL write "; emit name; emit "\n"; yield 0; }
+    int64 rc_leg = _n2df_run("bin\\qyn_native.exe bin\\_n2df_chk.ydv -I stdlib --legacy-only --check");
+    int64 rc_ir = _n2df_run("bin\\qyn_native.exe bin\\_n2df_chk.ydv -I stdlib --check --ir-backend");
+    DeleteFileA(tmp);
+    when rc_leg != want_rc || rc_ir != want_rc {
+        emit "FAIL chk "; emit name; emit " leg="; emit rc_leg; emit " ir="; emit rc_ir; emit " want="; emit want_rc; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process _n2df_exec(text name, text code, int64 want_bld, int64 want_run) -> int64 {
+    text tmp = "bin\\_n2df_run.ydv";
+    text exe = "bin\\_n2df_run.exe";
+    when _n2df_write(tmp, code) != 0 { emit "FAIL write "; emit name; emit "\n"; yield 0; }
+    int64 bld = _n2df_run("bin\\qyn_native.exe bin\\_n2df_run.ydv -I stdlib -o bin\\_n2df_run.exe");
+    int64 rc = 0 - 1;
+    when bld == 0 { rc = _n2df_run("bin\\_n2df_run.exe"); }
+    DeleteFileA(tmp);
+    DeleteFileA(exe);
+    DeleteFileA("bin\\_n2df_run.exe.obj");
+    when bld != want_bld || (want_bld == 0 && rc != want_run) {
+        emit "FAIL exec "; emit name; emit " bld="; emit bld; emit "/"; emit want_bld;
+        emit " run="; emit rc; emit "/"; emit want_run; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process main() -> int64 {
+    int64 p = 0;
+    int64 tot = 10;
+
+    // 1. Static direct double-free (parity code=35)
+    p = p + _n2df_chk("static_direct_df",
+        "process main() -> int64 { raw_ptr a = ptr_alloc(32); ptr_free(a); ptr_free(a); yield 0; }", 35);
+
+    // 2. Static free after move (parity code=16)
+    p = p + _n2df_chk("static_free_moved",
+        "process main() -> int64 { raw_ptr a = ptr_alloc(32); raw_ptr b = move a; ptr_free(a); yield 0; }", 16);
+
+    // 3. Static invalid free of non-owning ptr (parity code=36)
+    p = p + _n2df_chk("static_invalid_free",
+        "process main() -> int64 { int64 x = 65536; raw_ptr a = to_raw_ptr(x); ptr_free(a); yield 0; }", 36);
+
+    // 4. Dynamic conditional double-free -> rc=99
+    p = p + _n2df_exec("dyn_cond_df",
+        "process main() -> int64 { raw_ptr a = ptr_alloc(32); int64 c = 1; when c == 1 { ptr_free(a); } ptr_free(a); yield 0; }", 0, 99);
+
+    // 5. Dynamic loop double-free -> rc=99
+    p = p + _n2df_exec("dyn_loop_df",
+        "process main() -> int64 { raw_ptr a = ptr_alloc(32); int64 i = 0; cycle i < 2 { ptr_free(a); i = i + 1; } yield 0; }", 0, 99);
+
+    // 6. Dynamic cross-function double-free -> rc=99
+    p = p + _n2df_exec("dyn_crossfn_df",
+        "process k(raw_ptr q) -> int64 { ptr_free(q); yield 0; }\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); raw_ptr b = a; k(b); ptr_free(a); yield 0; }", 0, 99);
+
+    // 7. Dynamic cross-function invalid unallocated free -> rc=99
+    p = p + _n2df_exec("dyn_invalid_unalloc",
+        "process k(raw_ptr q) -> int64 { ptr_free(q); yield 0; }\nprocess main() -> int64 { int64 x = 65536; raw_ptr q = to_raw_ptr(x); k(q); yield 0; }", 0, 99);
+
+    // 8. Dynamic interior free -> rc=99
+    p = p + _n2df_exec("dyn_interior_free",
+        "process k(raw_ptr q) -> int64 { ptr_free(q); yield 0; }\nprocess main() -> int64 { raw_ptr a = ptr_alloc(64); raw_ptr q = to_raw_ptr(to_i64(a) + 8); k(q); ptr_free(a); yield 0; }", 0, 99);
+
+    // 9. ptr_free(0) & null raw_ptr no-op -> rc=0
+    p = p + _n2df_exec("free_null_noop",
+        "process cond_free(int64 c) -> int64 { when c == 1 { raw_ptr a = ptr_alloc(16); ptr_free(a); } otherwise { raw_ptr z = 0; ptr_free(z); } yield 0; }\nprocess main() -> int64 { ptr_free(0); cond_free(0); cond_free(1); yield 0; }", 0, 0);
+
+    // 10. Valid alloc -> write -> read -> free -> second alloc -> free -> rc=0
+    p = p + _n2df_exec("valid_alloc_free_cycle",
+        "declare void @pe_set_u64(i64, i64, i64)\ndeclare i64 @pe_get_u64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); pe_set_u64(a, 0, 4242); int64 v = pe_get_u64(a, 0); ptr_free(a); raw_ptr b = ptr_alloc(64); pe_set_u64(b, 8, v + 1); int64 w = pe_get_u64(b, 8); ptr_free(b); when w != 4243 { yield 1; } yield 0; }", 0, 0);
+
+    emit "N2_DOUBLE_FREE_PASS="; emit p; emit "/"; emit tot; emit "\n";
+    when p != tot { yield 1; }
+    yield 0;
+}

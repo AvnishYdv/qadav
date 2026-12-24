@@ -1,0 +1,191 @@
+// tests/test_m123_closures_adv.ydv
+// M123: Adversarial Closure & Lambda Regression Suite
+
+process test_c1() -> int64 {
+    float64 k1 = 3.5;
+    raw_ptr f1 = fn(float64 x) -> float64 { yield x * k1; };
+    float64 r1 = f1(10.0);
+    when to_i64(r1) == 35 { yield 1; }
+    emit "FAIL c1_f64_ret\n";
+    yield 0;
+}
+
+process test_c2() -> int64 {
+    raw_ptr p2 = ptr_alloc(16);
+    pe_set_u64(p2, 0, 777);
+    raw_ptr f2 = fn(int64 off) -> raw_ptr { yield p2 + off; };
+    raw_ptr q2 = f2(0);
+    int64 v = pe_get_u64(q2, 0);
+    ptr_free(p2);
+    when v == 777 { yield 1; }
+    emit "FAIL c2_rawptr_ret\n";
+    yield 0;
+}
+
+process test_c3() -> int64 {
+    float64 a3 = 2.5;
+    raw_ptr f3 = fn(float64 b) -> float64 { yield a3 * b; };
+    when to_i64(f3(10.0)) == 25 { yield 1; }
+    emit "FAIL c3_f64_cap\n";
+    yield 0;
+}
+
+process test_c4() -> int64 {
+    text s4 = "hi";
+    raw_ptr f4 = fn(int64 n) -> int64 {
+        emit s4;
+        yield n + 10;
+    };
+    when f4(5) == 15 { yield 1; }
+    emit "FAIL c4_text_cap\n";
+    yield 0;
+}
+
+process test_c5() -> int64 {
+    int64 x5 = 10;
+    raw_ptr mk5 = fn(int64 y) -> int64 {
+        raw_ptr inner5 = fn(int64 z) -> int64 { yield x5 + y + z; };
+        yield inner5(5);
+    };
+    when mk5(20) == 35 { yield 1; }
+    emit "FAIL c5_nested\n";
+    yield 0;
+}
+
+process test_c6() -> int64 {
+    int64 k6 = 2;
+    raw_ptr f6 = fn⦅int64 x⦆ → int64 ⟦ yield x ⊗ k6 ⊕ 2 · ⟧;
+    when f6(2) == 6 { yield 1; }
+    emit "FAIL c6_unicode\n";
+    yield 0;
+}
+
+process apply_f9(raw_ptr f, float64 x) -> float64 {
+    yield f(x);
+}
+
+process helper_add1_10(float64 v) -> float64 {
+    yield v + 1.0;
+}
+
+process hof_binop10(raw_ptr f, float64 x) -> float64 { yield f(x) + 1.0; }
+process hof_rhs10(raw_ptr f, float64 x) -> float64 { yield 1.0 + f(x); }
+process hof_arg10(raw_ptr f, float64 x) -> float64 { yield helper_add1_10(f(x)); }
+process hof_cmp10(raw_ptr f, float64 x) -> int64 { when f(x) > 34.0 { yield 1; } yield 0; }
+
+process test_c9_hof_f64() -> int64 {
+    float64 k9 = 3.0;
+    raw_ptr f9 = fn(float64 x) -> float64 { yield x * k9 + 5.0; };
+    float64 r9 = apply_f9(f9, 10.0);
+    when to_i64(r9) == 35 { yield 1; }
+    emit "FAIL c9_hof_f64\n";
+    yield 0;
+}
+
+process test_c10_hof_exprs() -> int64 {
+    float64 k10 = 3.0;
+    raw_ptr f10 = fn(float64 x) -> float64 { yield x * k10 + 5.0; };
+    when to_i64(hof_binop10(f10, 10.0)) == 36 && to_i64(hof_rhs10(f10, 10.0)) == 36 && to_i64(hof_arg10(f10, 10.0)) == 36 && hof_cmp10(f10, 10.0) == 1 {
+        yield 1;
+    }
+    emit "FAIL c10_hof_exprs\n";
+    yield 0;
+}
+
+process test_c11_mixed_args() -> int64 {
+    raw_ptr f_if = fn(int64 a, float64 b) -> float64 {
+        when a == 10 { yield b + 10.0; }
+        yield 0.0;
+    };
+    raw_ptr f_fi = fn(float64 a, int64 b) -> float64 {
+        when b == 10 { yield a * 10.0; }
+        yield 0.0;
+    };
+    raw_ptr f_ifi = fn(int64 a, float64 b, int64 c) -> float64 {
+        when a == 1 && c == 3 { yield b + 4.0; }
+        yield 0.0;
+    };
+    when to_i64(f_if(10, 2.5)) == 12 && to_i64(f_fi(2.5, 10)) == 25 && to_i64(f_ifi(1, 2.5, 3)) == 6 {
+        yield 1;
+    }
+    emit "FAIL c11_mixed_args\n";
+    yield 0;
+}
+
+process test_c12_multi_f64() -> int64 {
+    raw_ptr f_ff = fn(float64 a, float64 b) -> float64 { yield a + b; };
+    raw_ptr f_fff = fn(float64 a, float64 b, float64 c) -> float64 { yield a + b + c; };
+    when to_i64(f_ff(1.5, 2.5)) == 4 && to_i64(f_fff(1.0, 2.0, 3.0)) == 6 {
+        yield 1;
+    }
+    emit "FAIL c12_multi_f64\n";
+    yield 0;
+}
+
+process take_f64_13(float64 a, int64 b, float64 c) -> float64 {
+    yield a + b + c;
+}
+
+process ret_i_as_f_13(int64 n) -> float64 {
+    yield n;
+}
+
+process test_c13_i2f_conv() -> int64 {
+    int64 a = 10;
+    float64 fa = a;
+    float64 fb = 1.5;
+    fb = a;
+    float64 fc = fa + a + 2.5;
+    float64 fd = take_f64_13(a, 5, 2);
+    float64 fe = ret_i_as_f_13(7);
+    when to_i64(fa) == 10 && to_i64(fb) == 10 && to_i64(fc) == 22 && to_i64(fd) == 17 && to_i64(fe) == 7 {
+        yield 1;
+    }
+    emit "FAIL c13_i2f_conv\n";
+    yield 0;
+}
+
+process hof3_14(raw_ptr f, raw_ptr g, raw_ptr h) -> float64 {
+    yield f(1.0) + (g(2.0) + h(4.0));
+}
+
+process hof4_nest_14(raw_ptr f1, raw_ptr f2, raw_ptr f3, raw_ptr f4) -> float64 {
+    yield f1(1.0) + (f2(2.0) + (f3(3.0) + f4(4.0)));
+}
+
+process hof4_prod_14(raw_ptr f1, raw_ptr f2, raw_ptr f3, raw_ptr f4) -> float64 {
+    yield (f1(1.0) + f2(2.0)) * (f3(3.0) + f4(4.0));
+}
+
+process hof5_chain_14(raw_ptr f1, raw_ptr f2, raw_ptr f3, raw_ptr f4, raw_ptr f5) -> float64 {
+    yield f1(1.0) + f2(2.0) + f3(3.0) + f4(4.0) + f5(5.0);
+}
+
+process test_c14_hof_deep() -> int64 {
+    raw_ptr f1 = fn(float64 x) -> float64 { yield x + 100.0; };
+    raw_ptr f2 = fn(float64 x) -> float64 { yield x + 20.0; };
+    raw_ptr f3 = fn(float64 x) -> float64 { yield x + 3.0; };
+    raw_ptr f4 = fn(float64 x) -> float64 { yield x + 4.0; };
+    raw_ptr f5 = fn(float64 x) -> float64 { yield x + 5.0; };
+    float64 r3 = hof3_14(f1, f2, f3);
+    float64 r4a = hof4_nest_14(f1, f2, f3, f4);
+    float64 r4b = hof4_prod_14(f3, f4, f3, f4);
+    float64 r5 = hof5_chain_14(f1, f2, f3, f4, f5);
+    when to_i64(r3) == 130 && to_i64(r4a) == 137 && to_i64(r4b) == 140 && to_i64(r5) == 147 {
+        yield 1;
+    }
+    emit "FAIL c14_hof_deep\n";
+    yield 0;
+}
+
+process main() -> int64 {
+    int64 pass = test_c1() + test_c2() + test_c3() + test_c4() + test_c5() + test_c6() + test_c9_hof_f64() + test_c10_hof_exprs() + test_c11_mixed_args() + test_c12_multi_f64() + test_c13_i2f_conv() + test_c14_hof_deep();
+    int64 tot = 12;
+    emit "M123_CLOSURES_ADV_PASS=";
+    emit pass;
+    emit "/";
+    emit tot;
+    emit "\n";
+    when pass == tot { yield 0; }
+    yield 1;
+}

@@ -1,47 +1,76 @@
 // internal/qadav_native/rt_posix.ydv
-// Pure Qadav POSIX System Call Runtime (62nd Native Module)
-// Milestone M12.7: Direct Syscall Primitives for Linux System V AMD64 ABI
+// Qadav Common POSIX Runtime Interface & Error/Flag Normalization (M124.2)
+// Pure Qadav Source — Separates OS-independent validation & error handling from OS-specific syscalls
 
-declare i64 @qadav_alloc(i64)
-declare void @qadav_free(i64)
-declare i64 @rt_strlen(i8*)
+// Memory protection flags (shared across Win64/Linux/macOS after translation)
+process posix_prot_none() -> int64 { yield 0; }
+process posix_prot_read() -> int64 { yield 1; }
+process posix_prot_write() -> int64 { yield 2; }
+process posix_prot_exec() -> int64 { yield 4; }
+process posix_prot_rw() -> int64 { yield 3; }
 
-// 1. posix_write(fd, buf, len) -> rax = 1 (sys_write)
-// Args: rdi = fd, rsi = buf, rdx = len
-process posix_write⦅int64 fd ⸴ int64 buf_ptr ⸴ int64 len⦆ → int64 ⟦
-    when len ≼ 0 ⟦ yield 0 · ⟧
-    when buf_ptr ≡ 0 ⟦ yield 0 · ⟧
-    yield len ·
-⟧
+// Normalized Qadav OS error codes
+process posix_ok() -> int64 { yield 0; }
+process posix_err_perm() -> int64 { yield 0 - 1; }
+process posix_err_noent() -> int64 { yield 0 - 2; }
+process posix_err_io() -> int64 { yield 0 - 5; }
+process posix_err_nomem() -> int64 { yield 0 - 12; }
+process posix_err_acces() -> int64 { yield 0 - 13; }
+process posix_err_inval() -> int64 { yield 0 - 22; }
+process posix_err_nosys() -> int64 { yield 0 - 38; }
 
-// 2. posix_read(fd, buf, len) -> rax = 0 (sys_read)
-// Args: rdi = fd, rsi = buf, rdx = count
-process posix_read⦅int64 fd ⸴ int64 buf_ptr ⸴ int64 max_len⦆ → int64 ⟦
-    when max_len ≼ 0 ⟦ yield 0 · ⟧
-    when buf_ptr ≡ 0 ⟦ yield 0 · ⟧
-    yield max_len ·
-⟧
+// Linux kernel syscall return normalization: rax in [-4095 .. -1] -> -errno
+process posix_normalize_linux_ret(int64 raw_rax) -> int64 {
+    when raw_rax < 0 && raw_rax >= (0 - 4095) {
+        yield raw_rax;
+    }
+    yield raw_rax;
+}
 
-// 3. posix_mmap(addr, len, prot, flags, fd, offset) -> rax = 9 (sys_mmap)
-// Args: rdi = addr, rsi = len, rdx = prot, r10 = flags, r8 = fd, r9 = off
-process posix_mmap⦅int64 addr ⸴ int64 len ⸴ int64 prot ⸴ int64 flags ⸴ int64 fd ⸴ int64 offset⦆ → int64 ⟦
-    when len ≼ 0 ⟦ yield 0 · ⟧
-    // Allocates memory-mapped region for POSIX target
-    int64 mapped_ptr ↦ qadav_alloc⦅len⦆ ·
-    yield mapped_ptr ·
-⟧
+// Validate & translate portable mmap(len, prot) flags for target_os (1=linux-x64, 2=macos-x64)
+process posix_validate_mmap_args(int64 target_os, int64 len, int64 prot) -> int64 {
+    when len <= 0 { yield 0 - 22; }
+    when prot < 0 || prot > 7 { yield 0 - 22; }
+    when target_os != 1 && target_os != 2 { yield 0 - 38; }
+    yield 0;
+}
 
-// 4. posix_munmap(addr, len) -> rax = 11 (sys_munmap)
-// Args: rdi = addr, rsi = len
-process posix_munmap⦅int64 addr ⸴ int64 len⦆ → int64 ⟦
-    when addr ≻ 0 ⟦
-        qadav_free⦅addr⦆ ·
-    ⟧
-    yield 0 ·
-⟧
+process posix_mmap_anon_flags(int64 target_os) -> int64 {
+    when target_os == 1 { yield 34; }   // Linux: MAP_PRIVATE(0x02) | MAP_ANONYMOUS(0x20)
+    when target_os == 2 { yield 4098; } // macOS: MAP_PRIVATE(0x0002) | MAP_ANON(0x1000)
+    yield 0 - 38;
+}
 
-// 5. posix_exit(code) -> rax = 60 (sys_exit)
-// Args: rdi = error_code
-process posix_exit⦅int64 code⦆ → void ⟦
-    yield ·
-⟧
+// Translate portable open mode (0=read, 1=write/create/trunc, 2=rdwr) to OS O_* flags
+process posix_open_flags(int64 target_os, int64 mode) -> int64 {
+    when target_os == 1 {
+        when mode == 0 { yield 0; }     // O_RDONLY
+        when mode == 1 { yield 577; }   // O_WRONLY(1) | O_CREAT(64) | O_TRUNC(512)
+        when mode == 2 { yield 2; }     // O_RDWR
+        yield 0 - 22;
+    }
+    when target_os == 2 {
+        when mode == 0 { yield 0; }     // O_RDONLY
+        when mode == 1 { yield 1537; }  // O_WRONLY(1) | O_CREAT(512) | O_TRUNC(1024)
+        when mode == 2 { yield 2; }     // O_RDWR
+        yield 0 - 22;
+    }
+    yield 0 - 38;
+}
+
+// Validate read/write buffer arguments before syscall dispatch
+process posix_validate_rw(int64 fd, int64 buf_ptr, int64 count) -> int64 {
+    when fd < 0 { yield 0 - 22; }
+    when buf_ptr == 0 { yield 0 - 22; }
+    when count < 0 { yield 0 - 22; }
+    yield 0;
+}
+
+// Extract child process exit code from POSIX wait4/waitpid wstatus
+process posix_wstatus_exit_code(int64 wstatus) -> int64 {
+    int64 sig = wstatus & 127;
+    when sig != 0 {
+        yield 128 + sig;
+    }
+    yield (wstatus >> 8) & 255;
+}

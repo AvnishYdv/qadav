@@ -1,0 +1,50 @@
+// tests/test_m123_closures.ydv
+// M123: Closures, Lambda Expressions, Variable Capture & Higher-Order Functions
+
+process apply_twice(raw_ptr f, int64 x) -> int64 {
+    int64 y = f(x);
+    yield f(y);
+}
+
+process make_adder(int64 base) -> raw_ptr {
+    raw_ptr add = fn(int64 x) -> int64 {
+        yield base + x;
+    };
+    yield add;
+}
+
+process main() -> int64 {
+    int64 pass = 0;
+    int64 tot = 5;
+
+    // 1. Zero-capture lambda
+    raw_ptr dbl = fn(int64 x) -> int64 {
+        yield x * 2;
+    };
+    when dbl(21) == 42 { pass = pass + 1; } otherwise { emit "FAIL zero-capture\n"; }
+
+    // 2. Multi-variable capture closure
+    int64 a = 10;
+    int64 b = 5;
+    raw_ptr lin = fn(int64 x) -> int64 {
+        yield (a * x) + b;
+    };
+    when lin(3) == 35 { pass = pass + 1; } otherwise { emit "FAIL multi-capture\n"; }
+
+    // 3. Returned closure outlives creator stack frame (heap environment)
+    raw_ptr add100 = make_adder(100);
+    when add100(23) == 123 { pass = pass + 1; } otherwise { emit "FAIL returned-closure\n"; }
+
+    // 4. Higher-order function receiving inline lambda
+    int64 r4 = apply_twice(fn(int64 v) -> int64 { yield v + 1; }, 40);
+    when r4 == 42 { pass = pass + 1; } otherwise { emit "FAIL higher-order\n"; }
+
+    // 5. Multiple independent closures with distinct captures
+    raw_ptr c1 = make_adder(7);
+    raw_ptr c2 = make_adder(19);
+    when c1(3) == 10 && c2(3) == 22 { pass = pass + 1; } otherwise { emit "FAIL multi-closure\n"; }
+
+    emit "M123_CLOSURES_PASS="; emit pass; emit "/"; emit tot; emit "\n";
+    when pass != tot { yield 1; }
+    yield 0;
+}

@@ -1,0 +1,136 @@
+// tests/test_n2_qregion_escape.ydv
+// N2.5 QRegion Indirect Escape Prevention, Post-Destroy/Reset Invalidation & Parity Verification
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+
+process _n2qr_write(text path, text content) -> int64 {
+    int64 h = CreateFileA(path, 1073741824, 0, 0, 2, 128, 0);
+    when h == 0 - 1 { yield 0 - 1; }
+    int64 len = 0;
+    cycle pe_get_byte(content, len) != 0 { len = len + 1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    int64 ok = WriteFile(h, content, len, wr, 0);
+    VirtualFree(wr, 0, 32768);
+    CloseHandle(h);
+    when ok == 0 { yield 0 - 1; }
+    yield 0;
+}
+
+process _n2qr_run(text cmd) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 ok = CreateProcessA(0, cmd, 0, 0, 0, 0, 0, 0, si, pi);
+    int64 ec = 0 - 98;
+    when ok != 0 {
+        int64 hp = pe_get_u64(pi, 0);
+        int64 ht = pe_get_u64(pi, 8);
+        WaitForSingleObject(hp, 20000);
+        int64 ecp = VirtualAlloc(0, 16, 12288, 4);
+        when GetExitCodeProcess(hp, ecp) != 0 { ec = pe_get_u64(ecp, 0); }
+        VirtualFree(ecp, 0, 32768);
+        CloseHandle(hp);
+        CloseHandle(ht);
+    }
+    VirtualFree(si, 0, 32768);
+    VirtualFree(pi, 0, 32768);
+    yield ec;
+}
+
+process _n2qr_chk(text name, text code, int64 want_rc) -> int64 {
+    text tmp = "bin\\_n2qr_chk.ydv";
+    when _n2qr_write(tmp, code) != 0 { emit "FAIL write "; emit name; emit "\n"; yield 0; }
+    int64 rc_leg = _n2qr_run("bin\\qyn_native.exe bin\\_n2qr_chk.ydv -I stdlib -I internal\\qadav_native --legacy-only-ir --check");
+    int64 rc_ir = _n2qr_run("bin\\qyn_native.exe bin\\_n2qr_chk.ydv -I stdlib -I internal\\qadav_native --check --ir-backend");
+    DeleteFileA(tmp);
+    when rc_leg != want_rc || rc_ir != want_rc {
+        emit "FAIL chk "; emit name; emit " leg="; emit rc_leg; emit " ir="; emit rc_ir; emit " want="; emit want_rc; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process _n2qr_exec(text name, text code, int64 want_run) -> int64 {
+    text tmp = "bin\\_n2qr_run.ydv";
+    text exe = "bin\\_n2qr_run.exe";
+    when _n2qr_write(tmp, code) != 0 { emit "FAIL write "; emit name; emit "\n"; yield 0; }
+    int64 bld = _n2qr_run("bin\\qyn_native.exe bin\\_n2qr_run.ydv -I stdlib -I internal\\qadav_native --ir-backend -o bin\\_n2qr_run.exe");
+    int64 rc = 0 - 1;
+    when bld == 0 { rc = _n2qr_run("bin\\_n2qr_run.exe"); }
+    DeleteFileA(tmp);
+    DeleteFileA(exe);
+    DeleteFileA("bin\\_n2qr_run.exe.obj");
+    when bld != 0 || rc != want_run {
+        emit "FAIL exec "; emit name; emit " bld="; emit bld; emit " run="; emit rc; emit " want="; emit want_run; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process main() -> int64 {
+    int64 p = 0;
+    int64 tot = 12;
+
+    // 1. Direct region_alloc escape (code=26)
+    p = p + _n2qr_chk("direct_region_alloc_escape",
+        "import memory;\nprocess f() -> int64 { QRegion r = region_new(1024); yield region_alloc(r, 16); }\nprocess main() -> int64 { yield 0; }\n", 26);
+
+    // 2. Indirect escape via to_raw_ptr(region_alloc(...)) (code=26)
+    p = p + _n2qr_chk("indirect_raw_ptr_escape",
+        "import memory;\nprocess f() -> raw_ptr { QRegion r = region_new(1024); raw_ptr q = to_raw_ptr(region_alloc(r, 16)); yield q; }\nprocess main() -> int64 { yield 0; }\n", 26);
+
+    // 3. Indirect escape via int64 alias (code=26)
+    p = p + _n2qr_chk("indirect_int64_alias_escape",
+        "import memory;\nprocess f() -> int64 { QRegion r = region_new(1024); int64 x = region_alloc(r, 16); yield x; }\nprocess main() -> int64 { yield 0; }\n", 26);
+
+    // 4. Indirect escape via record storage (code=26)
+    p = p + _n2qr_chk("indirect_record_escape",
+        "import memory;\nrecord Box { ptr = raw_ptr; }\nprocess f() -> Box { QRegion r = region_new(1024); raw_ptr q = to_raw_ptr(region_alloc(r, 16)); Box b = record_init Box { ptr = q }; yield b; }\nprocess main() -> int64 { yield 0; }\n", 26);
+
+    // 5. Indirect escape via array storage (code=26)
+    p = p + _n2qr_chk("indirect_array_escape",
+        "import memory;\nprocess f() -> array<raw_ptr> { QRegion r = region_new(1024); raw_ptr q = to_raw_ptr(region_alloc(r, 16)); array<raw_ptr> a = [q]; yield a; }\nprocess main() -> int64 { yield 0; }\n", 26);
+
+    // 6. Nested scope QRegion escape into outer pointer (code=26)
+    p = p + _n2qr_chk("nested_scope_qregion_escape",
+        "import memory;\nprocess main() -> int64 { raw_ptr out = 0; { QRegion r = region_new(1024); out = to_raw_ptr(region_alloc(r, 16)); } yield to_i64(out); }\n", 26);
+
+    // 7. Post-destroy derived pointer invalidation (code=34)
+    p = p + _n2qr_chk("post_destroy_ptr_invalidation",
+        "import memory;\ndeclare i64 @pe_get_byte(i64, i64)\nprocess main() -> int64 { QRegion r = region_new(1024); raw_ptr q = to_raw_ptr(region_alloc(r, 16)); region_destroy(r); int64 v = pe_get_byte(q, 0); yield v; }\n", 34);
+
+    // 8. Post-reset derived pointer invalidation (code=34)
+    p = p + _n2qr_chk("post_reset_ptr_invalidation",
+        "import memory;\ndeclare i64 @pe_get_byte(i64, i64)\nprocess main() -> int64 { QRegion r = region_new(1024); raw_ptr q = to_raw_ptr(region_alloc(r, 16)); region_reset(r); int64 v = pe_get_byte(q, 0); yield v; }\n", 34);
+
+    // 9. ptr_free on QRegion-derived pointer rejected (code=36)
+    p = p + _n2qr_chk("ptr_free_qregion_ptr_rejected",
+        "import memory;\nprocess main() -> int64 { QRegion r = region_new(1024); raw_ptr q = to_raw_ptr(region_alloc(r, 16)); ptr_free(q); region_destroy(r); yield 0; }\n", 36);
+
+    // 10. Valid parameter QRegion return allowed (code=0)
+    p = p + _n2qr_chk("param_qregion_return_ok",
+        "import memory;\nprocess alloc_in(QRegion r) -> int64 { yield region_alloc(r, 16); }\nprocess main() -> int64 { QRegion r = region_new(1024); int64 q = alloc_in(r); region_destroy(r); yield 0; }\n", 0);
+
+    // 11. Runtime: region_alloc_fast(destroyed_r, 16) == 0
+    p = p + _n2qr_exec("runtime_destroyed_alloc_fast_zero",
+        "import memory;\nprocess main() -> int64 { QRegion r = region_new(1024); int64 a1 = region_alloc_fast(r, 16); int64 c = 1; when c == 1 { region_destroy(r); } int64 a2 = region_alloc_fast(r, 16); when a1 == 0 || a2 != 0 { yield 1; } yield 0; }\n", 0);
+
+    // 12. Runtime: region_reset + re-alloc + destroy valid cycle
+    p = p + _n2qr_exec("runtime_region_reset_cycle_ok",
+        "import memory;\ndeclare void @pe_set_byte(i64, i64, i64)\ndeclare i64 @pe_get_byte(i64, i64)\nprocess main() -> int64 { QRegion r = region_new(1024); raw_ptr p1 = to_raw_ptr(region_alloc(r, 32)); pe_set_byte(p1, 0, 55); int64 v1 = pe_get_byte(p1, 0); region_reset(r); raw_ptr p2 = to_raw_ptr(region_alloc(r, 32)); pe_set_byte(p2, 0, 77); int64 v2 = pe_get_byte(p2, 0); region_destroy(r); when v1 != 55 || v2 != 77 { yield 1; } yield 0; }\n", 0);
+
+    emit "N2_QREGION_ESCAPE_PASS="; emit p; emit "/"; emit tot; emit "\n";
+    when p != tot { yield 1; }
+    yield 0;
+}

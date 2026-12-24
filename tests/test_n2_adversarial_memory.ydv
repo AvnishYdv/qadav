@@ -1,0 +1,135 @@
+// tests/test_n2_adversarial_memory.ydv
+// N2.6 Adversarial Memory-Safety Attack Suite (N2-M01..N2-M04)
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+
+process _n2a_write(text path, text content) -> int64 {
+    int64 h = CreateFileA(path, 1073741824, 0, 0, 2, 128, 0);
+    when h == 0 - 1 { yield 0 - 1; }
+    int64 len = 0;
+    cycle pe_get_byte(content, len) != 0 { len = len + 1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    int64 ok = WriteFile(h, content, len, wr, 0);
+    VirtualFree(wr, 0, 32768);
+    CloseHandle(h);
+    when ok == 0 { yield 0 - 1; }
+    yield 0;
+}
+
+process _n2a_run(text cmd) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 ok = CreateProcessA(0, cmd, 0, 0, 0, 0, 0, 0, si, pi);
+    int64 ec = 0 - 98;
+    when ok != 0 {
+        int64 hp = pe_get_u64(pi, 0);
+        int64 ht = pe_get_u64(pi, 8);
+        WaitForSingleObject(hp, 20000);
+        int64 ecp = VirtualAlloc(0, 16, 12288, 4);
+        when GetExitCodeProcess(hp, ecp) != 0 { ec = pe_get_u64(ecp, 0); }
+        VirtualFree(ecp, 0, 32768);
+        CloseHandle(hp);
+        CloseHandle(ht);
+    }
+    VirtualFree(si, 0, 32768);
+    VirtualFree(pi, 0, 32768);
+    yield ec;
+}
+
+process _n2a_chk(text name, text code, int64 want_rc) -> int64 {
+    text tmp = "bin\\_n2a_chk.ydv";
+    when _n2a_write(tmp, code) != 0 { emit "FAIL write "; emit name; emit "\n"; yield 0; }
+    int64 rc_leg = _n2a_run("bin\\qyn_native.exe bin\\_n2a_chk.ydv -I stdlib -I internal\\qadav_native --legacy-only-ir --check");
+    int64 rc_ir = _n2a_run("bin\\qyn_native.exe bin\\_n2a_chk.ydv -I stdlib -I internal\\qadav_native --check --ir-backend");
+    DeleteFileA(tmp);
+    when rc_leg != want_rc || rc_ir != want_rc {
+        emit "FAIL chk "; emit name; emit " leg="; emit rc_leg; emit " ir="; emit rc_ir; emit " want="; emit want_rc; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process _n2a_exec(text name, text code, int64 want_run) -> int64 {
+    text tmp = "bin\\_n2a_run.ydv";
+    text exe = "bin\\_n2a_run.exe";
+    when _n2a_write(tmp, code) != 0 { emit "FAIL write "; emit name; emit "\n"; yield 0; }
+    int64 bld = _n2a_run("bin\\qyn_native.exe bin\\_n2a_run.ydv -I stdlib -I internal\\qadav_native --ir-backend -o bin\\_n2a_run.exe");
+    int64 rc = 0 - 1;
+    when bld == 0 { rc = _n2a_run("bin\\_n2a_run.exe"); }
+    DeleteFileA(tmp);
+    DeleteFileA(exe);
+    DeleteFileA("bin\\_n2a_run.exe.obj");
+    when bld != 0 || rc != want_run {
+        emit "FAIL exec "; emit name; emit " bld="; emit bld; emit " run="; emit rc; emit " want="; emit want_run; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process main() -> int64 {
+    int64 p = 0;
+    int64 tot = 12;
+
+    // 1. ATK-01: Move while borrowed rejected (code=33)
+    p = p + _n2a_chk("atk_move_while_borrowed",
+        "process main() -> int64 { raw_ptr a = ptr_alloc(16); raw_ptr r = borrow a; raw_ptr b = move a; ptr_free(b); yield 0; }\n", 33);
+
+    // 2. ATK-02: Dangling inner-scope borrow escape (code=34)
+    p = p + _n2a_chk("atk_dangling_borrow_escape",
+        "process main() -> int64 { raw_ptr r = 0; { raw_ptr a = ptr_alloc(16); r = borrow a; ptr_free(a); } yield to_i64(r); }\n", 34);
+
+    // 3. ATK-03: Double-free across conditional both-branch free (code=35)
+    p = p + _n2a_chk("atk_both_branch_df",
+        "process main() -> int64 { raw_ptr a = ptr_alloc(16); int64 c = 1; when c == 1 { ptr_free(a); } otherwise { ptr_free(a); } ptr_free(a); yield 0; }\n", 35);
+
+    // 4. ATK-04: Free non-owning alias rejected (code=36)
+    p = p + _n2a_chk("atk_free_alias",
+        "process main() -> int64 { raw_ptr a = ptr_alloc(16); raw_ptr b = a; ptr_free(b); yield 0; }\n", 36);
+
+    // 5. ATK-05: Static spanning access pe_get_u64(ptr_alloc(16), 12) rejected (code=37)
+    p = p + _n2a_chk("atk_static_span_oob",
+        "declare i64 @pe_get_u64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(16); int64 v = pe_get_u64(a, 12); ptr_free(a); yield v; }\n", 37);
+
+    // 6. ATK-06: Dynamic sub-page OOB + spanning access -> rc=99
+    p = p + _n2a_exec("atk_dyn_subpage_oob",
+        "declare i64 @pe_get_byte(i64, i64)\nprocess main() -> int64 { int64 n = 16; int64 off = 100; raw_ptr a = ptr_alloc(n); int64 v = pe_get_byte(a, off); ptr_free(a); yield v; }\n", 99);
+
+    p = p + _n2a_exec("atk_dyn_span_oob",
+        "declare i64 @pe_get_u64(i64, i64)\nprocess main() -> int64 { int64 n = 16; int64 off = 12; raw_ptr a = ptr_alloc(n); int64 v = pe_get_u64(a, off); ptr_free(a); yield v; }\n", 99);
+
+    // 7. ATK-07: Dynamic UAF after conditional free -> rc=99
+    p = p + _n2a_exec("atk_dyn_uaf",
+        "declare i64 @pe_get_byte(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 c = 1; when c == 1 { ptr_free(a); } int64 v = pe_get_byte(a, 0); yield v; }\n", 99);
+
+    // 8. ATK-08: Dynamic double-free after conditional free -> rc=99
+    p = p + _n2a_exec("atk_dyn_double_free",
+        "process main() -> int64 { raw_ptr a = ptr_alloc(32); int64 c = 1; when c == 1 { ptr_free(a); } ptr_free(a); yield 0; }\n", 99);
+
+    // 9. ATK-09: Dynamic int64 overflow pointer offset -> rc=99
+    p = p + _n2a_exec("atk_dyn_int_overflow",
+        "declare i64 @pe_get_u64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(16); int64 off = 9223372036854775800; int64 v = pe_get_u64(a, off); ptr_free(a); yield v; }\n", 99);
+
+    // 10. ATK-10: QRegion escape via record & post-reset invalidation
+    p = p + _n2a_chk("atk_qregion_rec_escape",
+        "import memory;\nrecord RBox { p = raw_ptr; }\nprocess f() -> RBox { QRegion r = region_new(1024); raw_ptr q = to_raw_ptr(region_alloc(r, 16)); RBox b = record_init RBox { p = q }; yield b; }\nprocess main() -> int64 { yield 0; }\n", 26);
+
+    // 11. ATK-11: Valid ptr_free(0) no-op + clean cycle -> rc=0
+    p = p + _n2a_exec("atk_valid_free0_cycle",
+        "declare void @pe_set_byte(i64, i64, i64)\ndeclare i64 @pe_get_byte(i64, i64)\nprocess main() -> int64 { ptr_free(0); raw_ptr a = ptr_alloc(16); pe_set_byte(a, 15, 42); int64 v = pe_get_byte(a, 15); ptr_free(a); when v != 42 { yield 1; } yield 0; }\n", 0);
+
+    emit "N2_ADVERSARIAL_PASS="; emit p; emit "/"; emit tot; emit "\n";
+    when p != tot { yield 1; }
+    yield 0;
+}

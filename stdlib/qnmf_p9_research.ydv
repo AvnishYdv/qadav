@@ -10,27 +10,22 @@ declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @pe_get_u64(i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
 
-process _p9_alloc_f64(int64 n) -> array<float64> {
-    int64 cnt = n;
+process _p9_alloc_f64(int64 cnt) -> array<float64> {
     when cnt <= 0 { cnt = 1; }
-    int64 h = VirtualAlloc(0, 32, 12288, 4);
-    int64 d = VirtualAlloc(0, (cnt + 1) * 8, 12288, 4);
-    when h == 0 || d == 0 {
-        when h != 0 { VirtualFree(h, 0, 32768); }
-        when d != 0 { VirtualFree(d, 0, 32768); }
-        array<float64> emp = [];
-        yield emp;
+    array<float64> a = [];
+    int64 i = 0;
+    cycle i < cnt {
+        arr_push(a, 0.0);
+        i = i + 1;
     }
-    pe_set_u64(h, 0, d);
-    pe_set_u64(h, 8, cnt);
-    pe_set_u64(h, 16, cnt);
-    yield h;
+    yield a;
 }
 
 process _p9_free_arr(array<float64> a) -> int64 {
-    int64 d = pe_get_u64(a, 0);
+    int64 ha = to_i64(a);
+    int64 d = pe_get_u64(ha, 0);
     when d != 0 { VirtualFree(d, 0, 32768); }
-    VirtualFree(a, 0, 32768);
+    VirtualFree(ha, 0, 32768);
     yield 0;
 }
 
@@ -365,13 +360,8 @@ process amder_train_step(AmderNet net, array<float64> x, int64 target_cls, float
     int64 d = net.dim;
     int64 od = net.out_dim;
     array<float64> logits = _p9_alloc_f64(od);
-    int64 st_mem = VirtualAlloc(0, 64, 12288, 4);
-    pe_set_u64(st_mem, 0, st_mem + 32);
-    pe_set_u64(st_mem, 8, 2);
-    pe_set_u64(st_mem, 16, 2);
-    array<int64> st = st_mem;
+    array<int64> st = [0, 0];
     int64 _p = amder_forward(net, x, logits, st);
-    VirtualFree(st_mem, 0, 32768);
 
     // Cross-entropy / softmax gradient on W_out * hc
     float64 ml = logits[0];

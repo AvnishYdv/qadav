@@ -1,0 +1,175 @@
+// tests/test_n1_final_closure.ydv
+// Mission N1 Final Remediation Verification (B1-B6, REM-01, REM-03)
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @GetTickCount64()
+declare i64 @LoadLibraryA(i64)
+declare i64 @GetProcAddress(i64, i64)
+declare void @ExitProcess(i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare i64 @fn_addr(i64)
+declare i64 @call_ptr(i64, i64)
+
+process _n1f_inc(int64 x) -> int64 {
+    yield x + 1;
+}
+
+process _n1f_write(text path, text content) -> int64 {
+    int64 h = CreateFileA(path, 1073741824, 0, 0, 2, 128, 0);
+    when h == 0 - 1 { yield 0 - 1; }
+    int64 len = 0;
+    cycle pe_get_byte(content, len) != 0 { len = len + 1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    int64 ok = WriteFile(h, content, len, wr, 0);
+    VirtualFree(wr, 0, 32768);
+    CloseHandle(h);
+    when ok == 0 { yield 0 - 1; }
+    yield 0;
+}
+
+process _n1f_run(text cmd) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 ok = CreateProcessA(0, cmd, 0, 0, 0, 0, 0, 0, si, pi);
+    int64 ec = 0 - 98;
+    when ok != 0 {
+        int64 hp = pe_get_u64(pi, 0);
+        int64 ht = pe_get_u64(pi, 8);
+        WaitForSingleObject(hp, 20000);
+        int64 ecp = VirtualAlloc(0, 16, 12288, 4);
+        GetExitCodeProcess(hp, ecp);
+        ec = pe_get_u64(ecp, 0) & 4294967295;
+        VirtualFree(ecp, 0, 32768);
+        CloseHandle(hp);
+        CloseHandle(ht);
+    }
+    VirtualFree(si, 0, 32768);
+    VirtualFree(pi, 0, 32768);
+    yield ec;
+}
+
+process _n1f_chk(text name, text src, int64 want_chk, int64 want_ir) -> int64 {
+    when _n1f_write("_n1f_tmp.ydv", src) != 0 {
+        emit "FAIL write "; emit name; emit "\n";
+        yield 0;
+    }
+    int64 r_c = _n1f_run("bin\\qyn_native.exe _n1f_tmp.ydv --check");
+    int64 r_i = _n1f_run("bin\\qyn_native.exe _n1f_tmp.ydv --check --ir-backend");
+    DeleteFileA("_n1f_tmp.ydv");
+    when r_c != want_chk || r_i != want_ir {
+        emit "FAIL "; emit name; emit " chk="; emit r_c; emit " ir="; emit r_i; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process _n1f_run_md(text name, text src, int64 want_bld, int64 want_run) -> int64 {
+    when _n1f_write("_n1f_md.ydv", src) != 0 {
+        emit "FAIL write "; emit name; emit "\n";
+        yield 0;
+    }
+    int64 bld = _n1f_run("bin\\qyn_native.exe _n1f_md.ydv --ir-backend --mem-debug -o _n1f_md.exe");
+    int64 rc = 0 - 1;
+    when bld == 0 {
+        rc = _n1f_run("_n1f_md.exe");
+    }
+    DeleteFileA("_n1f_md.ydv");
+    DeleteFileA("_n1f_md.exe");
+    DeleteFileA("_n1f_md.exe.obj");
+    when bld != want_bld || (want_bld == 0 && rc != want_run) {
+        emit "FAIL md "; emit name; emit " bld="; emit bld; emit " rc="; emit rc; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process main() -> int64 {
+    int64 pass = 0;
+    int64 total = 0;
+
+    // 1. B1/B2 runtime + compile: valid raw_ptr comparisons & --mem-debug runtime traps
+    total = total + 1;
+    raw_ptr mp = ptr_alloc(32);
+    int64 b12_ok = 0;
+    when mp != 0 && (mp < 0) == 0 && (mp > 0) == 1 {
+        b12_ok = 1;
+    }
+    ptr_free(mp);
+    when b12_ok == 1 { pass = pass + 1; } otherwise { emit "FAIL B1/B2 in-proc ptr cmp\n"; }
+
+    total = total + 1; pass = pass + _n1f_run_md("B1_valid_ptr_lt0_md", "process main() -> int64 { raw_ptr p = ptr_alloc(16); int64 b = p < 0; ptr_free(p); yield b; }\n", 0, 0);
+    total = total + 1; pass = pass + _n1f_run_md("B2_null_deref_trap_md", "declare i64 @pe_get_byte(i64, i64)\nprocess main() -> int64 { raw_ptr p = 0; yield pe_get_byte(p, 0); }\n", 0, 99);
+    total = total + 1; pass = pass + _n1f_run_md("B2_neg_off_trap_md", "process main() -> int64 { raw_ptr p = ptr_alloc(8); raw_ptr q = p + (0 - 1); yield 0; }\n", 0, 99);
+    total = total + 1; pass = pass + _n1f_chk("B1_neg_ptr_lt_123", "process main() -> int64 { raw_ptr p = 0; int64 b = p < 123; yield b; }\n", 10, 10);
+    total = total + 1; pass = pass + _n1f_chk("B1_neg_ptr_lt_str", "process main() -> int64 { raw_ptr p = 0; int64 b = p < \"a\"; yield b; }\n", 10, 10);
+
+    // 2. B3: array<raw_ptr> [0, m], [m, 0], [0, 0], nested [[0, m], [m, 0]], index, arr_push + negatives
+    total = total + 1;
+    raw_ptr m = ptr_alloc(16);
+    array<raw_ptr> a_0m = [0, m];
+    array<raw_ptr> a_m0 = [m, 0];
+    array<raw_ptr> a_00 = [0, 0];
+    array<array<raw_ptr>> aa = [[0, m], [m, 0]];
+    a_m0[0] = 0;
+    arr_push(a_0m, 0);
+    when arr_len(a_0m) == 3 && a_m0[0] == 0 && a_00[1] == 0 && arr_len(aa) == 2 {
+        pass = pass + 1;
+    } otherwise {
+        emit "FAIL B3 runtime array<raw_ptr>\n";
+    }
+    ptr_free(m);
+
+    total = total + 1; pass = pass + _n1f_chk("B3_neg_12", "process main() -> int64 { array<raw_ptr> a = [1, 2]; yield 0; }\n", 10, 10);
+    total = total + 1; pass = pass + _n1f_chk("B3_neg_123_m", "process main() -> int64 { raw_ptr m = ptr_alloc(8); array<raw_ptr> a = [123, m]; ptr_free(m); yield 0; }\n", 10, 10);
+    total = total + 1; pass = pass + _n1f_chk("B3_neg_0_m_123", "process main() -> int64 { raw_ptr m = ptr_alloc(8); array<raw_ptr> a = [0, m, 123]; ptr_free(m); yield 0; }\n", 10, 10);
+    total = total + 1; pass = pass + _n1f_chk("B3_neg_idx_123", "process main() -> int64 { raw_ptr m = ptr_alloc(8); array<raw_ptr> a = [m]; a[0] = 123; ptr_free(m); yield 0; }\n", 10, 10);
+    total = total + 1; pass = pass + _n1f_chk("B3_neg_push_123", "process main() -> int64 { raw_ptr m = ptr_alloc(8); array<raw_ptr> a = [m]; arr_push(a, 123); ptr_free(m); yield 0; }\n", 10, 10);
+
+    // 3. B4: Legacy path & --check / --check --ir-backend parity
+    total = total + 1; pass = pass + _n1f_chk("B4_T30_rc_ptr123", "process main() -> int64 { reasoning_chain rc { int64 v = 1; } raw_ptr p = 123; yield 0; }\n", 10, 10);
+    total = total + 1; pass = pass + _n1f_chk("B4_T32_rc_call_f123", "process f(text s) -> int64 { yield 0; }\nprocess main() -> int64 { reasoning_chain rc { int64 v = 1; } yield f(123); }\n", 10, 10);
+    total = total + 1; pass = pass + _n1f_chk("B4_rc_fwd_f123", "process main() -> int64 { reasoning_chain rc { int64 v = 1; } yield f(123); }\nprocess f(text s) -> int64 { yield 0; }\n", 10, 10);
+    total = total + 1; pass = pass + _n1f_chk("B4_rc_valid", "process main() -> int64 { reasoning_chain rc { int64 v = 1; } yield 0; }\n", 0, 24);
+
+    // 4. B5: call_ptr signature validation & GetProcAddress dynamic vs static fn_addr
+    total = total + 1;
+    int64 fp_i = fn_addr(_n1f_inc);
+    raw_ptr fp_r = to_raw_ptr(fp_i);
+    int64 k32 = LoadLibraryA("kernel32.dll");
+    int64 p_gtc = GetProcAddress(k32, "GetTickCount64");
+    when call_ptr(fp_i, 41) == 42 && call_ptr(fp_r, 99) == 100 && p_gtc != 0 {
+        pass = pass + 1;
+    } otherwise {
+        emit "FAIL B5 in-proc call_ptr/GPA\n";
+    }
+    total = total + 1; pass = pass + _n1f_chk("B5_T18_direct_str", "declare i64 @fn_addr(i64)\ndeclare i64 @call_ptr(i64, i64)\nprocess inc(int64 x) -> int64 { yield x + 1; }\nprocess main() -> int64 { yield call_ptr(fn_addr(inc), \"str\"); }\n", 10, 10);
+    total = total + 1; pass = pass + _n1f_chk("B5_T18_local_str", "declare i64 @fn_addr(i64)\ndeclare i64 @call_ptr(i64, i64)\nprocess inc(int64 x) -> int64 { yield x + 1; }\nprocess main() -> int64 { raw_ptr fp = to_raw_ptr(fn_addr(inc)); yield call_ptr(fp, \"str\"); }\n", 10, 10);
+    total = total + 1; pass = pass + _n1f_chk("B5_T19_f64", "declare i64 @fn_addr(i64)\ndeclare i64 @call_ptr(i64, i64)\nprocess inc(int64 x) -> int64 { yield x + 1; }\nprocess main() -> int64 { yield call_ptr(fn_addr(inc), 3.14); }\n", 10, 10);
+    total = total + 1; pass = pass + _n1f_chk("B5_null_target", "declare i64 @call_ptr(i64, i64)\nprocess main() -> int64 { yield call_ptr(0, 1); }\n", 10, 10);
+    total = total + 1; pass = pass + _n1f_chk("B5_arity_mismatch", "declare i64 @fn_addr(i64)\ndeclare i64 @call_ptr(i64, i64)\nprocess inc(int64 x) -> int64 { yield x + 1; }\nprocess main() -> int64 { yield call_ptr(fn_addr(inc)); }\n", 5, 5);
+    total = total + 1; pass = pass + _n1f_chk("B5_ret_mismatch", "declare i64 @fn_addr(i64)\ndeclare i64 @call_ptr(i64, i64)\nprocess inc(int64 x) -> int64 { yield x + 1; }\nprocess main() -> int64 { text s = call_ptr(fn_addr(inc), 1); yield 0; }\n", 10, 10);
+    total = total + 1; pass = pass + _n1f_chk("B5_dyn_f64_reject", "declare i64 @LoadLibraryA(i64)\ndeclare i64 @GetProcAddress(i64, i64)\ndeclare i64 @call_ptr(i64, i64)\nprocess main() -> int64 { int64 k = LoadLibraryA(\"kernel32.dll\"); int64 p = GetProcAddress(k, \"Sleep\"); yield call_ptr(p, 3.14); }\n", 10, 10);
+
+    // 5. B6: Win32 FFI strict arity + param kind checks
+    total = total + 1; pass = pass + _n1f_chk("B6_T33_ExitStr", "declare void @ExitProcess(i64)\nprocess main() -> int64 { ExitProcess(\"abc\"); yield 0; }\n", 10, 10);
+    total = total + 1; pass = pass + _n1f_chk("B6_M16_VAllocBad", "declare i64 @VirtualAlloc(i64, i64, i64, i64)\nprocess main() -> int64 { int64 x = VirtualAlloc(0, \"bad\", 12288, 4); yield 0; }\n", 10, 10);
+    total = total + 1; pass = pass + _n1f_chk("B6_SleepStr", "declare void @Sleep(i64)\nprocess main() -> int64 { Sleep(\"abc\"); yield 0; }\n", 10, 10);
+    total = total + 1; pass = pass + _n1f_chk("B6_CloseStr", "declare i64 @CloseHandle(i64)\nprocess main() -> int64 { CloseHandle(\"abc\"); yield 0; }\n", 10, 10);
+    total = total + 1; pass = pass + _n1f_chk("B6_ExitPtr", "declare void @ExitProcess(i64)\nprocess main() -> int64 { raw_ptr m = ptr_alloc(8); ExitProcess(m); yield 0; }\n", 10, 10);
+    total = total + 1; pass = pass + _n1f_chk("B6_SleepArity", "declare void @Sleep(i64)\nprocess main() -> int64 { Sleep(); yield 0; }\n", 5, 5);
+
+    emit "N1_FINAL_CLOSURE_PASS="; emit pass; emit "/"; emit total; emit "\n";
+    when pass == total { yield 0; }
+    yield 1;
+}

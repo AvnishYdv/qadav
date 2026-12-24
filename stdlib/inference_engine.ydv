@@ -60,7 +60,8 @@ process _ie_quantize_f64_to_i8⦅array<float64> src ⸴ int64 n ⸴ int64 dst_by
 process _ie_read_i8_f64⦅int64 buf ⸴ int64 idx⦆ → float64 ⟦
     int64 b ↦ pe_get_byte⦅buf ⸴ idx⦆ ·
     when b ≻ 127 ⟦ b ← b ⊖ 256 · ⟧
-    yield b ⊗ 1.0 ·
+    float64 bf ↦ b ·
+    yield bf ·
 ⟧
 
 process _ie_err_q8_mlp⦅int64 err_code⦆ → LowCostQ8MLP ⟦
@@ -193,7 +194,7 @@ process ie_save_q8_ckpt⦅LowCostQ8MLP qm ⸴ text path⦆ → int64 ⟦
     cycle i ≺ n1 ⟦ pe_set_byte⦅buf ⸴ 16 ⊕ i ⸴ pe_get_byte⦅qm.q_w1 ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
     i ← 0 ·
     cycle i ≺ n2 ⟦ pe_set_byte⦅buf ⸴ 16 ⊕ n1 ⊕ i ⸴ pe_get_byte⦅qm.q_w2 ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
-    int64 h ↦ CreateFileA⦅path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    int64 h ↦ CreateFileA⦅to_i64⦅text_to_raw_ptr⦅path⦆⦆ ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ 0 ⊖ 1 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 1 · ⟧
     int64 bw ↦ VirtualAlloc⦅0 ⸴ 8 ⸴ 12288 ⸴ 4⦆ ·
     int64 ok ↦ WriteFile⦅h ⸴ buf ⸴ tot ⸴ bw ⸴ 0⦆ ·
@@ -245,7 +246,7 @@ process _ie_write_f64_at⦅int64 buf ⸴ int64 off ⸴ float64 val⦆ → int64 
         i ← i ⊕ 1 ·
     ⟧
     VirtualFree⦅dp ⸴ 0 ⸴ 32768⦆ ·
-    VirtualFree⦅tmp ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅to_i64⦅tmp⦆ ⸴ 0 ⸴ 32768⦆ ·
     yield 0 ·
 ⟧
 
@@ -259,7 +260,7 @@ process _ie_read_f64_at⦅int64 buf ⸴ int64 off⦆ → float64 ⟦
     ⟧
     float64 res ↦ tmp[0] ·
     VirtualFree⦅dp ⸴ 0 ⸴ 32768⦆ ·
-    VirtualFree⦅tmp ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅to_i64⦅tmp⦆ ⸴ 0 ⸴ 32768⦆ ·
     yield res ·
 ⟧
 
@@ -341,7 +342,7 @@ process ie_save_q8_full_ckpt⦅LowCostQ8MLP qm ⸴ text path⦆ → int64 ⟦
         yield 0 ⊖ 2 ·
     ⟧
 
-    int64 h ↦ CreateFileA⦅path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
+    int64 h ↦ CreateFileA⦅to_i64⦅text_to_raw_ptr⦅path⦆⦆ ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ 0 ⊖ 1 ⟦
         DeleteFileA⦅tpath⦆ ·
         VirtualFree⦅bw ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅tpath ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
@@ -361,7 +362,7 @@ process ie_save_q8_full_ckpt⦅LowCostQ8MLP qm ⸴ text path⦆ → int64 ⟦
 
 // Returns valid LowCostQ8MLP on success, or LowCostQ8MLP with in_dim <= 0 (error code: -1 IO, -2 magic/ver/scale, -3 trunc/bounds, -4 checksum, -9 OOM)
 process ie_load_q8_full_ckpt⦅text path⦆ → LowCostQ8MLP ⟦
-    int64 h ↦ CreateFileA⦅path ⸴ 2147483648 ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    int64 h ↦ CreateFileA⦅to_i64⦅text_to_raw_ptr⦅path⦆⦆ ⸴ 2147483648 ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ 0 ⊖ 1 ⟦ yield _ie_err_q8_mlp⦅0 ⊖ 1⦆ · ⟧
     int64 fsz ↦ GetFileSize⦅h ⸴ 0⦆ ·
     when fsz ≺ 64 ∨ fsz ≻ 1048576 ⟦ CloseHandle⦅h⦆ · yield _ie_err_q8_mlp⦅0 ⊖ 3⦆ · ⟧
@@ -535,7 +536,8 @@ process ie_accum_microbatch⦅NativeMLP m ⸴ GradAccumState ga ⸴ array<float6
 
 process ie_accum_step⦅NativeMLP m ⸴ GradAccumState ga ⸴ float64 lr⦆ → int64 ⟦
     when ga.accum_cnt ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
-    float64 inv_k ↦ lr ⊘ (ga.accum_cnt ⊗ 1.0) ·
+    float64 ac_f ↦ ga.accum_cnt ·
+    float64 inv_k ↦ lr ⊘ ac_f ·
     array<float64> w1 ↦ m.w1 · array<float64> b1 ↦ m.b1 ·
     array<float64> w2 ↦ m.w2 · array<float64> b2 ↦ m.b2 ·
     array<float64> dw1 ↦ ga.dw1 · array<float64> db1 ↦ ga.db1 ·

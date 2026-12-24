@@ -1,0 +1,181 @@
+// tests/test_n2_ownership.ydv
+// N2.1 Ownership Foundation Verification:
+// - unique owner ptr_alloc, move transfer, UAM (code=16)
+// - copy alias (non-owning), invalid free of non-owner / interior / text / literal (code=36)
+// - double free (code=35), UAF on owner & stale alias (code=34)
+// - ptr_free(0) safe no-op, conditional branch merge + early yield restore
+// - ownership return from process, reassignment after free, const error (code=17)
+// - --check vs --check --ir-backend parity
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare void @ExitProcess(i64)
+
+process _n2o_write(text path, text content) -> int64 {
+    int64 h = CreateFileA(path, 1073741824, 0, 0, 2, 128, 0);
+    when h == 0 - 1 { yield 0 - 1; }
+    int64 len = 0;
+    cycle pe_get_byte(content, len) != 0 { len = len + 1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    int64 ok = WriteFile(h, content, len, wr, 0);
+    VirtualFree(wr, 0, 32768);
+    CloseHandle(h);
+    when ok == 0 { yield 0 - 1; }
+    yield 0;
+}
+
+process _n2o_run(text cmd) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(si, 0, 104);
+    int64 ok = CreateProcessA(0, cmd, 0, 0, 0, 0, 0, 0, si, pi);
+    int64 ec = 0 - 98;
+    when ok != 0 {
+        int64 hp = pe_get_u64(pi, 0);
+        int64 ht = pe_get_u64(pi, 8);
+        WaitForSingleObject(hp, 20000);
+        int64 ecp = VirtualAlloc(0, 16, 12288, 4);
+        when GetExitCodeProcess(hp, ecp) != 0 { ec = pe_get_u64(ecp, 0); }
+        VirtualFree(ecp, 0, 32768);
+        CloseHandle(hp);
+        CloseHandle(ht);
+    }
+    VirtualFree(si, 0, 32768);
+    VirtualFree(pi, 0, 32768);
+    yield ec;
+}
+
+process _n2o_chk(text name, text code, int64 want_chk, int64 want_ir) -> int64 {
+    text tmp = "bin\\_n2o_tmp.ydv";
+    when _n2o_write(tmp, code) != 0 { emit "FAIL write "; emit name; emit "\n"; yield 0; }
+    int64 rc_chk = _n2o_run("bin\\qyn_native.exe bin\\_n2o_tmp.ydv -I stdlib --check");
+    int64 rc_ir = _n2o_run("bin\\qyn_native.exe bin\\_n2o_tmp.ydv -I stdlib --check --ir-backend");
+    DeleteFileA(tmp);
+    when rc_chk != want_chk || rc_ir != want_ir {
+        emit "FAIL chk "; emit name; emit " chk="; emit rc_chk; emit "/"; emit want_chk;
+        emit " ir="; emit rc_ir; emit "/"; emit want_ir; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+process _n2o_run_ir(text name, text code, int64 want_bld, int64 want_run) -> int64 {
+    text tmp = "bin\\_n2o_run.ydv";
+    text exe = "bin\\_n2o_run.exe";
+    when _n2o_write(tmp, code) != 0 { emit "FAIL write "; emit name; emit "\n"; yield 0; }
+    int64 bld = _n2o_run("bin\\qyn_native.exe bin\\_n2o_run.ydv -I stdlib --ir-backend -o bin\\_n2o_run.exe");
+    int64 rc = 0 - 1;
+    when bld == 0 { rc = _n2o_run("bin\\_n2o_run.exe"); }
+    DeleteFileA(tmp);
+    DeleteFileA(exe);
+    DeleteFileA("bin\\_n2o_run.exe.obj");
+    when bld != want_bld || (want_bld == 0 && rc != want_run) {
+        emit "FAIL run "; emit name; emit " bld="; emit bld; emit " rc="; emit rc; emit "\n";
+        yield 0;
+    }
+    yield 1;
+}
+
+// Positive in-process helpers: function ownership return + move + ptr_free(0)
+process make_owned(int64 n) -> raw_ptr {
+    raw_ptr b = ptr_alloc(n);
+    pe_set_byte(b, 0, 77);
+    yield b;
+}
+
+process main() -> int64 {
+    int64 pass = 0;
+    int64 total = 0;
+
+    // 1. In-process positive: factory return ownership, read/write, move transfer, ptr_free(0)
+    total = total + 1;
+    raw_ptr a = make_owned(32);
+    raw_ptr b = move a;
+    int64 v = pe_get_byte(b, 0);
+    ptr_free(b);
+    ptr_free(0);
+    when v == 77 { pass = pass + 1; } otherwise { emit "FAIL in-proc owned move\n"; }
+
+    // 2. Positive: copy alias usable before owner free, conditional early-yield keeps owner alive
+    total = total + 1;
+    pass = pass + _n2o_run_ir("pos_alias_and_early_yield", "declare i64 @pe_get_byte(i64, i64)\ndeclare void @pe_set_byte(i64, i64, i64)\nprocess main() -> int64 {\n    raw_ptr p = ptr_alloc(16);\n    pe_set_byte(p, 3, 91);\n    raw_ptr alias = p;\n    int64 cond = 0;\n    when cond == 1 { ptr_free(p); yield 1; }\n    int64 out = pe_get_byte(alias, 3);\n    ptr_free(p);\n    yield out - 91;\n}\n", 0, 0);
+
+    // 3. Positive: reassignment restores freed owner variable cleanly
+    total = total + 1;
+    pass = pass + _n2o_run_ir("pos_reassign_after_free", "declare i64 @pe_get_byte(i64, i64)\ndeclare void @pe_set_byte(i64, i64, i64)\nprocess main() -> int64 {\n    raw_ptr p = ptr_alloc(16);\n    ptr_free(p);\n    p = ptr_alloc(16);\n    pe_set_byte(p, 0, 55);\n    int64 x = pe_get_byte(p, 0);\n    ptr_free(p);\n    yield x - 55;\n}\n", 0, 0);
+
+    // 4. Positive: move out of var, then reassign new owner
+    total = total + 1;
+    pass = pass + _n2o_chk("pos_move_reassign", "process main() -> int64 { raw_ptr p = ptr_alloc(16); raw_ptr q = move p; ptr_free(q); p = ptr_alloc(8); ptr_free(p); yield 0; }\n", 0, 0);
+
+    // 5. Negative: Use-after-move (code=16)
+    total = total + 1;
+    pass = pass + _n2o_chk("neg_uam_read", "process main() -> int64 { raw_ptr p = ptr_alloc(16); raw_ptr q = move p; ptr_free(q); yield to_i64(p); }\n", 16, 16);
+
+    // 6. Negative: Double move (code=16)
+    total = total + 1;
+    pass = pass + _n2o_chk("neg_double_move", "process main() -> int64 { raw_ptr p = ptr_alloc(16); raw_ptr q = move p; raw_ptr r = move p; ptr_free(q); ptr_free(r); yield 0; }\n", 16, 16);
+
+    // 7. Negative: Copy creates non-owning alias -> ptr_free(alias) rejected (code=36)
+    total = total + 1;
+    pass = pass + _n2o_chk("neg_free_alias", "process main() -> int64 { raw_ptr p = ptr_alloc(16); raw_ptr a = p; ptr_free(a); yield 0; }\n", 36, 36);
+
+    // 8. Negative: Interior pointer free (p + 4) rejected (code=36)
+    total = total + 1;
+    pass = pass + _n2o_chk("neg_free_interior", "process main() -> int64 { raw_ptr p = ptr_alloc(16); raw_ptr q = p + 4; ptr_free(q); ptr_free(p); yield 0; }\n", 36, 36);
+
+    // 9. Negative: Double free (code=35)
+    total = total + 1;
+    pass = pass + _n2o_chk("neg_double_free", "process main() -> int64 { raw_ptr p = ptr_alloc(16); ptr_free(p); ptr_free(p); yield 0; }\n", 35, 35);
+
+    // 10. Negative: Use-after-free on owner (code=34)
+    total = total + 1;
+    pass = pass + _n2o_chk("neg_uaf_owner", "process main() -> int64 { raw_ptr p = ptr_alloc(16); ptr_free(p); yield to_i64(p); }\n", 34, 34);
+
+    // 11. Negative: Stale alias invalidation after owner freed (code=34)
+    total = total + 1;
+    pass = pass + _n2o_chk("neg_stale_alias", "process main() -> int64 { raw_ptr p = ptr_alloc(16); raw_ptr a = p + 4; ptr_free(p); yield to_i64(a); }\n", 34, 34);
+
+    // 12. Negative: Text literal converted to raw_ptr cannot be freed (code=36)
+    total = total + 1;
+    pass = pass + _n2o_chk("neg_free_text_lit", "process main() -> int64 { text s = \"hello\"; raw_ptr p = text_to_raw_ptr(s); ptr_free(p); yield 0; }\n", 36, 36);
+
+    // 13. Negative: Integer cast to raw_ptr cannot be freed (code=36)
+    total = total + 1;
+    pass = pass + _n2o_chk("neg_free_to_raw_ptr", "process main() -> int64 { int64 x = 4096; raw_ptr p = to_raw_ptr(x); ptr_free(p); yield 0; }\n", 36, 36);
+
+    // 14. Negative: Conditional both-branch free -> use after merge (code=34)
+    total = total + 1;
+    pass = pass + _n2o_chk("neg_both_branch_uaf", "process main() -> int64 { raw_ptr p = ptr_alloc(16); int64 c = 1; when c == 1 { ptr_free(p); } otherwise { ptr_free(p); } yield to_i64(p); }\n", 34, 34);
+
+    // 15. Negative: Conditional both-branch free -> double free after merge (code=35)
+    total = total + 1;
+    pass = pass + _n2o_chk("neg_both_branch_df", "process main() -> int64 { raw_ptr p = ptr_alloc(16); int64 c = 1; when c == 1 { ptr_free(p); } otherwise { ptr_free(p); } ptr_free(p); yield 0; }\n", 35, 35);
+
+    // 16. Negative: const binding mutation rejected in both Legacy & IR (code=17)
+    total = total + 1;
+    pass = pass + _n2o_chk("neg_const_assign", "process main() -> int64 { const int64 c = 5; c = 6; yield c; }\n", 17, 17);
+
+    // 17. Negative: move of const binding rejected in both Legacy & IR (code=17)
+    total = total + 1;
+    pass = pass + _n2o_chk("neg_const_move", "process main() -> int64 { const int64 c = 5; int64 d = move c; yield d; }\n", 17, 17);
+
+    // 18. Negative: free via wrapper returning owned ptr twice (code=35)
+    total = total + 1;
+    pass = pass + _n2o_chk("neg_ret_owned_df", "process mk() -> raw_ptr { raw_ptr b = ptr_alloc(16); yield b; }\nprocess main() -> int64 { raw_ptr x = mk(); ptr_free(x); ptr_free(x); yield 0; }\n", 35, 35);
+
+    emit "N2_OWNERSHIP_PASS="; emit pass; emit "/"; emit total; emit "\n";
+    when pass == total { yield 0; }
+    yield 1;
+}
