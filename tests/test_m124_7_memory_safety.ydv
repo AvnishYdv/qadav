@@ -1,0 +1,119 @@
+// tests/test_m124_7_memory_safety.ydv
+// M124.7: Cross-Platform Adversarial Memory Safety Suite (Win64 + Linux ELF64 + macOS Mach-O64)
+import memory;
+import automem;
+
+process main() -> int64 {
+    int64 pass = 0;
+    int64 total = 7;
+
+    emit "M124_7_MEMORY_SAFETY_START\n";
+
+    // 1. QRegion: negative/overflow alloc, exhaustion, reset, destroy
+    int64 c1 = 0;
+    QRegion reg = region_new(256);
+    int64 p1 = region_alloc(reg, 64);
+    int64 p_neg = region_alloc(reg, 0 - 16);
+    int64 p_huge = region_alloc(reg, 2000000000);
+    int64 p_exh = region_alloc(reg, 512);
+    int64 p2 = region_alloc(reg, 64);
+    int64 p_ok = 0;
+    when p1 != 0 && p_neg == 0 && p_huge == 0 && p_exh == 0 && p2 == (p1 + 64) { p_ok = 1; }
+    region_destroy(reg);
+    QRegion reg2 = region_new(64);
+    int64 rst_ok = region_reset(reg2);
+    when rst_ok == 0 && p_ok == 1 {
+        c1 = 1;
+    }
+    when c1 == 1 { pass = pass + 1; emit "M124_7_CHK1_QREGION=PASS\n"; } otherwise { emit "M124_7_CHK1_QREGION=FAIL\n"; }
+
+    // 2. QSlab: alloc, free, double-free (-2), invalid-free (<0)
+    int64 c2 = 0;
+    QSlab sl = slab_new(32, 8);
+    int64 s1 = slab_alloc(sl);
+    int64 sf1 = slab_free(sl, s1);
+    int64 sf2 = slab_free(sl, s1);     // double-free
+    int64 sfinv = slab_free(sl, 12345); // invalid non-slab ptr
+    slab_destroy(sl);
+    when s1 != 0 && sf1 == 0 && sf2 == (0 - 2) && sfinv < 0 {
+        c2 = 1;
+    }
+    when c2 == 1 { pass = pass + 1; emit "M124_7_CHK2_QSLAB=PASS\n"; } otherwise { emit "M124_7_CHK2_QSLAB=FAIL\n"; }
+
+    // 3. MemTracker + ProvPtr: OOB (-6), UAF (-3), double-free (-2), ProvPtr offset overflow
+    int64 c3 = 0;
+    MemTracker mt = mem_tracker_new(64);
+    ProvPtr pp = mem_alloc_prov(mt, 32, 16);
+    int64 ok_acc = mem_check_access(mt, pp.addr, 8);
+    int64 oob_acc = mem_check_access(mt, pp.addr + 28, 8); // OOB -> -6
+    ProvPtr pp_ovf = mem_ptr_offset(pp, 4096); // OOB ProvPtr -> read must trap (<0)
+    int64 pp_oob_rd = mem_ptr_read_u64(mt, pp_ovf);
+    int64 mf1 = mem_free_tracked(mt, pp.addr);
+    int64 mf2 = mem_free_tracked(mt, pp.addr); // double-free -> -2
+    int64 uaf_acc = mem_check_access(mt, pp.addr, 8); // UAF -> -3
+    mem_tracker_destroy(mt);
+    when pp.magic == 1347571542 && ok_acc == 0 && oob_acc == (0 - 6) && pp_oob_rd < 0 && mf1 == 0 && mf2 == (0 - 2) && uaf_acc == (0 - 3) {
+        c3 = 1;
+    }
+    when c3 == 1 { pass = pass + 1; emit "M124_7_CHK3_MEMTRACKER=PASS\n"; } otherwise { emit "M124_7_CHK3_MEMTRACKER=FAIL\n"; }
+
+    // 4. SafeBuffer: bounds + double-free
+    int64 c4 = 0;
+    SafeBuffer sb = sbuf_new(16);
+    int64 sw = sbuf_set_byte(sb, 0, 123);
+    int64 sr = sbuf_get_byte(sb, 0);
+    int64 soob = sbuf_set_byte(sb, 16, 1); // OOB
+    int64 sbf1 = sbuf_free(sb);
+    int64 sbf2 = sbuf_free(sb); // double-free
+    when sw == 0 && sr == 123 && soob < 0 && sbf1 == 0 && sbf2 < 0 {
+        c4 = 1;
+    }
+    when c4 == 1 { pass = pass + 1; emit "M124_7_CHK4_SAFEBUFFER=PASS\n"; } otherwise { emit "M124_7_CHK4_SAFEBUFFER=FAIL\n"; }
+
+    // 5. AutoHeap: alloc, OOB, retain/release, GC, locked am_heap_free
+    int64 c5 = 0;
+    AutoHeap ah = am_heap_new(4096);
+    int64 ah_id = am_alloc(ah, 16);
+    int64 aw = am_write_u64(ah, ah_id, 0, 555666);
+    int64 ar = am_read_u64(ah, ah_id, 0);
+    int64 aoob = am_read_u64(ah, ah_id, 16); // OOB -> -3
+    int64 arel = am_release(ah, ah_id);
+    int64 agc = am_gc_collect(ah, 0, 0);
+    int64 afree = am_heap_free(ah);
+    when ah_id > 0 && aw == 0 && ar == 555666 && aoob == (0 - 3) && arel >= 0 && agc >= 0 && afree >= 0 {
+        c5 = 1;
+    }
+    when c5 == 1 { pass = pass + 1; emit "M124_7_CHK5_AUTOHEAP=PASS\n"; } otherwise { emit "M124_7_CHK5_AUTOHEAP=FAIL\n"; }
+
+    // 6. Allocation failure / exhaustion + VirtualAlloc/VirtualFree
+    int64 c7 = 0;
+    int64 va_ok = VirtualAlloc(0, 4096, 12288, 4);
+    int64 va_fail = VirtualAlloc(0, 0 - 1, 12288, 4);
+    int64 vf_ok = 0;
+    when va_ok != 0 { vf_ok = VirtualFree(va_ok, 0, 32768); }
+    when va_ok != 0 && vf_ok != 0 && va_fail == 0 {
+        c7 = 1;
+    }
+    when c7 == 1 { pass = pass + 1; emit "M124_7_CHK7_VALLOC_OOM=PASS\n"; } otherwise { emit "M124_7_CHK7_VALLOC_OOM=FAIL\n"; }
+
+    // 7. ptr_alloc / ptr_free stress
+    int64 c8 = 1;
+    int64 k = 0;
+    cycle k < 200 {
+        raw_ptr tmp = ptr_alloc(64);
+        when to_i64(tmp) == 0 { c8 = 0; }
+        fast_set_u64(to_i64(tmp), 0, k + 1);
+        when fast_get_u64(to_i64(tmp), 0) != (k + 1) { c8 = 0; }
+        ptr_free(tmp);
+        k = k + 1;
+    }
+    when c8 == 1 { pass = pass + 1; emit "M124_7_CHK8_STRESS=PASS\n"; } otherwise { emit "M124_7_CHK8_STRESS=FAIL\n"; }
+
+    emit "M124_7_MEMORY_PASS=";
+    emit pass;
+    emit "/";
+    emit total;
+    emit "\n";
+    when pass == total { yield 42; }
+    yield 1;
+}

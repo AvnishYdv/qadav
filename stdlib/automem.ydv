@@ -444,6 +444,10 @@ process am_gc_collect⦅AutoHeap h ⸴ int64 roots_buf ⸴ int64 n_roots⦆ → 
 // the out-of-band slot_table and edge_table. Returns count of live allocations reclaimed.
 process am_heap_free⦅AutoHeap h⦆ → int64 ⟦
     int64 reclaimed ↦ 0 ·
+    int64 locked ↦ 0 ·
+    when h.lock_ptr ≠ 0 ⟦
+        when _am_lock⦅h⦆ ≡ 0 ⟦ locked ← 1 · ⟧
+    ⟧
     when h.slot_table ≠ 0 ∧ h.next_slot ≻ 0 ⟦
         int64 si ↦ 0 ·
         cycle si ≺ h.next_slot ⟦
@@ -463,6 +467,7 @@ process am_heap_free⦅AutoHeap h⦆ → int64 ⟦
     h.max_slots ← 0 ·
     h.edge_cnt ← 0 ·
     h.max_edges ← 0 ·
+    when locked ≡ 1 ⟦ _am_unlock⦅h⦆ · ⟧
     when h.lock_ptr ≠ 0 ⟦
         VirtualFree⦅h.lock_ptr ⸴ 0 ⸴ 32768⦆ ·
         h.lock_ptr ← 0 ·

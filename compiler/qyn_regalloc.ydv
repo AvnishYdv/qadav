@@ -1041,7 +1041,12 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
     int64 sysv_stk_i ↦ 0 ·
     int64 raw_frame ↦ ((ra.spill_cnt ⊕ 8) ⊗ 8) ⊕ tot_alloca ⊕ arg_stage_off ⊕ arg_stage_sz ⊕ xmm_save_sz ⊕ sysv_psave_sz ·
     int64 frame_sz ↦ (((raw_frame ⊕ 15) ⊘ 16) ⊗ 16) ⊕ 8 ·
-    when frame_sz ≻ 1048576 ⟦ yield 0 ⊖ 2 · ⟧
+    when frame_sz ≻ 1048576 ⟦
+        VirtualFree⦅blk_pc ⸴ 0 ⸴ 32768⦆ ·
+        VirtualFree⦅patches ⸴ 0 ⸴ 32768⦆ ·
+        when sysv_arg_f64 ≠ 0 ⟦ VirtualFree⦅sysv_arg_f64 ⸴ 0 ⸴ 32768⦆ · ⟧
+        yield 0 ⊖ 2 ·
+    ⟧
 
     int64 p ↦ base_p ·
     // Prologue: push rbx(53), rsi(56), rdi(57), r12(41 54), r13(41 55), r14(41 56), r15(41 57), rbp(55); mov rbp,rsp; sub rsp, frame_sz (16B aligned)
@@ -1707,9 +1712,11 @@ process ir_codegen_x64_fn⦅IRModule m ⸴ RegAllocResult ra ⸴ int64 code_buf 
                 ⟧
             ⟧
         ⟧
-        // 17=ALLOCA: lea rax, [rbp - alloca_off] (48 8D 85 disp32)
+        // 17=ALLOCA: lea rax, [rbp - alloca_off] (48 8D 85 disp32), 16B aligned
         when op ≡ 17 ⟦
-            alloca_off ← alloca_off ⊕ imm ·
+            int64 al_imm ↦ ((imm ⊕ 15) ⊘ 16) ⊗ 16 ·
+            when al_imm ≺ 16 ⟦ al_imm ← 16 · ⟧
+            alloca_off ← alloca_off ⊕ al_imm ·
             pe_set_byte⦅code_buf ⸴ p ⸴ 72⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 1 ⸴ 141⦆ · pe_set_byte⦅code_buf ⸴ p ⊕ 2 ⸴ 133⦆ ·
             pe_set_u32⦅code_buf ⸴ p ⊕ 3 ⸴ 0 ⊖ alloca_off⦆ ·
             p ← _emit_store_vreg⦅code_buf ⸴ p ⊕ 7 ⸴ ra ⸴ dst⦆ ·

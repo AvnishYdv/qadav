@@ -123,6 +123,7 @@ process region_alloc_fast⦅QRegion r ⸴ int64 size_bytes⦆ → int64 ⟦
 // Branchless single-block leaf reset (eligible for ir_opt_leaf_save + inline + SROA)
 process region_reset⦅QRegion r⦆ → int64 ⟦
     int64 r_addr ↦ to_i64⦅r⦆ ·
+    when r_addr ≼ 0 ⟦ yield 0 · ⟧
     int64 is_f ↦ fast_get_u64⦅r_addr ⸴ 48⦆ ·
     int64 b_ptr ↦ fast_get_u64⦅r_addr ⸴ 0⦆ ·
     int64 cap ↦ fast_get_u64⦅r_addr ⸴ 8⦆ ·
@@ -517,8 +518,22 @@ process mem_alloc_prov⦅MemTracker t ⸴ int64 size_bytes ⸴ int64 align⦆ �
             slot_idx ↦ 0 ⊖ 1 ⸴ slots ↦ 0 ⸴ gen_tbl ↦ 0 ⸴ magic ↦ 0
         ⟧ ·
     ⟧
-    _mt_lock⦅t⦆ ·
-    int64 sid ↦ t.last_slot ·
+    when _mt_lock⦅t⦆ ≠ 0 ⟦
+        mem_free_bytes⦅uptr⦆ ·
+        yield record_init ProvPtr ⟦
+            addr ↦ 0 ⸴ base ↦ 0 ⸴ size ↦ 0 ⸴ gen ↦ 0 ⸴
+            slot_idx ↦ 0 ⊖ 1 ⸴ slots ↦ 0 ⸴ gen_tbl ↦ 0 ⸴ magic ↦ 0
+        ⟧ ·
+    ⟧
+    int64 sid ↦ 0 ⊖ 1 ·
+    int64 si ↦ t.count ⊖ 1 ·
+    cycle si ≽ 0 ⟦
+        when _mt_get_u64⦅t.slots ⸴ si ⊗ 48⦆ ≡ uptr ⟦
+            sid ← si ·
+            break ·
+        ⟧
+        si ← si ⊖ 1 ·
+    ⟧
     int64 g ↦ 0 ·
     when sid ≽ 0 ∧ t.gen_table ≠ 0 ⟦ g ← _mt_get_u64⦅t.gen_table ⸴ sid ⊗ 8⦆ · ⟧
     _mt_unlock⦅t⦆ ·

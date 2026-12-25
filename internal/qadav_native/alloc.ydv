@@ -23,6 +23,9 @@ record Arena ⟦
 
 // 16-Byte Alignment Calculation (required for AVX2 and SIMD operations)
 process alloc_align16⦅int64 raw_size⦆ → int64 ⟦
+    when raw_size ≺ 0 ∨ raw_size ≻ 9223372036854775792 ⟦
+        yield 0 ⊖ 1 ·
+    ⟧
     when raw_size ≡ 0 ⟦
         yield 16 ·
     ⟧
@@ -70,6 +73,7 @@ process arena_bump_alloc⦅int64 current_offset ⸴ int64 capacity ⸴ int64 siz
         yield -1 ·
     ⟧
     int64 aligned_size ↦ alloc_align16⦅size⦆ ·
+    when aligned_size ≺ 0 ⟦ yield -1 · ⟧
     int64 new_offset ↦ current_offset ⊕ aligned_size ·
     when new_offset ≻ capacity ⟦
         yield -1 ·
@@ -82,8 +86,11 @@ process arena_bump_alloc⦅int64 current_offset ⸴ int64 capacity ⸴ int64 siz
 
 // Arena Offset Advance
 process arena_advance_offset⦅int64 current_offset ⸴ int64 size⦆ → int64 ⟦
+    when size ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 aligned_size ↦ alloc_align16⦅size⦆ ·
+    when aligned_size ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 new_offset ↦ current_offset ⊕ aligned_size ·
+    when new_offset ≺ current_offset ⟦ yield 0 ⊖ 1 · ⟧
     yield new_offset ·
 ⟧
 
