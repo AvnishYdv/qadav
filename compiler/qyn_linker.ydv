@@ -1279,3 +1279,759 @@ process elf_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 rod
     when ok == 0 { yield 0 - 3; }
     yield 0;
 }
+
+// ============================================================================
+// Mach-O 64 Native Linker (macOS x86-64 / libSystem.B.dylib via LC_DYLD_INFO_ONLY)
+// ============================================================================
+
+process _mlnk_be32(int64 buf, int64 off, int64 v) -> int64 {
+    pe_set_byte(buf, off, (v >> 24) & 255);
+    pe_set_byte(buf, off + 1, (v >> 16) & 255);
+    pe_set_byte(buf, off + 2, (v >> 8) & 255);
+    pe_set_byte(buf, off + 3, v & 255);
+    yield 0;
+}
+
+process _mlnk_rotr32(int64 x, int64 n) -> int64 {
+    int64 m = 4294967295;
+    int64 v = x & m;
+    yield ((v >> n) | (v << (32 - n))) & m;
+}
+
+process _mlnk_load_be32(int64 buf, int64 off) -> int64 {
+    yield ((pe_get_byte(buf, off) & 255) << 24) | ((pe_get_byte(buf, off + 1) & 255) << 16) | ((pe_get_byte(buf, off + 2) & 255) << 8) | (pe_get_byte(buf, off + 3) & 255);
+}
+
+// Pure-Qadav FIPS 180-4 SHA-256 over 4096 bytes at buf[page_off..page_off+4095], writes 32B digest at buf[out_off..out_off+31]
+process _mlnk_sha256_page(int64 buf, int64 page_off, int64 out_off) -> int64 {
+    int64 m = 4294967295;
+    int64 kbuf = VirtualAlloc(0, 4096, 12288, 4);
+    when kbuf == 0 { yield 0 - 1; }
+    pe_set_u64(kbuf, 0, 1116352408); pe_set_u64(kbuf, 8, 1899447441); pe_set_u64(kbuf, 16, 3049323471); pe_set_u64(kbuf, 24, 3921009573);
+    pe_set_u64(kbuf, 32, 961987163); pe_set_u64(kbuf, 40, 1508970993); pe_set_u64(kbuf, 48, 2453635748); pe_set_u64(kbuf, 56, 2870763221);
+    pe_set_u64(kbuf, 64, 3624381080); pe_set_u64(kbuf, 72, 310598401); pe_set_u64(kbuf, 80, 607225278); pe_set_u64(kbuf, 88, 1426881987);
+    pe_set_u64(kbuf, 96, 1925078388); pe_set_u64(kbuf, 104, 2162078206); pe_set_u64(kbuf, 112, 2614888103); pe_set_u64(kbuf, 120, 3248222580);
+    pe_set_u64(kbuf, 128, 3835390401); pe_set_u64(kbuf, 136, 4022224774); pe_set_u64(kbuf, 144, 264347078); pe_set_u64(kbuf, 152, 604807628);
+    pe_set_u64(kbuf, 160, 770255983); pe_set_u64(kbuf, 168, 1249150122); pe_set_u64(kbuf, 176, 1555081692); pe_set_u64(kbuf, 184, 1996064986);
+    pe_set_u64(kbuf, 192, 2554220882); pe_set_u64(kbuf, 200, 2821834349); pe_set_u64(kbuf, 208, 2952996808); pe_set_u64(kbuf, 216, 3210313671);
+    pe_set_u64(kbuf, 224, 3336571891); pe_set_u64(kbuf, 232, 3584528711); pe_set_u64(kbuf, 240, 113926993); pe_set_u64(kbuf, 248, 338241895);
+    pe_set_u64(kbuf, 256, 666307205); pe_set_u64(kbuf, 264, 773529912); pe_set_u64(kbuf, 272, 1294757372); pe_set_u64(kbuf, 280, 1396182291);
+    pe_set_u64(kbuf, 288, 1695183700); pe_set_u64(kbuf, 296, 1986661051); pe_set_u64(kbuf, 304, 2177026350); pe_set_u64(kbuf, 312, 2456956037);
+    pe_set_u64(kbuf, 320, 2730485921); pe_set_u64(kbuf, 328, 2820302411); pe_set_u64(kbuf, 336, 3259730800); pe_set_u64(kbuf, 344, 3345764771);
+    pe_set_u64(kbuf, 352, 3516065817); pe_set_u64(kbuf, 360, 3600352804); pe_set_u64(kbuf, 368, 4094571909); pe_set_u64(kbuf, 376, 275423344);
+    pe_set_u64(kbuf, 384, 430227734); pe_set_u64(kbuf, 392, 506948616); pe_set_u64(kbuf, 400, 659060556); pe_set_u64(kbuf, 408, 883997877);
+    pe_set_u64(kbuf, 416, 958139571); pe_set_u64(kbuf, 424, 1322822218); pe_set_u64(kbuf, 432, 1537002063); pe_set_u64(kbuf, 440, 1747873779);
+    pe_set_u64(kbuf, 448, 1955562222); pe_set_u64(kbuf, 456, 2024104815); pe_set_u64(kbuf, 464, 2227730452); pe_set_u64(kbuf, 472, 2361852424);
+    pe_set_u64(kbuf, 480, 2428436474); pe_set_u64(kbuf, 488, 2756734187); pe_set_u64(kbuf, 496, 3204031479); pe_set_u64(kbuf, 504, 3329325298);
+    int64 wbase = kbuf + 512;
+    int64 pbuf = VirtualAlloc(0, 4160, 12288, 4);
+    when pbuf == 0 { VirtualFree(kbuf, 0, 32768); yield 0 - 1; }
+    int64 ci = 0;
+    cycle ci < 4096 {
+        pe_set_byte(pbuf, ci, pe_get_byte(buf, page_off + ci));
+        ci = ci + 1;
+    }
+    pe_set_byte(pbuf, 4096, 128);
+    pe_set_byte(pbuf, 4158, 128);
+    int64 h0 = 1779033703; int64 h1 = 3144134277; int64 h2 = 1013904242; int64 h3 = 2773480762;
+    int64 h4 = 1359893119; int64 h5 = 2600822924; int64 h6 = 528734635; int64 h7 = 1541459225;
+    int64 blk = 0;
+    cycle blk < 65 {
+        int64 boff = blk * 64;
+        int64 i = 0;
+        cycle i < 16 {
+            pe_set_u64(wbase, i * 8, _mlnk_load_be32(pbuf, boff + (i * 4)));
+            i = i + 1;
+        }
+        i = 16;
+        cycle i < 64 {
+            int64 wm15 = pe_get_u64(wbase, (i - 15) * 8);
+            int64 wm2 = pe_get_u64(wbase, (i - 2) * 8);
+            int64 s0 = _mlnk_rotr32(wm15, 7) ^ _mlnk_rotr32(wm15, 18) ^ ((wm15 & m) >> 3);
+            int64 s1 = _mlnk_rotr32(wm2, 17) ^ _mlnk_rotr32(wm2, 19) ^ ((wm2 & m) >> 10);
+            int64 wv = (pe_get_u64(wbase, (i - 16) * 8) + s0 + pe_get_u64(wbase, (i - 7) * 8) + s1) & m;
+            pe_set_u64(wbase, i * 8, wv);
+            i = i + 1;
+        }
+        int64 a = h0; int64 b = h1; int64 c = h2; int64 d = h3;
+        int64 e = h4; int64 f = h5; int64 g = h6; int64 h = h7;
+        i = 0;
+        cycle i < 64 {
+            int64 S1 = _mlnk_rotr32(e, 6) ^ _mlnk_rotr32(e, 11) ^ _mlnk_rotr32(e, 25);
+            int64 ch = (e & f) ^ (((e ^ m) & m) & g);
+            int64 t1 = (h + S1 + ch + pe_get_u64(kbuf, i * 8) + pe_get_u64(wbase, i * 8)) & m;
+            int64 S0 = _mlnk_rotr32(a, 2) ^ _mlnk_rotr32(a, 13) ^ _mlnk_rotr32(a, 22);
+            int64 maj = (a & b) ^ (a & c) ^ (b & c);
+            int64 t2 = (S0 + maj) & m;
+            h = g; g = f; f = e; e = (d + t1) & m;
+            d = c; c = b; b = a; a = (t1 + t2) & m;
+            i = i + 1;
+        }
+        h0 = (h0 + a) & m; h1 = (h1 + b) & m; h2 = (h2 + c) & m; h3 = (h3 + d) & m;
+        h4 = (h4 + e) & m; h5 = (h5 + f) & m; h6 = (h6 + g) & m; h7 = (h7 + h) & m;
+        blk = blk + 1;
+    }
+    _mlnk_be32(buf, out_off, h0); _mlnk_be32(buf, out_off + 4, h1);
+    _mlnk_be32(buf, out_off + 8, h2); _mlnk_be32(buf, out_off + 12, h3);
+    _mlnk_be32(buf, out_off + 16, h4); _mlnk_be32(buf, out_off + 20, h5);
+    _mlnk_be32(buf, out_off + 24, h6); _mlnk_be32(buf, out_off + 28, h7);
+    VirtualFree(pbuf, 0, 32768);
+    VirtualFree(kbuf, 0, 32768);
+    yield 0;
+}
+
+process _mlnk_cstr(int64 buf, int64 off, text s) -> int64 {
+    int64 i = 0;
+    int64 ch = pe_get_byte(s, 0);
+    cycle ch != 0 {
+        pe_set_byte(buf, off + i, ch);
+        i = i + 1;
+        ch = pe_get_byte(s, i);
+    }
+    yield i;
+}
+
+process _mlnk_bind_sym(int64 buf, int64 bp, int64 seg_off, text sym) -> int64 {
+    // BIND_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB (0x72 = seg 2 __DATA) + ULEB128(seg_off)
+    pe_set_byte(buf, bp, 114); bp = bp + 1;
+    int64 v = seg_off;
+    cycle v >= 128 {
+        pe_set_byte(buf, bp, (v & 127) | 128);
+        bp = bp + 1;
+        v = v >> 7;
+    }
+    pe_set_byte(buf, bp, v & 127); bp = bp + 1;
+    // BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM (0x40) + sym + '\0' + BIND_OPCODE_DO_BIND (0x90)
+    pe_set_byte(buf, bp, 64); bp = bp + 1;
+    int64 sl = _mlnk_cstr(buf, bp, sym);
+    bp = bp + sl;
+    pe_set_byte(buf, bp, 0); bp = bp + 1;
+    pe_set_byte(buf, bp, 144); bp = bp + 1;
+    yield bp;
+}
+
+process _mlnk_call_got(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, int64 got_vaddr, int64 slot) -> int64 {
+    int64 target_va = got_vaddr + (slot * 8);
+    int64 rip_next = text_vaddr + (p - text_foff) + 6;
+    pe_set_byte(buf, p, 255); pe_set_byte(buf, p + 1, 21);
+    _elf_lnk_u32(buf, p + 2, target_va - rip_next);
+    yield p + 6;
+}
+
+process _mlnk_jmp_got(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, int64 got_vaddr, int64 slot) -> int64 {
+    int64 target_va = got_vaddr + (slot * 8);
+    int64 rip_next = text_vaddr + (p - text_foff) + 6;
+    pe_set_byte(buf, p, 255); pe_set_byte(buf, p + 1, 37);
+    _elf_lnk_u32(buf, p + 2, target_va - rip_next);
+    yield p + 6;
+}
+
+process _mlnk_emit_rw(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, int64 got_vaddr, int64 got_slot) -> int64 {
+    // WriteFile/ReadFile(fd=rdi, buf=rsi, len=rdx, out_cnt=rcx, ov=r8)
+    // push rbx; sub rsp, 16 (8+8+16=32 => RSP%16==0); mov rbx, rcx; call [_write/_read]; add rsp, 16; pop rbx
+    pe_set_byte(buf, p, 83); p = p + 1;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 236); pe_set_byte(buf, p + 3, 16); p = p + 4;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 203); p = p + 3;
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, got_slot);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 196); pe_set_byte(buf, p + 3, 16); p = p + 4;
+    // test rax, rax; js fail; test rbx, rbx; jz ok; mov [rbx], eax
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 192);
+    pe_set_byte(buf, p + 3, 120); pe_set_byte(buf, p + 4, 12); p = p + 5;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 219);
+    pe_set_byte(buf, p + 3, 116); pe_set_byte(buf, p + 4, 2); p = p + 5;
+    pe_set_byte(buf, p, 137); pe_set_byte(buf, p + 1, 3); p = p + 2;
+    pe_set_byte(buf, p, 184); _elf_lnk_u32(buf, p + 1, 1); p = p + 5;
+    pe_set_byte(buf, p, 91); pe_set_byte(buf, p + 1, 195); p = p + 2;
+    pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 192); pe_set_byte(buf, p + 2, 91); pe_set_byte(buf, p + 3, 195); p = p + 4;
+    yield p;
+}
+
+process _mlnk_emit_open(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, int64 got_vaddr) -> int64 {
+    // CreateFileA(path=rdi, access=rsi, ...) -> open(path, flags, 0644)
+    // Darwin flags: if (esi & 0x40000000) flags = 0x0601 (1537: O_WRONLY|O_CREAT|O_TRUNC), else 0 (O_RDONLY)
+    pe_set_byte(buf, p, 247); pe_set_byte(buf, p + 1, 198); _elf_lnk_u32(buf, p + 2, 1073741824); p = p + 6; // test esi, 0x40000000
+    pe_set_byte(buf, p, 117); pe_set_byte(buf, p + 1, 4); p = p + 2;
+    pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 246); pe_set_byte(buf, p + 2, 235); pe_set_byte(buf, p + 3, 5); p = p + 4; // xor esi,esi; jmp +5
+    pe_set_byte(buf, p, 190); _elf_lnk_u32(buf, p + 1, 1537); p = p + 5; // mov esi, 1537
+    pe_set_byte(buf, p, 186); _elf_lnk_u32(buf, p + 1, 420); p = p + 5; // mov edx, 0644
+    pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 192); p = p + 2; // xor eax, eax
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 236); pe_set_byte(buf, p + 3, 8); p = p + 4; // sub rsp, 8
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, 67);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 196); pe_set_byte(buf, p + 3, 8); p = p + 4;
+    pe_set_byte(buf, p, 195); p = p + 1;
+    yield p;
+}
+
+process _mlnk_emit_bool_call1(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, int64 got_vaddr, int64 got_slot) -> int64 {
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 236); pe_set_byte(buf, p + 3, 8); p = p + 4;
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, got_slot);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 196); pe_set_byte(buf, p + 3, 8); p = p + 4;
+    pe_set_byte(buf, p, 133); pe_set_byte(buf, p + 1, 192); // test eax, eax
+    pe_set_byte(buf, p + 2, 15); pe_set_byte(buf, p + 3, 148); pe_set_byte(buf, p + 4, 192); // sete al
+    pe_set_byte(buf, p + 5, 15); pe_set_byte(buf, p + 6, 182); pe_set_byte(buf, p + 7, 192); // movzx eax, al
+    pe_set_byte(buf, p + 8, 195);
+    yield p + 9;
+}
+
+process _mlnk_emit_valloc(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, int64 got_vaddr) -> int64 {
+    // VirtualAlloc(addr=rdi, size=rsi, ...) -> mmap(rdi, rsi, PROT_R|PROT_W=3, MAP_PRIVATE|MAP_ANON=4098, -1, 0)
+    pe_set_byte(buf, p, 186); _elf_lnk_u32(buf, p + 1, 3); p = p + 5;
+    pe_set_byte(buf, p, 185); _elf_lnk_u32(buf, p + 1, 4098); p = p + 5;
+    pe_set_byte(buf, p, 73); pe_set_byte(buf, p + 1, 199); pe_set_byte(buf, p + 2, 192); _elf_lnk_u32(buf, p + 3, 0 - 1); p = p + 7;
+    pe_set_byte(buf, p, 69); pe_set_byte(buf, p + 1, 49); pe_set_byte(buf, p + 2, 201); p = p + 3;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 236); pe_set_byte(buf, p + 3, 8); p = p + 4;
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, 71);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 196); pe_set_byte(buf, p + 3, 8); p = p + 4;
+    // cmp rax, -1; jne +2; xor eax, eax; ret
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 248); pe_set_byte(buf, p + 3, 255);
+    pe_set_byte(buf, p + 4, 117); pe_set_byte(buf, p + 5, 2);
+    pe_set_byte(buf, p + 6, 49); pe_set_byte(buf, p + 7, 192);
+    pe_set_byte(buf, p + 8, 195);
+    yield p + 9;
+}
+
+process _mlnk_emit_vfree(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, int64 got_vaddr) -> int64 {
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 246);
+    pe_set_byte(buf, p + 3, 117); pe_set_byte(buf, p + 4, 5);
+    pe_set_byte(buf, p + 5, 190); _elf_lnk_u32(buf, p + 6, 4096); p = p + 10;
+    yield _mlnk_emit_bool_call1(buf, p, text_vaddr, text_foff, got_vaddr, 72);
+}
+
+process _mlnk_emit_mkdir_win(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, int64 got_vaddr) -> int64 {
+    pe_set_byte(buf, p, 190); _elf_lnk_u32(buf, p + 1, 493); p = p + 5;
+    yield _mlnk_emit_bool_call1(buf, p, text_vaddr, text_foff, got_vaddr, 70);
+}
+
+process _mlnk_emit_qpc(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, int64 got_vaddr) -> int64 {
+    // clock_gettime(CLOCK_MONOTONIC=6, &ts) -> ns
+    pe_set_byte(buf, p, 87); p = p + 1; // push rdi
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 236); pe_set_byte(buf, p + 3, 16); p = p + 4; // sub rsp, 16 (8+8+16=32 => aligned!)
+    pe_set_byte(buf, p, 191); _elf_lnk_u32(buf, p + 1, 6); p = p + 5; // mov edi, 6
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 230); p = p + 3; // mov rsi, rsp
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, 77);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 139); pe_set_byte(buf, p + 2, 4); pe_set_byte(buf, p + 3, 36); p = p + 4; // mov rax, [rsp]
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 105); pe_set_byte(buf, p + 2, 192); _elf_lnk_u32(buf, p + 3, 1000000000); p = p + 7;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 3); pe_set_byte(buf, p + 2, 68); pe_set_byte(buf, p + 3, 36); pe_set_byte(buf, p + 4, 8); p = p + 5;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 196); pe_set_byte(buf, p + 3, 16); p = p + 4;
+    pe_set_byte(buf, p, 95); p = p + 1; // pop rdi
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 7); p = p + 3; // mov [rdi], rax
+    pe_set_byte(buf, p, 184); _elf_lnk_u32(buf, p + 1, 1); p = p + 5;
+    pe_set_byte(buf, p, 195); p = p + 1;
+    yield p;
+}
+
+process _mlnk_emit_createproc(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, int64 got_vaddr) -> int64 {
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 255);
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 133); int64 j_ok1 = p + 5; p = p + 9;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 246);
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 133); int64 j_ok2 = p + 5; p = p + 9;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 199); pe_set_byte(buf, p + 2, 192); _elf_lnk_u32(buf, p + 3, 0 - 22);
+    pe_set_byte(buf, p + 7, 195); p = p + 8;
+
+    int64 l_ok = p;
+    _elf_patch_rel32(buf, j_ok1, l_ok);
+    _elf_patch_rel32(buf, j_ok2, l_ok);
+
+    pe_set_byte(buf, p, 83); p = p + 1;
+    pe_set_byte(buf, p, 65); pe_set_byte(buf, p + 1, 84); p = p + 2;
+    pe_set_byte(buf, p, 65); pe_set_byte(buf, p + 1, 85); p = p + 2;
+    pe_set_byte(buf, p, 65); pe_set_byte(buf, p + 1, 86); p = p + 2;
+    pe_set_byte(buf, p, 65); pe_set_byte(buf, p + 1, 87); p = p + 2;
+
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 251); p = p + 3;
+    pe_set_byte(buf, p, 73); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 244); p = p + 3;
+    pe_set_byte(buf, p, 76); pe_set_byte(buf, p + 1, 139); pe_set_byte(buf, p + 2, 108); pe_set_byte(buf, p + 3, 36); pe_set_byte(buf, p + 4, 48); p = p + 5;
+    pe_set_byte(buf, p, 76); pe_set_byte(buf, p + 1, 139); pe_set_byte(buf, p + 2, 116); pe_set_byte(buf, p + 3, 36); pe_set_byte(buf, p + 4, 56); p = p + 5;
+    pe_set_byte(buf, p, 76); pe_set_byte(buf, p + 1, 139); pe_set_byte(buf, p + 2, 124); pe_set_byte(buf, p + 3, 36); pe_set_byte(buf, p + 4, 72); p = p + 5;
+
+    // call [_fork] (got[74]); RSP%16==0
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, 74);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 192);
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 133); int64 j_parent = p + 5; p = p + 9;
+
+    // CHILD: chdir if r14 != 0
+    pe_set_byte(buf, p, 77); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 246);
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 132); int64 j_no_cwd = p + 5; p = p + 9;
+    pe_set_byte(buf, p, 76); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 247); p = p + 3;
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, 79);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 192);
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 136); int64 j_cf1 = p + 5; p = p + 9;
+
+    int64 l_no_cwd = p;
+    _elf_patch_rel32(buf, j_no_cwd, l_no_cwd);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 129); pe_set_byte(buf, p + 2, 236); _elf_lnk_u32(buf, p + 3, 5120); p = p + 7;
+    pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 201); p = p + 2;
+    pe_set_byte(buf, p, 76); pe_set_byte(buf, p + 1, 141); pe_set_byte(buf, p + 2, 132); pe_set_byte(buf, p + 3, 36); _elf_lnk_u32(buf, p + 4, 2048); p = p + 8;
+    pe_set_byte(buf, p, 76); pe_set_byte(buf, p + 1, 141); pe_set_byte(buf, p + 2, 140); pe_set_byte(buf, p + 3, 36); _elf_lnk_u32(buf, p + 4, 4090); p = p + 8;
+    pe_set_byte(buf, p, 77); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 228);
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 132); int64 j_no_cmd = p + 5; p = p + 9;
+    pe_set_byte(buf, p, 76); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 230); p = p + 3;
+
+    int64 l_skip_ws = p;
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 182); pe_set_byte(buf, p + 2, 6); p = p + 3;
+    pe_set_byte(buf, p, 60); pe_set_byte(buf, p + 1, 0); p = p + 2;
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 132); int64 j_parse_done1 = p + 2; p = p + 6;
+    pe_set_byte(buf, p, 60); pe_set_byte(buf, p + 1, 32); p = p + 2;
+    pe_set_byte(buf, p, 116); pe_set_byte(buf, p + 1, 4); p = p + 2;
+    pe_set_byte(buf, p, 60); pe_set_byte(buf, p + 1, 9); p = p + 2;
+    pe_set_byte(buf, p, 117); pe_set_byte(buf, p + 1, 8); p = p + 2;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 255); pe_set_byte(buf, p + 2, 198); p = p + 3;
+    pe_set_byte(buf, p, 233); _elf_patch_rel32(buf, p + 1, l_skip_ws); p = p + 5;
+
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 129); pe_set_byte(buf, p + 2, 249); _elf_lnk_u32(buf, p + 3, 255); p = p + 7;
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 131); int64 j_parse_done2 = p + 2; p = p + 6;
+    pe_set_byte(buf, p, 76); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 4); pe_set_byte(buf, p + 3, 204); p = p + 4;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 255); pe_set_byte(buf, p + 2, 193); p = p + 3;
+    pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 210); p = p + 2;
+
+    int64 l_tok_loop = p;
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 182); pe_set_byte(buf, p + 2, 6); p = p + 3;
+    pe_set_byte(buf, p, 132); pe_set_byte(buf, p + 1, 192); p = p + 2;
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 132); int64 j_tok_end1 = p + 2; p = p + 6;
+    pe_set_byte(buf, p, 133); pe_set_byte(buf, p + 1, 210); p = p + 2;
+    pe_set_byte(buf, p, 117); pe_set_byte(buf, p + 1, 16); p = p + 2;
+    pe_set_byte(buf, p, 60); pe_set_byte(buf, p + 1, 32); p = p + 2;
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 132); int64 j_tok_end2 = p + 2; p = p + 6;
+    pe_set_byte(buf, p, 60); pe_set_byte(buf, p + 1, 9); p = p + 2;
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 132); int64 j_tok_end3 = p + 2; p = p + 6;
+    pe_set_byte(buf, p, 60); pe_set_byte(buf, p + 1, 34); p = p + 2;
+    pe_set_byte(buf, p, 117); pe_set_byte(buf, p + 1, 11); p = p + 2;
+    pe_set_byte(buf, p, 131); pe_set_byte(buf, p + 1, 242); pe_set_byte(buf, p + 2, 1); p = p + 3;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 255); pe_set_byte(buf, p + 2, 198); p = p + 3;
+    pe_set_byte(buf, p, 233); _elf_patch_rel32(buf, p + 1, l_tok_loop); p = p + 5;
+    pe_set_byte(buf, p, 60); pe_set_byte(buf, p + 1, 92); p = p + 2;
+    pe_set_byte(buf, p, 117); pe_set_byte(buf, p + 1, 11); p = p + 2;
+    pe_set_byte(buf, p, 128); pe_set_byte(buf, p + 1, 126); pe_set_byte(buf, p + 2, 1); pe_set_byte(buf, p + 3, 34); p = p + 4;
+    pe_set_byte(buf, p, 117); pe_set_byte(buf, p + 1, 5); p = p + 2;
+    pe_set_byte(buf, p, 176); pe_set_byte(buf, p + 1, 34); p = p + 2;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 255); pe_set_byte(buf, p + 2, 198); p = p + 3;
+    pe_set_byte(buf, p, 77); pe_set_byte(buf, p + 1, 57); pe_set_byte(buf, p + 2, 200); p = p + 3;
+    pe_set_byte(buf, p, 115); pe_set_byte(buf, p + 1, 6); p = p + 2;
+    pe_set_byte(buf, p, 65); pe_set_byte(buf, p + 1, 136); pe_set_byte(buf, p + 2, 0); p = p + 3;
+    pe_set_byte(buf, p, 73); pe_set_byte(buf, p + 1, 255); pe_set_byte(buf, p + 2, 192); p = p + 3;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 255); pe_set_byte(buf, p + 2, 198); p = p + 3;
+    pe_set_byte(buf, p, 233); _elf_patch_rel32(buf, p + 1, l_tok_loop); p = p + 5;
+
+    int64 l_tok_end = p;
+    _elf_patch_rel32(buf, j_tok_end1, l_tok_end);
+    _elf_patch_rel32(buf, j_tok_end2, l_tok_end);
+    _elf_patch_rel32(buf, j_tok_end3, l_tok_end);
+    pe_set_byte(buf, p, 65); pe_set_byte(buf, p + 1, 198); pe_set_byte(buf, p + 2, 0); pe_set_byte(buf, p + 3, 0); p = p + 4;
+    pe_set_byte(buf, p, 73); pe_set_byte(buf, p + 1, 255); pe_set_byte(buf, p + 2, 192); p = p + 3;
+    pe_set_byte(buf, p, 233); _elf_patch_rel32(buf, p + 1, l_skip_ws); p = p + 5;
+
+    int64 l_no_cmd = p;
+    _elf_patch_rel32(buf, j_no_cmd, l_no_cmd);
+    _elf_patch_rel32(buf, j_parse_done1, l_no_cmd);
+    _elf_patch_rel32(buf, j_parse_done2, l_no_cmd);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 201);
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 133); int64 j_have_argv = p + 5; p = p + 9;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 219);
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 132); int64 j_cf2 = p + 5; p = p + 9;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 28); pe_set_byte(buf, p + 3, 36); p = p + 4;
+    pe_set_byte(buf, p, 185); _elf_lnk_u32(buf, p + 1, 1); p = p + 5;
+
+    int64 l_have_argv = p;
+    _elf_patch_rel32(buf, j_have_argv, l_have_argv);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 199); pe_set_byte(buf, p + 2, 4); pe_set_byte(buf, p + 3, 204); _elf_lnk_u32(buf, p + 4, 0); p = p + 8;
+
+    pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 210); p = p + 2;
+    pe_set_byte(buf, p, 77); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 237);
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 132); int64 j_env_null = p + 5; p = p + 9;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 141); pe_set_byte(buf, p + 2, 148); pe_set_byte(buf, p + 3, 36); _elf_lnk_u32(buf, p + 4, 4096); p = p + 8;
+    pe_set_byte(buf, p, 69); pe_set_byte(buf, p + 1, 49); pe_set_byte(buf, p + 2, 210); p = p + 3;
+    pe_set_byte(buf, p, 76); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 238); p = p + 3;
+    int64 l_env_loop = p;
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 182); pe_set_byte(buf, p + 2, 6); p = p + 3;
+    pe_set_byte(buf, p, 132); pe_set_byte(buf, p + 1, 192); p = p + 2;
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 132); int64 j_env_done1 = p + 2; p = p + 6;
+    pe_set_byte(buf, p, 73); pe_set_byte(buf, p + 1, 129); pe_set_byte(buf, p + 2, 250); _elf_lnk_u32(buf, p + 3, 127); p = p + 7;
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 131); int64 j_env_done2 = p + 2; p = p + 6;
+    pe_set_byte(buf, p, 74); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 52); pe_set_byte(buf, p + 3, 210); p = p + 4;
+    pe_set_byte(buf, p, 73); pe_set_byte(buf, p + 1, 255); pe_set_byte(buf, p + 2, 194); p = p + 3;
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 182); pe_set_byte(buf, p + 2, 6); p = p + 3;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 255); pe_set_byte(buf, p + 2, 198); p = p + 3;
+    pe_set_byte(buf, p, 132); pe_set_byte(buf, p + 1, 192); p = p + 2;
+    pe_set_byte(buf, p, 117); pe_set_byte(buf, p + 1, 246); p = p + 2;
+    pe_set_byte(buf, p, 233); _elf_patch_rel32(buf, p + 1, l_env_loop); p = p + 5;
+    int64 l_env_done = p;
+    _elf_patch_rel32(buf, j_env_done1, l_env_done);
+    _elf_patch_rel32(buf, j_env_done2, l_env_done);
+    pe_set_byte(buf, p, 74); pe_set_byte(buf, p + 1, 199); pe_set_byte(buf, p + 2, 4); pe_set_byte(buf, p + 3, 210); _elf_lnk_u32(buf, p + 4, 0); p = p + 8;
+    int64 l_env_ready = p;
+    _elf_patch_rel32(buf, j_env_null, l_env_ready);
+
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 223); p = p + 3;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 255);
+    pe_set_byte(buf, p + 3, 117); pe_set_byte(buf, p + 4, 4); p = p + 5;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 139); pe_set_byte(buf, p + 2, 60); pe_set_byte(buf, p + 3, 36); p = p + 4;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 230); p = p + 3;
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, 75);
+
+    int64 l_cf = p;
+    _elf_patch_rel32(buf, j_cf1, l_cf);
+    _elf_patch_rel32(buf, j_cf2, l_cf);
+    pe_set_byte(buf, p, 191); _elf_lnk_u32(buf, p + 1, 127); p = p + 5;
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, 64);
+
+    int64 l_parent = p;
+    _elf_patch_rel32(buf, j_parent, l_parent);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 192);
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 136); int64 j_pfail = p + 5; p = p + 9;
+    pe_set_byte(buf, p, 77); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 255);
+    pe_set_byte(buf, p + 3, 116); pe_set_byte(buf, p + 4, 23); p = p + 5;
+    pe_set_byte(buf, p, 73); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 7); p = p + 3;
+    pe_set_byte(buf, p, 73); pe_set_byte(buf, p + 1, 199); pe_set_byte(buf, p + 2, 71); pe_set_byte(buf, p + 3, 8); _elf_lnk_u32(buf, p + 4, 0); p = p + 8;
+    pe_set_byte(buf, p, 65); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 71); pe_set_byte(buf, p + 3, 16); p = p + 4;
+    pe_set_byte(buf, p, 65); pe_set_byte(buf, p + 1, 199); pe_set_byte(buf, p + 2, 71); pe_set_byte(buf, p + 3, 20); _elf_lnk_u32(buf, p + 4, 0); p = p + 8;
+    pe_set_byte(buf, p, 184); _elf_lnk_u32(buf, p + 1, 1); p = p + 5;
+    pe_set_byte(buf, p, 235); int64 j_pdone = p + 1; p = p + 2;
+    int64 l_pfail = p;
+    _elf_patch_rel32(buf, j_pfail, l_pfail);
+    pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 192); p = p + 2;
+    int64 l_pdone = p;
+    pe_set_byte(buf, j_pdone, l_pdone - (j_pdone + 1));
+    pe_set_byte(buf, p, 65); pe_set_byte(buf, p + 1, 95); p = p + 2;
+    pe_set_byte(buf, p, 65); pe_set_byte(buf, p + 1, 94); p = p + 2;
+    pe_set_byte(buf, p, 65); pe_set_byte(buf, p + 1, 93); p = p + 2;
+    pe_set_byte(buf, p, 65); pe_set_byte(buf, p + 1, 92); p = p + 2;
+    pe_set_byte(buf, p, 91); p = p + 1;
+    pe_set_byte(buf, p, 195); p = p + 1;
+    yield p;
+}
+
+process _mlnk_emit_waitobj(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, int64 got_vaddr) -> int64 {
+    pe_set_byte(buf, p, 131); pe_set_byte(buf, p + 1, 254); pe_set_byte(buf, p + 2, 255);
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 133); int64 j_not_inf = p + 5; p = p + 9;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 236); pe_set_byte(buf, p + 3, 24); p = p + 4;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 230); p = p + 3;
+    pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 210); p = p + 2;
+    pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 201); p = p + 2; // xor ecx, ecx
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, 76);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 196); pe_set_byte(buf, p + 3, 24); p = p + 4;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 192);
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 142); int64 j_fail1 = p + 5; p = p + 9;
+    pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 192); pe_set_byte(buf, p + 2, 195); p = p + 3;
+
+    int64 l_not_inf = p;
+    _elf_patch_rel32(buf, j_not_inf, l_not_inf);
+    pe_set_byte(buf, p, 133); pe_set_byte(buf, p + 1, 246);
+    pe_set_byte(buf, p + 2, 15); pe_set_byte(buf, p + 3, 133); int64 j_finite = p + 4; p = p + 8;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 236); pe_set_byte(buf, p + 3, 24); p = p + 4;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 230); p = p + 3;
+    pe_set_byte(buf, p, 186); _elf_lnk_u32(buf, p + 1, 1); p = p + 5;
+    pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 201); p = p + 2;
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, 76);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 196); pe_set_byte(buf, p + 3, 24); p = p + 4;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 192);
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 136); int64 j_fail2 = p + 5; p = p + 9;
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 132); int64 j_to1 = p + 2; p = p + 6;
+    pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 192); pe_set_byte(buf, p + 2, 195); p = p + 3;
+
+    int64 l_finite = p;
+    _elf_patch_rel32(buf, j_finite, l_finite);
+    pe_set_byte(buf, p, 83); p = p + 1;
+    pe_set_byte(buf, p, 65); pe_set_byte(buf, p + 1, 84); p = p + 2;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 236); pe_set_byte(buf, p + 3, 24); p = p + 4;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 251); p = p + 3;
+    pe_set_byte(buf, p, 137); pe_set_byte(buf, p + 1, 240); p = p + 2;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 105); pe_set_byte(buf, p + 2, 192); _elf_lnk_u32(buf, p + 3, 1000000); p = p + 7;
+    pe_set_byte(buf, p, 73); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 196); p = p + 3;
+    pe_set_byte(buf, p, 191); _elf_lnk_u32(buf, p + 1, 6); p = p + 5; // CLOCK_MONOTONIC=6
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 230); p = p + 3;
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, 77);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 139); pe_set_byte(buf, p + 2, 4); pe_set_byte(buf, p + 3, 36); p = p + 4;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 105); pe_set_byte(buf, p + 2, 192); _elf_lnk_u32(buf, p + 3, 1000000000); p = p + 7;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 3); pe_set_byte(buf, p + 2, 68); pe_set_byte(buf, p + 3, 36); pe_set_byte(buf, p + 4, 8); p = p + 5;
+    pe_set_byte(buf, p, 73); pe_set_byte(buf, p + 1, 1); pe_set_byte(buf, p + 2, 196); p = p + 3;
+
+    int64 l_poll = p;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 223); p = p + 3;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 141); pe_set_byte(buf, p + 2, 116); pe_set_byte(buf, p + 3, 36); pe_set_byte(buf, p + 4, 16); p = p + 5;
+    pe_set_byte(buf, p, 186); _elf_lnk_u32(buf, p + 1, 1); p = p + 5;
+    pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 201); p = p + 2;
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, 76);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 192);
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 143); int64 j_f_ok = p + 5; p = p + 9;
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 136); int64 j_f_fail = p + 2; p = p + 6;
+
+    pe_set_byte(buf, p, 191); _elf_lnk_u32(buf, p + 1, 6); p = p + 5;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 230); p = p + 3;
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, 77);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 139); pe_set_byte(buf, p + 2, 4); pe_set_byte(buf, p + 3, 36); p = p + 4;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 105); pe_set_byte(buf, p + 2, 192); _elf_lnk_u32(buf, p + 3, 1000000000); p = p + 7;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 3); pe_set_byte(buf, p + 2, 68); pe_set_byte(buf, p + 3, 36); pe_set_byte(buf, p + 4, 8); p = p + 5;
+    pe_set_byte(buf, p, 76); pe_set_byte(buf, p + 1, 57); pe_set_byte(buf, p + 2, 224);
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 141); int64 j_f_to = p + 5; p = p + 9;
+
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 199); pe_set_byte(buf, p + 2, 4); pe_set_byte(buf, p + 3, 36); _elf_lnk_u32(buf, p + 4, 0); p = p + 8;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 199); pe_set_byte(buf, p + 2, 68); pe_set_byte(buf, p + 3, 36); pe_set_byte(buf, p + 4, 8); _elf_lnk_u32(buf, p + 5, 1000000); p = p + 9;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 231); p = p + 3;
+    pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 246); p = p + 2;
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, 78);
+    pe_set_byte(buf, p, 233); _elf_patch_rel32(buf, p + 1, l_poll); p = p + 5;
+
+    int64 l_f_ok = p; _elf_patch_rel32(buf, j_f_ok, l_f_ok);
+    pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 192); p = p + 2;
+    pe_set_byte(buf, p, 233); int64 j_f_ep = p + 1; p = p + 5;
+    int64 l_f_to = p; _elf_patch_rel32(buf, j_f_to, l_f_to);
+    pe_set_byte(buf, p, 184); _elf_lnk_u32(buf, p + 1, 258); p = p + 5;
+    pe_set_byte(buf, p, 233); int64 j_f_ep2 = p + 1; p = p + 5;
+    int64 l_f_fail = p; _elf_patch_rel32(buf, j_f_fail, l_f_fail);
+    pe_set_byte(buf, p, 184); _elf_lnk_u32(buf, p + 1, 0 - 1); p = p + 5;
+    int64 l_f_ep = p;
+    _elf_patch_rel32(buf, j_f_ep, l_f_ep);
+    _elf_patch_rel32(buf, j_f_ep2, l_f_ep);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 196); pe_set_byte(buf, p + 3, 24); p = p + 4;
+    pe_set_byte(buf, p, 65); pe_set_byte(buf, p + 1, 92); p = p + 2;
+    pe_set_byte(buf, p, 91); p = p + 1;
+    pe_set_byte(buf, p, 195); p = p + 1;
+
+    int64 l_to = p; _elf_patch_rel32(buf, j_to1, l_to);
+    pe_set_byte(buf, p, 184); _elf_lnk_u32(buf, p + 1, 258); pe_set_byte(buf, p + 5, 195); p = p + 6;
+    int64 l_fail = p; _elf_patch_rel32(buf, j_fail1, l_fail); _elf_patch_rel32(buf, j_fail2, l_fail);
+    pe_set_byte(buf, p, 184); _elf_lnk_u32(buf, p + 1, 0 - 1); pe_set_byte(buf, p + 5, 195); p = p + 6;
+    yield p;
+}
+
+process _mlnk_seg64(int64 buf, int64 off, text segname, int64 vmaddr, int64 vmsize, int64 fileoff, int64 filesize, int64 maxprot, int64 initprot, int64 nsects) -> int64 {
+    _elf_lnk_u32(buf, off, 25); // LC_SEGMENT_64
+    _elf_lnk_u32(buf, off + 4, 72 + (nsects * 80));
+    _mlnk_cstr(buf, off + 8, segname);
+    pe_set_u64(buf, off + 24, vmaddr);
+    pe_set_u64(buf, off + 32, vmsize);
+    pe_set_u64(buf, off + 40, fileoff);
+    pe_set_u64(buf, off + 48, filesize);
+    _elf_lnk_u32(buf, off + 56, maxprot);
+    _elf_lnk_u32(buf, off + 60, initprot);
+    _elf_lnk_u32(buf, off + 64, nsects);
+    yield 72;
+}
+
+process _mlnk_sect64(int64 buf, int64 off, text sectname, text segname, int64 addr, int64 size, int64 fileoff, int64 align, int64 flags) -> int64 {
+    _mlnk_cstr(buf, off, sectname);
+    _mlnk_cstr(buf, off + 16, segname);
+    pe_set_u64(buf, off + 32, addr);
+    pe_set_u64(buf, off + 40, size);
+    _elf_lnk_u32(buf, off + 48, fileoff);
+    _elf_lnk_u32(buf, off + 52, align);
+    _elf_lnk_u32(buf, off + 64, flags);
+    yield 80;
+}
+
+process macho_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 rodata_len, int64 data_buf, int64 data_len, int64 rel_buf, int64 rel_cnt, int64 entry_off, int64 out_path_ptr) -> int64 {
+    int64 tramp_reserve = 4096;
+    int64 full_code_len = code_len + tramp_reserve;
+    int64 text_foff = 4096;
+    int64 vm_base = 4294967296; // 0x100000000
+    int64 text_vaddr = vm_base + text_foff;
+    int64 ro_foff = ((text_foff + full_code_len + 15) / 16) * 16;
+    int64 ro_vaddr = vm_base + ro_foff;
+    int64 text_seg_end = ((ro_foff + rodata_len + 4095) / 4096) * 4096;
+
+    int64 data_seg_foff = text_seg_end;
+    int64 data_seg_vaddr = vm_base + data_seg_foff;
+    int64 got_foff = data_seg_foff;
+    int64 got_vaddr = data_seg_vaddr;
+    int64 got_sz = 82 * 8; // 656 B
+    int64 data_foff = got_foff + got_sz;
+    int64 data_vaddr = data_seg_vaddr + got_sz;
+    int64 data_seg_sz = ((got_sz + data_len + 4095) / 4096) * 4096;
+
+    int64 link_foff = data_seg_foff + data_seg_sz;
+    int64 bind_foff = link_foff;
+    int64 cs_foff = link_foff + 4096; // 4096B reserved for dyld bind opcodes => cs_foff is 4K aligned!
+    int64 n_pages = cs_foff / 4096;
+    int64 cd_hdr_len = 104;
+    int64 cd_len = cd_hdr_len + (n_pages * 32);
+    int64 sb_len = 20 + cd_len;
+    int64 cs_len = ((sb_len + 15) / 16) * 16;
+    int64 link_fsz = (cs_foff + cs_len) - link_foff;
+    int64 link_vsz = ((link_fsz + 4095) / 4096) * 4096;
+    int64 tot_sz = cs_foff + cs_len;
+
+    int64 mbuf = VirtualAlloc(0, tot_sz, 12288, 4);
+    when mbuf == 0 { yield 0 - 1; }
+
+    // Copy .text, .rodata (__const), .data
+    int64 i = 0;
+    cycle i < code_len { pe_set_byte(mbuf, text_foff + i, pe_get_byte(code_buf, i)); i = i + 1; }
+    i = 0;
+    cycle i < rodata_len { pe_set_byte(mbuf, ro_foff + i, pe_get_byte(rodata_buf, i)); i = i + 1; }
+    i = 0;
+    cycle i < data_len { pe_set_byte(mbuf, data_foff + i, pe_get_byte(data_buf, i)); i = i + 1; }
+
+    // Emit Darwin libSystem.B.dylib trampolines at end of .text
+    int64 tp = text_foff + code_len;
+    int64 t_enosys = tp; tp = _elf_emit_tramp_enosys(mbuf, tp);
+    int64 t_exit = tp; tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 64);
+    int64 t_stdh = tp; tp = _elf_emit_tramp_stdhandle(mbuf, tp);
+    int64 t_write = tp; tp = _mlnk_emit_rw(mbuf, tp, text_vaddr, text_foff, got_vaddr, 66);
+    int64 t_valloc = tp; tp = _mlnk_emit_valloc(mbuf, tp, text_vaddr, text_foff, got_vaddr);
+    int64 t_open = tp; tp = _mlnk_emit_open(mbuf, tp, text_vaddr, text_foff, got_vaddr);
+    int64 t_read = tp; tp = _mlnk_emit_rw(mbuf, tp, text_vaddr, text_foff, got_vaddr, 65);
+    int64 t_close = tp; tp = _mlnk_emit_bool_call1(mbuf, tp, text_vaddr, text_foff, got_vaddr, 68);
+    int64 t_unlink = tp; tp = _mlnk_emit_bool_call1(mbuf, tp, text_vaddr, text_foff, got_vaddr, 69);
+    int64 t_vfree = tp; tp = _mlnk_emit_vfree(mbuf, tp, text_vaddr, text_foff, got_vaddr);
+    int64 t_cproc = tp; tp = _mlnk_emit_createproc(mbuf, tp, text_vaddr, text_foff, got_vaddr);
+    int64 t_wobj = tp; tp = _mlnk_emit_waitobj(mbuf, tp, text_vaddr, text_foff, got_vaddr);
+    int64 t_mkdir_w = tp; tp = _mlnk_emit_mkdir_win(mbuf, tp, text_vaddr, text_foff, got_vaddr);
+    int64 t_qpc = tp; tp = _mlnk_emit_qpc(mbuf, tp, text_vaddr, text_foff, got_vaddr);
+    int64 t_qpf = tp; tp = _elf_emit_tramp_qpf(mbuf, tp);
+    int64 t_mprotect = tp; tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 73);
+    int64 t_mkdirat = tp; tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 80);
+    int64 t_unlinkat = tp; tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 81);
+    int64 t_fork = tp; tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 74);
+    int64 t_execve = tp; tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 75);
+    int64 t_wait4 = tp; tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 76);
+
+    // Populate __got slots [0..63]
+    int64 enosys_va = text_vaddr + (t_enosys - text_foff);
+    int64 si = 0;
+    cycle si < 64 { pe_set_u64(mbuf, got_foff + (si * 8), enosys_va); si = si + 1; }
+    pe_set_u64(mbuf, got_foff + (0 * 8), text_vaddr + (t_exit - text_foff));
+    pe_set_u64(mbuf, got_foff + (1 * 8), text_vaddr + (t_stdh - text_foff));
+    pe_set_u64(mbuf, got_foff + (2 * 8), text_vaddr + (t_write - text_foff));
+    pe_set_u64(mbuf, got_foff + (3 * 8), text_vaddr + (t_valloc - text_foff));
+    pe_set_u64(mbuf, got_foff + (4 * 8), text_vaddr + (t_open - text_foff));
+    pe_set_u64(mbuf, got_foff + (5 * 8), text_vaddr + (t_read - text_foff));
+    pe_set_u64(mbuf, got_foff + (6 * 8), text_vaddr + (t_close - text_foff));
+    pe_set_u64(mbuf, got_foff + (8 * 8), text_vaddr + (t_unlink - text_foff));
+    pe_set_u64(mbuf, got_foff + (12 * 8), text_vaddr + (t_vfree - text_foff));
+    pe_set_u64(mbuf, got_foff + (13 * 8), text_vaddr + (t_cproc - text_foff));
+    pe_set_u64(mbuf, got_foff + (14 * 8), text_vaddr + (t_wobj - text_foff));
+    pe_set_u64(mbuf, got_foff + (16 * 8), text_vaddr + (t_mkdir_w - text_foff));
+    pe_set_u64(mbuf, got_foff + (22 * 8), text_vaddr + (t_qpc - text_foff));
+    pe_set_u64(mbuf, got_foff + (23 * 8), text_vaddr + (t_qpf - text_foff));
+    pe_set_u64(mbuf, got_foff + (44 * 8), text_vaddr + (t_mprotect - text_foff));
+    pe_set_u64(mbuf, got_foff + (45 * 8), text_vaddr + (t_mkdirat - text_foff));
+    pe_set_u64(mbuf, got_foff + (46 * 8), text_vaddr + (t_unlinkat - text_foff));
+    pe_set_u64(mbuf, got_foff + (47 * 8), text_vaddr + (t_fork - text_foff));
+    pe_set_u64(mbuf, got_foff + (48 * 8), text_vaddr + (t_execve - text_foff));
+    pe_set_u64(mbuf, got_foff + (49 * 8), text_vaddr + (t_wait4 - text_foff));
+
+    // Resolve all REL32 relocations in .text
+    int64 ri = 0;
+    cycle ri < rel_cnt {
+        int64 r_off = ri * 16;
+        int64 patch_off = pe_get_byte(rel_buf, r_off) | (pe_get_byte(rel_buf, r_off + 1) << 8) | (pe_get_byte(rel_buf, r_off + 2) << 16) | (pe_get_byte(rel_buf, r_off + 3) << 24);
+        int64 sym_id = pe_get_byte(rel_buf, r_off + 4) | (pe_get_byte(rel_buf, r_off + 5) << 8) | (pe_get_byte(rel_buf, r_off + 6) << 16) | (pe_get_byte(rel_buf, r_off + 7) << 24);
+        int64 target_va = 0;
+        when sym_id == 1 { target_va = ro_vaddr; }
+        when sym_id == 45 { target_va = data_vaddr; }
+        when (sym_id >= 2 && sym_id < 45) || (sym_id >= 46 && sym_id < 66) { target_va = got_vaddr + ((sym_id - 2) * 8); }
+        when target_va != 0 {
+            int64 addend = _elf_lnk_get_s32(mbuf, text_foff + patch_off);
+            int64 disp32 = (target_va + addend) - (text_vaddr + patch_off + 4);
+            _elf_lnk_u32(mbuf, text_foff + patch_off, disp32);
+        }
+        ri = ri + 1;
+    }
+
+    // Emit LC_DYLD_INFO_ONLY bind opcodes at bind_foff
+    int64 bp = bind_foff;
+    pe_set_byte(mbuf, bp, 17); bp = bp + 1; // BIND_OPCODE_SET_DYLIB_ORDINAL_IMM (1)
+    pe_set_byte(mbuf, bp, 81); bp = bp + 1; // BIND_OPCODE_SET_TYPE_IMM (POINTER=1)
+    bp = _mlnk_bind_sym(mbuf, bp, 64 * 8, "_exit");
+    bp = _mlnk_bind_sym(mbuf, bp, 65 * 8, "_read");
+    bp = _mlnk_bind_sym(mbuf, bp, 66 * 8, "_write");
+    bp = _mlnk_bind_sym(mbuf, bp, 67 * 8, "_open");
+    bp = _mlnk_bind_sym(mbuf, bp, 68 * 8, "_close");
+    bp = _mlnk_bind_sym(mbuf, bp, 69 * 8, "_unlink");
+    bp = _mlnk_bind_sym(mbuf, bp, 70 * 8, "_mkdir");
+    bp = _mlnk_bind_sym(mbuf, bp, 71 * 8, "_mmap");
+    bp = _mlnk_bind_sym(mbuf, bp, 72 * 8, "_munmap");
+    bp = _mlnk_bind_sym(mbuf, bp, 73 * 8, "_mprotect");
+    bp = _mlnk_bind_sym(mbuf, bp, 74 * 8, "_fork");
+    bp = _mlnk_bind_sym(mbuf, bp, 75 * 8, "_execve");
+    bp = _mlnk_bind_sym(mbuf, bp, 76 * 8, "_wait4");
+    bp = _mlnk_bind_sym(mbuf, bp, 77 * 8, "_clock_gettime");
+    bp = _mlnk_bind_sym(mbuf, bp, 78 * 8, "_nanosleep");
+    bp = _mlnk_bind_sym(mbuf, bp, 79 * 8, "_chdir");
+    bp = _mlnk_bind_sym(mbuf, bp, 80 * 8, "_mkdirat");
+    bp = _mlnk_bind_sym(mbuf, bp, 81 * 8, "_unlinkat");
+    pe_set_byte(mbuf, bp, 0); bp = bp + 1; // BIND_OPCODE_DONE
+    int64 bind_len = bp - bind_foff;
+
+    // Emit Mach-O 64 Header (ncmds=12, sizeofcmds=912)
+    _elf_lnk_u32(mbuf, 0, 4277009103); // MH_MAGIC_64
+    _elf_lnk_u32(mbuf, 4, 16777223);   // CPU_TYPE_X86_64
+    _elf_lnk_u32(mbuf, 8, 3);          // CPU_SUBTYPE_LIB64
+    _elf_lnk_u32(mbuf, 12, 2);         // MH_EXECUTE
+    _elf_lnk_u32(mbuf, 16, 12);        // ncmds
+    _elf_lnk_u32(mbuf, 20, 912);       // sizeofcmds
+    _elf_lnk_u32(mbuf, 24, 2097285);   // MH_NOUNDEFS|MH_DYLDLINK|MH_TWOLEVEL|MH_PIE
+    _elf_lnk_u32(mbuf, 28, 0);
+
+    int64 lc = 32;
+    lc = lc + _mlnk_seg64(mbuf, lc, "__PAGEZERO", 0, vm_base, 0, 0, 0, 0, 0);
+    lc = lc + _mlnk_seg64(mbuf, lc, "__TEXT", vm_base, text_seg_end, 0, text_seg_end, 5, 5, 2);
+    lc = lc + _mlnk_sect64(mbuf, lc, "__text", "__TEXT", text_vaddr, full_code_len, text_foff, 4, 2147484672);
+    lc = lc + _mlnk_sect64(mbuf, lc, "__const", "__TEXT", ro_vaddr, rodata_len, ro_foff, 4, 2);
+    lc = lc + _mlnk_seg64(mbuf, lc, "__DATA", data_seg_vaddr, data_seg_sz, data_seg_foff, data_seg_sz, 3, 3, 2);
+    lc = lc + _mlnk_sect64(mbuf, lc, "__got", "__DATA", got_vaddr, got_sz, got_foff, 3, 0);
+    lc = lc + _mlnk_sect64(mbuf, lc, "__data", "__DATA", data_vaddr, data_len, data_foff, 3, 0);
+    lc = lc + _mlnk_seg64(mbuf, lc, "__LINKEDIT", vm_base + link_foff, link_vsz, link_foff, link_fsz, 1, 1, 0);
+
+    // LC_DYLD_INFO_ONLY (0x80000022, 48B)
+    _elf_lnk_u32(mbuf, lc, 2147483682); _elf_lnk_u32(mbuf, lc + 4, 48);
+    _elf_lnk_u32(mbuf, lc + 16, bind_foff); _elf_lnk_u32(mbuf, lc + 20, bind_len);
+    lc = lc + 48;
+
+    // LC_SYMTAB (2, 24B) + LC_DYSYMTAB (11, 80B) + LC_BUILD_VERSION (50, 24B)
+    _elf_lnk_u32(mbuf, lc, 2); _elf_lnk_u32(mbuf, lc + 4, 24); _elf_lnk_u32(mbuf, lc + 16, link_foff); lc = lc + 24;
+    _elf_lnk_u32(mbuf, lc, 11); _elf_lnk_u32(mbuf, lc + 4, 80); lc = lc + 80;
+    _elf_lnk_u32(mbuf, lc, 50); _elf_lnk_u32(mbuf, lc + 4, 24); _elf_lnk_u32(mbuf, lc + 8, 1); _elf_lnk_u32(mbuf, lc + 12, 917504); _elf_lnk_u32(mbuf, lc + 16, 983040); lc = lc + 24;
+
+    // LC_LOAD_DYLINKER (14, 32B)
+    _elf_lnk_u32(mbuf, lc, 14); _elf_lnk_u32(mbuf, lc + 4, 32); _elf_lnk_u32(mbuf, lc + 8, 12);
+    _mlnk_cstr(mbuf, lc + 12, "/usr/lib/dyld"); lc = lc + 32;
+
+    // LC_LOAD_DYLIB (12, 56B)
+    _elf_lnk_u32(mbuf, lc, 12); _elf_lnk_u32(mbuf, lc + 4, 56); _elf_lnk_u32(mbuf, lc + 8, 24);
+    _elf_lnk_u32(mbuf, lc + 12, 2); _elf_lnk_u32(mbuf, lc + 16, 86900736); _elf_lnk_u32(mbuf, lc + 20, 65536);
+    _mlnk_cstr(mbuf, lc + 24, "/usr/lib/libSystem.B.dylib"); lc = lc + 56;
+
+    // LC_MAIN (0x80000028, 24B) + LC_CODE_SIGNATURE (29, 16B)
+    _elf_lnk_u32(mbuf, lc, 2147483688); _elf_lnk_u32(mbuf, lc + 4, 24); pe_set_u64(mbuf, lc + 8, text_foff + entry_off); lc = lc + 24;
+    _elf_lnk_u32(mbuf, lc, 29); _elf_lnk_u32(mbuf, lc + 4, 16); _elf_lnk_u32(mbuf, lc + 8, cs_foff); _elf_lnk_u32(mbuf, lc + 12, cs_len); lc = lc + 16;
+
+    // Ad-hoc CS_SuperBlob + CS_CodeDirectory v0x20400 with per-page SHA-256 hashes
+    _mlnk_be32(mbuf, cs_foff, 4208856256); // 0xFADE0CC0
+    _mlnk_be32(mbuf, cs_foff + 4, sb_len);
+    _mlnk_be32(mbuf, cs_foff + 8, 1);
+    _mlnk_be32(mbuf, cs_foff + 12, 0);
+    _mlnk_be32(mbuf, cs_foff + 16, 20);
+    int64 cd = cs_foff + 20;
+    _mlnk_be32(mbuf, cd, 4208856066); // 0xFADE0C02
+    _mlnk_be32(mbuf, cd + 4, cd_len);
+    _mlnk_be32(mbuf, cd + 8, 132096); // 0x20400
+    _mlnk_be32(mbuf, cd + 12, 2);     // CS_ADHOC
+    _mlnk_be32(mbuf, cd + 16, cd_hdr_len);
+    _mlnk_be32(mbuf, cd + 20, 88);    // identOffset
+    _mlnk_be32(mbuf, cd + 24, 0);     // nSpecialSlots
+    _mlnk_be32(mbuf, cd + 28, n_pages);
+    _mlnk_be32(mbuf, cd + 32, cs_foff);
+    pe_set_byte(mbuf, cd + 36, 32);
+    pe_set_byte(mbuf, cd + 37, 2);
+    pe_set_byte(mbuf, cd + 39, 12);
+    _mlnk_be32(mbuf, cd + 76, text_seg_end); // execSegLimit
+    _mlnk_be32(mbuf, cd + 84, 1);            // CS_EXECSEG_MAIN_BINARY
+    _mlnk_cstr(mbuf, cd + 88, "qadav_mac");
+
+    int64 pg = 0;
+    cycle pg < n_pages {
+        _mlnk_sha256_page(mbuf, pg * 4096, cd + cd_hdr_len + (pg * 32));
+        pg = pg + 1;
+    }
+
+    int64 h = CreateFileA(out_path_ptr, 1073741824, 0, 0, 2, 128, 0);
+    when h == (0 - 1) { VirtualFree(mbuf, 0, 32768); yield 0 - 2; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    int64 ok = WriteFile(h, mbuf, tot_sz, wr, 0);
+    CloseHandle(h);
+    VirtualFree(wr, 0, 32768);
+    VirtualFree(mbuf, 0, 32768);
+    when ok == 0 { yield 0 - 3; }
+    yield 0;
+}

@@ -1,0 +1,160 @@
+// tests/test_m124_4_macos_native.ydv
+// M124.4: macOS x86-64 Full Native IR Compilation & libSystem.B.dylib Execution Acceptance Suite
+import string;
+import time;
+import rt_macos;
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @CreateDirectoryA(i64, i64)
+declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @WSAStartup(i64, i64)
+declare i64 @posix_mprotect(i64, i64, i64)
+declare i64 @posix_unlinkat(i64, i64, i64)
+
+process _mac_mix7(int64 a, float64 b, int64 c, float64 d, int64 e, float64 f, int64 g) -> float64 {
+    float64 sum_i = (a + c + e + g) * 1.0;
+    yield sum_i + b + d + f;
+}
+
+process _mac_apply(int64 x, raw_ptr f) -> int64 {
+    yield f(x);
+}
+
+process main() -> int64 {
+    int64 pass = 0;
+    int64 total = 6;
+
+    emit "M124_4_MACOS_NATIVE_START\n";
+
+    // 1. Multi-function System V ABI (7 mixed args, stack spill) + Closures/HOF
+    float64 r7 = _mac_mix7(1, 2.5, 3, 4.5, 5, 6.5, 7); // 16 + 13.5 = 29.5
+    int64 k = 10;
+    int64 hof_r = _mac_apply(32, fn(int64 v) -> int64 { yield v + k; });
+    when r7 > 29.4 && r7 < 29.6 && hof_r == 42 {
+        pass = pass + 1;
+        emit "CHK1_ABI_AND_CLOSURES=PASS\n";
+    } otherwise {
+        emit "CHK1_ABI_AND_CLOSURES=FAIL\n";
+    }
+
+    // 2. Stdlib string + time_now_us() (libSystem _clock_gettime CLOCK_MONOTONIC=6)
+    text s_a = "qadav_macos";
+    text ms5 = rt_macos_libsystem_sym(5);
+    int64 t1 = time_now_us();
+    int64 t2 = time_now_us();
+    when str_byte_len(s_a) == 11 && text_equals(ms5, "_mmap") && t1 > 0 && t2 >= t1 && macos_mmap_flags_anon() == 4098 {
+        pass = pass + 1;
+        emit "CHK2_STDLIB_AND_TIME=PASS\n";
+    } otherwise {
+        emit "CHK2_STDLIB_AND_TIME=FAIL\n";
+    }
+
+    // 3. Memory: VirtualAlloc/VirtualFree + ptr_alloc/ptr_free + mprotect + array<int64>
+    int64 m_ok = 0;
+    int64 page = VirtualAlloc(0, 4096, 12288, 4);
+    raw_ptr pbuf = ptr_alloc(32);
+    pe_set_u64(pbuf, 0, 123456789);
+    array<int64> arr = [10, 20, 30, 40];
+    int64 arr_s = arr[0] + arr[1] + arr[2] + arr[3];
+    when page != 0 && pe_get_u64(pbuf, 0) == 123456789 && arr_s == 100 {
+        int64 mp1 = posix_mprotect(page, 4096, 1); // PROT_READ
+        int64 mp2 = posix_mprotect(page, 4096, 3); // PROT_READ|PROT_WRITE
+        int64 vf = VirtualFree(page, 4096, 32768);
+        when mp1 == 0 && mp2 == 0 && vf == 1 { m_ok = 1; }
+    }
+    ptr_free(pbuf);
+    when m_ok == 1 {
+        pass = pass + 1;
+        emit "CHK3_MEMORY_AND_MPROTECT=PASS\n";
+    } otherwise {
+        emit "CHK3_MEMORY_AND_MPROTECT=FAIL\n";
+    }
+
+    // 4. File I/O: CreateFileA, WriteFile, ReadFile, CloseHandle, DeleteFileA, missing file < 0
+    int64 f_ok = 0;
+    text fpath = "qadav_m124_4_mac_test.txt";
+    raw_ptr wbuf = ptr_alloc(32);
+    raw_ptr rbuf = ptr_alloc(32);
+    raw_ptr cntp = ptr_alloc(16);
+    pe_set_byte(wbuf, 0, 77); // 'M'
+    pe_set_byte(wbuf, 1, 65); // 'A'
+    pe_set_byte(wbuf, 2, 67); // 'C'
+    pe_set_byte(wbuf, 3, 10); // '\n'
+    int64 hw = CreateFileA(to_i64(fpath), 1073741824, 0, 0, 2, 128, 0);
+    when hw >= 0 {
+        int64 wok = WriteFile(hw, to_i64(wbuf), 4, to_i64(cntp), 0);
+        int64 cok1 = CloseHandle(hw);
+        int64 hr = CreateFileA(to_i64(fpath), 2147483648, 0, 0, 3, 128, 0);
+        when hr >= 0 {
+            int64 rok = ReadFile(hr, to_i64(rbuf), 4, to_i64(cntp), 0);
+            int64 cok2 = CloseHandle(hr);
+            int64 dok = DeleteFileA(to_i64(fpath));
+            int64 hmissing = CreateFileA(to_i64(fpath), 2147483648, 0, 0, 3, 128, 0);
+            when wok == 1 && cok1 == 1 && rok == 1 && cok2 == 1 && dok == 1 && hmissing < 0 && pe_get_byte(rbuf, 0) == 77 && pe_get_byte(rbuf, 2) == 67 {
+                f_ok = 1;
+            }
+        }
+    }
+    ptr_free(wbuf);
+    ptr_free(rbuf);
+    ptr_free(cntp);
+    when f_ok == 1 {
+        pass = pass + 1;
+        emit "CHK4_FILE_IO=PASS\n";
+    } otherwise {
+        emit "CHK4_FILE_IO=FAIL\n";
+    }
+
+    // 5. Directory & Process: CreateDirectoryA, CreateProcessA (lpCommandLine + quotes + lpCwd), WaitForSingleObject (0/finite/INFINITE/invalid)
+    int64 p_ok = 0;
+    int64 mk_d = CreateDirectoryA(to_i64("qadav_m124_4_dir"), 0);
+    raw_ptr pi1 = ptr_alloc(32);
+    int64 cp1 = CreateProcessA(0, to_i64("/bin/sh -c \"touch qadav_mac_cp.txt\""), 0, 0, 0, 0, 0, to_i64("/tmp"), 0, to_i64(pi1));
+    int64 pid1 = pe_get_u64(pi1, 0);
+    int64 wf1 = WaitForSingleObject(pid1, 0 - 1);
+    int64 h_cp = CreateFileA(to_i64("/tmp/qadav_mac_cp.txt"), 2147483648, 0, 0, 3, 128, 0);
+    int64 cp_f_ok = 0;
+    when h_cp >= 0 { CloseHandle(h_cp); DeleteFileA(to_i64("/tmp/qadav_mac_cp.txt")); cp_f_ok = 1; }
+
+    raw_ptr pi2 = ptr_alloc(32);
+    int64 cp2 = CreateProcessA(0, to_i64("/bin/sleep 0.25"), 0, 0, 0, 0, 0, 0, 0, to_i64(pi2));
+    int64 pid2 = pe_get_u64(pi2, 0);
+    int64 w_zero = WaitForSingleObject(pid2, 0);
+    int64 w_short = WaitForSingleObject(pid2, 20);
+    int64 w_inf = WaitForSingleObject(pid2, 0 - 1);
+    int64 w_inv = WaitForSingleObject(999999, 0);
+    int64 rm_d = posix_unlinkat(0 - 2, to_i64("qadav_m124_4_dir"), 128); // Darwin AT_FDCWD=-2, AT_REMOVEDIR=0x80 (128)
+
+    when mk_d == 1 && cp1 == 1 && pid1 > 0 && wf1 == 0 && cp_f_ok == 1 && cp2 == 1 && pid2 > 0 && w_zero == 258 && w_short == 258 && w_inf == 0 && w_inv == 4294967295 && rm_d == 0 {
+        p_ok = 1;
+    }
+    ptr_free(pi1);
+    ptr_free(pi2);
+    when p_ok == 1 {
+        pass = pass + 1;
+        emit "CHK5_DIR_AND_PROCESS=PASS\n";
+    } otherwise {
+        emit "CHK5_DIR_AND_PROCESS=FAIL\n";
+    }
+
+    // 6. Unsupported Win32 API (-ENOSYS = -38)
+    when WSAStartup(0, 0) == (0 - 38) {
+        pass = pass + 1;
+        emit "CHK6_UNSUPPORTED_ENOSYS=PASS\n";
+    } otherwise {
+        emit "CHK6_UNSUPPORTED_ENOSYS=FAIL\n";
+    }
+
+    emit "M124_4_MACOS_PASS=";
+    emit pass;
+    emit "/";
+    emit total;
+    emit "\n";
+    when pass == total { yield 42; }
+    yield 1;
+}
