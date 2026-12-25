@@ -57,7 +57,7 @@ process _de_cat_i64(int64 dst, int64 pos, int64 v) -> int64 {
 }
 
 process _de_frame(int64 dst, int64 pos, text json) -> int64 {
-    int64 jlen = _de_len(json);
+    int64 jlen = _de_len(to_i64(json));
     int64 p = _de_cat(dst, pos, "Content-Length: ");
     p = _de_cat_i64(dst, p, jlen);
     pe_set_byte(dst, p, 13); pe_set_byte(dst, p + 1, 10);
@@ -68,7 +68,7 @@ process _de_frame(int64 dst, int64 pos, text json) -> int64 {
 }
 
 process _de_contains(int64 buf, int64 blen, text sub) -> int64 {
-    int64 slen = _de_len(sub);
+    int64 slen = _de_len(to_i64(sub));
     when slen <= 0 || blen < slen { yield 0; }
     int64 i = 0;
     cycle i <= blen - slen {
@@ -225,12 +225,12 @@ process main() -> int64 {
 
     // 2. Test Debugger: bl, del, clear, >30-char var name, recursive step-over (n), finish, bt
     text dsrc = "process rec_fact(int64 k) -> int64 {\n    when k <= 1 { yield 1; }\n    int64 sub = rec_fact(k - 1);\n    yield k * sub;\n}\nprocess main() -> int64 {\n    int64 very_long_variable_name_for_symbol_test_abc = 4;\n    int64 ans = rec_fact(very_long_variable_name_for_symbol_test_abc);\n    int64 done_v = ans + 1;\n    yield done_v;\n}\n";
-    _de_write("_de_tmp\\dbg_tgt.ydv", dsrc, _de_len(dsrc));
+    _de_write("_de_tmp\\dbg_tgt.ydv", to_i64(dsrc), _de_len(to_i64(dsrc)));
     when _de_exec("bin\\qyn_native.exe _de_tmp\\dbg_tgt.ydv --ir-backend --debug -o _de_tmp\\dbg_tgt.exe") != 0 {
         emit "FAIL_DBG_CMP\n"; fails = fails + 1;
     } otherwise {
         text din_s = "b 3\nb 8\nbl\ndel 1\nbl\nc\np very_long_variable_name_for_symbol_test_abc\nn\nbt\nc\n";
-        _de_write("_de_tmp\\dbg_in.txt", din_s, _de_len(din_s));
+        _de_write("_de_tmp\\dbg_in.txt", to_i64(din_s), _de_len(to_i64(din_s)));
         int64 drc = _de_exec_stdio("bin\\qadav_dbg.exe _de_tmp\\dbg_tgt.exe", "_de_tmp\\dbg_in.txt", "_de_tmp\\dbg_out.txt");
         int64 doutb = VirtualAlloc(0, 65536, 12288, 4);
         int64 dosz = _de_read("_de_tmp\\dbg_out.txt", doutb, 65000);
