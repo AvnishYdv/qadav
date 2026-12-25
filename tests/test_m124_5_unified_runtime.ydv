@@ -1,0 +1,105 @@
+// tests/test_m124_5_unified_runtime.ydv
+// M124.5: Unified Cross-Platform Runtime Verification (Win64 + Linux ELF64 + macOS Mach-O64)
+import filesystem;
+import time;
+import rt_os;
+import memory;
+
+process main() -> int64 {
+    int64 pass = 0;
+    int64 total = 4;
+
+    emit "M124_5_UNIFIED_RUNTIME_START\n";
+
+    // 1. Unified filesystem.ydv (GetFileSize + LoadLibraryA/GetProcAddress=0 safe fallback on POSIX + read/write/delete)
+    int64 fs_ok = 0;
+    text path = "qadav_m124_5_test.bin";
+    raw_ptr wbuf = ptr_alloc(32);
+    pe_set_byte(wbuf, 0, 81); // 'Q'
+    pe_set_byte(wbuf, 1, 68); // 'D'
+    pe_set_byte(wbuf, 2, 86); // 'V'
+    pe_set_byte(wbuf, 3, 51); // '3'
+    pe_set_byte(wbuf, 4, 48); // '0'
+    int64 wr = fs_write_bytes(path, to_i64(wbuf), 5);
+    int64 ex1 = fs_exists(path);
+    int64 sz = fs_size(path);
+    raw_ptr out_len = ptr_alloc(8);
+    int64 rbuf = fs_read_bytes(path, 64, to_i64(out_len));
+    int64 rlen = pe_get_u64(out_len, 0);
+    int64 del = fs_delete(path);
+    int64 ex2 = fs_exists(path);
+    when wr == 5 && ex1 == 1 && sz == 5 && rbuf != 0 && rlen == 5 && del == 1 && ex2 == 0 {
+        when pe_get_byte(to_raw_ptr(rbuf), 0) == 81 && pe_get_byte(to_raw_ptr(rbuf), 4) == 48 {
+            fs_ok = 1;
+        }
+    }
+    when rbuf != 0 { fs_free_buf(rbuf); }
+    ptr_free(out_len);
+    ptr_free(wbuf);
+    when fs_ok == 1 {
+        pass = pass + 1;
+        emit "CHK1_FS_UNIFIED=PASS\n";
+    } otherwise {
+        emit "CHK1_FS_UNIFIED=FAIL\n";
+    }
+
+    // 2. Unified time.ydv (GetTickCount64 + Sleep + time_elapsed_ms + time_now_us)
+    int64 ms0 = time_now_ms();
+    int64 us0 = time_now_us();
+    time_sleep_ms(20);
+    int64 el = time_elapsed_ms(ms0);
+    int64 us1 = time_now_us();
+    when ms0 > 0 && el >= 10 && us1 > us0 {
+        pass = pass + 1;
+        emit "CHK2_TIME_UNIFIED=PASS\n";
+    } otherwise {
+        emit "CHK2_TIME_UNIFIED=FAIL\n";
+    }
+
+    // 3. Unified rt_os metadata + QSlab/QRegion memory runtime
+    int64 os_ok = 0;
+    when os_abi_kind(os_target_win64()) == 0 && os_abi_kind(os_target_linux_x64()) == 1 && os_abi_kind(os_target_macos_x64()) == 1 && os_page_size(os_target_macos_x64()) == 4096 {
+        QRegion reg = region_new(4096);
+        int64 p1 = region_alloc(reg, 64);
+        int64 p2 = region_alloc(reg, 64);
+        when p1 != 0 && p2 == (p1 + 64) {
+            pe_set_u64(to_raw_ptr(p1), 0, 123456789);
+            when pe_get_u64(to_raw_ptr(p1), 0) == 123456789 {
+                os_ok = 1;
+            }
+        }
+        region_destroy(reg);
+    }
+    when os_ok == 1 {
+        pass = pass + 1;
+        emit "CHK3_RTOS_MEMORY=PASS\n";
+    } otherwise {
+        emit "CHK3_RTOS_MEMORY=FAIL\n";
+    }
+
+    // 4. QSlab alloc/free/double-free safety across OSes
+    int64 slab_ok = 0;
+    QSlab sl = slab_new(32, 16);
+    int64 a1 = slab_alloc(sl);
+    int64 a2 = slab_alloc(sl);
+    int64 f1 = slab_free(sl, a1);
+    int64 f2 = slab_free(sl, a1); // double-free must return -2
+    when a1 != 0 && a2 != 0 && a1 != a2 && f1 == 0 && f2 == (0 - 2) {
+        slab_ok = 1;
+    }
+    slab_destroy(sl);
+    when slab_ok == 1 {
+        pass = pass + 1;
+        emit "CHK4_QSLAB_SAFETY=PASS\n";
+    } otherwise {
+        emit "CHK4_QSLAB_SAFETY=FAIL\n";
+    }
+
+    emit "M124_5_UNIFIED_PASS=";
+    emit pass;
+    emit "/";
+    emit total;
+    emit "\n";
+    when pass == total { yield 42; }
+    yield 1;
+}
