@@ -821,8 +821,8 @@ process _elf_emit_tramp_createproc(int64 buf, int64 p) -> int64 {
     int64 l_no_cwd = p;
     _elf_patch_rel32(buf, j_no_cwd, l_no_cwd);
 
-    // sub rsp, 4096: [rsp..rsp+2047] = argv[], [rsp+2048..rsp+4095] = arg strings
-    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 129); pe_set_byte(buf, p + 2, 236); _elf_lnk_u32(buf, p + 3, 4096); p = p + 7;
+    // sub rsp, 5120: [rsp..2047]=argv[], [2048..4095]=arg strings, [4096..5119]=envp[]
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 129); pe_set_byte(buf, p + 2, 236); _elf_lnk_u32(buf, p + 3, 5120); p = p + 7;
     // rcx = argc = 0; r8 = out = rsp + 2048; r9 = limit = rsp + 4090
     pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 201); p = p + 2; // xor ecx, ecx
     pe_set_byte(buf, p, 76); pe_set_byte(buf, p + 1, 141); pe_set_byte(buf, p + 2, 132); pe_set_byte(buf, p + 3, 36); _elf_lnk_u32(buf, p + 4, 2048); p = p + 8; // lea r8, [rsp+2048]
@@ -917,15 +917,49 @@ process _elf_emit_tramp_createproc(int64 buf, int64 p) -> int64 {
     // argv[argc] = 0: mov qword ptr [rsp + rcx*8], 0
     pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 199); pe_set_byte(buf, p + 2, 4); pe_set_byte(buf, p + 3, 204); _elf_lnk_u32(buf, p + 4, 0); p = p + 8;
 
-    // rdi = (rbx != 0) ? rbx : argv[0]
+    // Build envp[] at [rsp+4096] from Windows double-NUL-terminated lpEnvironment (r13)
+    // xor edx, edx; test r13, r13; jz l_env_ready
+    pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 210); p = p + 2;
+    pe_set_byte(buf, p, 77); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 237);
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 132); int64 j_env_null = p + 5; p = p + 9;
+    // lea rdx, [rsp+4096]; xor r10d, r10d; mov rsi, r13
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 141); pe_set_byte(buf, p + 2, 148); pe_set_byte(buf, p + 3, 36); _elf_lnk_u32(buf, p + 4, 4096); p = p + 8;
+    pe_set_byte(buf, p, 69); pe_set_byte(buf, p + 1, 49); pe_set_byte(buf, p + 2, 210); p = p + 3;
+    pe_set_byte(buf, p, 76); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 238); p = p + 3;
+
+    int64 l_env_loop = p;
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 182); pe_set_byte(buf, p + 2, 6); p = p + 3; // movzx eax, byte ptr [rsi]
+    pe_set_byte(buf, p, 132); pe_set_byte(buf, p + 1, 192); p = p + 2; // test al, al
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 132); int64 j_env_done1 = p + 2; p = p + 6;
+    pe_set_byte(buf, p, 73); pe_set_byte(buf, p + 1, 129); pe_set_byte(buf, p + 2, 250); _elf_lnk_u32(buf, p + 3, 127); p = p + 7; // cmp r10, 127
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 131); int64 j_env_done2 = p + 2; p = p + 6; // jae l_env_done
+    // mov [rdx + r10*8], rsi (4A 89 34 D2); inc r10 (49 FF C2)
+    pe_set_byte(buf, p, 74); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 52); pe_set_byte(buf, p + 3, 210); p = p + 4;
+    pe_set_byte(buf, p, 73); pe_set_byte(buf, p + 1, 255); pe_set_byte(buf, p + 2, 194); p = p + 3;
+
+    int64 l_env_skip = p;
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 182); pe_set_byte(buf, p + 2, 6); p = p + 3; // movzx eax, byte ptr [rsi]
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 255); pe_set_byte(buf, p + 2, 198); p = p + 3; // inc rsi
+    pe_set_byte(buf, p, 132); pe_set_byte(buf, p + 1, 192); p = p + 2; // test al, al
+    pe_set_byte(buf, p, 117); pe_set_byte(buf, p + 1, 246); p = p + 2; // jnz -10 (l_env_skip)
+    pe_set_byte(buf, p, 233); _elf_patch_rel32(buf, p + 1, l_env_loop); p = p + 5;
+
+    int64 l_env_done = p;
+    _elf_patch_rel32(buf, j_env_done1, l_env_done);
+    _elf_patch_rel32(buf, j_env_done2, l_env_done);
+    // mov qword ptr [rdx + r10*8], 0 (4A C7 04 D2 00 00 00 00)
+    pe_set_byte(buf, p, 74); pe_set_byte(buf, p + 1, 199); pe_set_byte(buf, p + 2, 4); pe_set_byte(buf, p + 3, 210); _elf_lnk_u32(buf, p + 4, 0); p = p + 8;
+
+    int64 l_env_ready = p;
+    _elf_patch_rel32(buf, j_env_null, l_env_ready);
+
+    // rdi = (rbx != 0) ? rbx : argv[0]; rsi = rsp (argv); rdx already set (0 or rsp+4096)
     pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 223); p = p + 3; // mov rdi, rbx
     pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 255); // test rdi, rdi
     pe_set_byte(buf, p + 3, 117); pe_set_byte(buf, p + 4, 4); p = p + 5; // jnz +4
     pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 139); pe_set_byte(buf, p + 2, 60); pe_set_byte(buf, p + 3, 36); p = p + 4; // mov rdi, [rsp]
 
-    // rsi = rsp (argv), rdx = r13 (lpEnv), eax = 59 (execve), syscall
     pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 230); p = p + 3;
-    pe_set_byte(buf, p, 76); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 234); p = p + 3;
     pe_set_byte(buf, p, 184); _elf_lnk_u32(buf, p + 1, 59); p = p + 5;
     pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 5); p = p + 2;
 
@@ -976,7 +1010,8 @@ process _elf_emit_tramp_waitobj(int64 buf, int64 p) -> int64 {
     // Check esi == -1 (INFINITE)
     pe_set_byte(buf, p, 131); pe_set_byte(buf, p + 1, 254); pe_set_byte(buf, p + 2, 255); // cmp esi, -1
     pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 133); int64 j_not_inf = p + 5; p = p + 9;
-    // INFINITE: sub rsp, 16; mov rsi, rsp; xor edx, edx; xor r10d, r10d; mov eax, 61; syscall; add rsp, 16
+    // INFINITE: retry on -4 (-EINTR)
+    int64 l_inf_retry = p;
     pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 236); pe_set_byte(buf, p + 3, 16); p = p + 4;
     pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 230); p = p + 3;
     pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 210); p = p + 2;
@@ -984,6 +1019,9 @@ process _elf_emit_tramp_waitobj(int64 buf, int64 p) -> int64 {
     pe_set_byte(buf, p, 184); _elf_lnk_u32(buf, p + 1, 61); p = p + 5;
     pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 5); p = p + 2;
     pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 196); pe_set_byte(buf, p + 3, 16); p = p + 4;
+    // if rax == -4 (-EINTR), retry
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 248); pe_set_byte(buf, p + 3, 252); // cmp rax, -4
+    pe_set_byte(buf, p + 4, 15); pe_set_byte(buf, p + 5, 132); _elf_patch_rel32(buf, p + 6, l_inf_retry); p = p + 10;
     // test rax, rax; jle fail
     pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 192);
     pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 142); int64 j_fail1 = p + 5; p = p + 9;
@@ -994,7 +1032,8 @@ process _elf_emit_tramp_waitobj(int64 buf, int64 p) -> int64 {
     // Check esi == 0 (zero timeout)
     pe_set_byte(buf, p, 133); pe_set_byte(buf, p + 1, 246); // test esi, esi
     pe_set_byte(buf, p + 2, 15); pe_set_byte(buf, p + 3, 133); int64 j_finite = p + 4; p = p + 8;
-    // Zero timeout: wait4(rdi, &st, WNOHANG=1, 0)
+    // Zero timeout: wait4(rdi, &st, WNOHANG=1, 0), retry on -4 (-EINTR)
+    int64 l_zero_retry = p;
     pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 236); pe_set_byte(buf, p + 3, 16); p = p + 4;
     pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 230); p = p + 3;
     pe_set_byte(buf, p, 186); _elf_lnk_u32(buf, p + 1, 1); p = p + 5;
@@ -1002,6 +1041,8 @@ process _elf_emit_tramp_waitobj(int64 buf, int64 p) -> int64 {
     pe_set_byte(buf, p, 184); _elf_lnk_u32(buf, p + 1, 61); p = p + 5;
     pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 5); p = p + 2;
     pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 196); pe_set_byte(buf, p + 3, 16); p = p + 4;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 248); pe_set_byte(buf, p + 3, 252); // cmp rax, -4
+    pe_set_byte(buf, p + 4, 15); pe_set_byte(buf, p + 5, 132); _elf_patch_rel32(buf, p + 6, l_zero_retry); p = p + 10;
     pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 192); // test rax, rax
     pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 136); int64 j_fail2 = p + 5; p = p + 9; // js fail
     pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 132); int64 j_to1 = p + 2; p = p + 6; // jz timeout
@@ -1038,7 +1079,9 @@ process _elf_emit_tramp_waitobj(int64 buf, int64 p) -> int64 {
     pe_set_byte(buf, p, 69); pe_set_byte(buf, p + 1, 49); pe_set_byte(buf, p + 2, 210); p = p + 3;
     pe_set_byte(buf, p, 184); _elf_lnk_u32(buf, p + 1, 61); p = p + 5;
     pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 5); p = p + 2;
-    // if rax > 0 -> done_ok; if rax < 0 -> done_fail
+    // if rax > 0 -> done_ok; if rax == -4 (-EINTR) -> continue to deadline check; if rax < 0 -> done_fail
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 248); pe_set_byte(buf, p + 3, 252); // cmp rax, -4
+    pe_set_byte(buf, p + 4, 116); pe_set_byte(buf, p + 5, 15); p = p + 6; // je +15 (skip >0 and <0 checks)
     pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 192);
     pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 143); int64 j_f_ok = p + 5; p = p + 9;
     pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 136); int64 j_f_fail = p + 2; p = p + 6;

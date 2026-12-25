@@ -271,7 +271,7 @@ process macho_emit_build_version⦅int64 buf ⸴ int64 off⦆ → int64 ⟦
 ⟧
 
 process macho_write_exe⦅int64 code_buf ⸴ int64 code_len ⸴ text out_path⦆ → int64 ⟦
-    int64 cs_len ↦ 128 ·
+    int64 cs_len ↦ 160 ·
     int64 tot_sz ↦ 4096 ⊕ cs_len ·
     int64 buf ↦ VirtualAlloc⦅0 ⸴ tot_sz ⸴ 12288 ⸴ 4⦆ ·
     when buf ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
@@ -298,34 +298,37 @@ process macho_write_exe⦅int64 code_buf ⸴ int64 code_len ⸴ text out_path⦆
         pe_set_byte⦅buf ⸴ code_off ⊕ i ⸴ pe_get_byte⦅code_buf ⸴ i⦆⦆ ·
         i ← i ⊕ 1 ·
     ⟧
-    // Ad-hoc CS_SuperBlob (0xFADE0CC0) + CS_CodeDirectory (0xFADE0C02, CS_ADHOC=0x2) at offset 4096
+    // Ad-hoc CS_SuperBlob (0xFADE0CC0) + CS_CodeDirectory v0x20400 (0xFADE0C02, CS_ADHOC=0x2) at offset 4096
     int64 cs ↦ 4096 ·
     _macho_set_be32⦅buf ⸴ cs ⸴ 4208856256⦆ ·     // 0xFADE0CC0
-    _macho_set_be32⦅buf ⸴ cs ⊕ 4 ⸴ cs_len⦆ ·      // length
+    _macho_set_be32⦅buf ⸴ cs ⊕ 4 ⸴ 156⦆ ·         // exact SuperBlob length = 20 + 136
     _macho_set_be32⦅buf ⸴ cs ⊕ 8 ⸴ 1⦆ ·           // count = 1
     _macho_set_be32⦅buf ⸴ cs ⊕ 12 ⸴ 0⦆ ·          // type = CSSLOT_CODEDIRECTORY
     _macho_set_be32⦅buf ⸴ cs ⊕ 16 ⸴ 20⦆ ·         // offset = 20
     int64 cd ↦ cs ⊕ 20 ·
     _macho_set_be32⦅buf ⸴ cd ⸴ 4208856066⦆ ·     // 0xFADE0C02
-    _macho_set_be32⦅buf ⸴ cd ⊕ 4 ⸴ 108⦆ ·         // cd length
-    _macho_set_be32⦅buf ⸴ cd ⊕ 8 ⸴ 131072⦆ ·      // version 0x20000
+    _macho_set_be32⦅buf ⸴ cd ⊕ 4 ⸴ 136⦆ ·         // cd length = hashOffset(104) + 32
+    _macho_set_be32⦅buf ⸴ cd ⊕ 8 ⸴ 132096⦆ ·      // version 0x20400 (CS_SUPPORTSEXECSEG)
     _macho_set_be32⦅buf ⸴ cd ⊕ 12 ⸴ 2⦆ ·          // flags = CS_ADHOC
-    _macho_set_be32⦅buf ⸴ cd ⊕ 16 ⸴ 64⦆ ·         // hashOffset
-    _macho_set_be32⦅buf ⸴ cd ⊕ 20 ⸴ 52⦆ ·         // identOffset
+    _macho_set_be32⦅buf ⸴ cd ⊕ 16 ⸴ 104⦆ ·        // hashOffset = 104
+    _macho_set_be32⦅buf ⸴ cd ⊕ 20 ⸴ 88⦆ ·         // identOffset = 88
     _macho_set_be32⦅buf ⸴ cd ⊕ 24 ⸴ 0⦆ ·          // nSpecialSlots
     _macho_set_be32⦅buf ⸴ cd ⊕ 28 ⸴ 1⦆ ·          // nCodeSlots = 1
     _macho_set_be32⦅buf ⸴ cd ⊕ 32 ⸴ 4096⦆ ·       // codeLimit
     pe_set_byte⦅buf ⸴ cd ⊕ 36 ⸴ 32⦆ ·             // hashSize = 32 (SHA-256)
     pe_set_byte⦅buf ⸴ cd ⊕ 37 ⸴ 2⦆ ·              // hashType = 2 (SHA-256)
     pe_set_byte⦅buf ⸴ cd ⊕ 39 ⸴ 12⦆ ·             // pageSize = 2^12 (4096)
+    // execSegBase (0x40..0x47) = 0, execSegLimit (0x48..0x4F) = 4096, execSegFlags (0x50..0x57) = 1 (CS_EXECSEG_MAIN_BINARY)
+    _macho_set_be32⦅buf ⸴ cd ⊕ 76 ⸴ 4096⦆ ·
+    _macho_set_be32⦅buf ⸴ cd ⊕ 84 ⸴ 1⦆ ·
     text ident_s ↦ "qadav_mac" ·
     int64 ii ↦ 0 ·
     cycle ii ≺ 9 ⟦
-        pe_set_byte⦅buf ⸴ cd ⊕ 52 ⊕ ii ⸴ pe_get_byte⦅ident_s ⸴ ii⦆⦆ ·
+        pe_set_byte⦅buf ⸴ cd ⊕ 88 ⊕ ii ⸴ pe_get_byte⦅ident_s ⸴ ii⦆⦆ ·
         ii ← ii ⊕ 1 ·
     ⟧
-    // Real FIPS 180-4 SHA-256 page hash of buf[0..4095] into CodeDirectory hash slot cd+64
-    _macho_sha256_4096⦅buf ⸴ cd ⊕ 64⦆ ·
+    // Real FIPS 180-4 SHA-256 page hash of buf[0..4095] into CodeDirectory hash slot cd+104
+    _macho_sha256_4096⦅buf ⸴ cd ⊕ 104⦆ ·
     int64 h ↦ CreateFileA⦅out_path ⸴ 1073741824 ⸴ 0 ⸴ 0 ⸴ 2 ⸴ 128 ⸴ 0⦆ ·
     when h ≡ (0 ⊖ 1) ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 2 · ⟧
     int64 wr ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
