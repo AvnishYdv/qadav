@@ -34,7 +34,7 @@ process _m124_2_rd_u32(raw_ptr p) -> int64 {
 
 process main() -> int64 {
     int64 pass = 0;
-    int64 total = 6;
+    int64 total = 8;
 
     emit "M124_2_LINUX_RT_START\n";
 
@@ -193,6 +193,85 @@ process main() -> int64 {
         emit "CHK6_POSIX_ABSTRACTION_AND_ENOSYS=PASS\n";
     } otherwise {
         emit "CHK6_POSIX_ABSTRACTION_AND_ENOSYS=FAIL\n";
+    }
+
+    // 7. CreateProcessA Compatibility: lpCommandLine parsing, lpCurrentDirectory, lpEnvironment, failure propagation
+    int64 cp_compat_ok = 0;
+    raw_ptr pi_cwd = ptr_alloc(32);
+    int64 cp_cwd = CreateProcessA(0, to_i64("/bin/sh -c \"touch qadav_cp_cwd_ok.txt\""), 0, 0, 0, 0, 0, to_i64("/tmp"), 0, to_i64(pi_cwd));
+    int64 pid_cwd = pe_get_u64(pi_cwd, 0);
+    int64 wf_cwd = WaitForSingleObject(pid_cwd, 0 - 1);
+    int64 h_cwd = CreateFileA(to_i64("/tmp/qadav_cp_cwd_ok.txt"), 2147483648, 0, 0, 3, 128, 0);
+    int64 cwd_file_ok = 0;
+    when h_cwd >= 0 {
+        CloseHandle(h_cwd);
+        DeleteFileA(to_i64("/tmp/qadav_cp_cwd_ok.txt"));
+        cwd_file_ok = 1;
+    }
+
+    raw_ptr envp = ptr_alloc(16);
+    pe_set_u64(envp, 0, to_i64("QADAV_ENV=42"));
+    pe_set_u64(envp, 8, 0);
+    raw_ptr pi_env = ptr_alloc(32);
+    int64 cp_env = CreateProcessA(to_i64("/bin/sh"), to_i64("sh -c \"test \\\"$QADAV_ENV\\\" = 42 && touch /tmp/qadav_cp_env_ok.txt\""), 0, 0, 0, 0, to_i64(envp), 0, 0, to_i64(pi_env));
+    int64 pid_env = pe_get_u64(pi_env, 0);
+    int64 wf_env = WaitForSingleObject(pid_env, 0 - 1);
+    int64 h_env = CreateFileA(to_i64("/tmp/qadav_cp_env_ok.txt"), 2147483648, 0, 0, 3, 128, 0);
+    int64 env_file_ok = 0;
+    when h_env >= 0 {
+        CloseHandle(h_env);
+        DeleteFileA(to_i64("/tmp/qadav_cp_env_ok.txt"));
+        env_file_ok = 1;
+    }
+
+    raw_ptr pi_bad = ptr_alloc(32);
+    raw_ptr wst_bad = ptr_alloc(16);
+    int64 cp_bad = CreateProcessA(0, to_i64("/nonexistent_qadav_cp_xyz arg1"), 0, 0, 0, 0, 0, 0, 0, to_i64(pi_bad));
+    int64 pid_bad = pe_get_u64(pi_bad, 0);
+    int64 w_bad = posix_wait4(pid_bad, to_i64(wst_bad), 0, 0);
+    int64 ws_bad = pe_get_byte(wst_bad, 0) + pe_get_byte(wst_bad, 1) * 256 + pe_get_byte(wst_bad, 2) * 65536 + pe_get_byte(wst_bad, 3) * 16777216;
+    int64 ec_bad = posix_wstatus_exit_code(ws_bad);
+
+    when cp_cwd == 1 && pid_cwd > 0 && wf_cwd == 0 && cwd_file_ok == 1 && cp_env == 1 && pid_env > 0 && wf_env == 0 && env_file_ok == 1 && cp_bad == 1 && pid_bad > 0 && w_bad == pid_bad && ec_bad == 127 {
+        cp_compat_ok = 1;
+    }
+    ptr_free(pi_cwd);
+    ptr_free(envp);
+    ptr_free(pi_env);
+    ptr_free(pi_bad);
+    ptr_free(wst_bad);
+    when cp_compat_ok == 1 {
+        pass = pass + 1;
+        emit "CHK7_CREATEPROCESSA_COMPAT=PASS\n";
+    } otherwise {
+        emit "CHK7_CREATEPROCESSA_COMPAT=FAIL\n";
+    }
+
+    // 8. WaitForSingleObject: zero timeout (WAIT_TIMEOUT=258), finite short timeout (258), finite sufficient timeout (WAIT_OBJECT_0=0), INFINITE (0), invalid pid (WAIT_FAILED=0xFFFFFFFF)
+    int64 wf_compat_ok = 0;
+    raw_ptr pi_slp = ptr_alloc(32);
+    int64 cp_slp = CreateProcessA(0, to_i64("/bin/sleep 0.25"), 0, 0, 0, 0, 0, 0, 0, to_i64(pi_slp));
+    int64 pid_slp = pe_get_u64(pi_slp, 0);
+    int64 w_zero = WaitForSingleObject(pid_slp, 0);
+    int64 w_short = WaitForSingleObject(pid_slp, 20);
+    int64 w_inf = WaitForSingleObject(pid_slp, 0 - 1);
+
+    raw_ptr pi_fast = ptr_alloc(32);
+    int64 cp_fast = CreateProcessA(0, to_i64("/bin/sleep 0.02"), 0, 0, 0, 0, 0, 0, 0, to_i64(pi_fast));
+    int64 pid_fast = pe_get_u64(pi_fast, 0);
+    int64 w_fin_ok = WaitForSingleObject(pid_fast, 1000);
+    int64 w_inv = WaitForSingleObject(999999, 0);
+
+    when cp_slp == 1 && pid_slp > 0 && w_zero == 258 && w_short == 258 && w_inf == 0 && cp_fast == 1 && pid_fast > 0 && w_fin_ok == 0 && w_inv == 4294967295 {
+        wf_compat_ok = 1;
+    }
+    ptr_free(pi_slp);
+    ptr_free(pi_fast);
+    when wf_compat_ok == 1 {
+        pass = pass + 1;
+        emit "CHK8_WAITFORSINGLEOBJECT_TIMEOUT=PASS\n";
+    } otherwise {
+        emit "CHK8_WAITFORSINGLEOBJECT_TIMEOUT=FAIL\n";
     }
 
     emit "M124_2_LINUX_RT_PASS=";
