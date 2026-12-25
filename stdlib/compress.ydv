@@ -1,0 +1,159 @@
+// stdlib/compress.ydv
+// Qadav Standard Library: Native Compression & Checksums (CRC32 + LZ77)
+// 100% 3-OS Portable (Win64, Linux ELF64, macOS Mach-O64) — Pure Qadav Source
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+
+process _cmp_get_u32(int64 buf, int64 off) -> int64 {
+    int64 b0 = pe_get_byte(buf, off);
+    int64 b1 = pe_get_byte(buf, off + 1);
+    int64 b2 = pe_get_byte(buf, off + 2);
+    int64 b3 = pe_get_byte(buf, off + 3);
+    yield (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) & 4294967295;
+}
+
+// ============================================================================
+// 1. IEEE 802.3 CRC32 (Polynomial 0xEDB88320 = 3988292384)
+// ============================================================================
+
+process crc32_bytes(int64 data_ptr, int64 len) -> int64 {
+    when data_ptr == 0 || len < 0 { yield 0; }
+    int64 crc = 4294967295; // 0xFFFFFFFF
+    int64 poly = 3988292384;
+    int64 i = 0;
+    cycle i < len {
+        int64 b = pe_get_byte(data_ptr, i) & 255;
+        crc = crc ^ b;
+        int64 k = 0;
+        cycle k < 8 {
+            when (crc & 1) != 0 {
+                crc = ((crc >> 1) & 2147483647) ^ poly;
+            } otherwise {
+                crc = (crc >> 1) & 2147483647;
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    yield (crc ^ 4294967295) & 4294967295;
+}
+
+// ============================================================================
+// 2. LZ77 Sliding-Window Compression & Decompression
+// Format:
+//   Header (8B): [0..3] = magic 0x514C5A37 ("QLZ7"), [4..7] = orig_len (u32)
+//   Tokens:
+//     flag == 0: literal byte [0x00][byte] (2B) or batched?
+//     Clean byte-oriented token stream:
+//       ctrl byte (bitmask for 8 items, LSB first): bit=0 -> 1B literal, bit=1 -> 2B match (dist_hi:4|len-3:4, dist_lo:8)
+//       Max dist = 4095, min match = 3, max match = 18.
+// ============================================================================
+
+process lz77_max_compressed_size(int64 src_len) -> int64 {
+    when src_len <= 0 { yield 16; }
+    yield 16 + src_len + ((src_len + 7) / 8) + 16;
+}
+
+process lz77_compress(int64 src, int64 src_len, int64 dst, int64 dst_cap) -> int64 {
+    when src == 0 || dst == 0 || src_len < 0 || dst_cap < 8 { yield -1; }
+    when dst_cap < lz77_max_compressed_size(src_len) { yield -1; }
+    // Magic "QLZ7" = 0x375A4C51 = 928664657
+    pe_set_u32(dst, 0, 928664657);
+    pe_set_u32(dst, 4, src_len);
+    int64 sp = 0;
+    int64 dp = 8;
+    cycle sp < src_len {
+        int64 ctrl_pos = dp;
+        pe_set_byte(dst, ctrl_pos, 0);
+        dp = dp + 1;
+        int64 mask = 0;
+        int64 bit = 0;
+        cycle bit < 8 && sp < src_len {
+            int64 best_len = 0;
+            int64 best_dist = 0;
+            when (sp + 3) <= src_len {
+                int64 win_start = sp - 4095;
+                when win_start < 0 { win_start = 0; }
+                int64 max_l = src_len - sp;
+                when max_l > 18 { max_l = 18; }
+                int64 c = sp - 1;
+                int64 probes = 0;
+                int64 b0 = pe_get_byte(src, sp);
+                cycle c >= win_start && probes < 256 {
+                    when pe_get_byte(src, c) == b0 {
+                        int64 ml = 1;
+                        cycle ml < max_l && pe_get_byte(src, c + ml) == pe_get_byte(src, sp + ml) {
+                            ml = ml + 1;
+                        }
+                        when ml >= 3 && ml > best_len {
+                            best_len = ml;
+                            best_dist = sp - c;
+                            when best_len == 18 { break; }
+                        }
+                    }
+                    c = c - 1;
+                    probes = probes + 1;
+                }
+            }
+            when best_len >= 3 {
+                mask = mask | (1 << bit);
+                int64 hi = ((best_dist >> 8) << 4) | (best_len - 3);
+                int64 lo = best_dist & 255;
+                pe_set_byte(dst, dp, hi);
+                pe_set_byte(dst, dp + 1, lo);
+                dp = dp + 2;
+                sp = sp + best_len;
+            } otherwise {
+                pe_set_byte(dst, dp, pe_get_byte(src, sp));
+                dp = dp + 1;
+                sp = sp + 1;
+            }
+            bit = bit + 1;
+        }
+        pe_set_byte(dst, ctrl_pos, mask);
+    }
+    yield dp;
+}
+
+process lz77_decompress(int64 src, int64 src_len, int64 dst, int64 dst_cap) -> int64 {
+    when src == 0 || dst == 0 || src_len < 8 { yield -1; }
+    when _cmp_get_u32(src, 0) != 928664657 { yield -1; }
+    int64 orig_len = _cmp_get_u32(src, 4);
+    when orig_len < 0 || orig_len > dst_cap { yield -1; }
+    int64 sp = 8;
+    int64 dp = 0;
+    cycle dp < orig_len {
+        when sp >= src_len { yield -1; }
+        int64 mask = pe_get_byte(src, sp);
+        sp = sp + 1;
+        int64 bit = 0;
+        cycle bit < 8 && dp < orig_len {
+            when ((mask >> bit) & 1) != 0 {
+                when (sp + 1) >= src_len { yield -1; }
+                int64 hi = pe_get_byte(src, sp);
+                int64 lo = pe_get_byte(src, sp + 1);
+                sp = sp + 2;
+                int64 dist = ((hi >> 4) << 8) | lo;
+                int64 mlen = (hi & 15) + 3;
+                when dist <= 0 || dist > dp || (dp + mlen) > orig_len { yield -1; }
+                int64 k = 0;
+                cycle k < mlen {
+                    pe_set_byte(dst, dp, pe_get_byte(dst, dp - dist));
+                    dp = dp + 1;
+                    k = k + 1;
+                }
+            } otherwise {
+                when sp >= src_len { yield -1; }
+                pe_set_byte(dst, dp, pe_get_byte(src, sp));
+                sp = sp + 1;
+                dp = dp + 1;
+            }
+            bit = bit + 1;
+        }
+    }
+    yield dp;
+}

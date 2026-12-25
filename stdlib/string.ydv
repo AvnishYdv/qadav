@@ -630,3 +630,130 @@ process text_to_int⦅text s ⸴ int64 fallback⦆ → int64 ⟦
     when ok ≡ 0 ⟦ yield fallback · ⟧
     yield val ·
 ⟧
+
+// ============================================================================
+// Extended UTF-8 Codec & String Replace
+// ============================================================================
+
+process utf8_decode_at(text s, int64 byte_off, int64 out_len_ptr) -> int64 {
+    int64 p = to_i64(s);
+    when p == 0 || byte_off < 0 {
+        when out_len_ptr != 0 { pe_set_u64(out_len_ptr, 0, 0); }
+        yield -1;
+    }
+    int64 b0 = pe_get_byte(p, byte_off);
+    when b0 == 0 {
+        when out_len_ptr != 0 { pe_set_u64(out_len_ptr, 0, 0); }
+        yield 0;
+    }
+    when b0 < 128 {
+        when out_len_ptr != 0 { pe_set_u64(out_len_ptr, 0, 1); }
+        yield b0;
+    }
+    when (b0 & 224) == 192 {
+        int64 b1 = pe_get_byte(p, byte_off + 1);
+        when (b1 & 192) != 128 { yield -1; }
+        int64 cp = ((b0 & 31) << 6) | (b1 & 63);
+        when cp < 128 { yield -1; }
+        when out_len_ptr != 0 { pe_set_u64(out_len_ptr, 0, 2); }
+        yield cp;
+    }
+    when (b0 & 240) == 224 {
+        int64 b1 = pe_get_byte(p, byte_off + 1);
+        int64 b2 = pe_get_byte(p, byte_off + 2);
+        when (b1 & 192) != 128 || (b2 & 192) != 128 { yield -1; }
+        int64 cp = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63);
+        when cp < 2048 || (cp >= 55296 && cp <= 57343) { yield -1; }
+        when out_len_ptr != 0 { pe_set_u64(out_len_ptr, 0, 3); }
+        yield cp;
+    }
+    when (b0 & 248) == 240 {
+        int64 b1 = pe_get_byte(p, byte_off + 1);
+        int64 b2 = pe_get_byte(p, byte_off + 2);
+        int64 b3 = pe_get_byte(p, byte_off + 3);
+        when (b1 & 192) != 128 || (b2 & 192) != 128 || (b3 & 192) != 128 { yield -1; }
+        int64 cp = ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63);
+        when cp < 65536 || cp > 1114111 { yield -1; }
+        when out_len_ptr != 0 { pe_set_u64(out_len_ptr, 0, 4); }
+        yield cp;
+    }
+    yield -1;
+}
+
+process utf8_encode_cp(int64 cp, int64 dst, int64 off) -> int64 {
+    when dst == 0 || cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) { yield -1; }
+    when cp < 128 {
+        pe_set_byte(dst, off, cp);
+        yield 1;
+    }
+    when cp < 2048 {
+        pe_set_byte(dst, off, 192 | (cp >> 6));
+        pe_set_byte(dst, off + 1, 128 | (cp & 63));
+        yield 2;
+    }
+    when cp < 65536 {
+        pe_set_byte(dst, off, 224 | (cp >> 12));
+        pe_set_byte(dst, off + 1, 128 | ((cp >> 6) & 63));
+        pe_set_byte(dst, off + 2, 128 | (cp & 63));
+        yield 3;
+    }
+    pe_set_byte(dst, off, 240 | (cp >> 18));
+    pe_set_byte(dst, off + 1, 128 | ((cp >> 12) & 63));
+    pe_set_byte(dst, off + 2, 128 | ((cp >> 6) & 63));
+    pe_set_byte(dst, off + 3, 128 | (cp & 63));
+    yield 4;
+}
+
+process str_replace(text s, text old_sub, text new_sub) -> text {
+    int64 sl = str_byte_len(s);
+    int64 ol = str_byte_len(old_sub);
+    int64 nl = str_byte_len(new_sub);
+    when ol <= 0 { yield str_slice(s, 0, sl); }
+    int64 sp = to_i64(s);
+    int64 op = to_i64(old_sub);
+    int64 np = to_i64(new_sub);
+    // Count occurrences
+    int64 cnt = 0;
+    int64 i = 0;
+    cycle i <= (sl - ol) {
+        int64 eq = 1;
+        int64 k = 0;
+        cycle k < ol {
+            when pe_get_byte(sp, i + k) != pe_get_byte(op, k) { eq = 0; break; }
+            k = k + 1;
+        }
+        when eq == 1 { cnt = cnt + 1; i = i + ol; }
+        otherwise { i = i + 1; }
+    }
+    int64 out_len = sl + (cnt * (nl - ol));
+    int64 out = VirtualAlloc(0, out_len + 16, 12288, 4);
+    when out == 0 { yield ""; }
+    int64 wi = 0;
+    i = 0;
+    cycle i < sl {
+        int64 eq = 0;
+        when i <= (sl - ol) {
+            eq = 1;
+            int64 k = 0;
+            cycle k < ol {
+                when pe_get_byte(sp, i + k) != pe_get_byte(op, k) { eq = 0; break; }
+                k = k + 1;
+            }
+        }
+        when eq == 1 {
+            int64 k = 0;
+            cycle k < nl {
+                pe_set_byte(out, wi, pe_get_byte(np, k));
+                wi = wi + 1;
+                k = k + 1;
+            }
+            i = i + ol;
+        } otherwise {
+            pe_set_byte(out, wi, pe_get_byte(sp, i));
+            wi = wi + 1;
+            i = i + 1;
+        }
+    }
+    pe_set_byte(out, wi, 0);
+    yield ptr_to_text(to_raw_ptr(out));
+}

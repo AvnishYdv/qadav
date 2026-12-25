@@ -24,14 +24,18 @@ process _la_alloc_f64_arr⦅int64 n⦆ → array<float64> ⟦
 
 process _la_sqrt⦅float64 v⦆ → float64 ⟦
     when v ≼ 0.0 ⟦ yield 0.0 · ⟧
-    float64 x ↦ v ·
-    when x ≺ 1.0 ⟦ x ← 1.0 · ⟧
-    int64 i ↦ 0 ·
-    cycle i ≺ 32 ⟦
-        x ← 0.5 ⊗ (x ⊕ (v ⊘ x)) ·
-        i ← i ⊕ 1 ·
-    ⟧
-    yield x ·
+    float64 prod ↦ v ·
+    float64 scale ↦ 1.0 ·
+    int64 it ↦ 0 ·
+    cycle prod ≻ 4.0 ∧ it ≺ 512 ⟦ prod ← prod ⊗ 0.25 · scale ← scale ⊗ 2.0 · it ← it ⊕ 1 · ⟧
+    cycle prod ≺ 0.25 ∧ it ≺ 512 ⟦ prod ← prod ⊗ 4.0 · scale ← scale ⊗ 0.5 · it ← it ⊕ 1 · ⟧
+    float64 g ↦ 0.41731 ⊕ (0.59016 ⊗ prod) ·
+    g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) ·
+    g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) ·
+    g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) ·
+    g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) ·
+    g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) ·
+    yield g ⊗ scale ·
 ⟧
 
 process dot_product_4⦅array<float64> a ⸴ array<float64> b⦆ → float64 ⟦
@@ -188,3 +192,238 @@ process mat_mul⦅array<float64> a ⸴ int64 a_rows ⸴ int64 a_cols ⸴ array<f
     ⟧
     yield out ·
 ⟧
+
+// ============================================================================
+// Extended Linear Algebra: Free, Transpose, Add/Sub/Scale, Det, Solve, Inv
+// ============================================================================
+
+process la_free(array<float64> arr) -> int64 {
+    int64 hdr = to_i64(arr);
+    when hdr == 0 { yield 0; }
+    int64 data = pe_get_u64(hdr, 0);
+    when data != 0 { VirtualFree(data, 0, 32768); }
+    VirtualFree(hdr, 0, 32768);
+    yield 0;
+}
+
+process mat_transpose(array<float64> a, int64 rows, int64 cols) -> array<float64> {
+    when to_i64(a) == 0 || rows <= 0 || cols <= 0 { yield _la_alloc_f64_arr(0); }
+    when arr_len(a) < (rows * cols) { yield _la_alloc_f64_arr(0); }
+    array<float64> out = _la_alloc_f64_arr(rows * cols);
+    when to_i64(out) == 0 { yield out; }
+    int64 r = 0;
+    cycle r < rows {
+        int64 c = 0;
+        cycle c < cols {
+            out[(c * rows) + r] = a[(r * cols) + c];
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    yield out;
+}
+
+process mat_add(array<float64> a, array<float64> b) -> array<float64> {
+    yield vec_add(a, b);
+}
+
+process mat_sub(array<float64> a, array<float64> b) -> array<float64> {
+    yield vec_sub(a, b);
+}
+
+process mat_scale(array<float64> a, float64 s) -> array<float64> {
+    yield vec_scale(a, s);
+}
+
+process mat_det(array<float64> a, int64 n) -> float64 {
+    when to_i64(a) == 0 || n <= 0 || arr_len(a) < (n * n) { yield 0.0; }
+    array<float64> u = _la_alloc_f64_arr(n * n);
+    when to_i64(u) == 0 { yield 0.0; }
+    int64 i = 0;
+    cycle i < (n * n) { u[i] = a[i]; i = i + 1; }
+    float64 det = 1.0;
+    int64 k = 0;
+    cycle k < n {
+        int64 piv = k;
+        float64 max_v = u[(k * n) + k];
+        when max_v < 0.0 { max_v = 0.0 - max_v; }
+        int64 r = k + 1;
+        cycle r < n {
+            float64 av = u[(r * n) + k];
+            when av < 0.0 { av = 0.0 - av; }
+            when av > max_v { max_v = av; piv = r; }
+            r = r + 1;
+        }
+        when max_v < 1e-15 {
+            la_free(u);
+            yield 0.0;
+        }
+        when piv != k {
+            int64 c = k;
+            cycle c < n {
+                float64 tmp = u[(k * n) + c];
+                u[(k * n) + c] = u[(piv * n) + c];
+                u[(piv * n) + c] = tmp;
+                c = c + 1;
+            }
+            det = 0.0 - det;
+        }
+        float64 diag = u[(k * n) + k];
+        det = det * diag;
+        r = k + 1;
+        cycle r < n {
+            float64 fac = u[(r * n) + k] / diag;
+            int64 c = k + 1;
+            cycle c < n {
+                u[(r * n) + c] = u[(r * n) + c] - (fac * u[(k * n) + c]);
+                c = c + 1;
+            }
+            r = r + 1;
+        }
+        k = k + 1;
+    }
+    la_free(u);
+    yield det;
+}
+
+process mat_solve(array<float64> a, array<float64> b, int64 n) -> array<float64> {
+    when to_i64(a) == 0 || to_i64(b) == 0 || n <= 0 || arr_len(a) < (n * n) || arr_len(b) < n {
+        yield _la_alloc_f64_arr(0);
+    }
+    array<float64> u = _la_alloc_f64_arr(n * n);
+    array<float64> rhs = _la_alloc_f64_arr(n);
+    when to_i64(u) == 0 || to_i64(rhs) == 0 {
+        when to_i64(u) != 0 { la_free(u); }
+        when to_i64(rhs) != 0 { la_free(rhs); }
+        yield _la_alloc_f64_arr(0);
+    }
+    int64 i = 0;
+    cycle i < (n * n) { u[i] = a[i]; i = i + 1; }
+    i = 0;
+    cycle i < n { rhs[i] = b[i]; i = i + 1; }
+    int64 k = 0;
+    cycle k < n {
+        int64 piv = k;
+        float64 max_v = u[(k * n) + k];
+        when max_v < 0.0 { max_v = 0.0 - max_v; }
+        int64 r = k + 1;
+        cycle r < n {
+            float64 av = u[(r * n) + k];
+            when av < 0.0 { av = 0.0 - av; }
+            when av > max_v { max_v = av; piv = r; }
+            r = r + 1;
+        }
+        when max_v < 1e-15 {
+            la_free(u); la_free(rhs);
+            yield _la_alloc_f64_arr(0);
+        }
+        when piv != k {
+            int64 c = k;
+            cycle c < n {
+                float64 tmp = u[(k * n) + c];
+                u[(k * n) + c] = u[(piv * n) + c];
+                u[(piv * n) + c] = tmp;
+                c = c + 1;
+            }
+            float64 tr = rhs[k];
+            rhs[k] = rhs[piv];
+            rhs[piv] = tr;
+        }
+        float64 diag = u[(k * n) + k];
+        r = k + 1;
+        cycle r < n {
+            float64 fac = u[(r * n) + k] / diag;
+            int64 c = k + 1;
+            cycle c < n {
+                u[(r * n) + c] = u[(r * n) + c] - (fac * u[(k * n) + c]);
+                c = c + 1;
+            }
+            rhs[r] = rhs[r] - (fac * rhs[k]);
+            r = r + 1;
+        }
+        k = k + 1;
+    }
+    int64 bi = n - 1;
+    cycle bi >= 0 {
+        float64 s = rhs[bi];
+        int64 c = bi + 1;
+        cycle c < n {
+            s = s - (u[(bi * n) + c] * rhs[c]);
+            c = c + 1;
+        }
+        rhs[bi] = s / u[(bi * n) + bi];
+        bi = bi - 1;
+    }
+    la_free(u);
+    yield rhs;
+}
+
+process mat_inv(array<float64> a, int64 n) -> array<float64> {
+    when to_i64(a) == 0 || n <= 0 || arr_len(a) < (n * n) { yield _la_alloc_f64_arr(0); }
+    array<float64> u = _la_alloc_f64_arr(n * n);
+    array<float64> inv = _la_alloc_f64_arr(n * n);
+    when to_i64(u) == 0 || to_i64(inv) == 0 {
+        when to_i64(u) != 0 { la_free(u); }
+        when to_i64(inv) != 0 { la_free(inv); }
+        yield _la_alloc_f64_arr(0);
+    }
+    int64 r = 0;
+    cycle r < n {
+        int64 c = 0;
+        cycle c < n {
+            u[(r * n) + c] = a[(r * n) + c];
+            when r == c { inv[(r * n) + c] = 1.0; } otherwise { inv[(r * n) + c] = 0.0; }
+            c = c + 1;
+        }
+        r = r + 1;
+    }
+    int64 c = 0;
+    int64 k = 0;
+    cycle k < n {
+        int64 piv = k;
+        float64 max_v = u[(k * n) + k];
+        when max_v < 0.0 { max_v = 0.0 - max_v; }
+        r = k + 1;
+        cycle r < n {
+            float64 av = u[(r * n) + k];
+            when av < 0.0 { av = 0.0 - av; }
+            when av > max_v { max_v = av; piv = r; }
+            r = r + 1;
+        }
+        when max_v < 1e-15 {
+            la_free(u); la_free(inv);
+            yield _la_alloc_f64_arr(0);
+        }
+        when piv != k {
+            c = 0;
+            cycle c < n {
+                float64 t1 = u[(k * n) + c]; u[(k * n) + c] = u[(piv * n) + c]; u[(piv * n) + c] = t1;
+                float64 t2 = inv[(k * n) + c]; inv[(k * n) + c] = inv[(piv * n) + c]; inv[(piv * n) + c] = t2;
+                c = c + 1;
+            }
+        }
+        float64 diag = u[(k * n) + k];
+        c = 0;
+        cycle c < n {
+            u[(k * n) + c] = u[(k * n) + c] / diag;
+            inv[(k * n) + c] = inv[(k * n) + c] / diag;
+            c = c + 1;
+        }
+        r = 0;
+        cycle r < n {
+            when r != k {
+                float64 fac = u[(r * n) + k];
+                c = 0;
+                cycle c < n {
+                    u[(r * n) + c] = u[(r * n) + c] - (fac * u[(k * n) + c]);
+                    inv[(r * n) + c] = inv[(r * n) + c] - (fac * inv[(k * n) + c]);
+                    c = c + 1;
+                }
+            }
+            r = r + 1;
+        }
+        k = k + 1;
+    }
+    la_free(u);
+    yield inv;
+}

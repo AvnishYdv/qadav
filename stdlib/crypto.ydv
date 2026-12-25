@@ -1,0 +1,298 @@
+// stdlib/crypto.ydv
+// Qadav Standard Library: Cross-Platform Cryptography & PRNGs
+// Implements: FIPS 180-4 SHA-256, RFC 2104 HMAC-SHA256, RFC 8439 ChaCha20,
+//             XorShift128+ and PCG32 deterministic PRNGs.
+// 100% 3-OS Portable (Win64, Linux ELF64, macOS Mach-O64) — Pure Qadav Source
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
+
+process _cry_get_u32(int64 buf, int64 off) -> int64 {
+    int64 b0 = pe_get_byte(buf, off);
+    int64 b1 = pe_get_byte(buf, off + 1);
+    int64 b2 = pe_get_byte(buf, off + 2);
+    int64 b3 = pe_get_byte(buf, off + 3);
+    yield (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)) & 4294967295;
+}
+
+// ============================================================================
+// 1. FIPS 180-4 SHA-256
+// ============================================================================
+
+process _sha256_rotr(int64 x, int64 n) -> int64 {
+    int64 ux = x & 4294967295;
+    int64 r = (ux >> n) & (4294967295 >> n);
+    int64 l = (ux << (32 - n)) & 4294967295;
+    yield (r | l) & 4294967295;
+}
+
+process _sha256_shr(int64 x, int64 n) -> int64 {
+    int64 ux = x & 4294967295;
+    yield (ux >> n) & (4294967295 >> n);
+}
+
+process _sha256_fill_k(int64 k) -> int64 {
+    pe_set_u32(k, 0, 1116352408); pe_set_u32(k, 4, 1899447441); pe_set_u32(k, 8, 3049323471); pe_set_u32(k, 12, 3921009573);
+    pe_set_u32(k, 16, 961987163); pe_set_u32(k, 20, 1508970993); pe_set_u32(k, 24, 2453635748); pe_set_u32(k, 28, 2870763221);
+    pe_set_u32(k, 32, 3624381080); pe_set_u32(k, 36, 310598401); pe_set_u32(k, 40, 607225278); pe_set_u32(k, 44, 1426881987);
+    pe_set_u32(k, 48, 1925078388); pe_set_u32(k, 52, 2162078206); pe_set_u32(k, 56, 2614888103); pe_set_u32(k, 60, 3248222580);
+    pe_set_u32(k, 64, 3835390401); pe_set_u32(k, 68, 4022224774); pe_set_u32(k, 72, 264347078); pe_set_u32(k, 76, 604807628);
+    pe_set_u32(k, 80, 770255983); pe_set_u32(k, 84, 1249150122); pe_set_u32(k, 88, 1555081692); pe_set_u32(k, 92, 1996064986);
+    pe_set_u32(k, 96, 2554220882); pe_set_u32(k, 100, 2821834349); pe_set_u32(k, 104, 2952996808); pe_set_u32(k, 108, 3210313671);
+    pe_set_u32(k, 112, 3336571891); pe_set_u32(k, 116, 3584528711); pe_set_u32(k, 120, 113926993); pe_set_u32(k, 124, 338241895);
+    pe_set_u32(k, 128, 666307205); pe_set_u32(k, 132, 773529912); pe_set_u32(k, 136, 1294757372); pe_set_u32(k, 140, 1396182291);
+    pe_set_u32(k, 144, 1695183700); pe_set_u32(k, 148, 1986661051); pe_set_u32(k, 152, 2177026350); pe_set_u32(k, 156, 2456956037);
+    pe_set_u32(k, 160, 2730485921); pe_set_u32(k, 164, 2820302411); pe_set_u32(k, 168, 3259730800); pe_set_u32(k, 172, 3345764771);
+    pe_set_u32(k, 176, 3516065817); pe_set_u32(k, 180, 3600352804); pe_set_u32(k, 184, 4094571909); pe_set_u32(k, 188, 275423344);
+    pe_set_u32(k, 192, 430227734); pe_set_u32(k, 196, 506948616); pe_set_u32(k, 200, 659060556); pe_set_u32(k, 204, 883997877);
+    pe_set_u32(k, 208, 958139571); pe_set_u32(k, 212, 1322822218); pe_set_u32(k, 216, 1537002063); pe_set_u32(k, 220, 1747873779);
+    pe_set_u32(k, 224, 1955562222); pe_set_u32(k, 228, 2024104815); pe_set_u32(k, 232, 2227730452); pe_set_u32(k, 236, 2361852424);
+    pe_set_u32(k, 240, 2428436474); pe_set_u32(k, 244, 2756734187); pe_set_u32(k, 248, 3204031479); pe_set_u32(k, 252, 3329325298);
+    yield 0;
+}
+
+process sha256_bytes(int64 msg, int64 msg_len, int64 out32) -> int64 {
+    when out32 == 0 || msg_len < 0 { yield -1; }
+    when msg_len > 0 && msg == 0 { yield -1; }
+    int64 ws = VirtualAlloc(0, 4096, 12288, 4);
+    when ws == 0 { yield -1; }
+    int64 ktab = ws;          // 256B
+    int64 w = ws + 256;       // 256B
+    int64 blk = ws + 512;     // 64B
+    int64 h = ws + 576;       // 32B
+    _sha256_fill_k(ktab);
+    pe_set_u32(h, 0, 1779033703); pe_set_u32(h, 4, 3144134277);
+    pe_set_u32(h, 8, 1013904242); pe_set_u32(h, 12, 2773480762);
+    pe_set_u32(h, 16, 1359893119); pe_set_u32(h, 20, 2600822924);
+    pe_set_u32(h, 24, 528734635); pe_set_u32(h, 28, 1541459225);
+
+    int64 total_padded = ((msg_len + 9 + 63) / 64) * 64;
+    int64 bit_len = msg_len * 8;
+    int64 boff = 0;
+    cycle boff < total_padded {
+        int64 i = 0;
+        cycle i < 64 {
+            int64 p = boff + i;
+            int64 b = 0;
+            when p < msg_len { b = pe_get_byte(msg, p); }
+            otherwise {
+                when p == msg_len { b = 128; }
+                otherwise {
+                    when p >= (total_padded - 8) {
+                        int64 sh = (total_padded - 1 - p) * 8;
+                        b = (bit_len >> sh) & 255;
+                    }
+                }
+            }
+            pe_set_byte(blk, i, b);
+            i = i + 1;
+        }
+        i = 0;
+        cycle i < 16 {
+            int64 v = (pe_get_byte(blk, i * 4) << 24) | (pe_get_byte(blk, (i * 4) + 1) << 16) | (pe_get_byte(blk, (i * 4) + 2) << 8) | pe_get_byte(blk, (i * 4) + 3);
+            pe_set_u32(w, i * 4, v & 4294967295);
+            i = i + 1;
+        }
+        cycle i < 64 {
+            int64 w15 = _cry_get_u32(w, (i - 15) * 4);
+            int64 w2 = _cry_get_u32(w, (i - 2) * 4);
+            int64 s0 = _sha256_rotr(w15, 7) ^ _sha256_rotr(w15, 18) ^ _sha256_shr(w15, 3);
+            int64 s1 = _sha256_rotr(w2, 17) ^ _sha256_rotr(w2, 19) ^ _sha256_shr(w2, 10);
+            int64 nw = (_cry_get_u32(w, (i - 16) * 4) + s0 + _cry_get_u32(w, (i - 7) * 4) + s1) & 4294967295;
+            pe_set_u32(w, i * 4, nw);
+            i = i + 1;
+        }
+        int64 a = _cry_get_u32(h, 0); int64 b = _cry_get_u32(h, 4);
+        int64 c = _cry_get_u32(h, 8); int64 d = _cry_get_u32(h, 12);
+        int64 e = _cry_get_u32(h, 16); int64 f = _cry_get_u32(h, 20);
+        int64 g = _cry_get_u32(h, 24); int64 hh = _cry_get_u32(h, 28);
+        i = 0;
+        cycle i < 64 {
+            int64 S1 = _sha256_rotr(e, 6) ^ _sha256_rotr(e, 11) ^ _sha256_rotr(e, 25);
+            int64 ch = (e & f) ^ ((e ^ 4294967295) & g);
+            int64 t1 = (hh + S1 + ch + _cry_get_u32(ktab, i * 4) + _cry_get_u32(w, i * 4)) & 4294967295;
+            int64 S0 = _sha256_rotr(a, 2) ^ _sha256_rotr(a, 13) ^ _sha256_rotr(a, 22);
+            int64 maj = (a & b) ^ (a & c) ^ (b & c);
+            int64 t2 = (S0 + maj) & 4294967295;
+            hh = g; g = f; f = e; e = (d + t1) & 4294967295;
+            d = c; c = b; b = a; a = (t1 + t2) & 4294967295;
+            i = i + 1;
+        }
+        pe_set_u32(h, 0, (_cry_get_u32(h, 0) + a) & 4294967295);
+        pe_set_u32(h, 4, (_cry_get_u32(h, 4) + b) & 4294967295);
+        pe_set_u32(h, 8, (_cry_get_u32(h, 8) + c) & 4294967295);
+        pe_set_u32(h, 12, (_cry_get_u32(h, 12) + d) & 4294967295);
+        pe_set_u32(h, 16, (_cry_get_u32(h, 16) + e) & 4294967295);
+        pe_set_u32(h, 20, (_cry_get_u32(h, 20) + f) & 4294967295);
+        pe_set_u32(h, 24, (_cry_get_u32(h, 24) + g) & 4294967295);
+        pe_set_u32(h, 28, (_cry_get_u32(h, 28) + hh) & 4294967295);
+        boff = boff + 64;
+    }
+    int64 j = 0;
+    cycle j < 8 {
+        int64 hw = _cry_get_u32(h, j * 4);
+        pe_set_byte(out32, (j * 4), (hw >> 24) & 255);
+        pe_set_byte(out32, (j * 4) + 1, (hw >> 16) & 255);
+        pe_set_byte(out32, (j * 4) + 2, (hw >> 8) & 255);
+        pe_set_byte(out32, (j * 4) + 3, hw & 255);
+        j = j + 1;
+    }
+    VirtualFree(ws, 0, 32768);
+    yield 0;
+}
+
+// ============================================================================
+// 2. RFC 2104 HMAC-SHA256
+// ============================================================================
+
+process hmac_sha256(int64 key, int64 key_len, int64 msg, int64 msg_len, int64 out32) -> int64 {
+    when out32 == 0 || key_len < 0 || msg_len < 0 { yield -1; }
+    int64 buf_sz = 128 + 64 + msg_len + 64;
+    int64 buf = VirtualAlloc(0, buf_sz, 12288, 4);
+    when buf == 0 { yield -1; }
+    int64 k0 = buf;           // 64B
+    int64 ipad_msg = buf + 64; // 64 + msg_len
+    int64 opad_in = buf + 128 + msg_len; // 96B
+    int64 i = 0;
+    cycle i < 64 { pe_set_byte(k0, i, 0); i = i + 1; }
+    when key_len > 64 {
+        sha256_bytes(key, key_len, k0);
+    } otherwise {
+        i = 0;
+        cycle i < key_len { pe_set_byte(k0, i, pe_get_byte(key, i)); i = i + 1; }
+    }
+    i = 0;
+    cycle i < 64 {
+        int64 kb = pe_get_byte(k0, i);
+        pe_set_byte(ipad_msg, i, kb ^ 54);
+        pe_set_byte(opad_in, i, kb ^ 92);
+        i = i + 1;
+    }
+    i = 0;
+    cycle i < msg_len { pe_set_byte(ipad_msg, 64 + i, pe_get_byte(msg, i)); i = i + 1; }
+    sha256_bytes(ipad_msg, 64 + msg_len, opad_in + 64);
+    sha256_bytes(opad_in, 96, out32);
+    VirtualFree(buf, 0, 32768);
+    yield 0;
+}
+
+// ============================================================================
+// 3. RFC 8439 ChaCha20 Stream Cipher
+// ============================================================================
+
+process _chacha_rotl(int64 x, int64 n) -> int64 {
+    int64 ux = x & 4294967295;
+    int64 l = (ux << n) & 4294967295;
+    int64 r = (ux >> (32 - n)) & (4294967295 >> (32 - n));
+    yield (l | r) & 4294967295;
+}
+
+process _chacha_qr(int64 st, int64 a, int64 b, int64 c, int64 d) -> int64 {
+    int64 va = _cry_get_u32(st, a * 4); int64 vb = _cry_get_u32(st, b * 4);
+    int64 vc = _cry_get_u32(st, c * 4); int64 vd = _cry_get_u32(st, d * 4);
+    va = (va + vb) & 4294967295; vd = _chacha_rotl(vd ^ va, 16);
+    vc = (vc + vd) & 4294967295; vb = _chacha_rotl(vb ^ vc, 12);
+    va = (va + vb) & 4294967295; vd = _chacha_rotl(vd ^ va, 8);
+    vc = (vc + vd) & 4294967295; vb = _chacha_rotl(vb ^ vc, 7);
+    pe_set_u32(st, a * 4, va); pe_set_u32(st, b * 4, vb);
+    pe_set_u32(st, c * 4, vc); pe_set_u32(st, d * 4, vd);
+    yield 0;
+}
+
+process chacha20_xor(int64 key32, int64 nonce12, int64 counter, int64 src, int64 dst, int64 len) -> int64 {
+    when key32 == 0 || nonce12 == 0 || dst == 0 || len < 0 { yield -1; }
+    when len > 0 && src == 0 { yield -1; }
+    int64 ws = VirtualAlloc(0, 4096, 12288, 4);
+    when ws == 0 { yield -1; }
+    int64 init = ws;
+    int64 x = ws + 64;
+    pe_set_u32(init, 0, 1634760805); pe_set_u32(init, 4, 857760878);
+    pe_set_u32(init, 8, 2036477234); pe_set_u32(init, 12, 1797285236);
+    int64 i = 0;
+    cycle i < 8 { pe_set_u32(init, 16 + (i * 4), _cry_get_u32(key32, i * 4)); i = i + 1; }
+    pe_set_u32(init, 48, counter & 4294967295);
+    i = 0;
+    cycle i < 3 { pe_set_u32(init, 52 + (i * 4), _cry_get_u32(nonce12, i * 4)); i = i + 1; }
+
+    int64 pos = 0;
+    cycle pos < len {
+        i = 0;
+        cycle i < 16 { pe_set_u32(x, i * 4, _cry_get_u32(init, i * 4)); i = i + 1; }
+        int64 r = 0;
+        cycle r < 10 {
+            _chacha_qr(x, 0, 4, 8, 12); _chacha_qr(x, 1, 5, 9, 13);
+            _chacha_qr(x, 2, 6, 10, 14); _chacha_qr(x, 3, 7, 11, 15);
+            _chacha_qr(x, 0, 5, 10, 15); _chacha_qr(x, 1, 6, 11, 12);
+            _chacha_qr(x, 2, 7, 8, 13); _chacha_qr(x, 3, 4, 9, 14);
+            r = r + 1;
+        }
+        i = 0;
+        cycle i < 16 {
+            pe_set_u32(x, i * 4, (_cry_get_u32(x, i * 4) + _cry_get_u32(init, i * 4)) & 4294967295);
+            i = i + 1;
+        }
+        int64 k = 0;
+        cycle k < 64 && (pos + k) < len {
+            pe_set_byte(dst, pos + k, pe_get_byte(src, pos + k) ^ pe_get_byte(x, k));
+            k = k + 1;
+        }
+        pe_set_u32(init, 48, (_cry_get_u32(init, 48) + 1) & 4294967295);
+        pos = pos + 64;
+    }
+    VirtualFree(ws, 0, 32768);
+    yield 0;
+}
+
+// ============================================================================
+// 4. Deterministic PRNGs: XorShift128+ and PCG32
+// State buf: 16 bytes
+// ============================================================================
+
+process xorshift128p_seed(int64 st, int64 s0, int64 s1) -> int64 {
+    when st == 0 { yield -1; }
+    when s0 == 0 && s1 == 0 { s0 = 1; s1 = 2; }
+    pe_set_u64(st, 0, s0);
+    pe_set_u64(st, 8, s1);
+    yield 0;
+}
+
+process xorshift128p_next(int64 st) -> int64 {
+    when st == 0 { yield 0; }
+    int64 s1 = pe_get_u64(st, 0);
+    int64 s0 = pe_get_u64(st, 8);
+    pe_set_u64(st, 0, s0);
+    s1 = s1 ^ (s1 << 23);
+    int64 s1r = (s1 >> 17) & 140737488355327;
+    int64 s0r = (s0 >> 26) & 274877906943;
+    s1 = s1 ^ s1r ^ s0 ^ s0r;
+    pe_set_u64(st, 8, s1);
+    yield s1 + s0;
+}
+
+process pcg32_seed(int64 st, int64 initstate, int64 initseq) -> int64 {
+    when st == 0 { yield -1; }
+    pe_set_u64(st, 0, 0);
+    pe_set_u64(st, 8, (initseq << 1) | 1);
+    // Advance once
+    int64 old = pe_get_u64(st, 0);
+    int64 inc = pe_get_u64(st, 8);
+    pe_set_u64(st, 0, (old * 6364136223846793005) + inc + initstate);
+    yield 0;
+}
+
+process pcg32_next(int64 st) -> int64 {
+    when st == 0 { yield 0; }
+    int64 old = pe_get_u64(st, 0);
+    int64 inc = pe_get_u64(st, 8);
+    pe_set_u64(st, 0, (old * 6364136223846793005) + inc);
+    int64 xsh = (((old >> 18) ^ old) >> 27) & 4294967295;
+    int64 rot = (old >> 59) & 31;
+    int64 r = (xsh >> rot) & (4294967295 >> rot);
+    int64 l = (xsh << ((0 - rot) & 31)) & 4294967295;
+    yield (r | l) & 4294967295;
+}

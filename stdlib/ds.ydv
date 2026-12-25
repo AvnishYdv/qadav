@@ -1,0 +1,723 @@
+// stdlib/ds.ydv
+// Qadav Standard Library: Production Data Structures & Search Algorithms
+// Implements: Deque (circular ring buffer), MinHeap (binary priority queue),
+//             LRUCache (O(1) hash + doubly-linked list), BTreeMap (order 8),
+//             LinkedList (doubly-linked), and Binary Search / Bounds.
+// 100% 3-OS Portable (Win64, Linux ELF64, macOS Mach-O64) — Zero external deps.
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+// ============================================================================
+// 1. Deque (Double-Ended Queue, Circular Ring Buffer)
+// Layout (32 bytes): [0]=buf, [8]=cap, [16]=head, [24]=len
+// ============================================================================
+
+process deque_new(int64 init_cap) -> int64 {
+    int64 cap = init_cap;
+    when cap < 8 { cap = 8; }
+    int64 d = VirtualAlloc(0, 4096, 12288, 4);
+    when d == 0 { yield 0; }
+    int64 buf = VirtualAlloc(0, cap * 8, 12288, 4);
+    when buf == 0 { VirtualFree(d, 0, 32768); yield 0; }
+    pe_set_u64(d, 0, buf);
+    pe_set_u64(d, 8, cap);
+    pe_set_u64(d, 16, 0);
+    pe_set_u64(d, 24, 0);
+    yield d;
+}
+
+process deque_len(int64 d) -> int64 {
+    when d == 0 { yield 0; }
+    yield pe_get_u64(d, 24);
+}
+
+process _deque_grow(int64 d) -> int64 {
+    int64 old_buf = pe_get_u64(d, 0);
+    int64 old_cap = pe_get_u64(d, 8);
+    int64 head = pe_get_u64(d, 16);
+    int64 len = pe_get_u64(d, 24);
+    int64 new_cap = old_cap * 2;
+    int64 new_buf = VirtualAlloc(0, new_cap * 8, 12288, 4);
+    when new_buf == 0 { yield -1; }
+    int64 i = 0;
+    cycle i < len {
+        int64 idx = head + i;
+        when idx >= old_cap { idx = idx - old_cap; }
+        pe_set_u64(new_buf, i * 8, pe_get_u64(old_buf, idx * 8));
+        i = i + 1;
+    }
+    VirtualFree(old_buf, 0, 32768);
+    pe_set_u64(d, 0, new_buf);
+    pe_set_u64(d, 8, new_cap);
+    pe_set_u64(d, 16, 0);
+    yield 0;
+}
+
+process deque_push_back(int64 d, int64 val) -> int64 {
+    when d == 0 { yield -1; }
+    int64 cap = pe_get_u64(d, 8);
+    int64 len = pe_get_u64(d, 24);
+    when len >= cap {
+        when _deque_grow(d) != 0 { yield -1; }
+        cap = pe_get_u64(d, 8);
+    }
+    int64 buf = pe_get_u64(d, 0);
+    int64 head = pe_get_u64(d, 16);
+    int64 tail = head + len;
+    when tail >= cap { tail = tail - cap; }
+    pe_set_u64(buf, tail * 8, val);
+    pe_set_u64(d, 24, len + 1);
+    yield 0;
+}
+
+process deque_push_front(int64 d, int64 val) -> int64 {
+    when d == 0 { yield -1; }
+    int64 cap = pe_get_u64(d, 8);
+    int64 len = pe_get_u64(d, 24);
+    when len >= cap {
+        when _deque_grow(d) != 0 { yield -1; }
+        cap = pe_get_u64(d, 8);
+    }
+    int64 buf = pe_get_u64(d, 0);
+    int64 head = pe_get_u64(d, 16) - 1;
+    when head < 0 { head = head + cap; }
+    pe_set_u64(buf, head * 8, val);
+    pe_set_u64(d, 16, head);
+    pe_set_u64(d, 24, len + 1);
+    yield 0;
+}
+
+process deque_pop_front(int64 d, int64 out_ptr) -> int64 {
+    when d == 0 { yield -1; }
+    int64 len = pe_get_u64(d, 24);
+    when len <= 0 { yield -1; }
+    int64 buf = pe_get_u64(d, 0);
+    int64 cap = pe_get_u64(d, 8);
+    int64 head = pe_get_u64(d, 16);
+    int64 v = pe_get_u64(buf, head * 8);
+    when out_ptr != 0 { pe_set_u64(out_ptr, 0, v); }
+    head = head + 1;
+    when head >= cap { head = head - cap; }
+    pe_set_u64(d, 16, head);
+    pe_set_u64(d, 24, len - 1);
+    yield 0;
+}
+
+process deque_pop_back(int64 d, int64 out_ptr) -> int64 {
+    when d == 0 { yield -1; }
+    int64 len = pe_get_u64(d, 24);
+    when len <= 0 { yield -1; }
+    int64 buf = pe_get_u64(d, 0);
+    int64 cap = pe_get_u64(d, 8);
+    int64 head = pe_get_u64(d, 16);
+    int64 tail = head + len - 1;
+    when tail >= cap { tail = tail - cap; }
+    int64 v = pe_get_u64(buf, tail * 8);
+    when out_ptr != 0 { pe_set_u64(out_ptr, 0, v); }
+    pe_set_u64(d, 24, len - 1);
+    yield 0;
+}
+
+process deque_peek_front(int64 d, int64 fallback) -> int64 {
+    when d == 0 || pe_get_u64(d, 24) <= 0 { yield fallback; }
+    yield pe_get_u64(pe_get_u64(d, 0), pe_get_u64(d, 16) * 8);
+}
+
+process deque_peek_back(int64 d, int64 fallback) -> int64 {
+    when d == 0 { yield fallback; }
+    int64 len = pe_get_u64(d, 24);
+    when len <= 0 { yield fallback; }
+    int64 cap = pe_get_u64(d, 8);
+    int64 tail = pe_get_u64(d, 16) + len - 1;
+    when tail >= cap { tail = tail - cap; }
+    yield pe_get_u64(pe_get_u64(d, 0), tail * 8);
+}
+
+process deque_free(int64 d) -> int64 {
+    when d == 0 { yield 0; }
+    int64 buf = pe_get_u64(d, 0);
+    when buf != 0 { VirtualFree(buf, 0, 32768); }
+    VirtualFree(d, 0, 32768);
+    yield 0;
+}
+
+// ============================================================================
+// 2. MinHeap / Priority Queue (Binary Min-Heap of int64)
+// Layout: [0]=buf, [8]=cap, [16]=len
+// ============================================================================
+
+process heap_new(int64 init_cap) -> int64 {
+    int64 cap = init_cap;
+    when cap < 16 { cap = 16; }
+    int64 h = VirtualAlloc(0, 4096, 12288, 4);
+    when h == 0 { yield 0; }
+    int64 buf = VirtualAlloc(0, cap * 8, 12288, 4);
+    when buf == 0 { VirtualFree(h, 0, 32768); yield 0; }
+    pe_set_u64(h, 0, buf);
+    pe_set_u64(h, 8, cap);
+    pe_set_u64(h, 16, 0);
+    yield h;
+}
+
+process heap_len(int64 h) -> int64 {
+    when h == 0 { yield 0; }
+    yield pe_get_u64(h, 16);
+}
+
+process heap_push(int64 h, int64 val) -> int64 {
+    when h == 0 { yield -1; }
+    int64 buf = pe_get_u64(h, 0);
+    int64 cap = pe_get_u64(h, 8);
+    int64 len = pe_get_u64(h, 16);
+    when len >= cap {
+        int64 ncap = cap * 2;
+        int64 nbuf = VirtualAlloc(0, ncap * 8, 12288, 4);
+        when nbuf == 0 { yield -1; }
+        int64 k = 0;
+        cycle k < len { pe_set_u64(nbuf, k * 8, pe_get_u64(buf, k * 8)); k = k + 1; }
+        VirtualFree(buf, 0, 32768);
+        buf = nbuf;
+        pe_set_u64(h, 0, buf);
+        pe_set_u64(h, 8, ncap);
+    }
+    int64 idx = len;
+    pe_set_u64(buf, idx * 8, val);
+    pe_set_u64(h, 16, len + 1);
+    cycle idx > 0 {
+        int64 p = (idx - 1) / 2;
+        int64 pv = pe_get_u64(buf, p * 8);
+        int64 cv = pe_get_u64(buf, idx * 8);
+        when pv <= cv { break; }
+        pe_set_u64(buf, p * 8, cv);
+        pe_set_u64(buf, idx * 8, pv);
+        idx = p;
+    }
+    yield 0;
+}
+
+process heap_peek(int64 h, int64 fallback) -> int64 {
+    when h == 0 || pe_get_u64(h, 16) <= 0 { yield fallback; }
+    yield pe_get_u64(pe_get_u64(h, 0), 0);
+}
+
+process heap_pop(int64 h, int64 out_ptr) -> int64 {
+    when h == 0 { yield -1; }
+    int64 len = pe_get_u64(h, 16);
+    when len <= 0 { yield -1; }
+    int64 buf = pe_get_u64(h, 0);
+    int64 top = pe_get_u64(buf, 0);
+    when out_ptr != 0 { pe_set_u64(out_ptr, 0, top); }
+    int64 nlen = len - 1;
+    pe_set_u64(h, 16, nlen);
+    when nlen > 0 {
+        pe_set_u64(buf, 0, pe_get_u64(buf, nlen * 8));
+        int64 idx = 0;
+        cycle 1 == 1 {
+            int64 l = (idx * 2) + 1;
+            int64 r = l + 1;
+            when l >= nlen { break; }
+            int64 best = l;
+            int64 lv = pe_get_u64(buf, l * 8);
+            when r < nlen {
+                int64 rv = pe_get_u64(buf, r * 8);
+                when rv < lv { best = r; lv = rv; }
+            }
+            int64 iv = pe_get_u64(buf, idx * 8);
+            when iv <= lv { break; }
+            pe_set_u64(buf, idx * 8, lv);
+            pe_set_u64(buf, best * 8, iv);
+            idx = best;
+        }
+    }
+    yield 0;
+}
+
+process heap_free(int64 h) -> int64 {
+    when h == 0 { yield 0; }
+    int64 buf = pe_get_u64(h, 0);
+    when buf != 0 { VirtualFree(buf, 0, 32768); }
+    VirtualFree(h, 0, 32768);
+    yield 0;
+}
+
+// ============================================================================
+// 3. LRUCache (O(1) Hash-Indexed Doubly-Linked List)
+// Header (64B): [0]=cap, [8]=len, [16]=head_idx, [24]=tail_idx, [32]=nodes,
+//               [40]=htab, [48]=htab_mask, [56]=free_head
+// Node (32B): [0]=key, [8]=val, [16]=prev, [24]=next  (-1 = null)
+// HTab slot (16B): [0]=state (0=empty, 1=occ, 2=tomb), [8]=key_or_node (node_idx)
+// Actually store key in node[node_idx] and node_idx+1 in htab[slot] (0=empty, -1=tomb)
+// ============================================================================
+
+process _lru_hash(int64 k) -> int64 {
+    int64 x = k ^ (k >> 30);
+    x = x * (0 - 4658895280553007687);
+    x = x ^ (x >> 27);
+    when x < 0 { x = 0 - x; }
+    yield x;
+}
+
+process lru_new(int64 capacity) -> int64 {
+    int64 cap = capacity;
+    when cap < 1 { cap = 1; }
+    int64 hcap = 16;
+    cycle hcap < (cap * 2) { hcap = hcap * 2; }
+    int64 c = VirtualAlloc(0, 4096, 12288, 4);
+    when c == 0 { yield 0; }
+    int64 nodes = VirtualAlloc(0, cap * 32, 12288, 4);
+    int64 htab = VirtualAlloc(0, hcap * 8, 12288, 4);
+    when nodes == 0 || htab == 0 {
+        when nodes != 0 { VirtualFree(nodes, 0, 32768); }
+        when htab != 0 { VirtualFree(htab, 0, 32768); }
+        VirtualFree(c, 0, 32768);
+        yield 0;
+    }
+    pe_set_u64(c, 0, cap);
+    pe_set_u64(c, 8, 0);
+    pe_set_u64(c, 16, -1);
+    pe_set_u64(c, 24, -1);
+    pe_set_u64(c, 32, nodes);
+    pe_set_u64(c, 40, htab);
+    pe_set_u64(c, 48, hcap - 1);
+    pe_set_u64(c, 56, 0);
+    int64 i = 0;
+    cycle i < cap {
+        int64 nxt = i + 1;
+        when nxt >= cap { nxt = -1; }
+        pe_set_u64(nodes + (i * 32), 24, nxt);
+        i = i + 1;
+    }
+    i = 0;
+    cycle i < hcap { pe_set_u64(htab, i * 8, 0); i = i + 1; }
+    yield c;
+}
+
+process _lru_ht_find(int64 c, int64 key) -> int64 {
+    int64 nodes = pe_get_u64(c, 32);
+    int64 htab = pe_get_u64(c, 40);
+    int64 mask = pe_get_u64(c, 48);
+    int64 slot = _lru_hash(key) & mask;
+    int64 i = 0;
+    cycle i <= mask {
+        int64 v = pe_get_u64(htab, slot * 8);
+        when v == 0 { yield -1; }
+        when v > 0 {
+            int64 ni = v - 1;
+            when pe_get_u64(nodes + (ni * 32), 0) == key { yield slot; }
+        }
+        slot = (slot + 1) & mask;
+        i = i + 1;
+    }
+    yield -1;
+}
+
+process _lru_ht_insert(int64 c, int64 key, int64 ni) -> int64 {
+    int64 nodes = pe_get_u64(c, 32);
+    int64 htab = pe_get_u64(c, 40);
+    int64 mask = pe_get_u64(c, 48);
+    int64 slot = _lru_hash(key) & mask;
+    int64 first_tomb = -1;
+    int64 i = 0;
+    cycle i <= mask {
+        int64 v = pe_get_u64(htab, slot * 8);
+        when v == 0 {
+            int64 target = slot;
+            when first_tomb >= 0 { target = first_tomb; }
+            pe_set_u64(htab, target * 8, ni + 1);
+            yield 0;
+        }
+        when v < 0 {
+            when first_tomb < 0 { first_tomb = slot; }
+        } otherwise {
+            int64 en = v - 1;
+            when pe_get_u64(nodes + (en * 32), 0) == key {
+                pe_set_u64(htab, slot * 8, ni + 1);
+                yield 0;
+            }
+        }
+        slot = (slot + 1) & mask;
+        i = i + 1;
+    }
+    when first_tomb >= 0 { pe_set_u64(htab, first_tomb * 8, ni + 1); yield 0; }
+    yield -1;
+}
+
+process _lru_detach(int64 c, int64 ni) -> int64 {
+    int64 nodes = pe_get_u64(c, 32);
+    int64 nd = nodes + (ni * 32);
+    int64 prv = pe_get_u64(nd, 16);
+    int64 nxt = pe_get_u64(nd, 24);
+    when prv >= 0 { pe_set_u64(nodes + (prv * 32), 24, nxt); }
+    otherwise { pe_set_u64(c, 16, nxt); }
+    when nxt >= 0 { pe_set_u64(nodes + (nxt * 32), 16, prv); }
+    otherwise { pe_set_u64(c, 24, prv); }
+    pe_set_u64(nd, 16, -1);
+    pe_set_u64(nd, 24, -1);
+    yield 0;
+}
+
+process _lru_push_front(int64 c, int64 ni) -> int64 {
+    int64 nodes = pe_get_u64(c, 32);
+    int64 nd = nodes + (ni * 32);
+    int64 head = pe_get_u64(c, 16);
+    pe_set_u64(nd, 16, -1);
+    pe_set_u64(nd, 24, head);
+    when head >= 0 { pe_set_u64(nodes + (head * 32), 16, ni); }
+    pe_set_u64(c, 16, ni);
+    when pe_get_u64(c, 24) < 0 { pe_set_u64(c, 24, ni); }
+    yield 0;
+}
+
+process lru_get(int64 c, int64 key, int64 out_val_ptr) -> int64 {
+    when c == 0 { yield -1; }
+    int64 slot = _lru_ht_find(c, key);
+    when slot < 0 { yield -1; }
+    int64 ni = pe_get_u64(pe_get_u64(c, 40), slot * 8) - 1;
+    int64 nd = pe_get_u64(c, 32) + (ni * 32);
+    int64 val = pe_get_u64(nd, 8);
+    when out_val_ptr != 0 { pe_set_u64(out_val_ptr, 0, val); }
+    when pe_get_u64(c, 16) != ni {
+        _lru_detach(c, ni);
+        _lru_push_front(c, ni);
+    }
+    yield 0;
+}
+
+process lru_put(int64 c, int64 key, int64 val) -> int64 {
+    when c == 0 { yield -1; }
+    int64 nodes = pe_get_u64(c, 32);
+    int64 htab = pe_get_u64(c, 40);
+    int64 slot = _lru_ht_find(c, key);
+    when slot >= 0 {
+        int64 ni = pe_get_u64(htab, slot * 8) - 1;
+        pe_set_u64(nodes + (ni * 32), 8, val);
+        when pe_get_u64(c, 16) != ni {
+            _lru_detach(c, ni);
+            _lru_push_front(c, ni);
+        }
+        yield 0;
+    }
+    int64 len = pe_get_u64(c, 8);
+    int64 cap = pe_get_u64(c, 0);
+    int64 ni = -1;
+    when len >= cap {
+        ni = pe_get_u64(c, 24); // evict tail
+        int64 old_k = pe_get_u64(nodes + (ni * 32), 0);
+        int64 oslot = _lru_ht_find(c, old_k);
+        when oslot >= 0 { pe_set_u64(htab, oslot * 8, -1); }
+        _lru_detach(c, ni);
+    } otherwise {
+        ni = pe_get_u64(c, 56);
+        int64 nxt_free = pe_get_u64(nodes + (ni * 32), 24);
+        pe_set_u64(c, 56, nxt_free);
+        pe_set_u64(c, 8, len + 1);
+    }
+    pe_set_u64(nodes + (ni * 32), 0, key);
+    pe_set_u64(nodes + (ni * 32), 8, val);
+    _lru_push_front(c, ni);
+    _lru_ht_insert(c, key, ni);
+    yield 0;
+}
+
+process lru_len(int64 c) -> int64 {
+    when c == 0 { yield 0; }
+    yield pe_get_u64(c, 8);
+}
+
+process lru_cap(int64 c) -> int64 {
+    when c == 0 { yield 0; }
+    yield pe_get_u64(c, 0);
+}
+
+process lru_free(int64 c) -> int64 {
+    when c == 0 { yield 0; }
+    int64 nodes = pe_get_u64(c, 32);
+    int64 htab = pe_get_u64(c, 40);
+    when nodes != 0 { VirtualFree(nodes, 0, 32768); }
+    when htab != 0 { VirtualFree(htab, 0, 32768); }
+    VirtualFree(c, 0, 32768);
+    yield 0;
+}
+
+// ============================================================================
+// 4. BTreeMap (Ordered Map, B-Tree order t = 4, max 7 keys, max 8 children)
+// Tree Header: [0]=root_node, [8]=len
+// Node (256B): [0]=n_keys, [8]=is_leaf, [16..71]=keys[7], [72..127]=vals[7], [128..191]=child[8]
+// ============================================================================
+
+process _bt_alloc_node(int64 is_leaf) -> int64 {
+    int64 nd = VirtualAlloc(0, 4096, 12288, 4);
+    when nd == 0 { yield 0; }
+    pe_set_u64(nd, 0, 0);
+    pe_set_u64(nd, 8, is_leaf);
+    int64 i = 0;
+    cycle i < 8 { pe_set_u64(nd, 128 + (i * 8), 0); i = i + 1; }
+    yield nd;
+}
+
+process btree_new() -> int64 {
+    int64 t = VirtualAlloc(0, 4096, 12288, 4);
+    when t == 0 { yield 0; }
+    int64 root = _bt_alloc_node(1);
+    when root == 0 { VirtualFree(t, 0, 32768); yield 0; }
+    pe_set_u64(t, 0, root);
+    pe_set_u64(t, 8, 0);
+    yield t;
+}
+
+process btree_len(int64 t) -> int64 {
+    when t == 0 { yield 0; }
+    yield pe_get_u64(t, 8);
+}
+
+process btree_get(int64 t, int64 key, int64 out_val_ptr) -> int64 {
+    when t == 0 { yield -1; }
+    int64 nd = pe_get_u64(t, 0);
+    cycle nd != 0 {
+        int64 n = pe_get_u64(nd, 0);
+        int64 i = 0;
+        cycle i < n && key > pe_get_u64(nd, 16 + (i * 8)) { i = i + 1; }
+        when i < n && key == pe_get_u64(nd, 16 + (i * 8)) {
+            when out_val_ptr != 0 { pe_set_u64(out_val_ptr, 0, pe_get_u64(nd, 72 + (i * 8))); }
+            yield 0;
+        }
+        when pe_get_u64(nd, 8) == 1 { yield -1; }
+        nd = pe_get_u64(nd, 128 + (i * 8));
+    }
+    yield -1;
+}
+
+process btree_has(int64 t, int64 key) -> int64 {
+    when btree_get(t, key, 0) == 0 { yield 1; }
+    yield 0;
+}
+
+process _bt_split_child(int64 parent, int64 idx, int64 child) -> int64 {
+    // t = 4: child has 7 keys (0..6); median is 3
+    int64 z = _bt_alloc_node(pe_get_u64(child, 8));
+    when z == 0 { yield -1; }
+    pe_set_u64(z, 0, 3);
+    int64 j = 0;
+    cycle j < 3 {
+        pe_set_u64(z, 16 + (j * 8), pe_get_u64(child, 16 + ((j + 4) * 8)));
+        pe_set_u64(z, 72 + (j * 8), pe_get_u64(child, 72 + ((j + 4) * 8)));
+        j = j + 1;
+    }
+    when pe_get_u64(child, 8) == 0 {
+        j = 0;
+        cycle j < 4 {
+            pe_set_u64(z, 128 + (j * 8), pe_get_u64(child, 128 + ((j + 4) * 8)));
+            j = j + 1;
+        }
+    }
+    pe_set_u64(child, 0, 3);
+    int64 pn = pe_get_u64(parent, 0);
+    j = pn;
+    cycle j >= (idx + 1) {
+        pe_set_u64(parent, 128 + ((j + 1) * 8), pe_get_u64(parent, 128 + (j * 8)));
+        j = j - 1;
+    }
+    pe_set_u64(parent, 128 + ((idx + 1) * 8), z);
+    j = pn - 1;
+    cycle j >= idx {
+        pe_set_u64(parent, 16 + ((j + 1) * 8), pe_get_u64(parent, 16 + (j * 8)));
+        pe_set_u64(parent, 72 + ((j + 1) * 8), pe_get_u64(parent, 72 + (j * 8)));
+        j = j - 1;
+    }
+    pe_set_u64(parent, 16 + (idx * 8), pe_get_u64(child, 16 + (3 * 8)));
+    pe_set_u64(parent, 72 + (idx * 8), pe_get_u64(child, 72 + (3 * 8)));
+    pe_set_u64(parent, 0, pn + 1);
+    yield 0;
+}
+
+process _bt_insert_nonfull(int64 t, int64 nd, int64 key, int64 val) -> int64 {
+    int64 cur = nd;
+    cycle 1 == 1 {
+        int64 n = pe_get_u64(cur, 0);
+        int64 i = n - 1;
+        // Check if key already exists in cur
+        int64 k = 0;
+        cycle k < n {
+            when pe_get_u64(cur, 16 + (k * 8)) == key {
+                pe_set_u64(cur, 72 + (k * 8), val);
+                yield 0;
+            }
+            k = k + 1;
+        }
+        when pe_get_u64(cur, 8) == 1 {
+            cycle i >= 0 && key < pe_get_u64(cur, 16 + (i * 8)) {
+                pe_set_u64(cur, 16 + ((i + 1) * 8), pe_get_u64(cur, 16 + (i * 8)));
+                pe_set_u64(cur, 72 + ((i + 1) * 8), pe_get_u64(cur, 72 + (i * 8)));
+                i = i - 1;
+            }
+            pe_set_u64(cur, 16 + ((i + 1) * 8), key);
+            pe_set_u64(cur, 72 + ((i + 1) * 8), val);
+            pe_set_u64(cur, 0, n + 1);
+            pe_set_u64(t, 8, pe_get_u64(t, 8) + 1);
+            yield 0;
+        }
+        cycle i >= 0 && key < pe_get_u64(cur, 16 + (i * 8)) { i = i - 1; }
+        i = i + 1;
+        int64 ch = pe_get_u64(cur, 128 + (i * 8));
+        when pe_get_u64(ch, 0) == 7 {
+            when _bt_split_child(cur, i, ch) != 0 { yield -1; }
+            int64 mk = pe_get_u64(cur, 16 + (i * 8));
+            when key == mk {
+                pe_set_u64(cur, 72 + (i * 8), val);
+                yield 0;
+            }
+            when key > mk { i = i + 1; }
+            ch = pe_get_u64(cur, 128 + (i * 8));
+        }
+        cur = ch;
+    }
+    yield 0;
+}
+
+process btree_put(int64 t, int64 key, int64 val) -> int64 {
+    when t == 0 { yield -1; }
+    int64 root = pe_get_u64(t, 0);
+    when pe_get_u64(root, 0) == 7 {
+        int64 s = _bt_alloc_node(0);
+        when s == 0 { yield -1; }
+        pe_set_u64(s, 128, root);
+        pe_set_u64(t, 0, s);
+        when _bt_split_child(s, 0, root) != 0 { yield -1; }
+        yield _bt_insert_nonfull(t, s, key, val);
+    }
+    yield _bt_insert_nonfull(t, root, key, val);
+}
+
+process btree_min_key(int64 t, int64 fallback) -> int64 {
+    when t == 0 || pe_get_u64(t, 8) <= 0 { yield fallback; }
+    int64 nd = pe_get_u64(t, 0);
+    cycle pe_get_u64(nd, 8) == 0 { nd = pe_get_u64(nd, 128); }
+    when pe_get_u64(nd, 0) <= 0 { yield fallback; }
+    yield pe_get_u64(nd, 16);
+}
+
+process btree_max_key(int64 t, int64 fallback) -> int64 {
+    when t == 0 || pe_get_u64(t, 8) <= 0 { yield fallback; }
+    int64 nd = pe_get_u64(t, 0);
+    cycle pe_get_u64(nd, 8) == 0 {
+        int64 n = pe_get_u64(nd, 0);
+        nd = pe_get_u64(nd, 128 + (n * 8));
+    }
+    int64 n = pe_get_u64(nd, 0);
+    when n <= 0 { yield fallback; }
+    yield pe_get_u64(nd, 16 + ((n - 1) * 8));
+}
+
+process _bt_free_node(int64 nd) -> int64 {
+    when nd == 0 { yield 0; }
+    when pe_get_u64(nd, 8) == 0 {
+        int64 n = pe_get_u64(nd, 0);
+        int64 i = 0;
+        cycle i <= n {
+            _bt_free_node(pe_get_u64(nd, 128 + (i * 8)));
+            i = i + 1;
+        }
+    }
+    VirtualFree(nd, 0, 32768);
+    yield 0;
+}
+
+process btree_free(int64 t) -> int64 {
+    when t == 0 { yield 0; }
+    _bt_free_node(pe_get_u64(t, 0));
+    VirtualFree(t, 0, 32768);
+    yield 0;
+}
+
+// ============================================================================
+// 5. Doubly-Linked List & Binary Search Algorithms
+// List Header: [0]=head, [8]=tail, [16]=len; Node (24B): [0]=val, [8]=prev, [16]=next
+// ============================================================================
+
+process list_new() -> int64 {
+    int64 l = VirtualAlloc(0, 4096, 12288, 4);
+    when l == 0 { yield 0; }
+    pe_set_u64(l, 0, 0);
+    pe_set_u64(l, 8, 0);
+    pe_set_u64(l, 16, 0);
+    yield l;
+}
+
+process list_len(int64 l) -> int64 {
+    when l == 0 { yield 0; }
+    yield pe_get_u64(l, 16);
+}
+
+process list_push_back(int64 l, int64 val) -> int64 {
+    when l == 0 { yield -1; }
+    int64 nd = VirtualAlloc(0, 4096, 12288, 4);
+    when nd == 0 { yield -1; }
+    int64 tail = pe_get_u64(l, 8);
+    pe_set_u64(nd, 0, val);
+    pe_set_u64(nd, 8, tail);
+    pe_set_u64(nd, 16, 0);
+    when tail != 0 { pe_set_u64(tail, 16, nd); }
+    otherwise { pe_set_u64(l, 0, nd); }
+    pe_set_u64(l, 8, nd);
+    pe_set_u64(l, 16, pe_get_u64(l, 16) + 1);
+    yield 0;
+}
+
+process list_pop_front(int64 l, int64 out_ptr) -> int64 {
+    when l == 0 { yield -1; }
+    int64 head = pe_get_u64(l, 0);
+    when head == 0 { yield -1; }
+    when out_ptr != 0 { pe_set_u64(out_ptr, 0, pe_get_u64(head, 0)); }
+    int64 nxt = pe_get_u64(head, 16);
+    when nxt != 0 { pe_set_u64(nxt, 8, 0); }
+    otherwise { pe_set_u64(l, 8, 0); }
+    pe_set_u64(l, 0, nxt);
+    pe_set_u64(l, 16, pe_get_u64(l, 16) - 1);
+    VirtualFree(head, 0, 32768);
+    yield 0;
+}
+
+process list_free(int64 l) -> int64 {
+    when l == 0 { yield 0; }
+    int64 cur = pe_get_u64(l, 0);
+    cycle cur != 0 {
+        int64 nxt = pe_get_u64(cur, 16);
+        VirtualFree(cur, 0, 32768);
+        cur = nxt;
+    }
+    VirtualFree(l, 0, 32768);
+    yield 0;
+}
+
+process lower_bound_i64(int64 buf_ptr, int64 n, int64 target) -> int64 {
+    when buf_ptr == 0 || n <= 0 { yield 0; }
+    int64 lo = 0;
+    int64 hi = n;
+    cycle lo < hi {
+        int64 mid = lo + ((hi - lo) / 2);
+        when pe_get_u64(buf_ptr, mid * 8) < target { lo = mid + 1; }
+        otherwise { hi = mid; }
+    }
+    yield lo;
+}
+
+process upper_bound_i64(int64 buf_ptr, int64 n, int64 target) -> int64 {
+    when buf_ptr == 0 || n <= 0 { yield 0; }
+    int64 lo = 0;
+    int64 hi = n;
+    cycle lo < hi {
+        int64 mid = lo + ((hi - lo) / 2);
+        when pe_get_u64(buf_ptr, mid * 8) <= target { lo = mid + 1; }
+        otherwise { hi = mid; }
+    }
+    yield lo;
+}
+
+process bsearch_i64(int64 buf_ptr, int64 n, int64 target) -> int64 {
+    int64 idx = lower_bound_i64(buf_ptr, n, target);
+    when idx < n && pe_get_u64(buf_ptr, idx * 8) == target { yield idx; }
+    yield -1;
+}

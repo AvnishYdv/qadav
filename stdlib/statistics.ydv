@@ -8,14 +8,18 @@ declare f64 @pe_get_f64(i64, i64)
 
 process _stats_sqrt⦅float64 v⦆ → float64 ⟦
     when v ≼ 0.0 ⟦ yield 0.0 · ⟧
-    float64 x ↦ v ·
-    when x ≺ 1.0 ⟦ x ← 1.0 · ⟧
-    int64 i ↦ 0 ·
-    cycle i ≺ 32 ⟦
-        x ← 0.5 ⊗ (x ⊕ (v ⊘ x)) ·
-        i ← i ⊕ 1 ·
-    ⟧
-    yield x ·
+    float64 prod ↦ v ·
+    float64 scale ↦ 1.0 ·
+    int64 it ↦ 0 ·
+    cycle prod ≻ 4.0 ∧ it ≺ 512 ⟦ prod ← prod ⊗ 0.25 · scale ← scale ⊗ 2.0 · it ← it ⊕ 1 · ⟧
+    cycle prod ≺ 0.25 ∧ it ≺ 512 ⟦ prod ← prod ⊗ 4.0 · scale ← scale ⊗ 0.5 · it ← it ⊕ 1 · ⟧
+    float64 g ↦ 0.41731 ⊕ (0.59016 ⊗ prod) ·
+    g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) ·
+    g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) ·
+    g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) ·
+    g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) ·
+    g ← 0.5 ⊗ (g ⊕ (prod ⊘ g)) ·
+    yield g ⊗ scale ·
 ⟧
 
 process mean_4⦅array<float64> x⦆ → float64 ⟦
@@ -78,30 +82,36 @@ process stats_variance_pop⦅array<float64> x⦆ → float64 ⟦
     when to_i64⦅x⦆ ≡ 0 ⟦ yield 0.0 · ⟧
     int64 n ↦ arr_len⦅x⦆ ·
     when n ≼ 0 ⟦ yield 0.0 · ⟧
-    float64 m ↦ stats_mean⦅x⦆ ·
-    float64 sum_sq ↦ 0.0 ·
+    float64 mean ↦ 0.0 ·
+    float64 m2 ↦ 0.0 ·
     int64 i ↦ 0 ·
     cycle i ≺ n ⟦
-        float64 dev ↦ x[i] ⊖ m ·
-        sum_sq ← sum_sq ⊕ (dev ⊗ dev) ·
+        float64 v ↦ x[i] ·
+        float64 d1 ↦ v ⊖ mean ·
+        mean ← mean ⊕ (d1 ⊘ ((i ⊕ 1) ⊗ 1.0)) ·
+        float64 d2 ↦ v ⊖ mean ·
+        m2 ← m2 ⊕ (d1 ⊗ d2) ·
         i ← i ⊕ 1 ·
     ⟧
-    yield sum_sq ⊘ (n ⊗ 1.0) ·
+    yield m2 ⊘ (n ⊗ 1.0) ·
 ⟧
 
 process stats_variance_sample⦅array<float64> x⦆ → float64 ⟦
     when to_i64⦅x⦆ ≡ 0 ⟦ yield 0.0 · ⟧
     int64 n ↦ arr_len⦅x⦆ ·
     when n ≺ 2 ⟦ yield 0.0 · ⟧
-    float64 m ↦ stats_mean⦅x⦆ ·
-    float64 sum_sq ↦ 0.0 ·
+    float64 mean ↦ 0.0 ·
+    float64 m2 ↦ 0.0 ·
     int64 i ↦ 0 ·
     cycle i ≺ n ⟦
-        float64 dev ↦ x[i] ⊖ m ·
-        sum_sq ← sum_sq ⊕ (dev ⊗ dev) ·
+        float64 v ↦ x[i] ·
+        float64 d1 ↦ v ⊖ mean ·
+        mean ← mean ⊕ (d1 ⊘ ((i ⊕ 1) ⊗ 1.0)) ·
+        float64 d2 ↦ v ⊖ mean ·
+        m2 ← m2 ⊕ (d1 ⊗ d2) ·
         i ← i ⊕ 1 ·
     ⟧
-    yield sum_sq ⊘ ((n ⊖ 1) ⊗ 1.0) ·
+    yield m2 ⊘ ((n ⊖ 1) ⊗ 1.0) ·
 ⟧
 
 process stats_std_dev⦅array<float64> x⦆ → float64 ⟦
@@ -170,3 +180,72 @@ process stats_median⦅array<float64> x⦆ → float64 ⟦
     VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
     yield med ·
 ⟧
+
+// ============================================================================
+// Extended Statistics: Covariance, Correlation, Quantile, Percentile
+// ============================================================================
+
+process stats_cov(array<float64> x, array<float64> y) -> float64 {
+    when to_i64(x) == 0 || to_i64(y) == 0 { yield 0.0; }
+    int64 n = arr_len(x);
+    when n < 2 || arr_len(y) != n { yield 0.0; }
+    float64 mx = stats_mean(x);
+    float64 my = stats_mean(y);
+    float64 s = 0.0;
+    int64 i = 0;
+    cycle i < n {
+        s = s + ((x[i] - mx) * (y[i] - my));
+        i = i + 1;
+    }
+    yield s / ((n - 1) * 1.0);
+}
+
+process stats_corr(array<float64> x, array<float64> y) -> float64 {
+    when to_i64(x) == 0 || to_i64(y) == 0 { yield 0.0; }
+    int64 n = arr_len(x);
+    when n < 2 || arr_len(y) != n { yield 0.0; }
+    float64 sx = stats_std_dev(x);
+    float64 sy = stats_std_dev(y);
+    when sx <= 0.0 || sy <= 0.0 { yield 0.0; }
+    yield stats_cov(x, y) / (sx * sy);
+}
+
+process stats_quantile(array<float64> x, float64 q) -> float64 {
+    when to_i64(x) == 0 || q < 0.0 || q > 1.0 { yield 0.0; }
+    int64 n = arr_len(x);
+    when n <= 0 { yield 0.0; }
+    when n == 1 { yield x[0]; }
+    int64 buf = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    when buf == 0 { yield 0.0; }
+    int64 i = 0;
+    cycle i < n { pe_set_f64(buf, i * 8, x[i]); i = i + 1; }
+    i = 1;
+    cycle i < n {
+        float64 key = pe_get_f64(buf, i * 8);
+        int64 j = i - 1;
+        cycle j >= 0 {
+            float64 cur = pe_get_f64(buf, j * 8);
+            when cur <= key { break; }
+            pe_set_f64(buf, (j + 1) * 8, cur);
+            j = j - 1;
+        }
+        pe_set_f64(buf, (j + 1) * 8, key);
+        i = i + 1;
+    }
+    float64 pos = q * ((n - 1) * 1.0);
+    int64 lo = to_i64(pos);
+    when lo >= (n - 1) {
+        float64 res = pe_get_f64(buf, (n - 1) * 8);
+        VirtualFree(buf, 0, 32768);
+        yield res;
+    }
+    float64 frac = pos - (lo * 1.0);
+    float64 v0 = pe_get_f64(buf, lo * 8);
+    float64 v1 = pe_get_f64(buf, (lo + 1) * 8);
+    VirtualFree(buf, 0, 32768);
+    yield v0 + (frac * (v1 - v0));
+}
+
+process stats_percentile(array<float64> x, float64 pct) -> float64 {
+    yield stats_quantile(x, pct / 100.0);
+}

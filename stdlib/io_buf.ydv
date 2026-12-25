@@ -1,0 +1,189 @@
+// stdlib/io_buf.ydv
+// Qadav Standard Library: Buffered & Streaming File I/O (BufReader & BufWriter)
+// 100% 3-OS Portable (Win64, Linux ELF64, macOS Mach-O64) over fs_open handles.
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+// ============================================================================
+// 1. BufReader
+// Layout (48B): [0]=fd, [8]=buf, [16]=cap, [24]=pos, [32]=filled, [40]=eof
+// ============================================================================
+
+process buf_reader_new(int64 fd, int64 buf_cap) -> int64 {
+    when fd == 0 || fd == -1 { yield 0; }
+    int64 cap = buf_cap;
+    when cap < 256 { cap = 4096; }
+    int64 r = VirtualAlloc(0, 4096, 12288, 4);
+    when r == 0 { yield 0; }
+    int64 buf = VirtualAlloc(0, cap, 12288, 4);
+    when buf == 0 { VirtualFree(r, 0, 32768); yield 0; }
+    pe_set_u64(r, 0, fd);
+    pe_set_u64(r, 8, buf);
+    pe_set_u64(r, 16, cap);
+    pe_set_u64(r, 24, 0);
+    pe_set_u64(r, 32, 0);
+    pe_set_u64(r, 40, 0);
+    yield r;
+}
+
+process _buf_reader_fill(int64 r) -> int64 {
+    when pe_get_u64(r, 40) != 0 { yield 0; }
+    int64 fd = pe_get_u64(r, 0);
+    int64 buf = pe_get_u64(r, 8);
+    int64 cap = pe_get_u64(r, 16);
+    int64 nread_p = r + 64;
+    pe_set_u64(nread_p, 0, 0);
+    int64 ok = ReadFile(fd, buf, cap, nread_p, 0);
+    int64 nr = pe_get_u64(nread_p, 0);
+    when ok == 0 || nr <= 0 {
+        pe_set_u64(r, 40, 1);
+        pe_set_u64(r, 24, 0);
+        pe_set_u64(r, 32, 0);
+        yield 0;
+    }
+    pe_set_u64(r, 24, 0);
+    pe_set_u64(r, 32, nr);
+    yield nr;
+}
+
+process buf_reader_read_byte(int64 r) -> int64 {
+    when r == 0 { yield -1; }
+    int64 pos = pe_get_u64(r, 24);
+    int64 filled = pe_get_u64(r, 32);
+    when pos >= filled {
+        when _buf_reader_fill(r) <= 0 { yield -1; }
+        pos = 0;
+    }
+    int64 b = pe_get_byte(pe_get_u64(r, 8), pos);
+    pe_set_u64(r, 24, pos + 1);
+    yield b;
+}
+
+process buf_reader_read_n(int64 r, int64 dst, int64 max_n) -> int64 {
+    when r == 0 || dst == 0 || max_n < 0 { yield -1; }
+    int64 got = 0;
+    cycle got < max_n {
+        int64 b = buf_reader_read_byte(r);
+        when b < 0 { break; }
+        pe_set_byte(dst, got, b);
+        got = got + 1;
+    }
+    yield got;
+}
+
+process buf_reader_read_line(int64 r, int64 dst, int64 dst_cap) -> int64 {
+    when r == 0 || dst == 0 || dst_cap <= 1 { yield -1; }
+    int64 n = 0;
+    int64 got_any = 0;
+    cycle n < (dst_cap - 1) {
+        int64 b = buf_reader_read_byte(r);
+        when b < 0 { break; }
+        got_any = 1;
+        when b == 10 { break; }
+        when b != 13 {
+            pe_set_byte(dst, n, b);
+            n = n + 1;
+        }
+    }
+    pe_set_byte(dst, n, 0);
+    when got_any == 0 && n == 0 { yield -1; }
+    yield n;
+}
+
+process buf_reader_free(int64 r) -> int64 {
+    when r == 0 { yield 0; }
+    int64 buf = pe_get_u64(r, 8);
+    when buf != 0 { VirtualFree(buf, 0, 32768); }
+    VirtualFree(r, 0, 32768);
+    yield 0;
+}
+
+// ============================================================================
+// 2. BufWriter
+// Layout (32B): [0]=fd, [8]=buf, [16]=cap, [24]=pos
+// ============================================================================
+
+process buf_writer_new(int64 fd, int64 buf_cap) -> int64 {
+    when fd == 0 || fd == -1 { yield 0; }
+    int64 cap = buf_cap;
+    when cap < 256 { cap = 4096; }
+    int64 w = VirtualAlloc(0, 4096, 12288, 4);
+    when w == 0 { yield 0; }
+    int64 buf = VirtualAlloc(0, cap, 12288, 4);
+    when buf == 0 { VirtualFree(w, 0, 32768); yield 0; }
+    pe_set_u64(w, 0, fd);
+    pe_set_u64(w, 8, buf);
+    pe_set_u64(w, 16, cap);
+    pe_set_u64(w, 24, 0);
+    yield w;
+}
+
+process buf_writer_flush(int64 w) -> int64 {
+    when w == 0 { yield -1; }
+    int64 pos = pe_get_u64(w, 24);
+    when pos <= 0 { yield 0; }
+    int64 fd = pe_get_u64(w, 0);
+    int64 buf = pe_get_u64(w, 8);
+    int64 wr_p = w + 64;
+    int64 sent = 0;
+    cycle sent < pos {
+        pe_set_u64(wr_p, 0, 0);
+        int64 ok = WriteFile(fd, buf + sent, pos - sent, wr_p, 0);
+        int64 nw = pe_get_u64(wr_p, 0);
+        when ok == 0 || nw <= 0 { yield -1; }
+        sent = sent + nw;
+    }
+    pe_set_u64(w, 24, 0);
+    yield 0;
+}
+
+process buf_writer_write_byte(int64 w, int64 b) -> int64 {
+    when w == 0 { yield -1; }
+    int64 pos = pe_get_u64(w, 24);
+    int64 cap = pe_get_u64(w, 16);
+    when pos >= cap {
+        when buf_writer_flush(w) != 0 { yield -1; }
+        pos = 0;
+    }
+    pe_set_byte(pe_get_u64(w, 8), pos, b & 255);
+    pe_set_u64(w, 24, pos + 1);
+    yield 0;
+}
+
+process buf_writer_write_bytes(int64 w, int64 src, int64 len) -> int64 {
+    when w == 0 || len < 0 { yield -1; }
+    when len > 0 && src == 0 { yield -1; }
+    int64 i = 0;
+    cycle i < len {
+        when buf_writer_write_byte(w, pe_get_byte(src, i)) != 0 { yield -1; }
+        i = i + 1;
+    }
+    yield len;
+}
+
+process buf_writer_write_text(int64 w, text s) -> int64 {
+    int64 p = to_i64(s);
+    when w == 0 || p == 0 { yield -1; }
+    int64 i = 0;
+    cycle pe_get_byte(p, i) != 0 {
+        when buf_writer_write_byte(w, pe_get_byte(p, i)) != 0 { yield -1; }
+        i = i + 1;
+    }
+    yield i;
+}
+
+process buf_writer_free(int64 w) -> int64 {
+    when w == 0 { yield 0; }
+    buf_writer_flush(w);
+    int64 buf = pe_get_u64(w, 8);
+    when buf != 0 { VirtualFree(buf, 0, 32768); }
+    VirtualFree(w, 0, 32768);
+    yield 0;
+}

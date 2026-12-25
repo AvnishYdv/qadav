@@ -340,6 +340,8 @@ process _math_sqrt⦅float64 x⦆ → float64 ⟦
 ⟧
 
 process sqrt_f64⦅float64 x⦆ → float64 ⟦
+    when x ≠ x ⟦ yield x · ⟧
+    when x ≺ 0.0 ⟦ yield _math_f64_from_bits⦅9221120237041090560⦆ · ⟧
     yield _math_sqrt⦅x⦆ ·
 ⟧
 
@@ -837,3 +839,83 @@ process fft_radix2_f64⦅array<float64> re ⸴ array<float64> im ⸴ int64 n⦆ 
     VirtualFree⦅tw_ip ⸴ 0 ⸴ 32768⦆ ·
     yield 0 ·
 ⟧
+
+// ============================================================================
+// Extended Math: asin, acos, sinh, cosh, hypot, fmod, cbrt
+// ============================================================================
+
+process asin_f64(float64 x) -> float64 {
+    when x != x || x < (0.0 - 1.0) || x > 1.0 { yield _math_f64_from_bits(9221120237041090560); }
+    when x == 1.0 { yield 1.5707963267948966; }
+    when x == (0.0 - 1.0) { yield 0.0 - 1.5707963267948966; }
+    float64 d = _math_sqrt(1.0 - (x * x));
+    yield atan2_f64(x, d);
+}
+
+process acos_f64(float64 x) -> float64 {
+    when x != x || x < (0.0 - 1.0) || x > 1.0 { yield _math_f64_from_bits(9221120237041090560); }
+    yield 1.5707963267948966 - asin_f64(x);
+}
+
+process sinh_f64(float64 x) -> float64 {
+    when x != x { yield x; }
+    when x > (0.0 - 0.5) && x < 0.5 {
+        float64 x2 = x * x;
+        float64 term = x;
+        float64 sum = x;
+        int64 i = 1;
+        cycle i <= 7 {
+            float64 d1 = (2 * i) * 1.0;
+            float64 d2 = ((2 * i) + 1) * 1.0;
+            term = (term * x2) / (d1 * d2);
+            sum = sum + term;
+            i = i + 1;
+        }
+        yield sum;
+    }
+    yield 0.5 * (exp_f64(x) - exp_f64(0.0 - x));
+}
+
+process cosh_f64(float64 x) -> float64 {
+    when x != x { yield x; }
+    yield 0.5 * (exp_f64(x) + exp_f64(0.0 - x));
+}
+
+process hypot_f64(float64 a, float64 b) -> float64 {
+    float64 x = abs_f64(a);
+    float64 y = abs_f64(b);
+    when x < y {
+        float64 t = x;
+        x = y;
+        y = t;
+    }
+    when x == 0.0 { yield 0.0; }
+    float64 r = y / x;
+    yield x * _math_sqrt(1.0 + (r * r));
+}
+
+process fmod_f64(float64 x, float64 y) -> float64 {
+    when x != x || y != y || y == 0.0 { yield _math_f64_from_bits(9221120237041090560); }
+    float64 q = x / y;
+    float64 qi = 0.0;
+    when q >= 0.0 { qi = floor_f64(q); } otherwise { qi = ceil_f64(q); }
+    yield x - (qi * y);
+}
+
+process cbrt_f64(float64 x) -> float64 {
+    when x != x || x == 0.0 { yield x; }
+    float64 s = 1.0;
+    float64 ax = x;
+    when ax < 0.0 { ax = 0.0 - ax; s = 0.0 - 1.0; }
+    float64 scale = 1.0;
+    int64 it = 0;
+    cycle ax > 8.0 && it < 350 { ax = ax * 0.125; scale = scale * 2.0; it = it + 1; }
+    cycle ax < 0.125 && it < 350 { ax = ax * 8.0; scale = scale * 0.5; it = it + 1; }
+    float64 g = 0.5 * (ax + 1.0);
+    int64 k = 0;
+    cycle k < 12 {
+        g = (2.0 * g + (ax / (g * g))) / 3.0;
+        k = k + 1;
+    }
+    yield s * g * scale;
+}
