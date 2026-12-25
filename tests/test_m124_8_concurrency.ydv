@@ -1,0 +1,486 @@
+// tests/test_m124_8_concurrency.ydv
+// M124.8 Native Concurrency Adversarial Verification Suite
+// Tests: Kernel Threads (2/4/8/16), 1.2M Atomics, QMutex, QRecMutex, QRWLock,
+//        MPMC Queue, QCondVar, QTLS, Concurrent ptr_alloc/free, Stress & Pool.
+// Exit code 42 on full 10/10 pass.
+
+import concurrency;
+import memory;
+
+// ============================================================================
+// Worker Functions
+// ============================================================================
+
+process _w_exit_code(int64 arg) -> int64 {
+    int64 idx = pe_get_u64(arg, 0);
+    int64 shared = pe_get_u64(arg, 8);
+    atomic_add64(shared, 1);
+    yield 100 + idx;
+}
+
+process _w_atomic_inc(int64 arg) -> int64 {
+    int64 ctr_ptr = pe_get_u64(arg, 0);
+    int64 iters = pe_get_u64(arg, 8);
+    int64 i = 0;
+    cycle i < iters {
+        atomic_add64(ctr_ptr, 1);
+        i = i + 1;
+    }
+    yield iters;
+}
+
+process _w_mutex_inc(int64 arg) -> int64 {
+    int64 mtx = pe_get_u64(arg, 0);
+    int64 val_ptr = pe_get_u64(arg, 8);
+    int64 iters = pe_get_u64(arg, 16);
+    int64 i = 0;
+    cycle i < iters {
+        qmutex_lock(mtx);
+        int64 v = pe_get_u64(val_ptr, 0);
+        pe_set_u64(val_ptr, 0, v + 1);
+        qmutex_unlock(mtx);
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process _w_rec_other(int64 arg) -> int64 {
+    int64 rmtx = pe_get_u64(arg, 0);
+    int64 val_ptr = pe_get_u64(arg, 8);
+    qrec_mutex_lock(rmtx, 202);
+    int64 v = pe_get_u64(val_ptr, 0);
+    pe_set_u64(val_ptr, 0, v + 50);
+    qrec_mutex_unlock(rmtx, 202);
+    yield 202;
+}
+
+process _w_rw_reader(int64 arg) -> int64 {
+    int64 rw = pe_get_u64(arg, 0);
+    int64 data_ptr = pe_get_u64(arg, 8);
+    int64 err_ptr = pe_get_u64(arg, 16);
+    int64 i = 0;
+    cycle i < 500 {
+        qrwlock_read_lock(rw);
+        int64 a = pe_get_u64(data_ptr, 0);
+        int64 b = pe_get_u64(data_ptr, 8);
+        when a != b { atomic_add64(err_ptr, 1); }
+        qrwlock_read_unlock(rw);
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process _w_rw_writer(int64 arg) -> int64 {
+    int64 rw = pe_get_u64(arg, 0);
+    int64 data_ptr = pe_get_u64(arg, 8);
+    int64 i = 0;
+    cycle i < 200 {
+        qrwlock_write_lock(rw);
+        int64 a = pe_get_u64(data_ptr, 0) + 1;
+        pe_set_u64(data_ptr, 0, a);
+        pe_set_u64(data_ptr, 8, a);
+        qrwlock_write_unlock(rw);
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process _w_mpmc_prod(int64 arg) -> int64 {
+    int64 q = pe_get_u64(arg, 0);
+    int64 n = pe_get_u64(arg, 8);
+    int64 i = 0;
+    cycle i < n {
+        cycle mpmc_push(q, i) != 0 {
+            Sleep(0);
+        }
+        i = i + 1;
+    }
+    yield n;
+}
+
+process _w_mpmc_cons(int64 arg) -> int64 {
+    int64 q = pe_get_u64(arg, 0);
+    int64 n = pe_get_u64(arg, 8);
+    int64 sum_ptr = pe_get_u64(arg, 16);
+    int64 out_buf = VirtualAlloc(0, 4096, 12288, 4);
+    int64 local_sum = 0;
+    int64 got = 0;
+    cycle got < n {
+        when mpmc_pop(q, out_buf) == 0 {
+            local_sum = local_sum + pe_get_u64(out_buf, 0);
+            got = got + 1;
+        } otherwise {
+            Sleep(0);
+        }
+    }
+    VirtualFree(out_buf, 0, 32768);
+    atomic_add64(sum_ptr, local_sum);
+    yield got;
+}
+
+process _w_cond_waiter(int64 arg) -> int64 {
+    int64 cv = pe_get_u64(arg, 0);
+    int64 mtx = pe_get_u64(arg, 8);
+    int64 flag_ptr = pe_get_u64(arg, 16);
+    qmutex_lock(mtx);
+    cycle pe_get_u64(flag_ptr, 0) == 0 {
+        qcond_wait(cv, mtx);
+    }
+    int64 val = pe_get_u64(flag_ptr, 8);
+    pe_set_u64(flag_ptr, 8, val + 10);
+    qmutex_unlock(mtx);
+    yield 77;
+}
+
+process _w_tls_worker(int64 arg) -> int64 {
+    int64 tls = pe_get_u64(arg, 0);
+    int64 tid = pe_get_u64(arg, 8);
+    int64 err_ptr = pe_get_u64(arg, 16);
+    int64 expected = (tid * 7) + 13;
+    qtls_set(tls, tid, expected);
+    Sleep(1);
+    int64 got = qtls_get(tls, tid);
+    when got != expected { atomic_add64(err_ptr, 1); }
+    yield got;
+}
+
+process _w_alloc_worker(int64 arg) -> int64 {
+    int64 err_ptr = pe_get_u64(arg, 0);
+    int64 seed = pe_get_u64(arg, 8);
+    int64 i = 0;
+    cycle i < 50 {
+        raw_ptr p = ptr_alloc(64);
+        int64 pi = to_i64(p);
+        when pi == 0 {
+            atomic_add64(err_ptr, 1);
+        } otherwise {
+            int64 pat = (seed * 1000) + i;
+            pe_set_u64(pi, 0, pat);
+            when pe_get_u64(pi, 0) != pat {
+                atomic_add64(err_ptr, 1);
+            }
+            ptr_free(p);
+        }
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process _w_pool_sum(int64 start_i, int64 end_i, int64 ctx) -> int64 {
+    int64 local_s = 0;
+    int64 i = start_i;
+    cycle i < end_i {
+        local_s = local_s + i;
+        i = i + 1;
+    }
+    atomic_add64(ctx, local_s);
+    yield 0;
+}
+
+// ============================================================================
+// Main Test Runner
+// ============================================================================
+
+process main() -> int64 {
+    int64 passed = 0;
+    int64 scratch = VirtualAlloc(0, 8192, 12288, 4);
+    int64 ec_ptr = scratch;
+    int64 handles = scratch + 64;
+    int64 args = scratch + 512;
+
+    // T1: 16 concurrent threads + qthread_join exit codes
+    int64 t1_shared = scratch + 2048;
+    pe_set_u64(t1_shared, 0, 0);
+    int64 fn_exit = fn_addr(_w_exit_code);
+    int64 i = 0;
+    cycle i < 16 {
+        int64 a = args + (i * 32);
+        pe_set_u64(a, 0, i);
+        pe_set_u64(a, 8, t1_shared);
+        pe_set_u64(handles, i * 8, qthread_spawn(fn_exit, a));
+        i = i + 1;
+    }
+    int64 ec_sum = 0;
+    i = 0;
+    cycle i < 16 {
+        qthread_join(pe_get_u64(handles, i * 8), ec_ptr);
+        ec_sum = ec_sum + pe_get_u64(ec_ptr, 0);
+        i = i + 1;
+    }
+    when pe_get_u64(t1_shared, 0) == 16 && ec_sum == 1720 {
+        passed = passed + 1;
+        emit "T1_16_THREADS_JOIN_EXIT: PASS";
+    } otherwise {
+        emit "T1_16_THREADS_JOIN_EXIT: FAIL";
+    }
+
+    // T2: 1.2M atomic increments across 8 threads
+    int64 t2_ctr = scratch + 2056;
+    pe_set_u64(t2_ctr, 0, 0);
+    int64 fn_ainc = fn_addr(_w_atomic_inc);
+    i = 0;
+    cycle i < 8 {
+        int64 a = args + (i * 32);
+        pe_set_u64(a, 0, t2_ctr);
+        pe_set_u64(a, 8, 150000);
+        pe_set_u64(handles, i * 8, qthread_spawn(fn_ainc, a));
+        i = i + 1;
+    }
+    i = 0;
+    cycle i < 8 {
+        qthread_join(pe_get_u64(handles, i * 8), 0);
+        i = i + 1;
+    }
+    when pe_get_u64(t2_ctr, 0) == 1200000 {
+        passed = passed + 1;
+        emit "T2_8T_1_2M_ATOMICS: PASS";
+    } otherwise {
+        emit "T2_8T_1_2M_ATOMICS: FAIL";
+    }
+
+    // T3: QMutex contended shared counter (4 threads x 5000 = 20000)
+    int64 mtx = qmutex_new();
+    int64 t3_val = scratch + 2064;
+    pe_set_u64(t3_val, 0, 0);
+    int64 fn_minc = fn_addr(_w_mutex_inc);
+    i = 0;
+    cycle i < 4 {
+        int64 a = args + (i * 32);
+        pe_set_u64(a, 0, mtx);
+        pe_set_u64(a, 8, t3_val);
+        pe_set_u64(a, 16, 5000);
+        pe_set_u64(handles, i * 8, qthread_spawn(fn_minc, a));
+        i = i + 1;
+    }
+    i = 0;
+    cycle i < 4 {
+        qthread_join(pe_get_u64(handles, i * 8), 0);
+        i = i + 1;
+    }
+    qmutex_destroy(mtx);
+    when pe_get_u64(t3_val, 0) == 20000 {
+        passed = passed + 1;
+        emit "T3_QMUTEX_CONTENTION: PASS";
+    } otherwise {
+        emit "T3_QMUTEX_CONTENTION: FAIL";
+    }
+
+    // T4: QRecMutex recursive lock/unlock
+    int64 rmtx = qrec_mutex_new();
+    int64 t4_val = scratch + 2072;
+    pe_set_u64(t4_val, 0, 0);
+    qrec_mutex_lock(rmtx, 101);
+    qrec_mutex_lock(rmtx, 101);
+    qrec_mutex_lock(rmtx, 101);
+    pe_set_u64(t4_val, 0, 10);
+    int64 a4 = args;
+    pe_set_u64(a4, 0, rmtx);
+    pe_set_u64(a4, 8, t4_val);
+    int64 h4 = qthread_spawn(fn_addr(_w_rec_other), a4);
+    Sleep(5);
+    int64 mid_val = pe_get_u64(t4_val, 0);
+    qrec_mutex_unlock(rmtx, 101);
+    qrec_mutex_unlock(rmtx, 101);
+    qrec_mutex_unlock(rmtx, 101);
+    qthread_join(h4, ec_ptr);
+    qrec_mutex_destroy(rmtx);
+    when mid_val == 10 && pe_get_u64(t4_val, 0) == 60 && pe_get_u64(ec_ptr, 0) == 202 {
+        passed = passed + 1;
+        emit "T4_QRECMUTEX: PASS";
+    } otherwise {
+        emit "T4_QRECMUTEX: FAIL";
+    }
+
+    // T5: QRWLock (4 readers + 2 writers)
+    int64 rw = qrwlock_new();
+    int64 t5_data = scratch + 2080;
+    int64 t5_err = scratch + 2096;
+    pe_set_u64(t5_data, 0, 0);
+    pe_set_u64(t5_data, 8, 0);
+    pe_set_u64(t5_err, 0, 0);
+    int64 fn_rdr = fn_addr(_w_rw_reader);
+    int64 fn_wtr = fn_addr(_w_rw_writer);
+    i = 0;
+    cycle i < 4 {
+        int64 a = args + (i * 32);
+        pe_set_u64(a, 0, rw);
+        pe_set_u64(a, 8, t5_data);
+        pe_set_u64(a, 16, t5_err);
+        pe_set_u64(handles, i * 8, qthread_spawn(fn_rdr, a));
+        i = i + 1;
+    }
+    cycle i < 6 {
+        int64 a = args + (i * 32);
+        pe_set_u64(a, 0, rw);
+        pe_set_u64(a, 8, t5_data);
+        pe_set_u64(handles, i * 8, qthread_spawn(fn_wtr, a));
+        i = i + 1;
+    }
+    i = 0;
+    cycle i < 6 {
+        qthread_join(pe_get_u64(handles, i * 8), 0);
+        i = i + 1;
+    }
+    qrwlock_destroy(rw);
+    when pe_get_u64(t5_err, 0) == 0 && pe_get_u64(t5_data, 0) == 400 && pe_get_u64(t5_data, 8) == 400 {
+        passed = passed + 1;
+        emit "T5_QRWLOCK_4R2W: PASS";
+    } otherwise {
+        emit "T5_QRWLOCK_4R2W: FAIL";
+    }
+
+    // T6: MPMC lock-free queue (2 producers x 200, 2 consumers x 200)
+    int64 q = mpmc_new(64);
+    int64 t6_sum = scratch + 2104;
+    pe_set_u64(t6_sum, 0, 0);
+    int64 fn_mp = fn_addr(_w_mpmc_prod);
+    int64 fn_mc = fn_addr(_w_mpmc_cons);
+    i = 0;
+    cycle i < 2 {
+        int64 a = args + (i * 32);
+        pe_set_u64(a, 0, q);
+        pe_set_u64(a, 8, 200);
+        pe_set_u64(handles, i * 8, qthread_spawn(fn_mp, a));
+        i = i + 1;
+    }
+    cycle i < 4 {
+        int64 a = args + (i * 32);
+        pe_set_u64(a, 0, q);
+        pe_set_u64(a, 8, 200);
+        pe_set_u64(a, 16, t6_sum);
+        pe_set_u64(handles, i * 8, qthread_spawn(fn_mc, a));
+        i = i + 1;
+    }
+    i = 0;
+    cycle i < 4 {
+        qthread_join(pe_get_u64(handles, i * 8), 0);
+        i = i + 1;
+    }
+    mpmc_free(q);
+    when pe_get_u64(t6_sum, 0) == 39800 {
+        passed = passed + 1;
+        emit "T6_MPMC_2P2C: PASS";
+    } otherwise {
+        emit "T6_MPMC_2P2C: FAIL";
+    }
+
+    // T7: QCondVar signal/wait
+    int64 cv = qcond_new();
+    int64 cmtx = qmutex_new();
+    int64 t7_flag = scratch + 2112;
+    pe_set_u64(t7_flag, 0, 0);
+    pe_set_u64(t7_flag, 8, 5);
+    int64 a7 = args;
+    pe_set_u64(a7, 0, cv);
+    pe_set_u64(a7, 8, cmtx);
+    pe_set_u64(a7, 16, t7_flag);
+    int64 h7 = qthread_spawn(fn_addr(_w_cond_waiter), a7);
+    Sleep(5);
+    qmutex_lock(cmtx);
+    pe_set_u64(t7_flag, 0, 1);
+    qcond_signal(cv);
+    qmutex_unlock(cmtx);
+    qthread_join(h7, ec_ptr);
+    qcond_destroy(cv);
+    qmutex_destroy(cmtx);
+    when pe_get_u64(t7_flag, 8) == 15 && pe_get_u64(ec_ptr, 0) == 77 {
+        passed = passed + 1;
+        emit "T7_QCONDVAR_WAIT_SIGNAL: PASS";
+    } otherwise {
+        emit "T7_QCONDVAR_WAIT_SIGNAL: FAIL";
+    }
+
+    // T8: QTLS isolation across 8 threads
+    int64 tls = qtls_new(64);
+    int64 t8_err = scratch + 2128;
+    pe_set_u64(t8_err, 0, 0);
+    int64 fn_tls = fn_addr(_w_tls_worker);
+    i = 0;
+    cycle i < 8 {
+        int64 a = args + (i * 32);
+        pe_set_u64(a, 0, tls);
+        pe_set_u64(a, 8, i + 1);
+        pe_set_u64(a, 16, t8_err);
+        pe_set_u64(handles, i * 8, qthread_spawn(fn_tls, a));
+        i = i + 1;
+    }
+    i = 0;
+    cycle i < 8 {
+        qthread_join(pe_get_u64(handles, i * 8), 0);
+        i = i + 1;
+    }
+    qtls_destroy(tls);
+    when pe_get_u64(t8_err, 0) == 0 {
+        passed = passed + 1;
+        emit "T8_QTLS_ISOLATION: PASS";
+    } otherwise {
+        emit "T8_QTLS_ISOLATION: FAIL";
+    }
+
+    // T9: Concurrent ptr_alloc / ptr_free (4 threads x 50 allocs)
+    int64 t9_err = scratch + 2136;
+    pe_set_u64(t9_err, 0, 0);
+    int64 fn_alloc = fn_addr(_w_alloc_worker);
+    i = 0;
+    cycle i < 4 {
+        int64 a = args + (i * 32);
+        pe_set_u64(a, 0, t9_err);
+        pe_set_u64(a, 8, i + 1);
+        pe_set_u64(handles, i * 8, qthread_spawn(fn_alloc, a));
+        i = i + 1;
+    }
+    i = 0;
+    cycle i < 4 {
+        qthread_join(pe_get_u64(handles, i * 8), 0);
+        i = i + 1;
+    }
+    when pe_get_u64(t9_err, 0) == 0 {
+        passed = passed + 1;
+        emit "T9_CONCURRENT_ALLOC_FREE: PASS";
+    } otherwise {
+        emit "T9_CONCURRENT_ALLOC_FREE: FAIL";
+    }
+
+    // T10: Repeated create/join stress (50 iterations) + conc_pool_new/par_for_range/destroy
+    int64 t10_ctr = scratch + 2144;
+    pe_set_u64(t10_ctr, 0, 0);
+    int64 a10 = args;
+    pe_set_u64(a10, 0, 1);
+    pe_set_u64(a10, 8, t10_ctr);
+    int64 st_ok = 1;
+    i = 0;
+    cycle i < 50 {
+        int64 hs = qthread_spawn(fn_exit, a10);
+        when hs == 0 {
+            st_ok = 0;
+        } otherwise {
+            qthread_join(hs, ec_ptr);
+            when pe_get_u64(ec_ptr, 0) != 101 { st_ok = 0; }
+        }
+        i = i + 1;
+    }
+    int64 pool = conc_pool_new();
+    int64 pool_sum = scratch + 2152;
+    pe_set_u64(pool_sum, 0, 0);
+    when pool != 0 {
+        par_for_range(pool, 2000, fn_addr(_w_pool_sum), pool_sum);
+        conc_pool_destroy(pool);
+    } otherwise {
+        st_ok = 0;
+    }
+    // sum 0..1999 = 1999 * 2000 / 2 = 1999000
+    when st_ok == 1 && pe_get_u64(t10_ctr, 0) == 50 && pe_get_u64(pool_sum, 0) == 1999000 {
+        passed = passed + 1;
+        emit "T10_STRESS_AND_POOL: PASS";
+    } otherwise {
+        emit "T10_STRESS_AND_POOL: FAIL";
+    }
+
+    VirtualFree(scratch, 0, 32768);
+    when passed == 10 {
+        emit "M124_8_CONCURRENCY_PASS=10/10";
+        yield 42;
+    }
+    emit "M124_8_CONCURRENCY_FAIL";
+    yield 1;
+}

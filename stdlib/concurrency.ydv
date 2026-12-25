@@ -3,6 +3,8 @@
 // Implements Atomic CAS, Spinlock Mutex, and Bounded FIFO Lock-Free Ring Buffer Channel
 // Pure Qadav Source — Zero C, Zero Go, Zero Python
 
+declare i64 @GetExitCodeThread(i64, i64)
+
 record AtomicI64 ⟦
     value ↦ int64 ·
 ⟧
@@ -707,6 +709,314 @@ process conc_pool_destroy(int64 pool) -> int64 {
     when timed_out != 0 { yield -2; }
     VirtualFree(pool, 0, 32768);
     yield 0;
+}
+
+// ============================================================================
+// 5. Unified Cross-Platform Kernel Threads, Mutex, RecMutex, RWLock, CondVar, TLS
+// ============================================================================
+
+process qthread_spawn(int64 fn_ptr, int64 arg) -> int64 {
+    when fn_ptr == 0 { yield 0; }
+    yield CreateThread(0, 0, fn_ptr, arg, 0, 0);
+}
+
+process qthread_join(int64 handle, int64 out_exit_code_ptr) -> int64 {
+    when handle == 0 { yield -1; }
+    int64 wr = WaitForSingleObject(handle, -1);
+    when wr != 0 { yield -1; }
+    when out_exit_code_ptr != 0 {
+        GetExitCodeThread(handle, out_exit_code_ptr);
+    }
+    CloseHandle(handle);
+    yield 0;
+}
+
+process qthread_try_join(int64 handle, int64 timeout_ms, int64 out_exit_code_ptr) -> int64 {
+    when handle == 0 { yield -1; }
+    int64 wr = WaitForSingleObject(handle, timeout_ms);
+    when wr == 258 { yield 1; }
+    when wr != 0 { yield -1; }
+    when out_exit_code_ptr != 0 {
+        GetExitCodeThread(handle, out_exit_code_ptr);
+    }
+    CloseHandle(handle);
+    yield 0;
+}
+
+// QMutex: [0]=state (0=free, 1=locked), [8]=magic (0x514D5458)
+process qmutex_new() -> int64 {
+    int64 m = VirtualAlloc(0, 4096, 12288, 4);
+    when m == 0 { yield 0; }
+    pe_set_u64(m, 0, 0);
+    pe_set_u64(m, 8, 1364022360);
+    yield m;
+}
+
+process qmutex_try_lock(int64 m) -> int64 {
+    when m == 0 { yield 0; }
+    when atomic_cas64(m, 0, 1) == 0 { yield 1; }
+    yield 0;
+}
+
+process qmutex_lock(int64 m) -> int64 {
+    when m == 0 { yield -1; }
+    int64 spins = 0;
+    cycle 1 == 1 {
+        when atomic_cas64(m, 0, 1) == 0 { yield 0; }
+        cpu_pause();
+        spins = spins + 1;
+        when spins >= 1024 {
+            Sleep(0);
+            spins = 0;
+        }
+    }
+    yield 0;
+}
+
+process qmutex_unlock(int64 m) -> int64 {
+    when m == 0 { yield -1; }
+    when atomic_cas64(m, 1, 0) == 1 { yield 0; }
+    yield -1;
+}
+
+process qmutex_destroy(int64 m) -> int64 {
+    when m == 0 { yield 0; }
+    pe_set_u64(m, 8, 0);
+    yield VirtualFree(m, 0, 32768);
+}
+
+// QRecMutex: [0]=lock_state, [8]=owner_id, [16]=depth, [24]=magic
+process qrec_mutex_new() -> int64 {
+    int64 m = VirtualAlloc(0, 4096, 12288, 4);
+    when m == 0 { yield 0; }
+    pe_set_u64(m, 0, 0);
+    pe_set_u64(m, 8, 0);
+    pe_set_u64(m, 16, 0);
+    pe_set_u64(m, 24, 1364348248);
+    yield m;
+}
+
+process qrec_mutex_lock(int64 m, int64 owner_id) -> int64 {
+    when m == 0 || owner_id == 0 { yield -1; }
+    when atomic_add64(m + 8, 0) == owner_id {
+        int64 d = pe_get_u64(m, 16);
+        pe_set_u64(m, 16, d + 1);
+        yield 0;
+    }
+    int64 spins = 0;
+    cycle 1 == 1 {
+        when atomic_cas64(m, 0, 1) == 0 {
+            pe_set_u64(m, 8, owner_id);
+            pe_set_u64(m, 16, 1);
+            yield 0;
+        }
+        cpu_pause();
+        spins = spins + 1;
+        when spins >= 1024 {
+            Sleep(0);
+            spins = 0;
+        }
+    }
+    yield 0;
+}
+
+process qrec_mutex_unlock(int64 m, int64 owner_id) -> int64 {
+    when m == 0 || owner_id == 0 { yield -1; }
+    when atomic_add64(m + 8, 0) != owner_id { yield -1; }
+    int64 d = pe_get_u64(m, 16) - 1;
+    pe_set_u64(m, 16, d);
+    when d <= 0 {
+        pe_set_u64(m, 16, 0);
+        pe_set_u64(m, 8, 0);
+        atomic_cas64(m, 1, 0);
+    }
+    yield 0;
+}
+
+process qrec_mutex_destroy(int64 m) -> int64 {
+    when m == 0 { yield 0; }
+    yield VirtualFree(m, 0, 32768);
+}
+
+// QRWLock: [0]=state (0=free, >0=readers, -1=writer), [8]=writer_waiters
+process qrwlock_new() -> int64 {
+    int64 rw = VirtualAlloc(0, 4096, 12288, 4);
+    when rw == 0 { yield 0; }
+    pe_set_u64(rw, 0, 0);
+    pe_set_u64(rw, 8, 0);
+    yield rw;
+}
+
+process qrwlock_read_lock(int64 rw) -> int64 {
+    when rw == 0 { yield -1; }
+    int64 spins = 0;
+    cycle 1 == 1 {
+        int64 ww = atomic_add64(rw + 8, 0);
+        int64 st = atomic_add64(rw, 0);
+        when ww == 0 && st >= 0 {
+            when atomic_cas64(rw, st, st + 1) == st { yield 0; }
+        }
+        cpu_pause();
+        spins = spins + 1;
+        when spins >= 1024 {
+            Sleep(0);
+            spins = 0;
+        }
+    }
+    yield 0;
+}
+
+process qrwlock_read_unlock(int64 rw) -> int64 {
+    when rw == 0 { yield -1; }
+    atomic_add64(rw, -1);
+    yield 0;
+}
+
+process qrwlock_write_lock(int64 rw) -> int64 {
+    when rw == 0 { yield -1; }
+    atomic_add64(rw + 8, 1);
+    int64 spins = 0;
+    cycle 1 == 1 {
+        when atomic_cas64(rw, 0, -1) == 0 {
+            atomic_add64(rw + 8, -1);
+            yield 0;
+        }
+        cpu_pause();
+        spins = spins + 1;
+        when spins >= 1024 {
+            Sleep(0);
+            spins = 0;
+        }
+    }
+    yield 0;
+}
+
+process qrwlock_write_unlock(int64 rw) -> int64 {
+    when rw == 0 { yield -1; }
+    when atomic_cas64(rw, -1, 0) == -1 { yield 0; }
+    yield -1;
+}
+
+process qrwlock_destroy(int64 rw) -> int64 {
+    when rw == 0 { yield 0; }
+    yield VirtualFree(rw, 0, 32768);
+}
+
+// QCondVar: [0]=seq, [8]=waiters
+process qcond_new() -> int64 {
+    int64 cv = VirtualAlloc(0, 4096, 12288, 4);
+    when cv == 0 { yield 0; }
+    pe_set_u64(cv, 0, 0);
+    pe_set_u64(cv, 8, 0);
+    yield cv;
+}
+
+process qcond_wait(int64 cv, int64 mutex) -> int64 {
+    when cv == 0 || mutex == 0 { yield -1; }
+    int64 seq = atomic_add64(cv, 0);
+    atomic_add64(cv + 8, 1);
+    qmutex_unlock(mutex);
+    int64 spins = 0;
+    cycle atomic_add64(cv, 0) == seq {
+        cpu_pause();
+        spins = spins + 1;
+        when spins >= 256 {
+            Sleep(0);
+            spins = 0;
+        }
+    }
+    atomic_add64(cv + 8, -1);
+    qmutex_lock(mutex);
+    yield 0;
+}
+
+process qcond_signal(int64 cv) -> int64 {
+    when cv == 0 { yield -1; }
+    atomic_add64(cv, 1);
+    yield 0;
+}
+
+process qcond_broadcast(int64 cv) -> int64 {
+    when cv == 0 { yield -1; }
+    atomic_add64(cv, 1);
+    yield 0;
+}
+
+process qcond_destroy(int64 cv) -> int64 {
+    when cv == 0 { yield 0; }
+    yield VirtualFree(cv, 0, 32768);
+}
+
+// QTLS: lock-free open-addressing thread-local table [0]=cap, [16 + i*16]=key, [16 + i*16 + 8]=val
+process qtls_new(int64 cap) -> int64 {
+    int64 n = cap;
+    when n < 64 { n = 64; }
+    int64 sz = 16 + (n * 16);
+    int64 t = VirtualAlloc(0, sz, 12288, 4);
+    when t == 0 { yield 0; }
+    pe_set_u64(t, 0, n);
+    int64 i = 0;
+    cycle i < n {
+        pe_set_u64(t, 16 + (i * 16), 0);
+        pe_set_u64(t, 16 + (i * 16) + 8, 0);
+        i = i + 1;
+    }
+    yield t;
+}
+
+process qtls_set(int64 t, int64 tid_key, int64 val) -> int64 {
+    when t == 0 || tid_key == 0 { yield -1; }
+    int64 cap = pe_get_u64(t, 0);
+    int64 h = tid_key;
+    when h < 0 { h = 0 - h; }
+    int64 start = h - ((h / cap) * cap);
+    int64 i = 0;
+    cycle i < cap {
+        int64 idx = start + i;
+        when idx >= cap { idx = idx - cap; }
+        int64 slot = t + 16 + (idx * 16);
+        int64 cur = atomic_add64(slot, 0);
+        when cur == tid_key {
+            pe_set_u64(slot, 8, val);
+            yield 0;
+        }
+        when cur == 0 {
+            when atomic_cas64(slot, 0, tid_key) == 0 {
+                pe_set_u64(slot, 8, val);
+                yield 0;
+            }
+            when atomic_add64(slot, 0) == tid_key {
+                pe_set_u64(slot, 8, val);
+                yield 0;
+            }
+        }
+        i = i + 1;
+    }
+    yield -1;
+}
+
+process qtls_get(int64 t, int64 tid_key) -> int64 {
+    when t == 0 || tid_key == 0 { yield 0; }
+    int64 cap = pe_get_u64(t, 0);
+    int64 h = tid_key;
+    when h < 0 { h = 0 - h; }
+    int64 start = h - ((h / cap) * cap);
+    int64 i = 0;
+    cycle i < cap {
+        int64 idx = start + i;
+        when idx >= cap { idx = idx - cap; }
+        int64 slot = t + 16 + (idx * 16);
+        int64 cur = atomic_add64(slot, 0);
+        when cur == tid_key { yield pe_get_u64(slot, 8); }
+        when cur == 0 { yield 0; }
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process qtls_destroy(int64 t) -> int64 {
+    when t == 0 { yield 0; }
+    yield VirtualFree(t, 0, 32768);
 }
 
 // ============================================================================
