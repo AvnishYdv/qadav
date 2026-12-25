@@ -2371,6 +2371,505 @@ process ir_opt_vec_int_red⦅IRModule m⦆ → int64 ⟦
     yield vchanges ·
 ⟧
 
+// M124.6: CFG + RPO + Cooper-Harvey-Kennedy Dominator Tree
+process ir_build_cfg_dom(IRModule m, int64 succ0, int64 succ1, int64 idom, int64 rpo, int64 rpo_pos, int64 reach) -> int64 {
+    int64 nb = m.block_cnt;
+    when nb <= 0 || nb > 4096 { yield 0; }
+    int64 bi = 0;
+    cycle bi < nb {
+        pe_set_u32(succ0, bi * 4, 0 - 1);
+        pe_set_u32(succ1, bi * 4, 0 - 1);
+        pe_set_u32(idom, bi * 4, 0 - 1);
+        pe_set_u32(rpo_pos, bi * 4, 0 - 1);
+        pe_set_u32(reach, bi * 4, 0);
+        bi = bi + 1;
+    }
+    int64 i = 0;
+    cycle i < m.inst_cnt {
+        int64 off = i * 48;
+        int64 op = ir_get_u32(m.insts, off);
+        int64 blk = ir_get_i32(m.insts, off + 20);
+        when op != 0 && blk >= 0 && blk < nb {
+            when op == 19 {
+                int64 tgt = ir_get_u64(m.insts, off + 24);
+                when tgt >= 0 && tgt < nb { pe_set_u32(succ0, blk * 4, tgt); }
+            }
+            when op == 20 {
+                int64 t_b = ir_get_i32(m.insts, off + 16);
+                int64 f_b = ir_get_u64(m.insts, off + 24);
+                when t_b >= 0 && t_b < nb { pe_set_u32(succ0, blk * 4, t_b); }
+                when f_b >= 0 && f_b < nb { pe_set_u32(succ1, blk * 4, f_b); }
+            }
+        }
+        i = i + 1;
+    }
+
+    // Iterative DFS for reachability + postorder
+    int64 stk_b = VirtualAlloc(0, 16384, 12288, 4);
+    int64 stk_s = VirtualAlloc(0, 16384, 12288, 4);
+    int64 post = VirtualAlloc(0, 16384, 12288, 4);
+    int64 has_term = VirtualAlloc(0, 16384, 12288, 4);
+    when stk_b == 0 || stk_s == 0 || post == 0 || has_term == 0 {
+        when stk_b != 0 { VirtualFree(stk_b, 0, 32768); }
+        when stk_s != 0 { VirtualFree(stk_s, 0, 32768); }
+        when post != 0 { VirtualFree(post, 0, 32768); }
+        when has_term != 0 { VirtualFree(has_term, 0, 32768); }
+        yield 0;
+    }
+    int64 i2 = 0;
+    cycle i2 < m.inst_cnt {
+        int64 off2 = i2 * 48;
+        int64 op2 = ir_get_u32(m.insts, off2);
+        int64 blk2 = ir_get_i32(m.insts, off2 + 20);
+        when (op2 == 19 || op2 == 20 || op2 == 21) && blk2 >= 0 && blk2 < nb {
+            pe_set_u32(has_term, blk2 * 4, 1);
+        }
+        i2 = i2 + 1;
+    }
+    int64 fb = 0;
+    cycle fb < (nb - 1) {
+        when ir_get_u32(has_term, fb * 4) == 0 && ir_get_i32(succ0, fb * 4) < 0 {
+            pe_set_u32(succ0, fb * 4, fb + 1);
+        }
+        fb = fb + 1;
+    }
+    VirtualFree(has_term, 0, 32768);
+    int64 sp = 0;
+    int64 post_cnt = 0;
+    pe_set_u32(reach, 0, 1);
+    pe_set_u32(stk_b, 0, 0);
+    pe_set_u32(stk_s, 0, 0);
+    sp = 1;
+    cycle sp > 0 {
+        int64 top = sp - 1;
+        int64 cur = ir_get_i32(stk_b, top * 4);
+        int64 st = ir_get_i32(stk_s, top * 4);
+        when st == 0 {
+            pe_set_u32(stk_s, top * 4, 1);
+            int64 s0 = ir_get_i32(succ0, cur * 4);
+            when s0 >= 0 && s0 < nb && ir_get_u32(reach, s0 * 4) == 0 {
+                pe_set_u32(reach, s0 * 4, 1);
+                pe_set_u32(stk_b, sp * 4, s0);
+                pe_set_u32(stk_s, sp * 4, 0);
+                sp = sp + 1;
+            }
+        } otherwise {
+            when st == 1 {
+                pe_set_u32(stk_s, top * 4, 2);
+                int64 s1 = ir_get_i32(succ1, cur * 4);
+                when s1 >= 0 && s1 < nb && ir_get_u32(reach, s1 * 4) == 0 {
+                    pe_set_u32(reach, s1 * 4, 1);
+                    pe_set_u32(stk_b, sp * 4, s1);
+                    pe_set_u32(stk_s, sp * 4, 0);
+                    sp = sp + 1;
+                }
+            } otherwise {
+                sp = sp - 1;
+                pe_set_u32(post, post_cnt * 4, cur);
+                post_cnt = post_cnt + 1;
+            }
+        }
+    }
+
+    int64 rpo_cnt = post_cnt;
+    int64 ri = 0;
+    cycle ri < rpo_cnt {
+        int64 rb = ir_get_i32(post, (post_cnt - 1 - ri) * 4);
+        pe_set_u32(rpo, ri * 4, rb);
+        pe_set_u32(rpo_pos, rb * 4, ri);
+        ri = ri + 1;
+    }
+    VirtualFree(stk_b, 0, 32768);
+    VirtualFree(stk_s, 0, 32768);
+    VirtualFree(post, 0, 32768);
+
+    // Iterative Dominator Tree (Cooper-Harvey-Kennedy)
+    pe_set_u32(idom, 0, 0);
+    int64 dom_it = 0;
+    cycle dom_it < 32 {
+        int64 changed = 0;
+        int64 k = 1;
+        cycle k < rpo_cnt {
+            int64 b = ir_get_i32(rpo, k * 4);
+            int64 new_idom = 0 - 1;
+            int64 p = 0;
+            cycle p < nb {
+                when ir_get_u32(reach, p * 4) == 1 && ir_get_i32(idom, p * 4) >= 0 {
+                    int64 ps0 = ir_get_i32(succ0, p * 4);
+                    int64 ps1 = ir_get_i32(succ1, p * 4);
+                    when ps0 == b || ps1 == b {
+                        when new_idom < 0 {
+                            new_idom = p;
+                        } otherwise {
+                            int64 f1 = p;
+                            int64 f2 = new_idom;
+                            int64 guard = 0;
+                            cycle f1 != f2 && guard < 128 {
+                                cycle ir_get_i32(rpo_pos, f1 * 4) > ir_get_i32(rpo_pos, f2 * 4) && guard < 128 {
+                                    f1 = ir_get_i32(idom, f1 * 4);
+                                    when f1 < 0 { f1 = f2; }
+                                    guard = guard + 1;
+                                }
+                                cycle ir_get_i32(rpo_pos, f2 * 4) > ir_get_i32(rpo_pos, f1 * 4) && guard < 128 {
+                                    f2 = ir_get_i32(idom, f2 * 4);
+                                    when f2 < 0 { f2 = f1; }
+                                    guard = guard + 1;
+                                }
+                                guard = guard + 1;
+                            }
+                            new_idom = f1;
+                        }
+                    }
+                }
+                p = p + 1;
+            }
+            when new_idom >= 0 && ir_get_i32(idom, b * 4) != new_idom {
+                pe_set_u32(idom, b * 4, new_idom);
+                changed = 1;
+            }
+            k = k + 1;
+        }
+        when changed == 0 { break; }
+        dom_it = dom_it + 1;
+    }
+    yield rpo_cnt;
+}
+
+// M124.6: Sparse Conditional Constant Propagation (SCCP) + Unreachable-Block DCE
+process ir_opt_sccp(IRModule m) -> int64 {
+    int64 nb = m.block_cnt;
+    int64 nv = m.vreg_cnt;
+    when nb <= 0 || nb > 4096 || nv <= 0 || nv > 16384 { yield 0; }
+
+    int64 def_cnt = VirtualAlloc(0, 65536, 12288, 4);
+    int64 lat = VirtualAlloc(0, 65536, 12288, 4);
+    int64 cval = VirtualAlloc(0, 131072, 12288, 4);
+    int64 succ0 = VirtualAlloc(0, 16384, 12288, 4);
+    int64 succ1 = VirtualAlloc(0, 16384, 12288, 4);
+    int64 idom = VirtualAlloc(0, 16384, 12288, 4);
+    int64 rpo = VirtualAlloc(0, 16384, 12288, 4);
+    int64 rpo_pos = VirtualAlloc(0, 16384, 12288, 4);
+    int64 reach = VirtualAlloc(0, 16384, 12288, 4);
+    when def_cnt == 0 || lat == 0 || cval == 0 || succ0 == 0 || succ1 == 0 || idom == 0 || rpo == 0 || rpo_pos == 0 || reach == 0 {
+        when def_cnt != 0 { VirtualFree(def_cnt, 0, 32768); }
+        when lat != 0 { VirtualFree(lat, 0, 32768); }
+        when cval != 0 { VirtualFree(cval, 0, 32768); }
+        when succ0 != 0 { VirtualFree(succ0, 0, 32768); }
+        when succ1 != 0 { VirtualFree(succ1, 0, 32768); }
+        when idom != 0 { VirtualFree(idom, 0, 32768); }
+        when rpo != 0 { VirtualFree(rpo, 0, 32768); }
+        when rpo_pos != 0 { VirtualFree(rpo_pos, 0, 32768); }
+        when reach != 0 { VirtualFree(reach, 0, 32768); }
+        yield 0;
+    }
+
+    int64 i = 0;
+    cycle i < m.inst_cnt {
+        int64 off = i * 48;
+        int64 op = ir_get_u32(m.insts, off);
+        int64 ty = ir_get_u32(m.insts, off + 4);
+        int64 dst = ir_get_i32(m.insts, off + 8);
+        when op != 0 && dst >= 0 && dst < nv {
+            int64 dc = ir_get_u32(def_cnt, dst * 4) + 1;
+            pe_set_u32(def_cnt, dst * 4, dc);
+            when dc > 1 || ty == 2 || op == 15 || op == 17 || op == 18 || op == 39 || op == 43 {
+                pe_set_u32(lat, dst * 4, 2); // OVERDEFINED
+            }
+        }
+        i = i + 1;
+    }
+
+    int64 bi = 0;
+    cycle bi < nb {
+        pe_set_u32(succ0, bi * 4, 0 - 1);
+        pe_set_u32(succ1, bi * 4, 0 - 1);
+        pe_set_u32(reach, bi * 4, 0);
+        bi = bi + 1;
+    }
+    int64 has_term2 = VirtualAlloc(0, 16384, 12288, 4);
+    i = 0;
+    cycle i < m.inst_cnt {
+        int64 off = i * 48;
+        int64 op = ir_get_u32(m.insts, off);
+        int64 blk = ir_get_i32(m.insts, off + 20);
+        when (op == 19 || op == 20 || op == 21) && blk >= 0 && blk < nb && has_term2 != 0 {
+            pe_set_u32(has_term2, blk * 4, 1);
+        }
+        when op == 19 && blk >= 0 && blk < nb {
+            int64 tgt = ir_get_u64(m.insts, off + 24);
+            when tgt >= 0 && tgt < nb { pe_set_u32(succ0, blk * 4, tgt); }
+        }
+        when op == 20 && blk >= 0 && blk < nb {
+            int64 t_b = ir_get_i32(m.insts, off + 16);
+            int64 f_b = ir_get_u64(m.insts, off + 24);
+            when t_b >= 0 && t_b < nb { pe_set_u32(succ0, blk * 4, t_b); }
+            when f_b >= 0 && f_b < nb { pe_set_u32(succ1, blk * 4, f_b); }
+        }
+        i = i + 1;
+    }
+    when has_term2 != 0 {
+        int64 fb2 = 0;
+        cycle fb2 < (nb - 1) {
+            when ir_get_u32(has_term2, fb2 * 4) == 0 && ir_get_i32(succ0, fb2 * 4) < 0 {
+                pe_set_u32(succ0, fb2 * 4, fb2 + 1);
+            }
+            fb2 = fb2 + 1;
+        }
+        VirtualFree(has_term2, 0, 32768);
+    }
+
+    pe_set_u32(reach, 0, 1);
+    int64 pass = 0;
+    cycle pass < 12 {
+        int64 pchg = 0;
+        i = 0;
+        cycle i < m.inst_cnt {
+            int64 off = i * 48;
+            int64 op = ir_get_u32(m.insts, off);
+            int64 ty = ir_get_u32(m.insts, off + 4);
+            int64 dst = ir_get_i32(m.insts, off + 8);
+            int64 s1 = ir_get_i32(m.insts, off + 12);
+            int64 s2 = ir_get_i32(m.insts, off + 16);
+            int64 blk = ir_get_i32(m.insts, off + 20);
+            int64 imm = ir_get_u64(m.insts, off + 24);
+            when op != 0 && blk >= 0 && blk < nb && ir_get_u32(reach, blk * 4) == 1 {
+                when op == 19 {
+                    when imm >= 0 && imm < nb && ir_get_u32(reach, imm * 4) == 0 {
+                        pe_set_u32(reach, imm * 4, 1); pchg = pchg + 1;
+                    }
+                }
+                when op == 20 {
+                    int64 cond_k = 0;
+                    int64 cond_v = 0;
+                    when s1 >= 0 && s1 < nv && ir_get_u32(lat, s1 * 4) == 1 {
+                        cond_k = 1;
+                        cond_v = pe_get_u64(cval, s1 * 8);
+                    }
+                    when cond_k == 1 {
+                        int64 taken = imm;
+                        when cond_v != 0 { taken = s2; }
+                        when taken >= 0 && taken < nb && ir_get_u32(reach, taken * 4) == 0 {
+                            pe_set_u32(reach, taken * 4, 1); pchg = pchg + 1;
+                        }
+                    } otherwise {
+                        when s2 >= 0 && s2 < nb && ir_get_u32(reach, s2 * 4) == 0 {
+                            pe_set_u32(reach, s2 * 4, 1); pchg = pchg + 1;
+                        }
+                        when imm >= 0 && imm < nb && ir_get_u32(reach, imm * 4) == 0 {
+                            pe_set_u32(reach, imm * 4, 1); pchg = pchg + 1;
+                        }
+                    }
+                }
+                when dst >= 0 && dst < nv && ir_get_u32(def_cnt, dst * 4) == 1 && ir_get_u32(lat, dst * 4) != 2 && ty != 2 {
+                    when op == 1 {
+                        when ir_get_u32(lat, dst * 4) != 1 {
+                            pe_set_u32(lat, dst * 4, 1);
+                            pe_set_u64(cval, dst * 8, imm);
+                            pchg = pchg + 1;
+                        }
+                    }
+                    when op == 2 && s1 >= 0 && s1 < nv {
+                        int64 l1 = ir_get_u32(lat, s1 * 4);
+                        when l1 == 1 && ir_get_u32(lat, dst * 4) != 1 {
+                            pe_set_u32(lat, dst * 4, 1);
+                            pe_set_u64(cval, dst * 8, pe_get_u64(cval, s1 * 8));
+                            pchg = pchg + 1;
+                        }
+                        when l1 == 2 {
+                            pe_set_u32(lat, dst * 4, 2); pchg = pchg + 1;
+                        }
+                    }
+                    when op >= 3 && op <= 14 && s1 >= 0 && s1 < nv && s2 >= 0 && s2 < nv {
+                        int64 l1 = ir_get_u32(lat, s1 * 4);
+                        int64 l2 = ir_get_u32(lat, s2 * 4);
+                        when l1 == 2 || l2 == 2 {
+                            pe_set_u32(lat, dst * 4, 2); pchg = pchg + 1;
+                        }
+                        when l1 == 1 && l2 == 1 {
+                            int64 v1 = pe_get_u64(cval, s1 * 8);
+                            int64 v2 = pe_get_u64(cval, s2 * 8);
+                            int64 ok = 1;
+                            int64 res = 0;
+                            when op == 3 { res = v1 + v2; }
+                            when op == 4 { res = v1 - v2; }
+                            when op == 5 { res = v1 * v2; }
+                            when op == 6 { when v2 == 0 { ok = 0; } otherwise { res = v1 / v2; } }
+                            when op == 7 { when v2 == 0 { ok = 0; } otherwise { res = v1 - ((v1 / v2) * v2); } }
+                            when op == 8 { res = v1 & v2; }
+                            when op == 9 { res = v1 | v2; }
+                            when op == 10 { res = v1 ^ v2; }
+                            when op == 11 { when v2 < 0 || v2 >= 64 { ok = 0; } otherwise { res = v1 << v2; } }
+                            when op == 12 { when v2 < 0 || v2 >= 64 { ok = 0; } otherwise { res = v1 >> v2; } }
+                            when op == 13 { when v1 < v2 { res = 1; } otherwise { res = 0; } }
+                            when op == 14 { when v1 == v2 { res = 1; } otherwise { res = 0; } }
+                            when ok == 1 && ir_get_u32(lat, dst * 4) != 1 {
+                                pe_set_u32(lat, dst * 4, 1);
+                                pe_set_u64(cval, dst * 8, res);
+                                pchg = pchg + 1;
+                            }
+                            when ok == 0 {
+                                pe_set_u32(lat, dst * 4, 2); pchg = pchg + 1;
+                            }
+                        }
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        int64 fbp = 0;
+        cycle fbp < nb {
+            when ir_get_u32(reach, fbp * 4) == 1 {
+                int64 fs0 = ir_get_i32(succ0, fbp * 4);
+                int64 fs1 = ir_get_i32(succ1, fbp * 4);
+                when fs0 >= 0 && fs0 < nb && fs1 < 0 && ir_get_u32(reach, fs0 * 4) == 0 {
+                    pe_set_u32(reach, fs0 * 4, 1);
+                    pchg = pchg + 1;
+                }
+            }
+            fbp = fbp + 1;
+        }
+        when pchg == 0 { break; }
+        pass = pass + 1;
+    }
+
+    int64 changes = 0;
+    i = 0;
+    cycle i < m.inst_cnt {
+        int64 off = i * 48;
+        int64 op = ir_get_u32(m.insts, off);
+        int64 ty = ir_get_u32(m.insts, off + 4);
+        int64 dst = ir_get_i32(m.insts, off + 8);
+        int64 s1 = ir_get_i32(m.insts, off + 12);
+        int64 s2 = ir_get_i32(m.insts, off + 16);
+        int64 blk = ir_get_i32(m.insts, off + 20);
+        int64 imm = ir_get_u64(m.insts, off + 24);
+        when op == 20 && s1 >= 0 && s1 < nv && ir_get_u32(lat, s1 * 4) == 1 {
+            int64 cv = pe_get_u64(cval, s1 * 8);
+            int64 tgt = imm;
+            when cv != 0 { tgt = s2; }
+            pe_set_u32(m.insts, off, 19);
+            pe_set_u32(m.insts, off + 4, 0);
+            pe_set_u32(m.insts, off + 8, 0 - 1);
+            pe_set_u32(m.insts, off + 12, 0 - 1);
+            pe_set_u32(m.insts, off + 16, 0 - 1);
+            pe_set_u64(m.insts, off + 24, tgt);
+            changes = changes + 1;
+        }
+        when op >= 2 && op <= 14 && dst >= 0 && dst < nv && ir_get_u32(lat, dst * 4) == 1 && ty != 2 {
+            pe_set_u32(m.insts, off, 1);
+            pe_set_u32(m.insts, off + 12, 0 - 1);
+            pe_set_u32(m.insts, off + 16, 0 - 1);
+            pe_set_u64(m.insts, off + 24, pe_get_u64(cval, dst * 8));
+            changes = changes + 1;
+        }
+        i = i + 1;
+    }
+
+    // Recompute CFG + Dominator reachability
+    int64 rpo_cnt = ir_build_cfg_dom(m, succ0, succ1, idom, rpo, rpo_pos, reach);
+    when rpo_cnt < 0 { changes = changes + 0; }
+
+    VirtualFree(def_cnt, 0, 32768);
+    VirtualFree(lat, 0, 32768);
+    VirtualFree(cval, 0, 32768);
+    VirtualFree(succ0, 0, 32768);
+    VirtualFree(succ1, 0, 32768);
+    VirtualFree(idom, 0, 32768);
+    VirtualFree(rpo, 0, 32768);
+    VirtualFree(rpo_pos, 0, 32768);
+    VirtualFree(reach, 0, 32768);
+    yield changes;
+}
+
+// M124.6: Intra-Block Dead Store Elimination (DSE)
+process ir_opt_dse(IRModule m) -> int64 {
+    int64 pend_idx = VirtualAlloc(0, 256, 12288, 4);
+    int64 pend_op = VirtualAlloc(0, 256, 12288, 4);
+    int64 pend_ty = VirtualAlloc(0, 256, 12288, 4);
+    int64 pend_s1 = VirtualAlloc(0, 256, 12288, 4);
+    int64 pend_s2 = VirtualAlloc(0, 256, 12288, 4);
+    when pend_idx == 0 || pend_op == 0 || pend_ty == 0 || pend_s1 == 0 || pend_s2 == 0 {
+        when pend_idx != 0 { VirtualFree(pend_idx, 0, 32768); }
+        when pend_op != 0 { VirtualFree(pend_op, 0, 32768); }
+        when pend_ty != 0 { VirtualFree(pend_ty, 0, 32768); }
+        when pend_s1 != 0 { VirtualFree(pend_s1, 0, 32768); }
+        when pend_s2 != 0 { VirtualFree(pend_s2, 0, 32768); }
+        yield 0;
+    }
+    int64 changes = 0;
+    int64 cur_blk = 0 - 1;
+    int64 pcnt = 0;
+    int64 i = 0;
+    cycle i < m.inst_cnt {
+        int64 off = i * 48;
+        int64 op = ir_get_u32(m.insts, off);
+        int64 ty = ir_get_u32(m.insts, off + 4);
+        int64 dst = ir_get_i32(m.insts, off + 8);
+        int64 s1 = ir_get_i32(m.insts, off + 12);
+        int64 s2 = ir_get_i32(m.insts, off + 16);
+        int64 blk = ir_get_i32(m.insts, off + 20);
+        when op != 0 {
+            when blk != cur_blk {
+                cur_blk = blk;
+                pcnt = 0;
+            }
+            when op == 15 || op == 39 || op == 18 || op == 19 || op == 20 || op == 21 || op >= 22 {
+                pcnt = 0;
+            }
+            when op == 16 || op == 40 {
+                int64 k = 0;
+                cycle k < pcnt {
+                    int64 pop = ir_get_u32(pend_op, k * 4);
+                    int64 pty = ir_get_u32(pend_ty, k * 4);
+                    int64 ps1 = ir_get_i32(pend_s1, k * 4);
+                    int64 ps2 = ir_get_i32(pend_s2, k * 4);
+                    int64 dse_m = 0;
+                    when op == 16 && pop == 16 && pty == ty && ps1 == s1 { dse_m = 1; }
+                    when op == 40 && pop == 40 && pty == ty && ps1 == s1 && ps2 == s2 { dse_m = 1; }
+                    when dse_m == 1 {
+                        int64 dead_i = ir_get_i32(pend_idx, k * 4);
+                        pe_set_u32(m.insts, dead_i * 48, 0);
+                        pe_set_u32(pend_idx, k * 4, i);
+                        changes = changes + 1;
+                        break;
+                    }
+                    k = k + 1;
+                }
+                when k == pcnt {
+                    when pcnt < 16 {
+                        pe_set_u32(pend_idx, pcnt * 4, i);
+                        pe_set_u32(pend_op, pcnt * 4, op);
+                        pe_set_u32(pend_ty, pcnt * 4, ty);
+                        pe_set_u32(pend_s1, pcnt * 4, s1);
+                        pe_set_u32(pend_s2, pcnt * 4, s2);
+                        pcnt = pcnt + 1;
+                    }
+                }
+            }
+            when op != 15 && op != 39 && op != 18 && op != 19 && op != 20 && op != 21 && op != 43 && op != 16 && op != 40 && dst >= 0 {
+                int64 k = 0;
+                cycle k < pcnt {
+                    int64 ps1 = ir_get_i32(pend_s1, k * 4);
+                    int64 ps2 = ir_get_i32(pend_s2, k * 4);
+                    int64 pop = ir_get_u32(pend_op, k * 4);
+                    when ps1 == dst || (pop == 40 && ps2 == dst) {
+                        pcnt = 0;
+                        break;
+                    }
+                    k = k + 1;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    VirtualFree(pend_idx, 0, 32768);
+    VirtualFree(pend_op, 0, 32768);
+    VirtualFree(pend_ty, 0, 32768);
+    VirtualFree(pend_s1, 0, 32768);
+    VirtualFree(pend_s2, 0, 32768);
+    yield changes;
+}
+
 // Optimizer Passes (M101): Fixed-point Intra-Block Const/CopyProp, Algebraic/Strength, CFG-Simp, Cost-Aware CSE, Multi-Block DCE
 process ir_optimize⦅IRModule m⦆ → int64 ⟦
     int64 is_const ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
@@ -2986,6 +3485,8 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
         when iter ≡ 0 ⟦
             changes ← changes ⊕ ir_opt_ifconv⦅m⦆ ·
             changes ← changes ⊕ ir_opt_pcre⦅m⦆ ·
+            changes ← changes ⊕ ir_opt_sccp⦅m⦆ ·
+            changes ← changes ⊕ ir_opt_dse⦅m⦆ ·
         ⟧
         total_changes ← total_changes ⊕ changes ·
         when changes ≡ 0 ⟦ break · ⟧

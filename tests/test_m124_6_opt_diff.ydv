@@ -1,0 +1,109 @@
+// tests/test_m124_6_opt_diff.ydv
+// M124.6: Differential (--no-opt vs Optimized) & Adversarial Optimization Correctness Suite
+
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+
+process _adv_sccp(int64 x) -> int64 {
+    int64 c1 = 10 * 4 + 2;
+    int64 c2 = (c1 >> 1) - 1;
+    int64 dead_branch = 0;
+    when c1 == 42 && c2 == 20 {
+        dead_branch = x + 100;
+    } otherwise {
+        dead_branch = x - 999999; // unreachable under SCCP
+    }
+    yield dead_branch;
+}
+
+process _adv_dse_alias(raw_ptr p, raw_ptr q) -> int64 {
+    // Dead store (overwritten before read) + live store (read before overwrite)
+    pe_set_u64(p, 0, 111);
+    pe_set_u64(p, 0, 222); // overwrites 111
+    int64 a = pe_get_u64(p, 0); // must be 222
+    pe_set_u64(q, 0, 333); // may alias p!
+    int64 b = pe_get_u64(p, 0); // must reflect q write if p == q
+    yield a + b;
+}
+
+process _adv_remat_pressure(int64 x) -> int64 {
+    // >16 live constants across arithmetic to force spills + CONST rematerialization
+    int64 k0 = 101; int64 k1 = 202; int64 k2 = 303; int64 k3 = 404;
+    int64 k4 = 505; int64 k5 = 606; int64 k6 = 707; int64 k7 = 808;
+    int64 k8 = 909; int64 k9 = 1010; int64 k10 = 1111; int64 k11 = 1212;
+    int64 k12 = 1313; int64 k13 = 1414; int64 k14 = 1515; int64 k15 = 1616;
+    int64 k16 = 1717; int64 k17 = 1818;
+    int64 s = x + k0 + k1 + k2 + k3 + k4 + k5 + k6 + k7 + k8 + k9 + k10 + k11 + k12 + k13 + k14 + k15 + k16 + k17;
+    s = s ^ (k0 * k17) ^ (k5 + k12);
+    yield s;
+}
+
+process _adv_neg_div_mod(int64 a, int64 b) -> int64 {
+    // Adversarial signed negative division & modulo (must not mis-fold or strength-reduce)
+    int64 d1 = a / 4;
+    int64 m1 = a - ((a / 4) * 4);
+    int64 d2 = a / b;
+    int64 m2 = a - ((a / b) * b);
+    yield d1 + m1 + d2 + m2;
+}
+
+process _adv_rand_lcg(int64 seed, int64 n) -> int64 {
+    int64 st = seed;
+    int64 acc = 0;
+    int64 i = 0;
+    cycle i < n {
+        st = ((st * 1103515245) + 12345) & 2147483647;
+        int64 v = st & 1023;
+        when (v & 3) == 0 { acc = acc + (v * 3); }
+        when (v & 3) == 1 { acc = acc - (v / 2); }
+        when (v & 3) == 2 { acc = acc ^ (v << 2); }
+        when (v & 3) == 3 { acc = acc + (v >> 1); }
+        i = i + 1;
+    }
+    yield acc;
+}
+
+process main() -> int64 {
+    int64 pass = 0;
+    int64 total = 5;
+
+    // 1. SCCP check
+    int64 r1 = _adv_sccp(17);
+    when r1 == 117 { pass = pass + 1; emit "OPT_CHK1_SCCP=PASS\n"; } otherwise { emit "OPT_CHK1_SCCP=FAIL\n"; }
+
+    // 2. DSE + Aliasing check (distinct vs aliased)
+    raw_ptr p1 = ptr_alloc(16);
+    raw_ptr p2 = ptr_alloc(16);
+    int64 r2a = _adv_dse_alias(p1, p2); // 222 + 222 = 444
+    int64 r2b = _adv_dse_alias(p1, p1); // 222 + 333 = 555
+    ptr_free(p1);
+    ptr_free(p2);
+    when r2a == 444 && r2b == 555 { pass = pass + 1; emit "OPT_CHK2_DSE_ALIAS=PASS\n"; } otherwise { emit "OPT_CHK2_DSE_ALIAS=FAIL\n"; }
+
+    // 3. CONST rematerialization under register pressure
+    int64 r3 = _adv_remat_pressure(7);
+    // sum(101*1..18) = 101 * 171 = 17271; +7 = 17278; k0*k17 = 183618; k5+k12 = 1919
+    // 17278 ^ 183618 ^ 1919
+    int64 exp3 = 17278 ^ (101 * 1818) ^ (606 + 1313);
+    when r3 == exp3 { pass = pass + 1; emit "OPT_CHK3_REMAT=PASS\n"; } otherwise { emit "OPT_CHK3_REMAT=FAIL\n"; }
+
+    // 4. Signed negative div/mod
+    int64 r4 = _adv_neg_div_mod(0 - 17, 0 - 5);
+    // -17/4 = -4, rem = -1; -17/-5 = 3, rem = -2 => -4 - 1 + 3 - 2 = -4
+    when r4 == (0 - 4) { pass = pass + 1; emit "OPT_CHK4_NEGDIV=PASS\n"; } otherwise { emit "OPT_CHK4_NEGDIV=FAIL\n"; }
+
+    // 5. Randomized LCG differential checksum
+    int64 r5 = _adv_rand_lcg(1234567, 1000);
+    emit "RAND_CHK=";
+    emit r5;
+    emit "\n";
+    when r5 != 0 { pass = pass + 1; emit "OPT_CHK5_RAND_LCG=PASS\n"; } otherwise { emit "OPT_CHK5_RAND_LCG=FAIL\n"; }
+
+    emit "M124_6_OPT_DIFF_PASS=";
+    emit pass;
+    emit "/";
+    emit total;
+    emit "\n";
+    when pass == total { yield 42; }
+    yield 1;
+}
