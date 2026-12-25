@@ -1839,8 +1839,9 @@ process macho_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 r
     int64 data_seg_sz = ((got_sz + data_len + 4095) / 4096) * 4096;
 
     int64 link_foff = data_seg_foff + data_seg_sz;
-    int64 bind_foff = link_foff;
-    int64 cs_foff = link_foff + 4096; // 4096B reserved for dyld bind opcodes => cs_foff is 4K aligned!
+    int64 rebase_foff = link_foff;
+    int64 bind_foff = link_foff + 16;
+    int64 cs_foff = link_foff + 4096; // 4096B reserved for dyld rebase+bind opcodes => cs_foff is 4K aligned!
     int64 n_pages = cs_foff / 4096;
     int64 cd_hdr_len = 104;
     int64 cd_len = cd_hdr_len + (n_pages * 32);
@@ -1928,6 +1929,15 @@ process macho_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 r
         ri = ri + 1;
     }
 
+    // Emit LC_DYLD_INFO_ONLY rebase opcodes for __DATA.__got[0..63] (MH_PIE ASLR slide)
+    pe_set_byte(mbuf, rebase_foff, 17);     // REBASE_OPCODE_SET_TYPE_IMM (POINTER=1)
+    pe_set_byte(mbuf, rebase_foff + 1, 34); // REBASE_OPCODE_SET_SEGMENT_AND_OFFSET_ULEB (seg 2 __DATA)
+    pe_set_byte(mbuf, rebase_foff + 2, 0);  // offset = 0
+    pe_set_byte(mbuf, rebase_foff + 3, 96); // REBASE_OPCODE_DO_REBASE_ULEB_TIMES
+    pe_set_byte(mbuf, rebase_foff + 4, 64); // count = 64
+    pe_set_byte(mbuf, rebase_foff + 5, 0);  // REBASE_OPCODE_DONE
+    int64 rebase_len = 6;
+
     // Emit LC_DYLD_INFO_ONLY bind opcodes at bind_foff
     int64 bp = bind_foff;
     pe_set_byte(mbuf, bp, 17); bp = bp + 1; // BIND_OPCODE_SET_DYLIB_ORDINAL_IMM (1)
@@ -1975,6 +1985,7 @@ process macho_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 r
 
     // LC_DYLD_INFO_ONLY (0x80000022, 48B)
     _elf_lnk_u32(mbuf, lc, 2147483682); _elf_lnk_u32(mbuf, lc + 4, 48);
+    _elf_lnk_u32(mbuf, lc + 8, rebase_foff); _elf_lnk_u32(mbuf, lc + 12, rebase_len);
     _elf_lnk_u32(mbuf, lc + 16, bind_foff); _elf_lnk_u32(mbuf, lc + 20, bind_len);
     lc = lc + 48;
 
