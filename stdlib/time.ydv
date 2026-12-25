@@ -24,16 +24,26 @@ process _time_read_u16(int64 p, int64 off) -> int64 {
 }
 
 process time_now_us() -> int64 {
-    int64 buf = VirtualAlloc(0, 16, 12288, 4);
-    when buf == 0 { yield GetTickCount64() * 1000; }
-    int64 ok1 = QueryPerformanceCounter(buf);
-    int64 ok2 = QueryPerformanceFrequency(buf + 8);
-    int64 qpc = _time_read_u64(buf, 0);
-    int64 qpf = _time_read_u64(buf, 8);
-    VirtualFree(buf, 0, 32768);
-    when ok1 == 0 || ok2 == 0 || qpf <= 0 { yield GetTickCount64() * 1000; }
-    int64 sec = qpc / qpf;
-    int64 rem = qpc - (sec * qpf);
+    raw_ptr buf = ptr_alloc(16);
+    when to_i64(buf) == 0 { yield GetTickCount64() * 1000; }
+    int64 ok1 = QueryPerformanceCounter(to_i64(buf));
+    int64 ok2 = QueryPerformanceFrequency(to_i64(buf) + 8);
+    int64 q_lo = pe_get_byte(buf, 0) + (pe_get_byte(buf, 1) * 256) + (pe_get_byte(buf, 2) * 65536) + (pe_get_byte(buf, 3) * 16777216);
+    int64 q_hi = pe_get_byte(buf, 4) + (pe_get_byte(buf, 5) * 256) + (pe_get_byte(buf, 6) * 65536) + (pe_get_byte(buf, 7) * 16777216);
+    int64 qpc = q_lo + (q_hi * 4294967296);
+    int64 f_lo = pe_get_byte(buf, 8) + (pe_get_byte(buf, 9) * 256) + (pe_get_byte(buf, 10) * 65536) + (pe_get_byte(buf, 11) * 16777216);
+    int64 f_hi = pe_get_byte(buf, 12) + (pe_get_byte(buf, 13) * 256) + (pe_get_byte(buf, 14) * 65536) + (pe_get_byte(buf, 15) * 16777216);
+    int64 qpf = f_lo + (f_hi * 4294967296);
+    int64 bad = 0;
+    when ok1 == 0 || ok2 == 0 || qpf <= 0 { bad = 1; }
+    int64 sec = 0;
+    int64 rem = 0;
+    when bad == 0 {
+        sec = qpc / qpf;
+        rem = qpc - (sec * qpf);
+    }
+    ptr_free(buf);
+    when bad == 1 { yield GetTickCount64() * 1000; }
     yield (sec * 1000000) + ((rem * 1000000) / qpf);
 }
 
