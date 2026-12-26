@@ -107,7 +107,14 @@ process main() -> int64 {
     }
     when net_init() != 0 { cap_ok = 0; }
     int64 sock5 = net_tcp_socket();
-    when sock5 < 0 { cap_ok = 0; } otherwise { net_close(sock5); }
+    when sock5 < 0 { cap_ok = 0; } otherwise {
+        when net_close(sock5) != 0 { cap_ok = 0; }
+    }
+    when net_close(0 - 1) != (0 - 1) { cap_ok = 0; }
+    int64 err_buf5 = VirtualAlloc(0, 256, 12288, 4);
+    when http_client_get_ipv4(16777343, 19999, "127.0.0.1", "/", err_buf5, 256) >= 0 { cap_ok = 0; }
+    when http_client_get_ipv4(16777343, 19999, "127.0.0.1", "/", 0, 0) != (0 - 1) { cap_ok = 0; }
+    VirtualFree(err_buf5, 0, 32768);
     net_cleanup();
     when LoadLibraryA("Secur32.dll") != 0 && http_tls_probe() != 1 { cap_ok = 0; }
     when cap_ok == 1 {

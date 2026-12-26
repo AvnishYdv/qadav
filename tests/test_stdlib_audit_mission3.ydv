@@ -121,6 +121,90 @@ process _chk⦅int64 cond ⸴ text name ⸴ int64 fails_in⦆ → int64 ⟦
     yield fails_in ·
 ⟧
 
+process _audit_mps_rigorous⦅int64 fails⦆ → int64 ⟦
+    float64 mps_max_err ↦ 0.0 ·
+    float64 mps_sum_err ↦ 0.0 ·
+    int64 mps_cnt_err ↦ 0 ·
+
+    QNeutralCircuit qc_sv_p ↦ qneutral_plan⦅3 ⸴ 1 ⸴ 1⦆ ·
+    QNeutralCircuit qc_mp_p ↦ qneutral_plan⦅3 ⸴ 1 ⸴ 1⦆ ·
+    qc_mp_p.exec_mode ← 3 · qc_mp_p.est_ram_bytes ← 768 ·
+    array<int64> gops_p ↦ [2 ⸴ 2] · array<int64> gq0_p ↦ [0 ⸴ 2] · array<int64> gq1_p ↦ [0 ⸴ 0] ·
+    array<float64> sv_pp ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    array<float64> mp_pp ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    int64 r_svp ↦ qneutral_exec_circuit⦅qc_sv_p ⸴ gops_p ⸴ gq0_p ⸴ gq1_p ⸴ 2 ⸴ sv_pp⦆ ·
+    int64 r_mpp ↦ qneutral_exec_circuit⦅qc_mp_p ⸴ gops_p ⸴ gq0_p ⸴ gq1_p ⸴ 2 ⸴ mp_pp⦆ ·
+    float64 mp_p_norm ↦ 0.0 ·
+    int64 ip_p ↦ 0 ·
+    cycle ip_p ≺ 8 ⟦
+        float64 ep ↦ abs_f64⦅sv_pp[ip_p] ⊖ mp_pp[ip_p]⦆ ·
+        when ep ≻ mps_max_err ⟦ mps_max_err ← ep · ⟧
+        mps_sum_err ← mps_sum_err ⊕ ep · mps_cnt_err ← mps_cnt_err ⊕ 1 ·
+        mp_p_norm ← mp_p_norm ⊕ mp_pp[ip_p] ·
+        ip_p ← ip_p ⊕ 1 ·
+    ⟧
+    fails ← _chk⦅r_svp ≡ 2 ∧ r_mpp ≡ 3 ∧ abs_f64⦅mp_pp[5] ⊖ 1.0⦆ ≺ 0.0001 ∧ abs_f64⦅mp_p_norm ⊖ 1.0⦆ ≺ 0.0001 ⸴ "quantum_neutral_mps_product" ⸴ fails⦆ ·
+
+    QNeutralCircuit qc_sv_b ↦ qneutral_plan⦅2 ⸴ 1 ⸴ 1⦆ ·
+    QNeutralCircuit qc_mp_b ↦ qneutral_plan⦅2 ⸴ 1 ⸴ 1⦆ ·
+    qc_mp_b.exec_mode ← 3 · qc_mp_b.est_ram_bytes ← 512 ·
+    array<int64> gops_b ↦ [1 ⸴ 3] · array<int64> gq0_b ↦ [0 ⸴ 0] · array<int64> gq1_b ↦ [0 ⸴ 1] ·
+    array<float64> sv_pb ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    array<float64> mp_pb ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    int64 r_svb ↦ qneutral_exec_circuit⦅qc_sv_b ⸴ gops_b ⸴ gq0_b ⸴ gq1_b ⸴ 2 ⸴ sv_pb⦆ ·
+    int64 r_mpb ↦ qneutral_exec_circuit⦅qc_mp_b ⸴ gops_b ⸴ gq0_b ⸴ gq1_b ⸴ 2 ⸴ mp_pb⦆ ·
+    int64 ip_b ↦ 0 ·
+    cycle ip_b ≺ 4 ⟦
+        float64 eb ↦ abs_f64⦅sv_pb[ip_b] ⊖ mp_pb[ip_b]⦆ ·
+        when eb ≻ mps_max_err ⟦ mps_max_err ← eb · ⟧
+        mps_sum_err ← mps_sum_err ⊕ eb · mps_cnt_err ← mps_cnt_err ⊕ 1 ·
+        ip_b ← ip_b ⊕ 1 ·
+    ⟧
+    fails ← _chk⦅r_svb ≡ 2 ∧ r_mpb ≡ 3 ∧ abs_f64⦅mp_pb[0] ⊖ 0.5⦆ ≺ 0.0001 ∧ abs_f64⦅mp_pb[3] ⊖ 0.5⦆ ≺ 0.0001 ⸴ "quantum_neutral_mps_bell" ⸴ fails⦆ ·
+
+    QNeutralCircuit qc_sv3 ↦ qneutral_plan⦅3 ⸴ 1 ⸴ 1⦆ ·
+    QNeutralCircuit qc_mps3 ↦ qneutral_plan⦅3 ⸴ 1 ⸴ 1⦆ ·
+    qc_mps3.exec_mode ← 3 · qc_mps3.est_ram_bytes ← 768 ·
+    array<int64> gops3 ↦ [1 ⸴ 3 ⸴ 3] · array<int64> gq0_3 ↦ [0 ⸴ 0 ⸴ 0] · array<int64> gq1_3 ↦ [0 ⸴ 1 ⸴ 2] ·
+    array<float64> sv_p ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    array<float64> mps_p ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    int64 sv_rc ↦ qneutral_exec_circuit⦅qc_sv3 ⸴ gops3 ⸴ gq0_3 ⸴ gq1_3 ⸴ 3 ⸴ sv_p⦆ ·
+    int64 mps_rc ↦ qneutral_exec_circuit⦅qc_mps3 ⸴ gops3 ⸴ gq0_3 ⸴ gq1_3 ⸴ 3 ⸴ mps_p⦆ ·
+    int64 pi3 ↦ 0 ·
+    cycle pi3 ≺ 8 ⟦
+        float64 df ↦ abs_f64⦅sv_p[pi3] ⊖ mps_p[pi3]⦆ ·
+        when df ≻ mps_max_err ⟦ mps_max_err ← df · ⟧
+        mps_sum_err ← mps_sum_err ⊕ df · mps_cnt_err ← mps_cnt_err ⊕ 1 ·
+        pi3 ← pi3 ⊕ 1 ·
+    ⟧
+    fails ← _chk⦅sv_rc ≡ 2 ∧ mps_rc ≡ 3 ∧ abs_f64⦅mps_p[0] ⊖ 0.5⦆ ≺ 0.0001 ∧ abs_f64⦅mps_p[7] ⊖ 0.5⦆ ≺ 0.0001 ⸴ "quantum_neutral_mps_parity" ⸴ fails⦆ ·
+
+    QNeutralCircuit qc_sv4 ↦ qneutral_plan⦅4 ⸴ 1 ⸴ 1⦆ ·
+    QNeutralCircuit qc_mp4 ↦ qneutral_plan⦅4 ⸴ 1 ⸴ 1⦆ ·
+    qc_mp4.exec_mode ← 3 · qc_mp4.est_ram_bytes ← 1024 ·
+    array<int64> gops4 ↦ [1 ⸴ 1 ⸴ 3 ⸴ 3 ⸴ 3] · array<int64> gq0_4 ↦ [0 ⸴ 2 ⸴ 0 ⸴ 2 ⸴ 1] · array<int64> gq1_4 ↦ [0 ⸴ 0 ⸴ 1 ⸴ 3 ⸴ 2] ·
+    array<float64> sv_p4 ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    array<float64> mp_p4 ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
+    int64 r_sv4 ↦ qneutral_exec_circuit⦅qc_sv4 ⸴ gops4 ⸴ gq0_4 ⸴ gq1_4 ⸴ 5 ⸴ sv_p4⦆ ·
+    int64 r_mp4 ↦ qneutral_exec_circuit⦅qc_mp4 ⸴ gops4 ⸴ gq0_4 ⸴ gq1_4 ⸴ 5 ⸴ mp_p4⦆ ·
+    float64 mp4_norm ↦ 0.0 ·
+    int64 ip4 ↦ 0 ·
+    cycle ip4 ≺ 16 ⟦
+        float64 e4 ↦ abs_f64⦅sv_p4[ip4] ⊖ mp_p4[ip4]⦆ ·
+        when e4 ≻ mps_max_err ⟦ mps_max_err ← e4 · ⟧
+        mps_sum_err ← mps_sum_err ⊕ e4 · mps_cnt_err ← mps_cnt_err ⊕ 1 ·
+        mp4_norm ← mp4_norm ⊕ mp_p4[ip4] ·
+        ip4 ← ip4 ⊕ 1 ·
+    ⟧
+    float64 mps_cnt_f ↦ mps_cnt_err ·
+    float64 mps_avg_err ↦ mps_sum_err ⊘ mps_cnt_f ·
+    int64 mps_max_e16 ↦ to_i64⦅mps_max_err ⊗ 10000000000000000.0⦆ ·
+    int64 mps_avg_e16 ↦ to_i64⦅mps_avg_err ⊗ 10000000000000000.0⦆ ·
+    emit "MPS_MAX_ERR_E16=" · emit mps_max_e16 · emit " MPS_AVG_ERR_E16=" · emit mps_avg_e16 · emit " MPS_CASES=" · emit mps_cnt_err · emit "\n" ·
+    fails ← _chk⦅r_sv4 ≡ 2 ∧ r_mp4 ≡ 3 ∧ mps_max_err ≺ 0.0001 ∧ abs_f64⦅mp4_norm ⊖ 1.0⦆ ≺ 0.0001 ⸴ "quantum_neutral_mps_4q_entangled" ⸴ fails⦆ ·
+    yield fails ·
+⟧
+
 process _test_sec_a⦅int64 int64_min⦆ → int64 ⟦
     int64 fails ↦ 0 ·
     Option<int64> o_some ↦ variant_init Option<int64> ⦅ Some ↦ 42 ⦆ ·
@@ -509,26 +593,7 @@ process _test_sec_h⦅⦆ → int64 ⟦
     float64 qpsum ↦ qprobs[0] ⊕ qprobs[1] ⊕ qprobs[2] ⊕ qprobs[3] ·
     fails ← _chk⦅qm_rc ≽ 0 ∧ abs_f64⦅qpsum ⊖ 1.0⦆ ≺ 0.0001 ⸴ "quantum_neutral_exec" ⸴ fails⦆ ·
 
-    // M124.14: LOW_RANK_MPS (mode 3) parity vs STATEVECTOR (mode 2) on 3-qubit GHZ + non-adjacent CNOT(0,2)
-    QNeutralCircuit qc_sv3 ↦ qneutral_plan⦅3 ⸴ 1 ⸴ 1⦆ ·
-    QNeutralCircuit qc_mps3 ↦ qneutral_plan⦅3 ⸴ 1 ⸴ 1⦆ ·
-    qc_mps3.exec_mode ← 3 ·
-    qc_mps3.est_ram_bytes ← 768 ·
-    array<int64> gops3 ↦ [1 ⸴ 3 ⸴ 3] ·
-    array<int64> gq0_3 ↦ [0 ⸴ 0 ⸴ 0] ·
-    array<int64> gq1_3 ↦ [0 ⸴ 1 ⸴ 2] ·
-    array<float64> sv_p ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
-    array<float64> mps_p ↦ [0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0 ⸴ 0.0] ·
-    int64 sv_rc ↦ qneutral_exec_circuit⦅qc_sv3 ⸴ gops3 ⸴ gq0_3 ⸴ gq1_3 ⸴ 3 ⸴ sv_p⦆ ·
-    int64 mps_rc ↦ qneutral_exec_circuit⦅qc_mps3 ⸴ gops3 ⸴ gq0_3 ⸴ gq1_3 ⸴ 3 ⸴ mps_p⦆ ·
-    float64 max_diff ↦ 0.0 ·
-    int64 pi3 ↦ 0 ·
-    cycle pi3 ≺ 8 ⟦
-        float64 df ↦ abs_f64⦅sv_p[pi3] ⊖ mps_p[pi3]⦆ ·
-        when df ≻ max_diff ⟦ max_diff ← df · ⟧
-        pi3 ← pi3 ⊕ 1 ·
-    ⟧
-    fails ← _chk⦅sv_rc ≡ 2 ∧ mps_rc ≡ 3 ∧ max_diff ≺ 0.0001 ∧ abs_f64⦅mps_p[0] ⊖ 0.5⦆ ≺ 0.0001 ∧ abs_f64⦅mps_p[7] ⊖ 0.5⦆ ≺ 0.0001 ⸴ "quantum_neutral_mps_parity" ⸴ fails⦆ ·
+    fails ← _audit_mps_rigorous⦅fails⦆ ·
 
     QNeutralCircuit qc_26 ↦ qneutral_plan⦅26 ⸴ 2 ⸴ 1⦆ ·
     array<float64> p26 ↦ [0.0 ⸴ 0.0] ·

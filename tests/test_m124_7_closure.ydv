@@ -1,0 +1,101 @@
+// tests/test_m124_7_closure.ydv
+// M124.7 Memory Safety Closure: RAII Drop (normal exit, early yield, error path),
+// interprocedural ownership transfer, and valid FFI pointer passing.
+
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+
+record GuardedBuf {
+    log_ptr = int64;
+    tag     = int64;
+}
+
+process GuardedBuf_drop(GuardedBuf g) -> int64 {
+    raw_ptr lp = to_raw_ptr(g.log_ptr);
+    int64 cnt = pe_get_u64(lp, 0);
+    pe_set_u64(lp, (cnt + 1) * 8, g.tag);
+    pe_set_u64(lp, 0, cnt + 1);
+    yield 0;
+}
+
+process test_raii_normal(int64 lp) -> int64 {
+    {
+        GuardedBuf a = record_init GuardedBuf { log_ptr = lp, tag = 10 };
+        GuardedBuf b = record_init GuardedBuf { log_ptr = lp, tag = 20 };
+    }
+    yield pe_get_u64(to_raw_ptr(lp), 0);
+}
+
+process test_raii_early_yield(int64 lp, int64 mode) -> int64 {
+    GuardedBuf outer = record_init GuardedBuf { log_ptr = lp, tag = 100 };
+    when mode == 1 {
+        GuardedBuf inner = record_init GuardedBuf { log_ptr = lp, tag = 200 };
+        yield 77;
+    }
+    yield 88;
+}
+
+process helper_consume(raw_ptr p) -> int64 {
+    ptr_free(p);
+    yield 0;
+}
+
+process test_valid_own_and_ffi() -> int64 {
+    raw_ptr p1 = ptr_alloc(64);
+    pe_set_u64(p1, 0, 12345);
+    int64 v = pe_get_u64(p1, 0);
+    helper_consume(p1);
+    int64 va = VirtualAlloc(0, 4096, 12288, 4);
+    when va == 0 { yield 0 - 1; }
+    VirtualFree(va, 0, 32768);
+    yield v;
+}
+
+process main() -> int64 {
+    raw_ptr lp = ptr_alloc(128);
+    pe_set_u64(lp, 0, 0);
+
+    int64 n1 = test_raii_normal(to_i64(lp));
+    // LIFO order: b (20) dropped before a (10)
+    int64 t1 = pe_get_u64(lp, 8);
+    int64 t2 = pe_get_u64(lp, 16);
+    when n1 != 2 || t1 != 20 || t2 != 10 {
+        emit "FAIL_RAII_NORMAL\n";
+        ptr_free(lp);
+        yield 1;
+    }
+
+    pe_set_u64(lp, 0, 0);
+    int64 r_early = test_raii_early_yield(to_i64(lp), 1);
+    int64 c_early = pe_get_u64(lp, 0);
+    int64 e1 = pe_get_u64(lp, 8);
+    int64 e2 = pe_get_u64(lp, 16);
+    when r_early != 77 || c_early != 2 || e1 != 200 || e2 != 100 {
+        emit "FAIL_RAII_EARLY\n";
+        ptr_free(lp);
+        yield 2;
+    }
+
+    pe_set_u64(lp, 0, 0);
+    int64 r_err = test_raii_early_yield(to_i64(lp), 0);
+    int64 c_err = pe_get_u64(lp, 0);
+    int64 er1 = pe_get_u64(lp, 8);
+    when r_err != 88 || c_err != 1 || er1 != 100 {
+        emit "FAIL_RAII_ERR\n";
+        ptr_free(lp);
+        yield 3;
+    }
+
+    int64 vf = test_valid_own_and_ffi();
+    when vf != 12345 {
+        emit "FAIL_OWN_FFI\n";
+        ptr_free(lp);
+        yield 4;
+    }
+
+    ptr_free(lp);
+    emit "M124_7_CLOSURE_PASS=4/4\n";
+    yield 42;
+}

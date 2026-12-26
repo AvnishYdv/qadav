@@ -18,6 +18,11 @@ declare i64 @LoadLibraryA(i64)
 declare i64 @GetProcAddress(i64, i64)
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @ExitProcess(i64)
+declare i64 @posix_fork()
+declare i64 @posix_execve(i64, i64, i64)
+declare i64 @posix_wait4(i64, i64, i64, i64)
+declare i64 @posix_ptrace(i64, i64, i64, i64)
 declare i64 @call_ptr(i64, i64, i64, i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
 declare i64 @pe_get_u64(i64, i64)
@@ -943,6 +948,79 @@ process _dbg_apply_action⦅int64 st ⸴ int64 act ⸴ int64 cur_fn ⸴ int64 cu
     yield 0 ·
 ⟧
 
+process _dbg_posix_main⦅int64 exe_path⦆ → int64 ⟦
+    int64 hf ↦ CreateFileA⦅exe_path ⸴ 2147483648 ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+    when hf ≡ (0 ⊖ 1) ⟦
+        emit "[QDBG] Error: target binary not found\n" ·
+        yield 3 ·
+    ⟧
+    CloseHandle⦅hf⦆ ·
+    int64 argv ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+    int64 envp ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    int64 wst ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    int64 regs ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
+    int64 pkw ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+    pe_set_u64⦅argv ⸴ 0 ⸴ exe_path⦆ ·
+    pe_set_u64⦅argv ⸴ 8 ⸴ 0⦆ ·
+    pe_set_u64⦅envp ⸴ 0 ⸴ 0⦆ ·
+
+    int64 pid ↦ posix_fork⦅⦆ ·
+    when pid ≺ 0 ⟦
+        emit "[QDBG] POSIX fork failed\n" ·
+        VirtualFree⦅argv ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅envp ⸴ 0 ⸴ 32768⦆ ·
+        VirtualFree⦅wst ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅regs ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅pkw ⸴ 0 ⸴ 32768⦆ ·
+        yield 3 ·
+    ⟧
+    when pid ≡ 0 ⟦
+        posix_ptrace⦅0 ⸴ 0 ⸴ 0 ⸴ 0⦆ ·
+        posix_execve⦅exe_path ⸴ argv ⸴ envp⦆ ·
+        ExitProcess⦅127⦆ ·
+    ⟧
+
+    int64 wrc ↦ posix_wait4⦅pid ⸴ wst ⸴ 0 ⸴ 0⦆ ·
+    int64 ws ↦ _d_u32⦅wst ⸴ 0⦆ ·
+    when wrc ≺ 0 ∨ (ws & 127) ≠ 127 ⟦
+        emit "[QDBG-POSIX] ptrace attach unavailable or target exited early\n" ·
+        int64 ec_e ↦ (ws >> 8) & 255 ·
+        VirtualFree⦅argv ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅envp ⸴ 0 ⸴ 32768⦆ ·
+        VirtualFree⦅wst ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅regs ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅pkw ⸴ 0 ⸴ 32768⦆ ·
+        yield ec_e ·
+    ⟧
+
+    int64 grc ↦ posix_ptrace⦅12 ⸴ pid ⸴ 0 ⸴ regs⦆ ·
+    when grc ≺ 0 ⟦
+        emit "[QDBG-POSIX] PTRACE_GETREGS unsupported (OS/SIP restriction)\n" ·
+        posix_ptrace⦅7 ⸴ pid ⸴ 0 ⸴ 0⦆ ·
+        posix_wait4⦅pid ⸴ wst ⸴ 0 ⸴ 0⦆ ·
+        int64 ws2 ↦ _d_u32⦅wst ⸴ 0⦆ ·
+        VirtualFree⦅argv ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅envp ⸴ 0 ⸴ 32768⦆ ·
+        VirtualFree⦅wst ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅regs ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅pkw ⸴ 0 ⸴ 32768⦆ ·
+        yield (ws2 >> 8) & 255 ·
+    ⟧
+
+    int64 rip0 ↦ pe_get_u64⦅regs ⸴ 128⦆ ·
+    emit "[QDBG-POSIX] Attached pid=" · _d_emit_i64⦅pid⦆ · emit " rip=" · _d_emit_hex⦅rip0⦆ · emit "\n" ·
+    int64 pkrc ↦ posix_ptrace⦅2 ⸴ pid ⸴ rip0 ⸴ pkw⦆ ·
+    when pkrc ≡ 0 ⟦ emit "[QDBG-POSIX] PEEKDATA ok\n" · ⟧
+
+    posix_ptrace⦅9 ⸴ pid ⸴ 0 ⸴ 0⦆ ·
+    posix_wait4⦅pid ⸴ wst ⸴ 0 ⸴ 0⦆ ·
+    int64 ws_s ↦ _d_u32⦅wst ⸴ 0⦆ ·
+    when (ws_s & 127) ≡ 127 ⟦
+        posix_ptrace⦅12 ⸴ pid ⸴ 0 ⸴ regs⦆ ·
+        int64 rip1 ↦ pe_get_u64⦅regs ⸴ 128⦆ ·
+        emit "[QDBG-POSIX] SINGLESTEP ok rip=" · _d_emit_hex⦅rip1⦆ · emit "\n" ·
+        posix_ptrace⦅7 ⸴ pid ⸴ 0 ⸴ 0⦆ ·
+        posix_wait4⦅pid ⸴ wst ⸴ 0 ⸴ 0⦆ ·
+        ws_s ← _d_u32⦅wst ⸴ 0⦆ ·
+    ⟧
+    int64 exit_p ↦ (ws_s >> 8) & 255 ·
+    emit "[QDBG-POSIX] Target exited with code=" · _d_emit_i64⦅exit_p⦆ · emit "\n" ·
+    VirtualFree⦅argv ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅envp ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅wst ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅regs ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅pkw ⸴ 0 ⸴ 32768⦆ ·
+    yield exit_p ·
+⟧
+
 process main⦅⦆ → int64 ⟦
     int64 a1 ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
     int64 a2 ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
@@ -982,7 +1060,12 @@ process main⦅⦆ → int64 ⟦
     pe_set_u64⦅st ⸴ 312 ⸴ 4096⦆ ·
 
     int64 k32 ↦ LoadLibraryA⦅"kernel32.dll"⦆ ·
-    when k32 ≡ 0 ⟦ emit "[QDBG] FATAL: LoadLibraryA kernel32 failed\n" · yield 2 · ⟧
+    when k32 ≡ 0 ⟦
+        int64 prc ↦ _dbg_posix_main⦅exe_path⦆ ·
+        VirtualFree⦅st ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅qdbg_path ⸴ 0 ⸴ 32768⦆ ·
+        VirtualFree⦅a1 ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅a2 ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅a3 ⸴ 0 ⸴ 32768⦆ ·
+        yield prc ·
+    ⟧
     pe_set_u64⦅st ⸴ 200 ⸴ GetProcAddress⦅k32 ⸴ "OpenThread"⦆⦆ ·
     pe_set_u64⦅st ⸴ 208 ⸴ GetProcAddress⦅k32 ⸴ "GetThreadContext"⦆⦆ ·
     pe_set_u64⦅st ⸴ 216 ⸴ GetProcAddress⦅k32 ⸴ "SetThreadContext"⦆⦆ ·

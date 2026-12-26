@@ -1,0 +1,39 @@
+// tests/test_m124_6_lto_dfe.ydv
+// M124.6: Cross-Function LTO (Forward Inlining, IPCP, Dead Function Elimination)
+
+process _dead_unused_blob_1(int64 x) -> int64 {
+    int64 a = (x * 17) + 31;
+    int64 b = (a ^ 991) + (x << 3);
+    int64 c = (b * 13) - (a >> 2);
+    int64 d = (c ^ (a * 7)) + (b * 5) - (x * 19);
+    int64 e = (d + c) ^ (b - a) + (x << 5);
+    int64 f = (e * 11) + (d * 3) - (c ^ 777);
+    int64 g = (f ^ e) + (d * 19) + (a * 23);
+    yield g + 12345;
+}
+
+process _dead_unused_blob_2(int64 x) -> int64 {
+    int64 s1 = _dead_unused_blob_1(x + 1) + _dead_unused_blob_1(x + 2);
+    int64 s2 = _dead_unused_blob_1(x + 3) + _dead_unused_blob_1(x + 4);
+    int64 s3 = _dead_unused_blob_1(x + 5) + _dead_unused_blob_1(x + 6);
+    yield s1 + s2 + s3;
+}
+
+process main() -> int64 {
+    int64 pass = 0;
+    int64 f1 = _forward_inline_add(10, 12); // 22 (forward-defined helper inlined by LTO)
+    int64 f2 = _pure_ipcp_const();          // 20 (IPCP constant-return folded by LTO)
+    when f1 == 22 && f2 == 20 {
+        pass = 42;
+    }
+    yield pass;
+}
+
+process _forward_inline_add(int64 a, int64 b) -> int64 {
+    yield a + b;
+}
+
+process _pure_ipcp_const() -> int64 {
+    int64 k = (5 * 3) + 5;
+    yield k;
+}

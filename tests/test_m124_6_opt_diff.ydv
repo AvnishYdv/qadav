@@ -3,6 +3,8 @@
 
 declare void @pe_set_u64(i64, i64, i64)
 declare i64 @pe_get_u64(i64, i64)
+declare i64 @fast_get_u64(i64, i64)
+declare void @fast_set_u64(i64, i64, i64)
 
 process _adv_sccp(int64 x) -> int64 {
     int64 c1 = 10 * 4 + 2;
@@ -73,9 +75,27 @@ process _adv_gcse_diamond(int64 a, int64 b, int64 flag) -> int64 {
     yield y + 1;
 }
 
+process _adv_avx2_vec_map(int64 dst, int64 a, int64 b, int64 n) -> int64 {
+    int64 i = 0;
+    cycle i < n {
+        fast_set_u64(dst, i * 8, fast_get_u64(a, i * 8) + fast_get_u64(b, i * 8));
+        i = i + 1;
+    }
+    yield n;
+}
+
+process _adv_avx2_vec_xor(int64 dst, int64 a, int64 b, int64 n) -> int64 {
+    int64 i = 0;
+    cycle i < n {
+        fast_set_u64(dst, i * 8, fast_get_u64(a, i * 8) ^ fast_get_u64(b, i * 8));
+        i = i + 1;
+    }
+    yield n;
+}
+
 process main() -> int64 {
     int64 pass = 0;
-    int64 total = 6;
+    int64 total = 7;
 
     // 1. SCCP check
     int64 r1 = _adv_sccp(17);
@@ -113,6 +133,41 @@ process main() -> int64 {
     int64 r6a = _adv_gcse_diamond(5, 9, 1); // 2 * (65+63) = 256
     int64 r6b = _adv_gcse_diamond(5, 9, 0); // 128 + 1 = 129
     when r6a == 256 && r6b == 129 { pass = pass + 1; emit "OPT_CHK6_GCSE=PASS\n"; } otherwise { emit "OPT_CHK6_GCSE=FAIL\n"; }
+
+    // 7. General Non-Reduction AVX2 Elementwise Vectorization (with tail n=103 and scalar fallback n=5)
+    raw_ptr va = ptr_alloc(128 * 8);
+    raw_ptr vb = ptr_alloc(128 * 8);
+    raw_ptr vc = ptr_alloc(128 * 8);
+    int64 vi = 0;
+    cycle vi < 103 {
+        fast_set_u64(to_i64(va), vi * 8, (vi * 3) + 7);
+        fast_set_u64(to_i64(vb), vi * 8, (vi * 5) + 11);
+        vi = vi + 1;
+    }
+    _adv_avx2_vec_map(to_i64(vc), to_i64(va), to_i64(vb), 103);
+    int64 map_ok = 1;
+    int64 vj = 0;
+    cycle vj < 103 {
+        when fast_get_u64(to_i64(vc), vj * 8) != ((vj * 8) + 18) { map_ok = 0; }
+        vj = vj + 1;
+    }
+    _adv_avx2_vec_xor(to_i64(vc), to_i64(va), to_i64(vb), 64);
+    int64 vk = 0;
+    cycle vk < 64 {
+        int64 ex_x = ((vk * 3) + 7) ^ ((vk * 5) + 11);
+        when fast_get_u64(to_i64(vc), vk * 8) != ex_x { map_ok = 0; }
+        vk = vk + 1;
+    }
+    _adv_avx2_vec_map(to_i64(vc), to_i64(va), to_i64(vb), 5);
+    int64 vs = 0;
+    cycle vs < 5 {
+        when fast_get_u64(to_i64(vc), vs * 8) != ((vs * 8) + 18) { map_ok = 0; }
+        vs = vs + 1;
+    }
+    ptr_free(va);
+    ptr_free(vb);
+    ptr_free(vc);
+    when map_ok == 1 { pass = pass + 1; emit "OPT_CHK7_AVX2_MAP=PASS\n"; } otherwise { emit "OPT_CHK7_AVX2_MAP=FAIL\n"; }
 
     emit "M124_6_OPT_DIFF_PASS=";
     emit pass;
