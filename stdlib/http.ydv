@@ -870,3 +870,139 @@ process http_client_get_ipv4(int64 ip4_le, int64 port, text host, text path, int
     net_close(s);
     yield recvd;
 }
+
+// ============================================================================
+// M124.9: POSIX OpenSSL TLS 1.2/1.3 Client (Linux & macOS via dlopen/dlsym)
+// ============================================================================
+process http_posix_open_libssl() -> int64 {
+    int64 h = LoadLibraryA("libssl.so.3");
+    when h != 0 { yield h; }
+    h = LoadLibraryA("libssl.so");
+    when h != 0 { yield h; }
+    h = LoadLibraryA("libssl.3.dylib");
+    when h != 0 { yield h; }
+    h = LoadLibraryA("/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib");
+    when h != 0 { yield h; }
+    h = LoadLibraryA("/usr/local/opt/openssl@3/lib/libssl.3.dylib");
+    when h != 0 { yield h; }
+    h = LoadLibraryA("libssl.dylib");
+    yield h;
+}
+
+process http_posix_tls_probe() -> int64 {
+    int64 h = http_posix_open_libssl();
+    when h == 0 { yield -1; }
+    int64 fn_meth = GetProcAddress(h, "TLS_client_method");
+    int64 fn_ctx_new = GetProcAddress(h, "SSL_CTX_new");
+    int64 fn_ctx_free = GetProcAddress(h, "SSL_CTX_free");
+    int64 fn_def_paths = GetProcAddress(h, "SSL_CTX_set_default_verify_paths");
+    int64 fn_set_ver = GetProcAddress(h, "SSL_CTX_set_verify");
+    int64 fn_ssl_new = GetProcAddress(h, "SSL_new");
+    int64 fn_ssl_free = GetProcAddress(h, "SSL_free");
+    int64 fn_set_host = GetProcAddress(h, "SSL_set1_host");
+    int64 fn_ctrl = GetProcAddress(h, "SSL_ctrl");
+    when fn_meth == 0 || fn_ctx_new == 0 || fn_ctx_free == 0 || fn_ssl_new == 0 || fn_ssl_free == 0 { yield -2; }
+    int64 meth = call_ptr(fn_meth, 0, 0, 0, 0, 0, 0, 0, 0);
+    when meth == 0 { yield -3; }
+    int64 ctx = call_ptr(fn_ctx_new, meth, 0, 0, 0, 0, 0, 0, 0);
+    when ctx == 0 { yield -4; }
+    when fn_def_paths != 0 { call_ptr(fn_def_paths, ctx, 0, 0, 0, 0, 0, 0, 0); }
+    when fn_set_ver != 0 { call_ptr(fn_set_ver, ctx, 1, 0, 0, 0, 0, 0, 0); } // SSL_VERIFY_PEER = 1
+    int64 ssl = call_ptr(fn_ssl_new, ctx, 0, 0, 0, 0, 0, 0, 0);
+    when ssl == 0 {
+        call_ptr(fn_ctx_free, ctx, 0, 0, 0, 0, 0, 0, 0);
+        yield -5;
+    }
+    int64 host_ok = 1;
+    when fn_set_host != 0 {
+        host_ok = call_ptr(fn_set_host, ssl, to_i64("example.com"), 0, 0, 0, 0, 0, 0);
+    }
+    when fn_ctrl != 0 {
+        call_ptr(fn_ctrl, ssl, 55, 0, to_i64("example.com"), 0, 0, 0, 0); // SSL_CTRL_SET_TLSEXT_HOSTNAME
+    }
+    call_ptr(fn_ssl_free, ssl, 0, 0, 0, 0, 0, 0, 0);
+    call_ptr(fn_ctx_free, ctx, 0, 0, 0, 0, 0, 0, 0);
+    when host_ok == 0 { yield -6; }
+    yield 0;
+}
+
+process http_posix_tls_client_get_ipv4(int64 ip4_le, int64 port, text host, text path, int64 out_buf, int64 out_cap, int64 verify_peer) -> int64 {
+    when out_buf == 0 || out_cap <= 0 || to_i64(host) == 0 { yield -1; }
+    int64 h = http_posix_open_libssl();
+    when h == 0 { yield -2; }
+    int64 fn_meth = GetProcAddress(h, "TLS_client_method");
+    int64 fn_ctx_new = GetProcAddress(h, "SSL_CTX_new");
+    int64 fn_ctx_free = GetProcAddress(h, "SSL_CTX_free");
+    int64 fn_def_paths = GetProcAddress(h, "SSL_CTX_set_default_verify_paths");
+    int64 fn_set_ver = GetProcAddress(h, "SSL_CTX_set_verify");
+    int64 fn_ssl_new = GetProcAddress(h, "SSL_new");
+    int64 fn_ssl_free = GetProcAddress(h, "SSL_free");
+    int64 fn_set_fd = GetProcAddress(h, "SSL_set_fd");
+    int64 fn_set_host = GetProcAddress(h, "SSL_set1_host");
+    int64 fn_ctrl = GetProcAddress(h, "SSL_ctrl");
+    int64 fn_connect = GetProcAddress(h, "SSL_connect");
+    int64 fn_ver_res = GetProcAddress(h, "SSL_get_verify_result");
+    int64 fn_write = GetProcAddress(h, "SSL_write");
+    int64 fn_read = GetProcAddress(h, "SSL_read");
+    int64 fn_shut = GetProcAddress(h, "SSL_shutdown");
+    when fn_meth == 0 || fn_ctx_new == 0 || fn_ssl_new == 0 || fn_set_fd == 0 || fn_connect == 0 || fn_write == 0 || fn_read == 0 { yield -2; }
+
+    int64 s = net_tcp_socket();
+    when s < 0 { yield -3; }
+    net_set_timeout_ms(s, 5000);
+    int64 sa = VirtualAlloc(0, 32, 12288, 4);
+    when sa == 0 { net_close(s); yield -3; }
+    http_fill_sockaddr_ipv4(sa, port, ip4_le & 255, (ip4_le >> 8) & 255, (ip4_le >> 16) & 255, (ip4_le >> 24) & 255);
+    int64 crc = connect(s, sa, 16);
+    VirtualFree(sa, 0, 32768);
+    when crc != 0 { net_close(s); yield -4; }
+
+    int64 meth = call_ptr(fn_meth, 0, 0, 0, 0, 0, 0, 0, 0);
+    int64 ctx = call_ptr(fn_ctx_new, meth, 0, 0, 0, 0, 0, 0, 0);
+    when ctx == 0 { net_close(s); yield -5; }
+    when fn_def_paths != 0 { call_ptr(fn_def_paths, ctx, 0, 0, 0, 0, 0, 0, 0); }
+    when verify_peer != 0 && fn_set_ver != 0 { call_ptr(fn_set_ver, ctx, 1, 0, 0, 0, 0, 0, 0); }
+
+    int64 ssl = call_ptr(fn_ssl_new, ctx, 0, 0, 0, 0, 0, 0, 0);
+    when ssl == 0 { call_ptr(fn_ctx_free, ctx, 0, 0, 0, 0, 0, 0, 0); net_close(s); yield -5; }
+    call_ptr(fn_set_fd, ssl, s, 0, 0, 0, 0, 0, 0);
+    when fn_ctrl != 0 { call_ptr(fn_ctrl, ssl, 55, 0, to_i64(host), 0, 0, 0, 0); }
+    when verify_peer != 0 && fn_set_host != 0 { call_ptr(fn_set_host, ssl, to_i64(host), 0, 0, 0, 0, 0, 0); }
+
+    int64 sc_rc = call_ptr(fn_connect, ssl, 0, 0, 0, 0, 0, 0, 0);
+    when sc_rc != 1 {
+        call_ptr(fn_ssl_free, ssl, 0, 0, 0, 0, 0, 0, 0);
+        call_ptr(fn_ctx_free, ctx, 0, 0, 0, 0, 0, 0, 0);
+        net_close(s);
+        yield -6;
+    }
+    when verify_peer != 0 && fn_ver_res != 0 {
+        int64 vr = call_ptr(fn_ver_res, ssl, 0, 0, 0, 0, 0, 0, 0);
+        when vr != 0 {
+            when fn_shut != 0 { call_ptr(fn_shut, ssl, 0, 0, 0, 0, 0, 0, 0); }
+            call_ptr(fn_ssl_free, ssl, 0, 0, 0, 0, 0, 0, 0);
+            call_ptr(fn_ctx_free, ctx, 0, 0, 0, 0, 0, 0, 0);
+            net_close(s);
+            yield -7;
+        }
+    }
+
+    int64 req = VirtualAlloc(0, 2048, 12288, 4);
+    int64 rlen = http_build_request_into(req, "GET", host, path, "", 0, 0, 0);
+    int64 wr = call_ptr(fn_write, ssl, req, rlen, 0, 0, 0, 0, 0);
+    VirtualFree(req, 0, 32768);
+    int64 total = 0;
+    when wr == rlen {
+        cycle total < out_cap {
+            int64 nr = call_ptr(fn_read, ssl, out_buf + total, out_cap - total, 0, 0, 0, 0, 0);
+            when nr <= 0 { break; }
+            total = total + nr;
+        }
+    }
+    when fn_shut != 0 { call_ptr(fn_shut, ssl, 0, 0, 0, 0, 0, 0, 0); }
+    call_ptr(fn_ssl_free, ssl, 0, 0, 0, 0, 0, 0, 0);
+    call_ptr(fn_ctx_free, ctx, 0, 0, 0, 0, 0, 0, 0);
+    net_close(s);
+    when wr != rlen { yield -8; }
+    yield total;
+}

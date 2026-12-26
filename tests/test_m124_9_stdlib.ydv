@@ -559,7 +559,7 @@ process run_t16_to_t20(int64 scratch) -> int64 {
     when t19 == 1 { p2 = p2 + 1; emit "T19_CODEC_CSV_JSON_SEMVER_IO: PASS"; }
     otherwise { emit "T19_CODEC_CSV_JSON_SEMVER_IO: FAIL"; }
 
-    // T20: Real OS Process Environment (PATH) + Dynamic Loading (Win64 & macOS dlopen/dlsym)
+    // T20: Real OS Process Environment (PATH) + Dynamic Loading + TLS Probe (Win64 / Linux / macOS)
     int64 t20 = 1;
     text path_env = fs_getenv("PATH");
     when str_len_approx(path_env) <= 0 { t20 = 0; }
@@ -568,11 +568,21 @@ process run_t16_to_t20(int64 scratch) -> int64 {
     when hk32 != 0 {
         int64 fn_pid = GetProcAddress(hk32, "GetCurrentProcessId");
         when fn_pid == 0 || call_ptr(fn_pid, 0, 0, 0, 0, 0, 0, 0, 0) <= 0 { t20 = 0; }
+        when http_schannel_tls_probe() != 1 { t20 = 0; }
     } otherwise {
         int64 hsys = LoadLibraryA("/usr/lib/libSystem.B.dylib");
         when hsys != 0 {
             int64 fn_mpid = GetProcAddress(hsys, "getpid");
             when fn_mpid == 0 || call_ptr(fn_mpid, 0, 0, 0, 0, 0, 0, 0, 0) <= 0 { t20 = 0; }
+            when http_posix_open_libssl() != 0 && http_posix_tls_probe() != 0 { t20 = 0; }
+        } otherwise {
+            int64 hlibc = LoadLibraryA("libc.so.6");
+            when hlibc == 0 { t20 = 0; }
+            otherwise {
+                int64 fn_lpid = GetProcAddress(hlibc, "getpid");
+                when fn_lpid == 0 || call_ptr(fn_lpid, 0, 0, 0, 0, 0, 0, 0, 0) <= 0 { t20 = 0; }
+            }
+            when http_posix_tls_probe() != 0 { t20 = 0; }
         }
     }
     when t20 == 1 { p2 = p2 + 1; emit "T20_OS_ENV_DYNLOAD: PASS"; }
