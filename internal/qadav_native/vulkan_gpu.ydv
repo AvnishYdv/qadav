@@ -543,14 +543,29 @@ process qadav_vulkan_compute_dispatch(int64 data_u32_buf, int64 count_u32, int64
     call_ptr(fn_create_pl, ldev, pl_info, 0, p_pl, 0, 0, 0, 0);
     int64 pl = _vk_read_u64(p_pl, 0);
 
+    int64 p_main_str = VirtualAlloc(0, 16, 12288, 4);
+    pe_set_u32(p_main_str, 0, 1852400237);
+    pe_set_u32(p_main_str, 4, 0);
     int64 cp_info = VirtualAlloc(0, 128, 12288, 4);
     pe_set_u32(cp_info, 0, 29);
     // stage (VkPipelineShaderStageCreateInfo at +24): sType=18 (+24), stage=16 (+44), module (+48), pName (+56)
-    pe_set_u32(cp_info, 24, 18); pe_set_u32(cp_info, 44, 32); pe_set_u64(cp_info, 48, sm); pe_set_u64(cp_info, 56, text_to_raw_ptr("main"));
+    pe_set_u32(cp_info, 24, 18); pe_set_u32(cp_info, 44, 32); pe_set_u64(cp_info, 48, sm); pe_set_u64(cp_info, 56, p_main_str);
     pe_set_u64(cp_info, 72, pl); pe_set_u32(cp_info, 88, 0 - 1);
     int64 p_pipe = VirtualAlloc(0, 16, 12288, 4);
     int64 rc_cp = call_ptr(fn_create_cp, ldev, 0, 1, cp_info, 0, p_pipe, 0, 0);
     int64 pipe = _vk_read_u64(p_pipe, 0);
+    when sm == 0 || rc_cp != 0 || pipe == 0 {
+        emit "VK_PIPE_FAIL sm="; emit sm; emit " rc_cp="; emit rc_cp; emit "\n";
+        call_ptr(fn_destroy_pl, ldev, pl, 0, 0, 0, 0, 0, 0);
+        call_ptr(fn_destroy_dsl, ldev, dsl, 0, 0, 0, 0, 0, 0);
+        call_ptr(fn_destroy_buf, ldev, vk_buf, 0, 0, 0, 0, 0, 0);
+        call_ptr(fn_free_mem, ldev, vk_mem, 0, 0, 0, 0, 0, 0);
+        when sm != 0 { call_ptr(fn_destroy_sm, ldev, sm, 0, 0, 0, 0, 0, 0); }
+        call_ptr(fn_destroy_dev, ldev, 0, 0, 0, 0, 0, 0, 0);
+        call_ptr(fn_destroy_inst, inst, 0, 0, 0, 0, 0, 0, 0);
+        when fn_free_lib != 0 { call_ptr(fn_free_lib, h_vk, 0, 0, 0, 0, 0, 0, 0); }
+        yield 0;
+    }
 
     // DescriptorPool + DescriptorSet
     int64 dp_sz = VirtualAlloc(0, 16, 12288, 4);

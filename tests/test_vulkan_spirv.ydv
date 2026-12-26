@@ -48,6 +48,37 @@ process main() -> int64 {
         emit "VULKAN_ICD=ABSENT_CPU_FALLBACK\n";
     }
 
+    // Real Vulkan Compute Dispatch (256 u32 elements) + GPU vs CPU Reference Parity
+    int64 n_gpu = 256;
+    int64 gpu_buf = VirtualAlloc(0, n_gpu * 4, 12288, 4);
+    int64 cpu_buf = VirtualAlloc(0, n_gpu * 4, 12288, 4);
+    int64 gi = 0;
+    cycle gi < n_gpu {
+        int64 init_v = (gi * 17 + 31) & 4294967295;
+        pe_set_u32(gpu_buf, gi * 4, init_v);
+        int64 cpu_v = (((init_v * 1664525) + 1013904223) & 4294967295) ^ ((gi * 2654435761) & 4294967295);
+        pe_set_u32(cpu_buf, gi * 4, cpu_v);
+        gi = gi + 1;
+    }
+    int64 gpu_exec = qadav_vulkan_compute_dispatch(gpu_buf, n_gpu, name_buf, info_buf);
+    when gpu_exec == 1 {
+        int64 mismatch = 0;
+        int64 ci = 0;
+        cycle ci < n_gpu {
+            when vk_read_u32(gpu_buf, ci * 4) != vk_read_u32(cpu_buf, ci * 4) { mismatch = mismatch + 1; }
+            ci = ci + 1;
+        }
+        when mismatch != 0 {
+            emit "FAIL_VULKAN_GPU_CPU_MISMATCH="; emit mismatch; emit "\n";
+            yield 3;
+        }
+        emit "VULKAN_COMPUTE_DISPATCH=GPU_VERIFIED_256\n";
+    } otherwise {
+        emit "VULKAN_COMPUTE_DISPATCH=CPU_FALLBACK_256\n";
+    }
+    VirtualFree(gpu_buf, 0, 32768);
+    VirtualFree(cpu_buf, 0, 32768);
+
     // Identical vector FMA/add workload on Qadav AVX2 CPU backend (16,384 elements)
     int64 n = 16384;
     array<int64> v = [4];

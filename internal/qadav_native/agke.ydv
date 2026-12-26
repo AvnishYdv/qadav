@@ -1,7 +1,8 @@
 // internal/qadav_native/agke.ydv
 // Qadav Native Attested GPU Kernel Execution (AGKE, Invention #22)
-// Specification: 144-Byte Cryptographic Preimage Verification & Fail-Stop Decoherence
-// Target Architecture: C-Free Bootstrap Milestone A4 (M10.9D-FIX)
+// Specification: 144-Byte Cryptographic Preimage Verification (FIPS-202 SHA3-256) & Fail-Stop Decoherence
+
+import sha3 ·
 
 record AgkeRecordHeader ⟦
     dispatch_id   ↦ int64 ·
@@ -60,17 +61,28 @@ process agke_ydv_main⦅⦆ → int64 ⟦
 ⟧
 
 process agke_commit_dispatch⦅int64 did ⸴ int64 kernel_h ⸴ int64 in_h ⸴ int64 out_h ⸴ int64 uuid_h⦆ → int64 ⟦
-    int64 h ↦ ((1469598103934665603 ^ did) ⊗ 1099511628211) & 9223372036854775807 ·
-    h ← ((h ^ kernel_h) ⊗ 1099511628211) & 9223372036854775807 ·
-    h ← ((h ^ in_h) ⊗ 1099511628211) & 9223372036854775807 ·
-    h ← ((h ^ out_h) ⊗ 1099511628211) & 9223372036854775807 ·
-    h ← ((h ^ uuid_h) ⊗ 1099511628211) & 9223372036854775807 ·
+    int64 pre_buf ↦ VirtualAlloc⦅0 ⸴ 144 ⸴ 12288 ⸴ 4⦆ ·
+    when pre_buf ≡ 0 ⟦ yield 0 · ⟧
+    pe_set_u64⦅pre_buf ⸴ 0 ⸴ did⦆ ·
+    pe_set_u64⦅pre_buf ⸴ 8 ⸴ 144⦆ ·
+    pe_set_u64⦅pre_buf ⸴ 16 ⸴ kernel_h⦆ ·
+    pe_set_u64⦅pre_buf ⸴ 48 ⸴ in_h⦆ ·
+    pe_set_u64⦅pre_buf ⸴ 80 ⸴ out_h⦆ ·
+    pe_set_u64⦅pre_buf ⸴ 112 ⸴ uuid_h⦆ ·
+    Sha3Digest dig ↦ sha3_256_bytes⦅pre_buf ⸴ 144⦆ ·
+    VirtualFree⦅pre_buf ⸴ 0 ⸴ 32768⦆ ·
+    int64 h ↦ dig.w0 & 9223372036854775807 ·
+    when h ≡ 0 ⟦ h ← 1 · ⟧
     yield h ·
 ⟧
 
 process main⦅⦆ → int64 ⟦
     int64 d1 ↦ agke_commit_dispatch⦅1 ⸴ 111 ⸴ 222 ⸴ 333 ⸴ 444⦆ ·
-    int64 d2 ↦ agke_commit_dispatch⦅1 ⸴ 111 ⸴ 222 ⸴ 999 ⸴ 444⦆ ·
-    when d1 ≡ d2 ∨ agke_verify_step⦅1 ⸴ 1⦆ ≠ 1 ∨ agke_verify_step⦅0 ⸴ 1⦆ ≠ 0 ⟦ yield 1 · ⟧
+    int64 d1_repeat ↦ agke_commit_dispatch⦅1 ⸴ 111 ⸴ 222 ⸴ 333 ⸴ 444⦆ ·
+    int64 d2_tamper_out ↦ agke_commit_dispatch⦅1 ⸴ 111 ⸴ 222 ⸴ 999 ⸴ 444⦆ ·
+    int64 d3_tamper_uuid ↦ agke_commit_dispatch⦅1 ⸴ 111 ⸴ 222 ⸴ 333 ⸴ 445⦆ ·
+    when d1 ≡ 0 ∨ d1 ≠ d1_repeat ∨ d1 ≡ d2_tamper_out ∨ d1 ≡ d3_tamper_uuid ⟦ yield 1 · ⟧
+    when agke_verify_step⦅1 ⸴ 1⦆ ≠ 1 ∨ agke_verify_step⦅0 ⸴ 1⦆ ≠ 0 ∨ agke_verify_step⦅1 ⸴ 0⦆ ≠ 0 ⟦ yield 2 · ⟧
+    when agke_can_dispatch⦅255 ⸴ 256⦆ ≠ 1 ∨ agke_can_dispatch⦅256 ⸴ 256⦆ ≠ 0 ⟦ yield 3 · ⟧
     yield 0 ·
 ⟧

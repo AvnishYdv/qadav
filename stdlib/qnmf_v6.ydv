@@ -506,17 +506,23 @@ process qv6_forward_seq(QnmfV6Model m, array<int64> tokens, int64 seq_len) -> in
     int64 z = 0;
     cycle z < hh { ms[z] = 0.0; z = z + 1; }
 
+    int64 has_tok = 1;
+    when to_i64(tokens) == 0 { has_tok = 0; }
     int64 t = 0;
+    int64 i = 0;
     cycle t < seq_len {
-        int64 tok = tokens[t];
         int64 toff = t * dm;
-        int64 i = 0;
-        cycle i < dm {
-            float64 xv = tok_emb[(tok * dm) + i];
-            when m.use_pos != 0 { xv = xv + pos_t[toff + i]; }
-            x[toff + i] = xv;
-            i = i + 1;
+        when has_tok != 0 {
+            int64 tok = tokens[t];
+            i = 0;
+            cycle i < dm {
+                float64 xv = tok_emb[(tok * dm) + i];
+                when m.use_pos != 0 { xv = xv + pos_t[toff + i]; }
+                x[toff + i] = xv;
+                i = i + 1;
+            }
         }
+        i = 0;
 
         // Q, K, V projections
         int64 c = 0;
@@ -759,57 +765,67 @@ process _qv6_bwd_head_ffn(QnmfV6Model m, array<int64> targets, int64 seq_len) ->
     float64 inv_n = 1.0 / (seq_len * 1.0);
     float64 total_loss = 0.0;
 
+    int64 has_tgt = 1;
+    when to_i64(targets) == 0 { has_tgt = 0; }
     // Pass 1 (per-step): LM Head -> SwiGLU FFN -> RMSNorm -> W_o
     int64 t = 0;
+    int64 c = 0;
     cycle t < seq_len {
         int64 loff = t * V;
         int64 toff = t * dm;
         int64 foff = t * df;
-        int64 tgt = targets[t];
-
-        float64 max_l = logits[loff];
-        int64 vc = 1;
-        cycle vc < V {
-            when logits[loff + vc] > max_l { max_l = logits[loff + vc]; }
-            vc = vc + 1;
-        }
-        float64 sum_e = 0.0;
-        vc = 0;
-        cycle vc < V {
-            float64 ev = nn_exp_f64(logits[loff + vc] - max_l);
-            dl[vc] = ev;
-            sum_e = sum_e + ev;
-            vc = vc + 1;
-        }
-        float64 ptgt = dl[tgt] / sum_e;
-        when ptgt < 0.000000000001 { ptgt = 0.000000000001; }
-        total_loss = total_loss - nn_ln_f64(ptgt);
-
-        vc = 0;
-        cycle vc < V {
-            float64 pr = dl[vc] / sum_e;
-            float64 g = pr;
-            when vc == tgt { g = g - 1.0; }
-            dl[vc] = g * inv_n;
-            gbout[vc] = gbout[vc] + dl[vc];
-            vc = vc + 1;
-        }
-
-        // Backprop LM Head -> dy_t and g_w_out
-        int64 c = 0;
-        cycle c < dm {
-            float64 gy = 0.0;
-            float64 yc = y[toff + c];
-            vc = 0;
+        when has_tgt != 0 {
+            int64 tgt = targets[t];
+            float64 max_l = logits[loff];
+            int64 vc = 1;
             cycle vc < V {
-                float64 dlv = dl[vc];
-                gy = gy + (dlv * wout[(c * V) + vc]);
-                gwout[(c * V) + vc] = gwout[(c * V) + vc] + (yc * dlv);
+                when logits[loff + vc] > max_l { max_l = logits[loff + vc]; }
                 vc = vc + 1;
             }
-            dy[toff + c] = gy;
-            du[toff + c] = gy; // residual y_t = u_t + ffn_out
-            c = c + 1;
+            float64 sum_e = 0.0;
+            vc = 0;
+            cycle vc < V {
+                float64 ev = nn_exp_f64(logits[loff + vc] - max_l);
+                dl[vc] = ev;
+                sum_e = sum_e + ev;
+                vc = vc + 1;
+            }
+            float64 ptgt = dl[tgt] / sum_e;
+            when ptgt < 0.000000000001 { ptgt = 0.000000000001; }
+            total_loss = total_loss - nn_ln_f64(ptgt);
+
+            vc = 0;
+            cycle vc < V {
+                float64 pr = dl[vc] / sum_e;
+                float64 g = pr;
+                when vc == tgt { g = g - 1.0; }
+                dl[vc] = g * inv_n;
+                gbout[vc] = gbout[vc] + dl[vc];
+                vc = vc + 1;
+            }
+
+            // Backprop LM Head -> dy_t and g_w_out
+            int64 ci = 0;
+            cycle ci < dm {
+                float64 gy = 0.0;
+                float64 yc = y[toff + ci];
+                vc = 0;
+                cycle vc < V {
+                    float64 dlv = dl[vc];
+                    gy = gy + (dlv * wout[(ci * V) + vc]);
+                    gwout[(ci * V) + vc] = gwout[(ci * V) + vc] + (yc * dlv);
+                    vc = vc + 1;
+                }
+                dy[toff + ci] = gy;
+                du[toff + ci] = gy;
+                ci = ci + 1;
+            }
+        } otherwise {
+            int64 ci = 0;
+            cycle ci < dm {
+                du[toff + ci] = dy[toff + ci];
+                ci = ci + 1;
+            }
         }
 
         // Backprop SwiGLU FFN -> d_nu (stored temporarily in x_buf? No, use dx_buf[toff..] as d_nu scratch!)
@@ -1060,8 +1076,10 @@ process _qv6_bwd_bptt(QnmfV6Model m, array<int64> tokens, int64 seq_len) -> int6
             h = h + 1;
         }
 
-        // Backprop Q, K, V projections -> g_wq, g_wk, g_wv, g_tok_emb
-        int64 tok = tokens[t];
+        // Backprop Q, K, V projections -> g_wq, g_wk, g_wv, g_tok_emb (or dx_buf if tokens==0)
+        int64 has_tok_b = 1;
+        int64 tok = 0;
+        when to_i64(tokens) == 0 { has_tok_b = 0; } otherwise { tok = tokens[t]; }
         int64 i = 0;
         cycle i < dm {
             float64 xi = x[toff + i];
@@ -1078,7 +1096,11 @@ process _qv6_bwd_bptt(QnmfV6Model m, array<int64> tokens, int64 seq_len) -> int6
                 gwv[wi] = gwv[wi] + (xi * dvc);
                 c = c + 1;
             }
-            gtok[(tok * dm) + i] = gtok[(tok * dm) + i] + gx;
+            when has_tok_b != 0 {
+                gtok[(tok * dm) + i] = gtok[(tok * dm) + i] + gx;
+            } otherwise {
+                dnu_tmp[toff + i] = gx;
+            }
             i = i + 1;
         }
         t = t - 1;
@@ -1667,6 +1689,148 @@ process qv6_forward_infer_q8(QnmfV6Model m, array<int64> tokens, int64 seq_len, 
         t = t + 1;
     }
     yield last_pred;
+}
+
+// =========================================================================
+// M124.12: Real AdamW Optimizer for QnmfV6Model (and QnmfV8 layers)
+// =========================================================================
+record QnmfV6Adam {
+    m_tok_emb   = array<float64>; v_tok_emb   = array<float64>;
+    m_wq        = array<float64>; v_wq        = array<float64>;
+    m_wk        = array<float64>; v_wk        = array<float64>;
+    m_wv        = array<float64>; v_wv        = array<float64>;
+    m_wo        = array<float64>; v_wo        = array<float64>;
+    m_w_gamma   = array<float64>; v_w_gamma   = array<float64>;
+    m_b_gamma   = array<float64>; v_b_gamma   = array<float64>;
+    m_w_beta    = array<float64>; v_w_beta    = array<float64>;
+    m_b_beta    = array<float64>; v_b_beta    = array<float64>;
+    m_rms1      = array<float64>; v_rms1      = array<float64>;
+    m_w_ff_gate = array<float64>; v_w_ff_gate = array<float64>;
+    m_w_ff_up   = array<float64>; v_w_ff_up   = array<float64>;
+    m_w_ff_down = array<float64>; v_w_ff_down = array<float64>;
+    m_w_out     = array<float64>; v_w_out     = array<float64>;
+    m_b_out     = array<float64>; v_b_out     = array<float64>;
+}
+
+process qv6_adam_new(QnmfV6Model m) -> QnmfV6Adam {
+    int64 dm = m.d_model; int64 nh = m.n_heads; int64 df = m.d_ff; int64 V = m.vocab_size;
+    yield record_init QnmfV6Adam {
+        m_tok_emb = _qv6_alloc_f64(V * dm), v_tok_emb = _qv6_alloc_f64(V * dm),
+        m_wq = _qv6_alloc_f64(dm * dm), v_wq = _qv6_alloc_f64(dm * dm),
+        m_wk = _qv6_alloc_f64(dm * dm), v_wk = _qv6_alloc_f64(dm * dm),
+        m_wv = _qv6_alloc_f64(dm * dm), v_wv = _qv6_alloc_f64(dm * dm),
+        m_wo = _qv6_alloc_f64(dm * dm), v_wo = _qv6_alloc_f64(dm * dm),
+        m_w_gamma = _qv6_alloc_f64(dm * nh), v_w_gamma = _qv6_alloc_f64(dm * nh),
+        m_b_gamma = _qv6_alloc_f64(nh), v_b_gamma = _qv6_alloc_f64(nh),
+        m_w_beta = _qv6_alloc_f64(dm * nh), v_w_beta = _qv6_alloc_f64(dm * nh),
+        m_b_beta = _qv6_alloc_f64(nh), v_b_beta = _qv6_alloc_f64(nh),
+        m_rms1 = _qv6_alloc_f64(dm), v_rms1 = _qv6_alloc_f64(dm),
+        m_w_ff_gate = _qv6_alloc_f64(dm * df), v_w_ff_gate = _qv6_alloc_f64(dm * df),
+        m_w_ff_up = _qv6_alloc_f64(dm * df), v_w_ff_up = _qv6_alloc_f64(dm * df),
+        m_w_ff_down = _qv6_alloc_f64(df * dm), v_w_ff_down = _qv6_alloc_f64(df * dm),
+        m_w_out = _qv6_alloc_f64(dm * V), v_w_out = _qv6_alloc_f64(dm * V),
+        m_b_out = _qv6_alloc_f64(V), v_b_out = _qv6_alloc_f64(V)
+    };
+}
+
+process _qv6_free_arr(array<float64> a) -> int64 {
+    int64 p = to_i64(a);
+    when p != 0 { VirtualFree(p, 0, 32768); }
+    yield 0;
+}
+
+process qv6_adam_free(QnmfV6Adam a) -> int64 {
+    _qv6_free_arr(a.m_tok_emb); _qv6_free_arr(a.v_tok_emb);
+    _qv6_free_arr(a.m_wq); _qv6_free_arr(a.v_wq);
+    _qv6_free_arr(a.m_wk); _qv6_free_arr(a.v_wk);
+    _qv6_free_arr(a.m_wv); _qv6_free_arr(a.v_wv);
+    _qv6_free_arr(a.m_wo); _qv6_free_arr(a.v_wo);
+    _qv6_free_arr(a.m_w_gamma); _qv6_free_arr(a.v_w_gamma);
+    _qv6_free_arr(a.m_b_gamma); _qv6_free_arr(a.v_b_gamma);
+    _qv6_free_arr(a.m_w_beta); _qv6_free_arr(a.v_w_beta);
+    _qv6_free_arr(a.m_b_beta); _qv6_free_arr(a.v_b_beta);
+    _qv6_free_arr(a.m_rms1); _qv6_free_arr(a.v_rms1);
+    _qv6_free_arr(a.m_w_ff_gate); _qv6_free_arr(a.v_w_ff_gate);
+    _qv6_free_arr(a.m_w_ff_up); _qv6_free_arr(a.v_w_ff_up);
+    _qv6_free_arr(a.m_w_ff_down); _qv6_free_arr(a.v_w_ff_down);
+    _qv6_free_arr(a.m_w_out); _qv6_free_arr(a.v_w_out);
+    _qv6_free_arr(a.m_b_out); _qv6_free_arr(a.v_b_out);
+    yield 0;
+}
+
+process _qv6_adamw_arr(array<float64> w, array<float64> g, array<float64> m1, array<float64> v2, int64 n, float64 lr, float64 beta1, float64 beta2, float64 inv_bc1, float64 inv_bc2, float64 eps, float64 wd_mul, float64 scale) -> int64 {
+    float64 ob1 = 1.0 - beta1;
+    float64 ob2 = 1.0 - beta2;
+    int64 i = 0;
+    cycle i < n {
+        float64 gi = g[i] * scale;
+        float64 m_val = (beta1 * m1[i]) + (ob1 * gi);
+        float64 v_val = (beta2 * v2[i]) + (ob2 * gi * gi);
+        m1[i] = m_val;
+        v2[i] = v_val;
+        float64 m_hat = m_val * inv_bc1;
+        float64 v_hat = v_val * inv_bc2;
+        w[i] = (w[i] * wd_mul) - (lr * (m_hat / (_qv6_fast_sqrt(v_hat) + eps)));
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process qv6_step_adamw(QnmfV6Model m, QnmfV6Adam a, float64 lr, float64 beta1, float64 beta2, float64 eps, float64 wd, float64 clip_norm) -> int64 {
+    int64 dm = m.d_model; int64 nh = m.n_heads; int64 df = m.d_ff; int64 V = m.vocab_size;
+    QnmfV6Grads gr = m.gr;
+    m.adam_step = m.adam_step + 1;
+    int64 step = m.adam_step;
+    float64 b1t = 1.0;
+    float64 b2t = 1.0;
+    int64 k = 0;
+    cycle k < step && k < 200 {
+        b1t = b1t * beta1;
+        b2t = b2t * beta2;
+        k = k + 1;
+    }
+    when step >= 200 { b1t = 0.0; b2t = 0.0; }
+    float64 inv_bc1 = 1.0 / (1.0 - b1t);
+    float64 inv_bc2 = 1.0 / (1.0 - b2t);
+    float64 wd_mul = 1.0 - (lr * wd);
+
+    float64 scale = 1.0;
+    when clip_norm > 0.0 {
+        float64 sq = _qv6_sqnorm_arr(gr.g_tok_emb, V * dm) + _qv6_sqnorm_arr(gr.g_wq, dm * dm) + _qv6_sqnorm_arr(gr.g_wk, dm * dm);
+        sq = sq + _qv6_sqnorm_arr(gr.g_wv, dm * dm) + _qv6_sqnorm_arr(gr.g_wo, dm * dm);
+        sq = sq + _qv6_sqnorm_arr(gr.g_w_gamma, dm * nh) + _qv6_sqnorm_arr(gr.g_b_gamma, nh);
+        sq = sq + _qv6_sqnorm_arr(gr.g_w_beta, dm * nh) + _qv6_sqnorm_arr(gr.g_b_beta, nh) + _qv6_sqnorm_arr(gr.g_rms1, dm);
+        sq = sq + _qv6_sqnorm_arr(gr.g_w_ff_gate, dm * df) + _qv6_sqnorm_arr(gr.g_w_ff_up, dm * df) + _qv6_sqnorm_arr(gr.g_w_ff_down, df * dm);
+        sq = sq + _qv6_sqnorm_arr(gr.g_w_out, dm * V) + _qv6_sqnorm_arr(gr.g_b_out, V);
+        float64 nrm = _qv6_fast_sqrt(sq);
+        when nrm > clip_norm { scale = clip_norm / nrm; }
+    }
+
+    _qv6_adamw_arr(m.tok_emb, gr.g_tok_emb, a.m_tok_emb, a.v_tok_emb, V * dm, lr, beta1, beta2, inv_bc1, inv_bc2, eps, wd_mul, scale);
+    _qv6_adamw_arr(m.wq, gr.g_wq, a.m_wq, a.v_wq, dm * dm, lr, beta1, beta2, inv_bc1, inv_bc2, eps, wd_mul, scale);
+    _qv6_adamw_arr(m.wk, gr.g_wk, a.m_wk, a.v_wk, dm * dm, lr, beta1, beta2, inv_bc1, inv_bc2, eps, wd_mul, scale);
+    _qv6_adamw_arr(m.wv, gr.g_wv, a.m_wv, a.v_wv, dm * dm, lr, beta1, beta2, inv_bc1, inv_bc2, eps, wd_mul, scale);
+    _qv6_adamw_arr(m.wo, gr.g_wo, a.m_wo, a.v_wo, dm * dm, lr, beta1, beta2, inv_bc1, inv_bc2, eps, wd_mul, scale);
+    _qv6_adamw_arr(m.w_gamma, gr.g_w_gamma, a.m_w_gamma, a.v_w_gamma, dm * nh, lr, beta1, beta2, inv_bc1, inv_bc2, eps, wd_mul, scale);
+    _qv6_adamw_arr(m.b_gamma, gr.g_b_gamma, a.m_b_gamma, a.v_b_gamma, nh, lr, beta1, beta2, inv_bc1, inv_bc2, eps, wd_mul, scale);
+    _qv6_adamw_arr(m.w_beta, gr.g_w_beta, a.m_w_beta, a.v_w_beta, dm * nh, lr, beta1, beta2, inv_bc1, inv_bc2, eps, wd_mul, scale);
+    _qv6_adamw_arr(m.b_beta, gr.g_b_beta, a.m_b_beta, a.v_b_beta, nh, lr, beta1, beta2, inv_bc1, inv_bc2, eps, wd_mul, scale);
+    _qv6_adamw_arr(m.rms1_g, gr.g_rms1, a.m_rms1, a.v_rms1, dm, lr, beta1, beta2, inv_bc1, inv_bc2, eps, wd_mul, scale);
+    _qv6_adamw_arr(m.w_ff_gate, gr.g_w_ff_gate, a.m_w_ff_gate, a.v_w_ff_gate, dm * df, lr, beta1, beta2, inv_bc1, inv_bc2, eps, wd_mul, scale);
+    _qv6_adamw_arr(m.w_ff_up, gr.g_w_ff_up, a.m_w_ff_up, a.v_w_ff_up, dm * df, lr, beta1, beta2, inv_bc1, inv_bc2, eps, wd_mul, scale);
+    _qv6_adamw_arr(m.w_ff_down, gr.g_w_ff_down, a.m_w_ff_down, a.v_w_ff_down, df * dm, lr, beta1, beta2, inv_bc1, inv_bc2, eps, wd_mul, scale);
+    _qv6_adamw_arr(m.w_out, gr.g_w_out, a.m_w_out, a.v_w_out, dm * V, lr, beta1, beta2, inv_bc1, inv_bc2, eps, wd_mul, scale);
+    _qv6_adamw_arr(m.b_out, gr.g_b_out, a.m_b_out, a.v_b_out, V, lr, beta1, beta2, inv_bc1, inv_bc2, eps, wd_mul, scale);
+    QnmfV6Q8 q8 = m.q8;
+    q8.ready = 0;
+    yield 0;
+}
+
+process qv6_train_seq_ce_adamw(QnmfV6Model m, QnmfV6Adam a, array<int64> tokens, array<int64> targets, int64 seq_len, float64 lr) -> float64 {
+    float64 loss = qv6_compute_grads_ce(m, tokens, targets, seq_len);
+    when loss < 0.0 { yield loss; }
+    qv6_step_adamw(m, a, lr, 0.9, 0.999, 0.00000001, 0.001, 5.0);
+    yield loss;
 }
 
 

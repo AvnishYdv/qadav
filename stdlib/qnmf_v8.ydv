@@ -1492,3 +1492,141 @@ process qv8_cognitive_safety_step(QnmfV8DeepStack s, array<int64> tokens, int64 
         qera_ok = qera_ok
     };
 }
+
+// =========================================================================
+// M124.12: Real Multi-Layer Analytical BPTT for QnmfV8DeepStack (L=1..4)
+// =========================================================================
+process qv8_deep_compute_grads_ce(QnmfV8DeepStack s, array<int64> tokens, array<int64> targets, int64 seq_len) -> float64 {
+    when seq_len <= 0 || seq_len > s.max_seq || s.n_layers < 1 { yield -1.0; }
+    int64 nl = s.n_layers;
+    int64 dm = s.d_model;
+    int64 V = s.vocab_size;
+    int64 sd = seq_len * dm;
+    array<int64> z_i64 = 0;
+
+    QnmfV6Model l0 = s.l0; QnmfV6Model l1 = s.l1; QnmfV6Model l2 = s.l2; QnmfV6Model l3 = s.l3;
+    QnmfV6Fwd f0 = l0.fwd; QnmfV6Fwd f1 = l1.fwd; QnmfV6Fwd f2 = l2.fwd; QnmfV6Fwd f3 = l3.fwd;
+    QnmfV6Grads g0 = l0.gr; QnmfV6Grads g1 = l1.gr; QnmfV6Grads g2 = l2.gr; QnmfV6Grads g3 = l3.gr;
+
+    _qv6_zero_grads(l0);
+    when nl >= 2 { _qv6_zero_grads(l1); }
+    when nl >= 3 { _qv6_zero_grads(l2); }
+    when nl >= 4 { _qv6_zero_grads(l3); }
+
+    // Forward pass across layers 0 .. nl-1
+    qv6_forward_seq(l0, tokens, seq_len);
+    QnmfV6Fwd f_top = f0;
+    QnmfV6Grads g_top = g0;
+    when nl >= 2 {
+        _qv8_copy_f64(f1.x_buf, 0, f_top.y_buf, 0, sd);
+        qv6_forward_seq(l1, z_i64, seq_len);
+        f_top = f1; g_top = g1;
+    }
+    when nl >= 3 {
+        _qv8_copy_f64(f2.x_buf, 0, f_top.y_buf, 0, sd);
+        qv6_forward_seq(l2, z_i64, seq_len);
+        f_top = f2; g_top = g2;
+    }
+    when nl >= 4 {
+        _qv8_copy_f64(f3.x_buf, 0, f_top.y_buf, 0, sd);
+        qv6_forward_seq(l3, z_i64, seq_len);
+        f_top = f3; g_top = g3;
+    }
+
+    // Shared LM head (l0.w_out, l0.b_out) on top-layer y_buf -> loss + g_top.dy_buf
+    array<float64> y_top = f_top.y_buf;
+    array<float64> dy_top = g_top.dy_buf;
+    array<float64> wout = l0.w_out;
+    array<float64> bout = l0.b_out;
+    array<float64> gwout = g0.g_w_out;
+    array<float64> gbout = g0.g_b_out;
+    array<float64> dl = g0.dl_buf;
+    array<float64> lg = s.logits_batch;
+    float64 inv_n = 1.0 / (seq_len * 1.0);
+    float64 total_loss = 0.0;
+
+    int64 t = 0;
+    cycle t < seq_len {
+        int64 toff = t * dm;
+        int64 loff = t * V;
+        int64 tgt = targets[t];
+        float64 max_l = -1000000000.0;
+        int64 vc = 0;
+        cycle vc < V {
+            float64 sl = bout[vc];
+            int64 c = 0;
+            cycle c < dm { sl = sl + (y_top[toff + c] * wout[(c * V) + vc]); c = c + 1; }
+            lg[loff + vc] = sl;
+            when sl > max_l { max_l = sl; }
+            vc = vc + 1;
+        }
+        float64 sum_e = 0.0;
+        vc = 0;
+        cycle vc < V {
+            float64 ev = nn_exp_f64(lg[loff + vc] - max_l);
+            dl[vc] = ev;
+            sum_e = sum_e + ev;
+            vc = vc + 1;
+        }
+        float64 ptgt = dl[tgt] / sum_e;
+        when ptgt < 0.000000000001 { ptgt = 0.000000000001; }
+        total_loss = total_loss - nn_ln_f64(ptgt);
+
+        vc = 0;
+        cycle vc < V {
+            float64 pr = dl[vc] / sum_e;
+            float64 g = pr;
+            when vc == tgt { g = g - 1.0; }
+            dl[vc] = g * inv_n;
+            gbout[vc] = gbout[vc] + dl[vc];
+            vc = vc + 1;
+        }
+        int64 ci = 0;
+        cycle ci < dm {
+            float64 gy = 0.0;
+            float64 yc = y_top[toff + ci];
+            vc = 0;
+            cycle vc < V {
+                float64 dlv = dl[vc];
+                gy = gy + (dlv * wout[(ci * V) + vc]);
+                gwout[(ci * V) + vc] = gwout[(ci * V) + vc] + (yc * dlv);
+                vc = vc + 1;
+            }
+            dy_top[toff + ci] = gy;
+            ci = ci + 1;
+        }
+        t = t + 1;
+    }
+
+    // Backward BPTT from layer nl-1 down to layer 0
+    when nl >= 4 {
+        _qv6_bwd_head_ffn(l3, z_i64, seq_len);
+        _qv6_bwd_bptt(l3, z_i64, seq_len);
+        _qv8_copy_f64(g2.dy_buf, 0, g3.dx_buf, 0, sd);
+    }
+    when nl >= 3 {
+        _qv6_bwd_head_ffn(l2, z_i64, seq_len);
+        _qv6_bwd_bptt(l2, z_i64, seq_len);
+        _qv8_copy_f64(g1.dy_buf, 0, g2.dx_buf, 0, sd);
+    }
+    when nl >= 2 {
+        _qv6_bwd_head_ffn(l1, z_i64, seq_len);
+        _qv6_bwd_bptt(l1, z_i64, seq_len);
+        _qv8_copy_f64(g0.dy_buf, 0, g1.dx_buf, 0, sd);
+    }
+    _qv6_bwd_head_ffn(l0, z_i64, seq_len);
+    _qv6_bwd_bptt(l0, tokens, seq_len);
+
+    yield total_loss * inv_n;
+}
+
+process qv8_deep_train_seq_ce(QnmfV8DeepStack s, array<int64> tokens, array<int64> targets, int64 seq_len, float64 lr) -> float64 {
+    float64 loss = qv8_deep_compute_grads_ce(s, tokens, targets, seq_len);
+    when loss < 0.0 { yield loss; }
+    int64 nl = s.n_layers;
+    qv6_step_sgd(s.l0, lr, 5.0);
+    when nl >= 2 { qv6_step_sgd(s.l1, lr, 5.0); }
+    when nl >= 3 { qv6_step_sgd(s.l2, lr, 5.0); }
+    when nl >= 4 { qv6_step_sgd(s.l3, lr, 5.0); }
+    yield loss;
+}

@@ -4,6 +4,7 @@
 import time;
 import sha3;
 import qnmf_v6;
+import qnmf_v7;
 import qnmf_v8;
 import transformer_native;
 
@@ -526,6 +527,126 @@ process run_scaling_bench() -> int64 {
     yield all_matched;
 }
 
+process test_m124_12_deep_adamw_bilat() -> int64 {
+    array<int64> tok = _alloc_i64(4);
+    array<int64> tgt = _alloc_i64(4);
+    tok[0] = 1; tok[1] = 2; tok[2] = 3; tok[3] = 4;
+    tgt[0] = 2; tgt[1] = 3; tgt[2] = 4; tgt[3] = 5;
+    float64 eps = 0.000001;
+
+    // 1. QnmfV7Model w_bilat_a & w_bilat_b FD gradient check
+    QnmfV7Model m7 = qv7_new(8, 8, 4, 16, 8, 42);
+    qv7_compute_grads_ce(m7, tok, tgt, 4);
+    QnmfV7Grads g7 = m7.gr;
+    array<float64> gba = g7.g_w_bilat_a;
+    array<float64> gbb = g7.g_w_bilat_b;
+    array<float64> ba = m7.w_bilat_a;
+    array<float64> bb = m7.w_bilat_b;
+    float64 ana_a = gba[3];
+    float64 ana_b = gbb[5];
+    float64 orig_a = ba[3];
+    ba[3] = orig_a + eps;
+    float64 lap = qv7_compute_grads_ce(m7, tok, tgt, 4);
+    ba[3] = orig_a - eps;
+    float64 lam = qv7_compute_grads_ce(m7, tok, tgt, 4);
+    ba[3] = orig_a;
+    float64 fd_a = (lap - lam) / (2.0 * eps);
+    float64 orig_b = bb[5];
+    bb[5] = orig_b + eps;
+    float64 lbp = qv7_compute_grads_ce(m7, tok, tgt, 4);
+    bb[5] = orig_b - eps;
+    float64 lbm = qv7_compute_grads_ce(m7, tok, tgt, 4);
+    bb[5] = orig_b;
+    float64 fd_b = (lbp - lbm) / (2.0 * eps);
+    float64 err_a = ana_a - fd_a;
+    when err_a < 0.0 { err_a = 0.0 - err_a; }
+    float64 err_b = ana_b - fd_b;
+    when err_b < 0.0 { err_b = 0.0 - err_b; }
+    int64 bilat_ok = 0;
+    when err_a < 0.00001 && err_b < 0.00001 { bilat_ok = 1; }
+
+    // 2. QnmfV8DeepStack L=2 multi-layer BPTT FD gradient check (l0.wq, l1.wq, l0.w_out)
+    QnmfV8DeepStack ds = qv8_deep_new(8, 8, 2, 16, 8, 2, 77);
+    qv8_deep_compute_grads_ce(ds, tok, tgt, 4);
+    QnmfV6Model dl0 = ds.l0;
+    QnmfV6Model dl1 = ds.l1;
+    QnmfV6Grads dg0 = dl0.gr;
+    QnmfV6Grads dg1 = dl1.gr;
+    array<float64> gw0q = dg0.g_wq;
+    array<float64> gw1q = dg1.g_wq;
+    array<float64> gw0o = dg0.g_w_out;
+    array<float64> w0q = dl0.wq;
+    array<float64> w1q = dl1.wq;
+    array<float64> w0o = dl0.w_out;
+    float64 ana_l0q = gw0q[5];
+    float64 ana_l1q = gw1q[5];
+    float64 ana_out = gw0o[3];
+
+    float64 o0 = w0q[5];
+    w0q[5] = o0 + eps;
+    float64 p0 = qv8_deep_compute_grads_ce(ds, tok, tgt, 4);
+    w0q[5] = o0 - eps;
+    float64 n0 = qv8_deep_compute_grads_ce(ds, tok, tgt, 4);
+    w0q[5] = o0;
+    float64 err_l0q = ana_l0q - ((p0 - n0) / (2.0 * eps));
+    when err_l0q < 0.0 { err_l0q = 0.0 - err_l0q; }
+
+    float64 o1 = w1q[5];
+    w1q[5] = o1 + eps;
+    float64 p1 = qv8_deep_compute_grads_ce(ds, tok, tgt, 4);
+    w1q[5] = o1 - eps;
+    float64 n1 = qv8_deep_compute_grads_ce(ds, tok, tgt, 4);
+    w1q[5] = o1;
+    float64 err_l1q = ana_l1q - ((p1 - n1) / (2.0 * eps));
+    when err_l1q < 0.0 { err_l1q = 0.0 - err_l1q; }
+
+    float64 oo = w0o[3];
+    w0o[3] = oo + eps;
+    float64 po = qv8_deep_compute_grads_ce(ds, tok, tgt, 4);
+    w0o[3] = oo - eps;
+    float64 no = qv8_deep_compute_grads_ce(ds, tok, tgt, 4);
+    w0o[3] = oo;
+    float64 err_out = ana_out - ((po - no) / (2.0 * eps));
+    when err_out < 0.0 { err_out = 0.0 - err_out; }
+
+    int64 deep_fd_ok = 0;
+    when err_l0q < 0.00001 && err_l1q < 0.00001 && err_out < 0.00001 { deep_fd_ok = 1; }
+
+    // 3. Multi-layer DeepStack training convergence (20 steps)
+    float64 ds_l0 = qv8_deep_train_seq_ce(ds, tok, tgt, 4, 0.05);
+    int64 si = 1;
+    float64 ds_l1 = ds_l0;
+    cycle si < 20 {
+        ds_l1 = qv8_deep_train_seq_ce(ds, tok, tgt, 4, 0.05);
+        si = si + 1;
+    }
+    qv8_deep_free(ds);
+    int64 deep_train_ok = 0;
+    when ds_l1 < ds_l0 { deep_train_ok = 1; }
+
+    // 4. QnmfV6Adam AdamW training convergence (20 steps)
+    QnmfV6Model m6 = qv6_new(8, 8, 2, 16, 8, 123);
+    QnmfV6Adam opt = qv6_adam_new(m6);
+    float64 a_l0 = qv6_train_seq_ce_adamw(m6, opt, tok, tgt, 4, 0.02);
+    float64 a_l1 = a_l0;
+    si = 1;
+    cycle si < 20 {
+        a_l1 = qv6_train_seq_ce_adamw(m6, opt, tok, tgt, 4, 0.02);
+        si = si + 1;
+    }
+    qv6_adam_free(opt);
+    qv6_free(m6);
+    int64 adam_ok = 0;
+    when a_l1 < a_l0 { adam_ok = 1; }
+
+    emit "M124_12_BILAT_FD="; emit bilat_ok;
+    emit " DEEP_L2_FD="; emit deep_fd_ok;
+    emit " DEEP_TRAIN="; emit deep_train_ok;
+    emit " ADAMW_TRAIN="; emit adam_ok; emit "\n";
+    when bilat_ok == 1 && deep_fd_ok == 1 && deep_train_ok == 1 && adam_ok == 1 { yield 1; }
+    yield 0;
+}
+
 process main() -> int64 {
     array<int64> seeds = _alloc_i64(5);
     seeds[0] = 42;
@@ -542,8 +663,9 @@ process main() -> int64 {
     int64 p6 = test_safe_cognitive_loop();
     run_ablations();
     int64 p7 = run_scaling_bench();
+    int64 p8 = test_m124_12_deep_adamw_bilat();
 
-    when p1 == 1 && p2 == 5 && p3 == 5 && p4 == 1 && p5 == 1 && p6 == 1 && p7 == 1 {
+    when p1 == 1 && p2 == 5 && p3 == 5 && p4 == 1 && p5 == 1 && p6 == 1 && p7 == 1 && p8 == 1 {
         emit "QNMF_V8_ALL_GATES=PASS\n";
         yield 0;
     }
