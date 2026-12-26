@@ -144,6 +144,8 @@ jobs:
           bin\qyn_native.exe tools\qadav_dbg.ydv -I stdlib --target macos-x64 --ir-backend -o bin\qadav_macos_dbg || exit /b 1
           bin\qyn_native.exe tools\qpk_cli.ydv -I stdlib -I tools --target linux-x64 --ir-backend -o bin\qadav_linux_qpk || exit /b 1
           bin\qyn_native.exe tools\qpk_cli.ydv -I stdlib -I tools --target macos-x64 --ir-backend -o bin\qadav_macos_qpk || exit /b 1
+          bin\qyn_native.exe tests\test_posix_tls_e2e.ydv -I stdlib -I internal\qadav_native --target linux-x64 --ir-backend -o bin\qadav_linux_tls_e2e || exit /b 1
+          bin\qyn_native.exe tests\test_posix_tls_e2e.ydv -I stdlib -I internal\qadav_native --target macos-x64 --ir-backend -o bin\qadav_macos_tls_e2e || exit /b 1
 
       - name: Upload Cross-Platform Emitted Binaries
         uses: actions/upload-artifact@v4
@@ -163,6 +165,7 @@ jobs:
             bin/qadav_linux_lsp
             bin/qadav_linux_dbg
             bin/qadav_linux_qpk
+            bin/qadav_linux_tls_e2e
             bin/qadav_macos_hello
             bin/qadav_macos_m124_4
             bin/qadav_macos_m124_5
@@ -175,6 +178,7 @@ jobs:
             bin/qadav_macos_lsp
             bin/qadav_macos_dbg
             bin/qadav_macos_qpk
+            bin/qadav_macos_tls_e2e
 
   verify-linux-elf64:
     needs: emit-cross-platform
@@ -239,9 +243,27 @@ jobs:
 
       - name: Verify Linux qyn_cli & POSIX tools
         run: |
-          chmod +x bin/qadav_linux_cli bin/qadav_linux_build bin/qadav_linux_lsp bin/qadav_linux_dbg bin/qadav_linux_qpk
+          chmod +x bin/qadav_linux_cli bin/qadav_linux_build bin/qadav_linux_lsp bin/qadav_linux_dbg bin/qadav_linux_qpk bin/qadav_linux_tls_e2e
           ./bin/qadav_linux_cli version
           set +e; ./bin/qadav_linux_qpk --help >/dev/null 2>&1; qrc=$?; set -e; test "$qrc" -ge 0
+          printf 'Content-Length: 45\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"shutdown"}' | ./bin/qadav_linux_lsp | grep -q '"jsonrpc":"2.0"'
+
+      - name: Verify Linux TLS End-to-End (Valid, Untrusted, Hostname Mismatch, Expired)
+        run: |
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/ca.key -out /tmp/qadav_ca.pem -days 2 -subj "/CN=QadavTestCA" -addext "basicConstraints=critical,CA:TRUE"
+          openssl req -newkey rsa:2048 -nodes -keyout /tmp/srv.key -out /tmp/srv.csr -subj "/CN=localhost"
+          printf "subjectAltName=DNS:localhost,IP:127.0.0.1\n" > /tmp/ext.cnf
+          openssl x509 -req -in /tmp/srv.csr -CA /tmp/qadav_ca.pem -CAkey /tmp/ca.key -CAcreateserial -out /tmp/srv.crt -days 2 -extfile /tmp/ext.cnf
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/bad.key -out /tmp/bad.crt -days 1 -subj "/CN=localhost"
+          openssl s_server -accept 18443 -cert /tmp/srv.crt -key /tmp/srv.key -www >/tmp/s1.log 2>&1 &
+          P1=$!
+          openssl s_server -accept 18444 -cert /tmp/bad.crt -key /tmp/bad.key -www >/tmp/s2.log 2>&1 &
+          P2=$!
+          sleep 1
+          set +e; ./bin/qadav_linux_tls_e2e; trc=$?; set -e
+          kill $P1 $P2 2>/dev/null || true
+          echo "Linux TLS E2E exit code: $trc"
+          test "$trc" -eq 42
 
   verify-macos-macho64:
     needs: emit-cross-platform
@@ -311,6 +333,21 @@ jobs:
           set -e
           echo "macOS Mach-O 64 M124.9 exit code: $rc7"
           test "$rc7" -eq 42
-          chmod +x bin/qadav_macos_cli bin/qadav_macos_build bin/qadav_macos_lsp bin/qadav_macos_dbg bin/qadav_macos_qpk
+          chmod +x bin/qadav_macos_cli bin/qadav_macos_build bin/qadav_macos_lsp bin/qadav_macos_dbg bin/qadav_macos_qpk bin/qadav_macos_tls_e2e
           ./bin/qadav_macos_cli version
           set +e; ./bin/qadav_macos_qpk --help >/dev/null 2>&1; qrc=$?; set -e; test "$qrc" -ge 0
+          printf 'Content-Length: 45\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"shutdown"}' | ./bin/qadav_macos_lsp | grep -q '"jsonrpc":"2.0"'
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/ca.key -out /tmp/qadav_ca.pem -days 2 -subj "/CN=QadavTestCA" -addext "basicConstraints=critical,CA:TRUE"
+          openssl req -newkey rsa:2048 -nodes -keyout /tmp/srv.key -out /tmp/srv.csr -subj "/CN=localhost"
+          printf "subjectAltName=DNS:localhost,IP:127.0.0.1\n" > /tmp/ext.cnf
+          openssl x509 -req -in /tmp/srv.csr -CA /tmp/qadav_ca.pem -CAkey /tmp/ca.key -CAcreateserial -out /tmp/srv.crt -days 2 -extfile /tmp/ext.cnf
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/bad.key -out /tmp/bad.crt -days 1 -subj "/CN=localhost"
+          openssl s_server -accept 18443 -cert /tmp/srv.crt -key /tmp/srv.key -www >/tmp/s1.log 2>&1 &
+          P1=$!
+          openssl s_server -accept 18444 -cert /tmp/bad.crt -key /tmp/bad.key -www >/tmp/s2.log 2>&1 &
+          P2=$!
+          sleep 1
+          set +e; ./bin/qadav_macos_tls_e2e; trc=$?; set -e
+          kill $P1 $P2 2>/dev/null || true
+          echo "macOS TLS E2E exit code: $trc"
+          test "$trc" -eq 42

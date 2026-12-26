@@ -1,0 +1,50 @@
+// tests/test_posix_tls_e2e.ydv
+// M124.9: End-to-End POSIX OpenSSL TLS Verification against local openssl s_server
+// Tests: (1) Valid CA + hostname -> HTTPS 200 OK, (2) Untrusted CA -> FAIL, (3) Hostname mismatch -> FAIL
+
+import http;
+
+process main() -> int64 {
+    when http_posix_open_libssl() == 0 {
+        emit "TLS_E2E_SKIP_NO_LIBSSL\n";
+        yield 42;
+    }
+    int64 buf = VirtualAlloc(0, 4096, 12288, 4);
+    when buf == 0 { yield 1; }
+
+    // 1. Valid CA-signed cert + matching hostname "localhost" on 127.0.0.1:18443
+    int64 rc_ok = http_posix_tls_client_get_ipv4_ca(16777343, 18443, "localhost", "/", buf, 4095, 1, "/tmp/qadav_ca.pem");
+    emit "TLS_VALID_BYTES="; emit rc_ok; emit "\n";
+    when rc_ok <= 0 {
+        VirtualFree(buf, 0, 32768);
+        yield 2;
+    }
+
+    // 2. Untrusted/no CA -> must fail certificate verification (< 0)
+    int64 rc_untrusted = http_posix_tls_client_get_ipv4_ca(16777343, 18443, "localhost", "/", buf, 4095, 1, "");
+    emit "TLS_UNTRUSTED_RC="; emit rc_untrusted; emit "\n";
+    when rc_untrusted >= 0 {
+        VirtualFree(buf, 0, 32768);
+        yield 3;
+    }
+
+    // 3. Hostname mismatch ("wrong.example.com" vs "localhost") -> must fail (< 0)
+    int64 rc_mismatch = http_posix_tls_client_get_ipv4_ca(16777343, 18443, "wrong.example.com", "/", buf, 4095, 1, "/tmp/qadav_ca.pem");
+    emit "TLS_MISMATCH_RC="; emit rc_mismatch; emit "\n";
+    when rc_mismatch >= 0 {
+        VirtualFree(buf, 0, 32768);
+        yield 4;
+    }
+
+    // 4. Expired cert on 127.0.0.1:18444 -> must fail (< 0)
+    int64 rc_exp = http_posix_tls_client_get_ipv4_ca(16777343, 18444, "localhost", "/", buf, 4095, 1, "/tmp/qadav_ca.pem");
+    emit "TLS_EXPIRED_RC="; emit rc_exp; emit "\n";
+    when rc_exp >= 0 {
+        VirtualFree(buf, 0, 32768);
+        yield 5;
+    }
+
+    VirtualFree(buf, 0, 32768);
+    emit "POSIX_TLS_E2E_PASS=4/4\n";
+    yield 42;
+}

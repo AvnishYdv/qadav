@@ -926,7 +926,7 @@ process http_posix_tls_probe() -> int64 {
     yield 0;
 }
 
-process http_posix_tls_client_get_ipv4(int64 ip4_le, int64 port, text host, text path, int64 out_buf, int64 out_cap, int64 verify_peer) -> int64 {
+process http_posix_tls_client_get_ipv4_ca(int64 ip4_le, int64 port, text host, text path, int64 out_buf, int64 out_cap, int64 verify_peer, text ca_file) -> int64 {
     when out_buf == 0 || out_cap <= 0 || to_i64(host) == 0 { yield -1; }
     int64 h = http_posix_open_libssl();
     when h == 0 { yield -2; }
@@ -934,6 +934,7 @@ process http_posix_tls_client_get_ipv4(int64 ip4_le, int64 port, text host, text
     int64 fn_ctx_new = GetProcAddress(h, "SSL_CTX_new");
     int64 fn_ctx_free = GetProcAddress(h, "SSL_CTX_free");
     int64 fn_def_paths = GetProcAddress(h, "SSL_CTX_set_default_verify_paths");
+    int64 fn_load_loc = GetProcAddress(h, "SSL_CTX_load_verify_locations");
     int64 fn_set_ver = GetProcAddress(h, "SSL_CTX_set_verify");
     int64 fn_ssl_new = GetProcAddress(h, "SSL_new");
     int64 fn_ssl_free = GetProcAddress(h, "SSL_free");
@@ -960,7 +961,15 @@ process http_posix_tls_client_get_ipv4(int64 ip4_le, int64 port, text host, text
     int64 meth = call_ptr(fn_meth, 0, 0, 0, 0, 0, 0, 0, 0);
     int64 ctx = call_ptr(fn_ctx_new, meth, 0, 0, 0, 0, 0, 0, 0);
     when ctx == 0 { net_close(s); yield -5; }
-    when fn_def_paths != 0 { call_ptr(fn_def_paths, ctx, 0, 0, 0, 0, 0, 0, 0); }
+    when to_i64(ca_file) != 0 && pe_get_byte(ca_file, 0) != 0 && fn_load_loc != 0 {
+        when call_ptr(fn_load_loc, ctx, to_i64(ca_file), 0, 0, 0, 0, 0, 0) != 1 {
+            call_ptr(fn_ctx_free, ctx, 0, 0, 0, 0, 0, 0, 0);
+            net_close(s);
+            yield -5;
+        }
+    } otherwise {
+        when fn_def_paths != 0 { call_ptr(fn_def_paths, ctx, 0, 0, 0, 0, 0, 0, 0); }
+    }
     when verify_peer != 0 && fn_set_ver != 0 { call_ptr(fn_set_ver, ctx, 1, 0, 0, 0, 0, 0, 0); }
 
     int64 ssl = call_ptr(fn_ssl_new, ctx, 0, 0, 0, 0, 0, 0, 0);
@@ -1005,4 +1014,19 @@ process http_posix_tls_client_get_ipv4(int64 ip4_le, int64 port, text host, text
     net_close(s);
     when wr != rlen { yield -8; }
     yield total;
+}
+
+process http_posix_tls_client_get_ipv4(int64 ip4_le, int64 port, text host, text path, int64 out_buf, int64 out_cap, int64 verify_peer) -> int64 {
+    yield http_posix_tls_client_get_ipv4_ca(ip4_le, port, host, path, out_buf, out_cap, verify_peer, "");
+}
+
+process http_tls_probe() -> int64 {
+    when LoadLibraryA("Secur32.dll") != 0 {
+        yield http_schannel_tls_probe();
+    }
+    when http_posix_open_libssl() != 0 {
+        when http_posix_tls_probe() == 0 { yield 1; }
+        yield 0;
+    }
+    yield 0;
 }
