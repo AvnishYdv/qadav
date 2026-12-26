@@ -63,9 +63,19 @@ process _adv_rand_lcg(int64 seed, int64 n) -> int64 {
     yield acc;
 }
 
+process _adv_gcse_diamond(int64 a, int64 b, int64 flag) -> int64 {
+    int64 x = (a * 13) + (b * 7);
+    int64 y = (a * 13) + (b * 7);
+    when flag != 0 {
+        int64 z = (a * 13) + (b * 7);
+        yield x + z;
+    }
+    yield y + 1;
+}
+
 process main() -> int64 {
     int64 pass = 0;
-    int64 total = 5;
+    int64 total = 6;
 
     // 1. SCCP check
     int64 r1 = _adv_sccp(17);
@@ -98,6 +108,11 @@ process main() -> int64 {
     emit r5;
     emit "\n";
     when r5 != 0 { pass = pass + 1; emit "OPT_CHK5_RAND_LCG=PASS\n"; } otherwise { emit "OPT_CHK5_RAND_LCG=FAIL\n"; }
+
+    // 6. Global CSE across unique-predecessor block
+    int64 r6a = _adv_gcse_diamond(5, 9, 1); // 2 * (65+63) = 256
+    int64 r6b = _adv_gcse_diamond(5, 9, 0); // 128 + 1 = 129
+    when r6a == 256 && r6b == 129 { pass = pass + 1; emit "OPT_CHK6_GCSE=PASS\n"; } otherwise { emit "OPT_CHK6_GCSE=FAIL\n"; }
 
     emit "M124_6_OPT_DIFF_PASS=";
     emit pass;
