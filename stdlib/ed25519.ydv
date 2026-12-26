@@ -11,6 +11,10 @@ declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 declare i64 @pe_get_u64(i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
+declare i64 @posix_getrandom(i64, i64, i64)
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
 
 // ============================================================================
 // 1. 64-bit Unsigned Bitwise Helpers & FIPS 180-4 SHA-512
@@ -1006,12 +1010,41 @@ process ed25519_keygen_from_seed⦅int64 seed32 ⸴ int64 pk32 ⸴ int64 sk64⦆
     yield 0 ·
 ⟧
 
-// OS Cryptographic Random Number Generator (Win32 BCryptGenRandom)
+// OS Cryptographic Random Number Generator (Win32 BCryptGenRandom, Linux getrandom, macOS getentropy / /dev/urandom)
 process csprng_bytes⦅int64 dst ⸴ int64 len⦆ → int64 ⟦
     when dst ≡ 0 ∨ len ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
     when len ≡ 0 ⟦ yield 0 · ⟧
     int64 hb ↦ LoadLibraryA⦅"bcrypt.dll"⦆ ·
-    when hb ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+    when hb ≡ 0 ⟦
+        int64 off ↦ 0 ·
+        int64 ok ↦ 1 ·
+        cycle off ≺ len ⟦
+            int64 chunk ↦ len ⊖ off ·
+            when chunk ≻ 256 ⟦ chunk ← 256 · ⟧
+            int64 grc ↦ posix_getrandom⦅dst ⊕ off ⸴ chunk ⸴ 0⦆ ·
+            when grc ≺ 0 ⟦ ok ← 0 · break · ⟧
+            when grc ≡ 0 ⟦ off ← off ⊕ chunk · ⟧
+            otherwise ⟦ off ← off ⊕ grc · ⟧
+        ⟧
+        when ok ≡ 1 ⟦ yield 0 · ⟧
+        // Fallback: /dev/urandom
+        int64 ufd ↦ CreateFileA⦅to_i64⦅"/dev/urandom"⦆ ⸴ 0 ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+        when ufd ≺ 0 ⟦ yield 0 ⊖ 2 · ⟧
+        int64 rd_tmp ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+        when rd_tmp ≡ 0 ⟦ CloseHandle⦅ufd⦆ · yield 0 ⊖ 4 · ⟧
+        int64 uoff ↦ 0 ·
+        cycle uoff ≺ len ⟦
+            pe_set_u64⦅rd_tmp ⸴ 0 ⸴ 0⦆ ·
+            int64 rok ↦ ReadFile⦅ufd ⸴ dst ⊕ uoff ⸴ len ⊖ uoff ⸴ rd_tmp ⸴ 0⦆ ·
+            int64 got ↦ pe_get_u64⦅rd_tmp ⸴ 0⦆ ·
+            when rok ≡ 0 ∨ got ≼ 0 ⟦ break · ⟧
+            uoff ← uoff ⊕ got ·
+        ⟧
+        VirtualFree⦅rd_tmp ⸴ 0 ⸴ 32768⦆ ·
+        CloseHandle⦅ufd⦆ ·
+        when uoff ≠ len ⟦ yield 0 ⊖ 4 · ⟧
+        yield 0 ·
+    ⟧
     int64 fn_rng ↦ GetProcAddress⦅hb ⸴ "BCryptGenRandom"⦆ ·
     int64 st ↦ 0 ⊖ 3 ·
     when fn_rng ≠ 0 ⟦

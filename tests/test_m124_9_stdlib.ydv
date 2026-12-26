@@ -16,6 +16,10 @@ import linear_algebra;
 import statistics;
 import string;
 import iterator;
+import http;
+import time;
+import ed25519;
+import collections;
 
 process main() -> int64 {
     int64 passed = 0;
@@ -280,9 +284,188 @@ process main() -> int64 {
     when t10 == 1 { passed = passed + 1; emit "T10_UTF8_ITERATOR: PASS"; }
     otherwise { emit "T10_UTF8_ITERATOR: FAIL"; }
 
+    // T11: Cross-Platform Networking (BSD Sockets, TCP Loopback, UDP, Timeout/Non-blocking, HTTP/1.1)
+    int64 t11 = 1;
+    when net_init() != 0 { t11 = 0; }
+    int64 ip_out = scratch + 9800;
+    when net_parse_ipv4("127.0.0.1", ip_out) != 0 || pe_get_u64(ip_out, 0) <= 0 { t11 = 0; }
+    when net_parse_ipv4("localhost", ip_out) != 0 { t11 = 0; }
+    when net_parse_ipv4("999.0.0.1", ip_out) != -1 { t11 = 0; } // negative test
+    int64 ip4 = pe_get_u64(ip_out, 0) & 4294967295;
+    int64 srv = net_tcp_socket();
+    when srv < 0 { t11 = 0; }
+    otherwise {
+        net_set_timeout_ms(srv, 2000);
+        int64 sa_srv = scratch + 9856;
+        int64 port = 18421;
+        int64 bound = 0;
+        cycle port <= 18425 {
+            http_fill_sockaddr_ipv4(sa_srv, port, 127, 0, 0, 1);
+            when bind(srv, sa_srv, 16) == 0 { bound = 1; break; }
+            port = port + 1;
+        }
+        when bound == 0 || listen(srv, 4) != 0 { t11 = 0; }
+        otherwise {
+            int64 cli = net_tcp_socket();
+            when cli < 0 { t11 = 0; }
+            otherwise {
+                net_set_timeout_ms(cli, 2000);
+                when connect(cli, sa_srv, 16) != 0 { t11 = 0; }
+                otherwise {
+                    int64 acc = accept(srv, 0, 0);
+                    when acc < 0 { t11 = 0; }
+                    otherwise {
+                        int64 req_b = scratch + 9900;
+                        int64 rlen = http_build_request_into(req_b, "POST", "127.0.0.1", "/ping", "text/plain", to_i64("hello"), 5, 0);
+                        when http_send_all(cli, req_b, rlen) != rlen { t11 = 0; }
+                        int64 rx_b = scratch + 10500;
+                        int64 rn = recv(acc, rx_b, 512, 0);
+                        when rn <= 0 { t11 = 0; }
+                        int64 resp_b = scratch + 11100;
+                        int64 rspl = http_build_response_into(resp_b, 200, "text/plain", to_i64("pong"), 4, 0);
+                        when http_send_all(acc, resp_b, rspl) != rspl { t11 = 0; }
+                        int64 crx = http_recv_message(cli, rx_b, 512);
+                        when crx <= 0 || http_parse_status(ptr_to_text(to_raw_ptr(rx_b))) != 200 { t11 = 0; }
+                        net_close(acc);
+                    }
+                }
+                net_close(cli);
+            }
+        }
+        net_close(srv);
+    }
+    int64 usock = net_udp_socket();
+    when usock < 0 { t11 = 0; }
+    otherwise {
+        when net_set_nonblocking(usock, 1) != 0 { t11 = 0; }
+        net_close(usock);
+    }
+    net_cleanup();
+    when t11 == 1 { passed = passed + 1; emit "T11_NET_HTTP_SOCKETS: PASS"; }
+    otherwise { emit "T11_NET_HTTP_SOCKETS: FAIL"; }
+
+    // T12: Cross-Platform Filesystem (getcwd, mkdir, is_dir, stat_size, rename, list_dir, chmod, setenv/getenv)
+    int64 t12 = 1;
+    text cwd = fs_getcwd();
+    when str_len_approx(cwd) <= 0 { t12 = 0; }
+    fs_free_buf(to_i64(cwd));
+    text tdir = "qadav_m124_9_dir_tmp";
+    fs_mkdir(tdir);
+    when fs_is_dir(tdir) != 1 { t12 = 0; }
+    text f1 = path_join(tdir, "a.txt");
+    text f2 = path_join(tdir, "b.txt");
+    fs_write_text(f1, "qadav_fs_123");
+    when fs_stat_size(f1) != 12 { t12 = 0; }
+    when fs_rename(f1, f2) != 0 || fs_exists(f2) != 1 || fs_exists(f1) != 0 { t12 = 0; }
+    when fs_chmod(f2, 420) != 0 { t12 = 0; }
+    text ls = fs_list_dir(tdir);
+    when str_len_approx(ls) <= 0 { t12 = 0; }
+    fs_free_buf(to_i64(ls));
+    fs_delete(f2);
+    when fs_setenv("QADAV_M124_9_ENV", "ok_env") != 0 { t12 = 0; }
+    text ev = fs_getenv("QADAV_M124_9_ENV");
+    when text_equals(ev, "ok_env") == 0 { t12 = 0; }
+    fs_free_buf(to_i64(ev));
+    when t12 == 1 { passed = passed + 1; emit "T12_FILESYSTEM_POSIX: PASS"; }
+    otherwise { emit "T12_FILESYSTEM_POSIX: FAIL"; }
+
+    // T13: Cross-Platform Time, Calendar, Timezone & DST
+    int64 t13 = 1;
+    int64 ns0 = time_now_ns();
+    int64 ums = time_unix_ms();
+    when ns0 <= 0 || ums < 1700000000000 { t13 = 0; }
+    text iso = time_utc_iso();
+    when str_len_approx(iso) != 20 || pe_get_byte(iso, 10) != 84 || pe_get_byte(iso, 19) != 90 { t13 = 0; }
+    int64 cal = scratch + 11700;
+    time_unix_to_utc(0, cal);
+    when pe_get_u64(cal, 0) != 1970 || pe_get_u64(cal, 8) != 1 || pe_get_u64(cal, 16) != 1 { t13 = 0; }
+    int64 leap_u = time_utc_to_unix(2024, 2, 29, 12, 30, 0);
+    time_unix_to_utc(leap_u, cal);
+    when pe_get_u64(cal, 0) != 2024 || pe_get_u64(cal, 8) != 2 || pe_get_u64(cal, 16) != 29 || pe_get_u64(cal, 24) != 12 || pe_get_u64(cal, 32) != 30 { t13 = 0; }
+    int64 jul = time_utc_to_unix(2025, 7, 15, 12, 0, 0);
+    int64 jan = time_utc_to_unix(2025, 1, 15, 12, 0, 0);
+    when time_is_dst_us(jul, 0 - 300) != 1 || time_is_dst_us(jan, 0 - 300) != 0 { t13 = 0; }
+    when time_is_dst_eu(jul) != 1 || time_is_dst_eu(jan) != 0 { t13 = 0; }
+    text est = time_format_offset_iso(jan, 0 - 300);
+    when text_equals(est, "2025-01-15T07:00:00-05:00") == 0 { t13 = 0; }
+    when t13 == 1 { passed = passed + 1; emit "T13_TIME_CALENDAR_DST: PASS"; }
+    otherwise { emit "T13_TIME_CALENDAR_DST: FAIL"; }
+
+    // T14: CSPRNG + Ed25519 + ChaCha20-Poly1305 AEAD + Negative Security Tests
+    int64 t14 = 1;
+    int64 rnd1 = scratch + 11800;
+    int64 rnd2 = scratch + 11840;
+    when csprng_bytes(rnd1, 32) != 0 || csprng_bytes(rnd2, 32) != 0 { t14 = 0; }
+    when ct_memeq(rnd1, rnd2, 32) != 0 { t14 = 0; }
+    int64 pk = scratch + 11880;
+    int64 sk = scratch + 11920;
+    int64 sig = scratch + 12000;
+    when ed25519_keygen_csprng(pk, sk) != 0 { t14 = 0; }
+    when ed25519_sign(to_i64("qadav-aead"), 10, sk, sig) != 0 { t14 = 0; }
+    when ed25519_verify(to_i64("qadav-aead"), 10, pk, sig) != 1 { t14 = 0; }
+    when ed25519_verify(to_i64("qadav-aead!"), 11, pk, sig) == 1 { t14 = 0; } // negative test
+    int64 akey = rnd1;
+    int64 anonce = scratch + 12080;
+    int64 apt = scratch + 12100;
+    int64 act = scratch + 12160;
+    int64 adec = scratch + 12220;
+    int64 atag = scratch + 12280;
+    i = 0; cycle i < 12 { pe_set_byte(anonce, i, i + 1); i = i + 1; }
+    i = 0; cycle i < 24 { pe_set_byte(apt, i, 65 + i); i = i + 1; }
+    when chacha20_poly1305_seal(akey, anonce, to_i64("aad"), 3, apt, 24, act, atag) != 0 { t14 = 0; }
+    when chacha20_poly1305_open(akey, anonce, to_i64("aad"), 3, act, 24, atag, adec) != 0 { t14 = 0; }
+    when ct_memeq(apt, adec, 24) != 1 { t14 = 0; }
+    // Negative: tamper tag -> must fail and zero plaintext
+    pe_set_byte(atag, 0, pe_get_byte(atag, 0) ^ 1);
+    when chacha20_poly1305_open(akey, anonce, to_i64("aad"), 3, act, 24, atag, adec) != -1 { t14 = 0; }
+    when pe_get_byte(adec, 0) != 0 { t14 = 0; }
+    secure_zero(sk, 64);
+    when pe_get_u64(sk, 0) != 0 { t14 = 0; }
+    when t14 == 1 { passed = passed + 1; emit "T14_CSPRNG_ED25519_AEAD: PASS"; }
+    otherwise { emit "T14_CSPRNG_ED25519_AEAD: FAIL"; }
+
+    // T15: Collections Table Probing + BTreeMap Arena & Delete
+    int64 t15 = 1;
+    int64 m_st = scratch + 12400;
+    int64 m_ky = scratch + 12600;
+    i = 0; cycle i < 16 { pe_set_u64(m_st, i * 8, 0); pe_set_u64(m_ky, i * 8, 0); i = i + 1; }
+    int64 sl1 = map_table_insert_slot(m_st, m_ky, 16, 42);
+    pe_set_u64(m_st, sl1 * 8, 1); pe_set_u64(m_ky, sl1 * 8, 42);
+    int64 sl2 = map_table_insert_slot(m_st, m_ky, 16, 58); // collides with 42 mod 16
+    pe_set_u64(m_st, sl2 * 8, 1); pe_set_u64(m_ky, sl2 * 8, 58);
+    when map_table_delete(m_st, m_ky, 16, 42) != 1 || pe_get_u64(m_st, sl1 * 8) != 2 { t15 = 0; }
+    int64 sl3 = map_table_insert_slot(m_st, m_ky, 16, 74); // must reuse tombstone sl1
+    when sl3 != sl1 { t15 = 0; }
+
+    int64 bt2 = btree_new();
+    i = 0;
+    cycle i < 2000 { btree_put(bt2, i, i * 3); i = i + 1; }
+    int64 ch_cnt = scratch + 12800;
+    int64 act_cnt = scratch + 12808;
+    btree_stats(bt2, ch_cnt, act_cnt);
+    when pe_get_u64(ch_cnt, 0) > 4 || btree_len(bt2) != 2000 { t15 = 0; }
+    i = 0;
+    cycle i < 2000 {
+        when (i & 1) == 0 {
+            when btree_delete(bt2, i) != 0 { t15 = 0; break; }
+        }
+        i = i + 1;
+    }
+    when btree_len(bt2) != 1000 { t15 = 0; }
+    i = 0;
+    cycle i < 2000 {
+        int64 got_rc = btree_get(bt2, i, out_p);
+        when (i & 1) == 0 { when got_rc == 0 { t15 = 0; break; } }
+        otherwise { when got_rc != 0 || pe_get_u64(out_p, 0) != (i * 3) { t15 = 0; break; } }
+        i = i + 1;
+    }
+    btree_free(bt2);
+    when t15 == 1 { passed = passed + 1; emit "T15_COLLECTIONS_BTREE_ARENA_DEL: PASS"; }
+    otherwise { emit "T15_COLLECTIONS_BTREE_ARENA_DEL: FAIL"; }
+
     VirtualFree(scratch, 0, 32768);
-    when passed == 10 {
-        emit "M124_9_STDLIB_PASS=10/10";
+    when passed == 15 {
+        emit "M124_9_STDLIB_PASS=15/15";
         yield 42;
     }
     emit "M124_9_STDLIB_FAIL";

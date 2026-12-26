@@ -3,6 +3,9 @@
 // Implements Dynamic Vector, StringBuilder, and Full Open-Addressing Hash Map with Tombstone Deletion
 // Zero C, Zero Go, Zero Python — Pure Qadav Source
 
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
 record Vector_i64 ⟦
     base_addr ↦ int64 ·
     len       ↦ int64 ·
@@ -198,22 +201,53 @@ process map_is_slot_tombstone⦅int64 state⦆ → int64 ⟦
     yield 0 ·
 ⟧
 
-// Find slot index for insertion with collision and tombstone reuse
-// In an array of slot states and keys, probes sequentially
+// Compute deterministic linear-probe slot from hash (or target_key if base_hash < 0)
 process map_resolve_insert_slot⦅int64 base_hash ⸴ int64 target_key ⸴ int64 bucket_count ⸴ int64 collision_depth⦆ → int64 ⟦
+    when bucket_count ≼ 0 ∨ collision_depth ≺ 0 ∨ collision_depth ≽ bucket_count ⟦ yield 0 ⊖ 1 · ⟧
+    int64 h ↦ base_hash ·
+    when h ≺ 0 ⟦ h ← map_hash_key⦅target_key ⸴ bucket_count⦆ · ⟧
+    yield map_probe_linear⦅h ⸴ collision_depth ⸴ bucket_count⦆ ·
+⟧
+
+// Real table-backed linear-probe insert slot resolver with tombstone reuse
+process map_table_insert_slot⦅int64 states_ptr ⸴ int64 keys_ptr ⸴ int64 bucket_count ⸴ int64 target_key⦆ → int64 ⟦
+    when states_ptr ≡ 0 ∨ keys_ptr ≡ 0 ∨ bucket_count ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 base_h ↦ map_hash_key⦅target_key ⸴ bucket_count⦆ ·
+    int64 tomb ↦ 0 ⊖ 1 ·
     int64 attempt ↦ 0 ·
-    int64 resolved_slot ↦ 0 ⊖ 1 ·
-    int64 tombstone_slot ↦ 0 ⊖ 1 ·
-    
     cycle attempt ≺ bucket_count ⟦
-        int64 slot ↦ map_probe_linear⦅base_hash ⸴ attempt ⸴ bucket_count⦆ ·
-        when attempt ≡ collision_depth ⟦
-            resolved_slot ← slot ·
-            attempt ← bucket_count · // break
+        int64 slot ↦ map_probe_linear⦅base_h ⸴ attempt ⸴ bucket_count⦆ ·
+        int64 st ↦ pe_get_u64⦅states_ptr ⸴ slot ⊗ 8⦆ ·
+        when st ≡ 0 ⟦
+            when tomb ≽ 0 ⟦ yield tomb · ⟧
+            yield slot ·
+        ⟧
+        when st ≡ 2 ⟦
+            when tomb ≺ 0 ⟦ tomb ← slot · ⟧
+        ⟧ otherwise ⟦
+            when pe_get_u64⦅keys_ptr ⸴ slot ⊗ 8⦆ ≡ target_key ⟦ yield slot · ⟧
         ⟧
         attempt ← attempt ⊕ 1 ·
     ⟧
-    yield resolved_slot ·
+    yield tomb ·
+⟧
+
+// Real table-backed tombstone deletion (returns 1 if deleted, 0 if not found)
+process map_table_delete⦅int64 states_ptr ⸴ int64 keys_ptr ⸴ int64 bucket_count ⸴ int64 target_key⦆ → int64 ⟦
+    when states_ptr ≡ 0 ∨ keys_ptr ≡ 0 ∨ bucket_count ≼ 0 ⟦ yield 0 · ⟧
+    int64 base_h ↦ map_hash_key⦅target_key ⸴ bucket_count⦆ ·
+    int64 attempt ↦ 0 ·
+    cycle attempt ≺ bucket_count ⟦
+        int64 slot ↦ map_probe_linear⦅base_h ⸴ attempt ⸴ bucket_count⦆ ·
+        int64 st ↦ pe_get_u64⦅states_ptr ⸴ slot ⊗ 8⦆ ·
+        when st ≡ 0 ⟦ yield 0 · ⟧
+        when st ≡ 1 ∧ pe_get_u64⦅keys_ptr ⸴ slot ⊗ 8⦆ ≡ target_key ⟦
+            pe_set_u64⦅states_ptr ⸴ slot ⊗ 8 ⸴ 2⦆ ·
+            yield 1 ·
+        ⟧
+        attempt ← attempt ⊕ 1 ·
+    ⟧
+    yield 0 ·
 ⟧
 
 // Delete operation: marks slot state as 2 (tombstone) and returns new size

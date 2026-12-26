@@ -61,81 +61,91 @@ process sha256_bytes(int64 msg, int64 msg_len, int64 out32) -> int64 {
     when msg_len > 0 && msg == 0 { yield -1; }
     int64 ws = VirtualAlloc(0, 4096, 12288, 4);
     when ws == 0 { yield -1; }
-    int64 ktab = ws;          // 256B
-    int64 w = ws + 256;       // 256B
-    int64 blk = ws + 512;     // 64B
-    int64 h = ws + 576;       // 32B
+    int64 ktab = ws;          // 256B (u32)
+    int64 k64 = ws + 256;     // 512B (u64)
+    int64 w = ws + 768;       // 512B (u64)
+    int64 blk = ws + 1280;    // 64B
     _sha256_fill_k(ktab);
-    pe_set_u32(h, 0, 1779033703); pe_set_u32(h, 4, 3144134277);
-    pe_set_u32(h, 8, 1013904242); pe_set_u32(h, 12, 2773480762);
-    pe_set_u32(h, 16, 1359893119); pe_set_u32(h, 20, 2600822924);
-    pe_set_u32(h, 24, 528734635); pe_set_u32(h, 28, 1541459225);
+    int64 ki = 0;
+    cycle ki < 64 {
+        pe_set_u64(k64, ki * 8, _cry_get_u32(ktab, ki * 4));
+        ki = ki + 1;
+    }
+    int64 h0 = 1779033703; int64 h1 = 3144134277;
+    int64 h2 = 1013904242; int64 h3 = 2773480762;
+    int64 h4 = 1359893119; int64 h5 = 2600822924;
+    int64 h6 = 528734635;  int64 h7 = 1541459225;
 
     int64 total_padded = ((msg_len + 9 + 63) / 64) * 64;
     int64 bit_len = msg_len * 8;
     int64 boff = 0;
     cycle boff < total_padded {
-        int64 i = 0;
-        cycle i < 64 {
-            int64 p = boff + i;
-            int64 b = 0;
-            when p < msg_len { b = pe_get_byte(msg, p); }
-            otherwise {
-                when p == msg_len { b = 128; }
+        int64 src = blk;
+        when (boff + 64) <= msg_len {
+            src = msg + boff;
+        } otherwise {
+            int64 bi = 0;
+            cycle bi < 64 {
+                int64 p = boff + bi;
+                int64 b = 0;
+                when p < msg_len { b = pe_get_byte(msg, p); }
                 otherwise {
-                    when p >= (total_padded - 8) {
-                        int64 sh = (total_padded - 1 - p) * 8;
-                        b = (bit_len >> sh) & 255;
+                    when p == msg_len { b = 128; }
+                    otherwise {
+                        when p >= (total_padded - 8) {
+                            int64 sh = (total_padded - 1 - p) * 8;
+                            b = (bit_len >> sh) & 255;
+                        }
                     }
                 }
+                pe_set_byte(blk, bi, b);
+                bi = bi + 1;
             }
-            pe_set_byte(blk, i, b);
-            i = i + 1;
         }
-        i = 0;
+        int64 i = 0;
         cycle i < 16 {
-            int64 v = (pe_get_byte(blk, i * 4) << 24) | (pe_get_byte(blk, (i * 4) + 1) << 16) | (pe_get_byte(blk, (i * 4) + 2) << 8) | pe_get_byte(blk, (i * 4) + 3);
-            pe_set_u32(w, i * 4, v & 4294967295);
+            int64 s4 = i * 4;
+            int64 v = (pe_get_byte(src, s4) << 24) | (pe_get_byte(src, s4 + 1) << 16) | (pe_get_byte(src, s4 + 2) << 8) | pe_get_byte(src, s4 + 3);
+            pe_set_u64(w, i * 8, v & 4294967295);
             i = i + 1;
         }
         cycle i < 64 {
-            int64 w15 = _cry_get_u32(w, (i - 15) * 4);
-            int64 w2 = _cry_get_u32(w, (i - 2) * 4);
-            int64 s0 = _sha256_rotr(w15, 7) ^ _sha256_rotr(w15, 18) ^ _sha256_shr(w15, 3);
-            int64 s1 = _sha256_rotr(w2, 17) ^ _sha256_rotr(w2, 19) ^ _sha256_shr(w2, 10);
-            int64 nw = (_cry_get_u32(w, (i - 16) * 4) + s0 + _cry_get_u32(w, (i - 7) * 4) + s1) & 4294967295;
-            pe_set_u32(w, i * 4, nw);
+            int64 w15 = pe_get_u64(w, (i - 15) * 8);
+            int64 w2 = pe_get_u64(w, (i - 2) * 8);
+            int64 s0 = ((w15 >> 7) | (w15 << 25)) ^ ((w15 >> 18) | (w15 << 14)) ^ (w15 >> 3);
+            int64 s1 = ((w2 >> 17) | (w2 << 15)) ^ ((w2 >> 19) | (w2 << 13)) ^ (w2 >> 10);
+            int64 nw = (pe_get_u64(w, (i - 16) * 8) + (s0 & 4294967295) + pe_get_u64(w, (i - 7) * 8) + (s1 & 4294967295)) & 4294967295;
+            pe_set_u64(w, i * 8, nw);
             i = i + 1;
         }
-        int64 a = _cry_get_u32(h, 0); int64 b = _cry_get_u32(h, 4);
-        int64 c = _cry_get_u32(h, 8); int64 d = _cry_get_u32(h, 12);
-        int64 e = _cry_get_u32(h, 16); int64 f = _cry_get_u32(h, 20);
-        int64 g = _cry_get_u32(h, 24); int64 hh = _cry_get_u32(h, 28);
+        int64 a = h0; int64 b = h1; int64 c = h2; int64 d = h3;
+        int64 e = h4; int64 f = h5; int64 g = h6; int64 hh = h7;
         i = 0;
         cycle i < 64 {
-            int64 S1 = _sha256_rotr(e, 6) ^ _sha256_rotr(e, 11) ^ _sha256_rotr(e, 25);
+            int64 S1 = (((e >> 6) | (e << 26)) ^ ((e >> 11) | (e << 21)) ^ ((e >> 25) | (e << 7))) & 4294967295;
             int64 ch = (e & f) ^ ((e ^ 4294967295) & g);
-            int64 t1 = (hh + S1 + ch + _cry_get_u32(ktab, i * 4) + _cry_get_u32(w, i * 4)) & 4294967295;
-            int64 S0 = _sha256_rotr(a, 2) ^ _sha256_rotr(a, 13) ^ _sha256_rotr(a, 22);
+            int64 t1 = (hh + S1 + ch + pe_get_u64(k64, i * 8) + pe_get_u64(w, i * 8)) & 4294967295;
+            int64 S0 = (((a >> 2) | (a << 30)) ^ ((a >> 13) | (a << 19)) ^ ((a >> 22) | (a << 10))) & 4294967295;
             int64 maj = (a & b) ^ (a & c) ^ (b & c);
             int64 t2 = (S0 + maj) & 4294967295;
             hh = g; g = f; f = e; e = (d + t1) & 4294967295;
             d = c; c = b; b = a; a = (t1 + t2) & 4294967295;
             i = i + 1;
         }
-        pe_set_u32(h, 0, (_cry_get_u32(h, 0) + a) & 4294967295);
-        pe_set_u32(h, 4, (_cry_get_u32(h, 4) + b) & 4294967295);
-        pe_set_u32(h, 8, (_cry_get_u32(h, 8) + c) & 4294967295);
-        pe_set_u32(h, 12, (_cry_get_u32(h, 12) + d) & 4294967295);
-        pe_set_u32(h, 16, (_cry_get_u32(h, 16) + e) & 4294967295);
-        pe_set_u32(h, 20, (_cry_get_u32(h, 20) + f) & 4294967295);
-        pe_set_u32(h, 24, (_cry_get_u32(h, 24) + g) & 4294967295);
-        pe_set_u32(h, 28, (_cry_get_u32(h, 28) + hh) & 4294967295);
+        h0 = (h0 + a) & 4294967295; h1 = (h1 + b) & 4294967295;
+        h2 = (h2 + c) & 4294967295; h3 = (h3 + d) & 4294967295;
+        h4 = (h4 + e) & 4294967295; h5 = (h5 + f) & 4294967295;
+        h6 = (h6 + g) & 4294967295; h7 = (h7 + hh) & 4294967295;
         boff = boff + 64;
     }
+    int64 h_out = ws + 1344;
+    pe_set_u64(h_out, 0, h0); pe_set_u64(h_out, 8, h1);
+    pe_set_u64(h_out, 16, h2); pe_set_u64(h_out, 24, h3);
+    pe_set_u64(h_out, 32, h4); pe_set_u64(h_out, 40, h5);
+    pe_set_u64(h_out, 48, h6); pe_set_u64(h_out, 56, h7);
     int64 j = 0;
     cycle j < 8 {
-        int64 hw = _cry_get_u32(h, j * 4);
+        int64 hw = pe_get_u64(h_out, j * 8);
         pe_set_byte(out32, (j * 4), (hw >> 24) & 255);
         pe_set_byte(out32, (j * 4) + 1, (hw >> 16) & 255);
         pe_set_byte(out32, (j * 4) + 2, (hw >> 8) & 255);
@@ -295,4 +305,186 @@ process pcg32_next(int64 st) -> int64 {
     int64 r = (xsh >> rot) & (4294967295 >> rot);
     int64 l = (xsh << ((0 - rot) & 31)) & 4294967295;
     yield (r | l) & 4294967295;
+}
+
+// ============================================================================
+// 5. Security Primitives: Constant-Time Compare, Secure Zero, Poly1305, ChaCha20-Poly1305 AEAD
+// ============================================================================
+
+process ct_memeq(int64 a, int64 b, int64 len) -> int64 {
+    when a == 0 || b == 0 || len < 0 { yield 0; }
+    int64 diff = 0;
+    int64 i = 0;
+    cycle i < len {
+        diff = diff | (pe_get_byte(a, i) ^ pe_get_byte(b, i));
+        i = i + 1;
+    }
+    when diff == 0 { yield 1; }
+    yield 0;
+}
+
+process secure_zero(int64 ptr, int64 len) -> int64 {
+    when ptr == 0 || len <= 0 { yield 0; }
+    int64 i = 0;
+    cycle (i + 8) <= len {
+        pe_set_u64(ptr, i, 0);
+        i = i + 8;
+    }
+    cycle i < len {
+        pe_set_byte(ptr, i, 0);
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process poly1305_mac(int64 key32, int64 msg, int64 msg_len, int64 tag16) -> int64 {
+    when key32 == 0 || tag16 == 0 || msg_len < 0 { yield -1; }
+    int64 t0 = _cry_get_u32(key32, 0);
+    int64 t1 = _cry_get_u32(key32, 4);
+    int64 t2 = _cry_get_u32(key32, 8);
+    int64 t3 = _cry_get_u32(key32, 12);
+    t0 = t0 & 268435455;
+    t1 = t1 & 268435452;
+    t2 = t2 & 268435452;
+    t3 = t3 & 268435452;
+    int64 m26 = 67108863;
+    int64 r0 = t0 & m26;
+    int64 r1 = ((t0 >> 26) | (t1 << 6)) & m26;
+    int64 r2 = ((t1 >> 20) | (t2 << 12)) & m26;
+    int64 r3 = ((t2 >> 14) | (t3 << 18)) & m26;
+    int64 r4 = (t3 >> 8) & m26;
+    int64 s1 = r1 * 5; int64 s2 = r2 * 5; int64 s3 = r3 * 5; int64 s4 = r4 * 5;
+
+    int64 h0 = 0; int64 h1 = 0; int64 h2 = 0; int64 h3 = 0; int64 h4 = 0;
+    int64 blk = VirtualAlloc(0, 32, 12288, 4);
+    when blk == 0 { yield -1; }
+
+    int64 off = 0;
+    cycle off < msg_len {
+        int64 rem = msg_len - off;
+        int64 take = 16;
+        when rem < 16 { take = rem; }
+        int64 k = 0;
+        cycle k < 17 { pe_set_byte(blk, k, 0); k = k + 1; }
+        k = 0;
+        cycle k < take { pe_set_byte(blk, k, pe_get_byte(msg, off + k)); k = k + 1; }
+        pe_set_byte(blk, take, 1);
+
+        int64 m0 = _cry_get_u32(blk, 0);
+        int64 m1 = _cry_get_u32(blk, 4);
+        int64 m2 = _cry_get_u32(blk, 8);
+        int64 m3 = _cry_get_u32(blk, 12);
+        int64 hibit = pe_get_byte(blk, 16) << 24;
+
+        h0 = h0 + (m0 & m26);
+        h1 = h1 + (((m0 >> 26) | (m1 << 6)) & m26);
+        h2 = h2 + (((m1 >> 20) | (m2 << 12)) & m26);
+        h3 = h3 + (((m2 >> 14) | (m3 << 18)) & m26);
+        h4 = h4 + ((m3 >> 8) | hibit);
+
+        int64 d0 = (h0 * r0) + (h1 * s4) + (h2 * s3) + (h3 * s2) + (h4 * s1);
+        int64 d1 = (h0 * r1) + (h1 * r0) + (h2 * s4) + (h3 * s3) + (h4 * s2);
+        int64 d2 = (h0 * r2) + (h1 * r1) + (h2 * r0) + (h3 * s4) + (h4 * s3);
+        int64 d3 = (h0 * r3) + (h1 * r2) + (h2 * r1) + (h3 * r0) + (h4 * s4);
+        int64 d4 = (h0 * r4) + (h1 * r3) + (h2 * r2) + (h3 * r1) + (h4 * r0);
+
+        int64 c = d0 >> 26; h0 = d0 & m26; d1 = d1 + c;
+        c = d1 >> 26; h1 = d1 & m26; d2 = d2 + c;
+        c = d2 >> 26; h2 = d2 & m26; d3 = d3 + c;
+        c = d3 >> 26; h3 = d3 & m26; d4 = d4 + c;
+        c = d4 >> 26; h4 = d4 & m26; h0 = h0 + (c * 5);
+        c = h0 >> 26; h0 = h0 & m26; h1 = h1 + c;
+        off = off + take;
+    }
+    VirtualFree(blk, 0, 32768);
+
+    int64 c = h1 >> 26; h1 = h1 & m26; h2 = h2 + c;
+    c = h2 >> 26; h2 = h2 & m26; h3 = h3 + c;
+    c = h3 >> 26; h3 = h3 & m26; h4 = h4 + c;
+    c = h4 >> 26; h4 = h4 & m26; h0 = h0 + (c * 5);
+    c = h0 >> 26; h0 = h0 & m26; h1 = h1 + c;
+
+    int64 g0 = h0 + 5; c = g0 >> 26; g0 = g0 & m26;
+    int64 g1 = h1 + c; c = g1 >> 26; g1 = g1 & m26;
+    int64 g2 = h2 + c; c = g2 >> 26; g2 = g2 & m26;
+    int64 g3 = h3 + c; c = g3 >> 26; g3 = g3 & m26;
+    int64 g4 = h4 + c - 67108864;
+    int64 mask = g4 >> 63;
+    int64 nmask = mask ^ (0 - 1);
+    h0 = (h0 & mask) | (g0 & nmask);
+    h1 = (h1 & mask) | (g1 & nmask);
+    h2 = (h2 & mask) | (g2 & nmask);
+    h3 = (h3 & mask) | (g3 & nmask);
+    h4 = (h4 & mask) | (g4 & nmask);
+
+    int64 f0 = ((h0) | (h1 << 26)) & 4294967295;
+    int64 f1 = ((h1 >> 6) | (h2 << 20)) & 4294967295;
+    int64 f2 = ((h2 >> 12) | (h3 << 14)) & 4294967295;
+    int64 f3 = ((h3 >> 18) | (h4 << 8)) & 4294967295;
+
+    f0 = f0 + _cry_get_u32(key32, 16);
+    f1 = f1 + _cry_get_u32(key32, 20) + (f0 >> 32);
+    f2 = f2 + _cry_get_u32(key32, 24) + (f1 >> 32);
+    f3 = f3 + _cry_get_u32(key32, 28) + (f2 >> 32);
+    pe_set_u32(tag16, 0, f0 & 4294967295);
+    pe_set_u32(tag16, 4, f1 & 4294967295);
+    pe_set_u32(tag16, 8, f2 & 4294967295);
+    pe_set_u32(tag16, 12, f3 & 4294967295);
+    yield 0;
+}
+
+process _aead_poly_auth(int64 key32, int64 nonce12, int64 aad, int64 aad_len, int64 ct, int64 ct_len, int64 tag16) -> int64 {
+    int64 otk = VirtualAlloc(0, 64, 12288, 4);
+    when otk == 0 { yield -1; }
+    int64 zeros = otk + 32;
+    int64 i = 0;
+    cycle i < 32 { pe_set_byte(zeros, i, 0); i = i + 1; }
+    chacha20_xor(key32, nonce12, 0, zeros, otk, 32);
+
+    int64 aad_pad = (16 - (aad_len % 16)) % 16;
+    int64 ct_pad = (16 - (ct_len % 16)) % 16;
+    int64 mlen = aad_len + aad_pad + ct_len + ct_pad + 16;
+    int64 mbuf = VirtualAlloc(0, mlen + 16, 12288, 4);
+    when mbuf == 0 {
+        secure_zero(otk, 64);
+        VirtualFree(otk, 0, 32768);
+        yield -1;
+    }
+    i = 0;
+    cycle i < aad_len { pe_set_byte(mbuf, i, pe_get_byte(aad, i)); i = i + 1; }
+    int64 p = aad_len + aad_pad;
+    i = 0;
+    cycle i < ct_len { pe_set_byte(mbuf, p + i, pe_get_byte(ct, i)); i = i + 1; }
+    p = p + ct_len + ct_pad;
+    pe_set_u64(mbuf, p, aad_len);
+    pe_set_u64(mbuf, p + 8, ct_len);
+
+    int64 rc = poly1305_mac(otk, mbuf, mlen, tag16);
+    secure_zero(otk, 64);
+    VirtualFree(otk, 0, 32768);
+    VirtualFree(mbuf, 0, 32768);
+    yield rc;
+}
+
+process chacha20_poly1305_seal(int64 key32, int64 nonce12, int64 aad, int64 aad_len, int64 pt, int64 pt_len, int64 ct, int64 tag16) -> int64 {
+    when key32 == 0 || nonce12 == 0 || tag16 == 0 || pt_len < 0 || aad_len < 0 { yield -1; }
+    when pt_len > 0 && (pt == 0 || ct == 0) { yield -1; }
+    when chacha20_xor(key32, nonce12, 1, pt, ct, pt_len) != 0 { yield -1; }
+    yield _aead_poly_auth(key32, nonce12, aad, aad_len, ct, pt_len, tag16);
+}
+
+process chacha20_poly1305_open(int64 key32, int64 nonce12, int64 aad, int64 aad_len, int64 ct, int64 ct_len, int64 tag16, int64 pt) -> int64 {
+    when key32 == 0 || nonce12 == 0 || tag16 == 0 || ct_len < 0 || aad_len < 0 { yield -1; }
+    when ct_len > 0 && (ct == 0 || pt == 0) { yield -1; }
+    int64 exp_tag = VirtualAlloc(0, 32, 12288, 4);
+    when exp_tag == 0 { yield -1; }
+    int64 rc = _aead_poly_auth(key32, nonce12, aad, aad_len, ct, ct_len, exp_tag);
+    int64 eq = ct_memeq(tag16, exp_tag, 16);
+    secure_zero(exp_tag, 32);
+    VirtualFree(exp_tag, 0, 32768);
+    when rc != 0 || eq != 1 {
+        when ct_len > 0 && pt != 0 { secure_zero(pt, ct_len); }
+        yield -1;
+    }
+    yield chacha20_xor(key32, nonce12, 1, ct, pt, ct_len);
 }

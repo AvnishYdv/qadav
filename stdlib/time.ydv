@@ -12,6 +12,9 @@ declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @posix_clock_gettime(i64, i64)
 
 process _time_read_u64(int64 p, int64 off) -> int64 {
     int64 lo = pe_get_byte(p, off) + (pe_get_byte(p, off + 1) * 256) + (pe_get_byte(p, off + 2) * 65536) + (pe_get_byte(p, off + 3) * 16777216);
@@ -65,10 +68,19 @@ process time_sleep_ms(int64 ms) -> int64 {
     yield 0;
 }
 
-// UTC milliseconds since Unix epoch (1970-01-01T00:00:00Z) via Win32 GetSystemTimeAsFileTime
+// UTC milliseconds since Unix epoch (1970-01-01T00:00:00Z)
 process time_unix_ms() -> int64 {
     int64 k32 = LoadLibraryA("kernel32.dll");
-    when k32 == 0 { yield -1; }
+    when k32 == 0 {
+        int64 ts = VirtualAlloc(0, 32, 12288, 4);
+        when ts == 0 { yield -1; }
+        int64 rc = posix_clock_gettime(0, ts);
+        int64 sec = pe_get_u64(ts, 0);
+        int64 nsec = pe_get_u64(ts, 8);
+        VirtualFree(ts, 0, 32768);
+        when rc != 0 { yield -1; }
+        yield (sec * 1000) + (nsec / 1000000);
+    }
     int64 fn_ft = GetProcAddress(k32, "GetSystemTimeAsFileTime");
     int64 fn_fl = GetProcAddress(k32, "FreeLibrary");
     when fn_ft == 0 {
@@ -89,6 +101,42 @@ process time_unix_ms() -> int64 {
     yield (ft - epoch_diff) / 10000;
 }
 
+process time_now_ns() -> int64 {
+    int64 k32 = LoadLibraryA("kernel32.dll");
+    when k32 == 0 {
+        int64 ts = VirtualAlloc(0, 32, 12288, 4);
+        when ts == 0 { yield time_now_ms() * 1000000; }
+        int64 rc = posix_clock_gettime(1, ts);
+        int64 sec = pe_get_u64(ts, 0);
+        int64 nsec = pe_get_u64(ts, 8);
+        VirtualFree(ts, 0, 32768);
+        when rc != 0 { yield time_now_ms() * 1000000; }
+        yield (sec * 1000000000) + nsec;
+    }
+    int64 fn_fl = GetProcAddress(k32, "FreeLibrary");
+    when fn_fl != 0 { call_ptr(fn_fl, k32, 0, 0, 0, 0, 0, 0, 0); }
+    yield time_now_us() * 1000;
+}
+
+process time_unix_ns() -> int64 {
+    int64 k32 = LoadLibraryA("kernel32.dll");
+    when k32 == 0 {
+        int64 ts = VirtualAlloc(0, 32, 12288, 4);
+        when ts == 0 { yield -1; }
+        int64 rc = posix_clock_gettime(0, ts);
+        int64 sec = pe_get_u64(ts, 0);
+        int64 nsec = pe_get_u64(ts, 8);
+        VirtualFree(ts, 0, 32768);
+        when rc != 0 { yield -1; }
+        yield (sec * 1000000000) + nsec;
+    }
+    int64 fn_fl = GetProcAddress(k32, "FreeLibrary");
+    when fn_fl != 0 { call_ptr(fn_fl, k32, 0, 0, 0, 0, 0, 0, 0); }
+    int64 ms = time_unix_ms();
+    when ms < 0 { yield -1; }
+    yield ms * 1000000;
+}
+
 process _time_put2(int64 dst, int64 off, int64 v) -> int64 {
     int64 tens = (v / 10) % 10;
     int64 ones = v % 10;
@@ -97,39 +145,116 @@ process _time_put2(int64 dst, int64 off, int64 v) -> int64 {
     yield 0;
 }
 
-// UTC ISO-8601 timestamp ("YYYY-MM-DDTHH:MM:SSZ") in a heap buffer
-process time_utc_iso() -> text {
-    int64 k32 = LoadLibraryA("kernel32.dll");
-    when k32 == 0 { yield ""; }
-    int64 fn_ft = GetProcAddress(k32, "GetSystemTimeAsFileTime");
-    int64 fn_st = GetProcAddress(k32, "FileTimeToSystemTime");
-    int64 fn_fl = GetProcAddress(k32, "FreeLibrary");
-    when fn_ft == 0 || fn_st == 0 {
-        when fn_fl != 0 { call_ptr(fn_fl, k32, 0, 0, 0, 0, 0, 0, 0); }
-        yield "";
-    }
+// Howard Hinnant civil-from-days: out6 = [year, month(1..12), day(1..31), hour, min, sec]
+process time_unix_to_utc(int64 unix_sec, int64 out6) -> int64 {
+    when out6 == 0 { yield -1; }
+    int64 days = unix_sec / 86400;
+    int64 rem = unix_sec - (days * 86400);
+    when rem < 0 { rem = rem + 86400; days = days - 1; }
+    int64 hr = rem / 3600;
+    int64 rem2 = rem - (hr * 3600);
+    int64 mn = rem2 / 60;
+    int64 sc = rem2 - (mn * 60);
+
+    int64 z = days + 719468;
+    int64 era = z / 146097;
+    when z < 0 { era = (z - 146096) / 146097; }
+    int64 doe = z - (era * 146097);
+    int64 yoe = (doe - (doe / 1460) + (doe / 36524) - (doe / 146096)) / 365;
+    int64 y = yoe + (era * 400);
+    int64 doy = doe - ((365 * yoe) + (yoe / 4) - (yoe / 100));
+    int64 mp = ((5 * doy) + 2) / 153;
+    int64 d = doy - (((153 * mp) + 2) / 5) + 1;
+    int64 m = mp + 3;
+    when mp >= 10 { m = mp - 9; }
+    when m <= 2 { y = y + 1; }
+
+    pe_set_u64(out6, 0, y);
+    pe_set_u64(out6, 8, m);
+    pe_set_u64(out6, 16, d);
+    pe_set_u64(out6, 24, hr);
+    pe_set_u64(out6, 32, mn);
+    pe_set_u64(out6, 40, sc);
+    yield 0;
+}
+
+process time_utc_to_unix(int64 yr, int64 mo, int64 dy, int64 hr, int64 mn, int64 sc) -> int64 {
+    int64 y = yr;
+    when mo <= 2 { y = y - 1; }
+    int64 era = y / 400;
+    when y < 0 { era = (y - 399) / 400; }
+    int64 yoe = y - (era * 400);
+    int64 mp = mo - 3;
+    when mo <= 2 { mp = mo + 9; }
+    int64 doy = (((153 * mp) + 2) / 5) + dy - 1;
+    int64 doe = (yoe * 365) + (yoe / 4) - (yoe / 100) + doy;
+    int64 days = (era * 146097) + doe - 719468;
+    yield (days * 86400) + (hr * 3600) + (mn * 60) + sc;
+}
+
+// Day of week: 0=Sun..6=Sat (1970-01-01 was Thursday=4)
+process time_weekday_utc(int64 unix_sec) -> int64 {
+    int64 days = unix_sec / 86400;
+    when unix_sec < 0 && (days * 86400) != unix_sec { days = days - 1; }
+    int64 wd = (days + 4) % 7;
+    when wd < 0 { wd = wd + 7; }
+    yield wd;
+}
+
+// US DST: 2nd Sunday of March (02:00 local) to 1st Sunday of November (02:00 local)
+process time_is_dst_us(int64 unix_sec, int64 std_offset_min) -> int64 {
+    int64 out6 = VirtualAlloc(0, 64, 12288, 4);
+    when out6 == 0 { yield 0; }
+    time_unix_to_utc(unix_sec + (std_offset_min * 60), out6);
+    int64 yr = pe_get_u64(out6, 0);
+    VirtualFree(out6, 0, 32768);
+    // 2nd Sunday of March: find weekday of Mar 1
+    int64 mar1 = time_utc_to_unix(yr, 3, 1, 0, 0, 0);
+    int64 w_mar1 = time_weekday_utc(mar1);
+    int64 first_sun_mar = 1 + ((7 - w_mar1) % 7);
+    int64 dst_start = time_utc_to_unix(yr, 3, first_sun_mar + 7, 2, 0, 0) - (std_offset_min * 60);
+    // 1st Sunday of November: find weekday of Nov 1
+    int64 nov1 = time_utc_to_unix(yr, 11, 1, 0, 0, 0);
+    int64 w_nov1 = time_weekday_utc(nov1);
+    int64 first_sun_nov = 1 + ((7 - w_nov1) % 7);
+    int64 dst_end = time_utc_to_unix(yr, 11, first_sun_nov, 1, 0, 0) - (std_offset_min * 60);
+    when unix_sec >= dst_start && unix_sec < dst_end { yield 1; }
+    yield 0;
+}
+
+// EU DST: Last Sunday of March 01:00 UTC to Last Sunday of October 01:00 UTC
+process time_is_dst_eu(int64 unix_sec) -> int64 {
+    int64 out6 = VirtualAlloc(0, 64, 12288, 4);
+    when out6 == 0 { yield 0; }
+    time_unix_to_utc(unix_sec, out6);
+    int64 yr = pe_get_u64(out6, 0);
+    VirtualFree(out6, 0, 32768);
+    int64 mar31 = time_utc_to_unix(yr, 3, 31, 1, 0, 0);
+    int64 w_mar31 = time_weekday_utc(mar31);
+    int64 dst_start = mar31 - (w_mar31 * 86400);
+    int64 oct31 = time_utc_to_unix(yr, 10, 31, 1, 0, 0);
+    int64 w_oct31 = time_weekday_utc(oct31);
+    int64 dst_end = oct31 - (w_oct31 * 86400);
+    when unix_sec >= dst_start && unix_sec < dst_end { yield 1; }
+    yield 0;
+}
+
+process time_format_offset_iso(int64 unix_sec, int64 total_offset_min) -> text {
     int64 tmp = VirtualAlloc(0, 64, 12288, 4);
     int64 out = VirtualAlloc(0, 32, 12288, 4);
     when tmp == 0 || out == 0 {
         when tmp != 0 { VirtualFree(tmp, 0, 32768); }
         when out != 0 { VirtualFree(out, 0, 32768); }
-        when fn_fl != 0 { call_ptr(fn_fl, k32, 0, 0, 0, 0, 0, 0, 0); }
         yield "";
     }
-    call_ptr(fn_ft, tmp, 0, 0, 0, 0, 0, 0, 0);
-    int64 ok = call_ptr(fn_st, tmp, tmp + 16, 0, 0, 0, 0, 0, 0);
-    int64 yr = _time_read_u16(tmp, 16);
-    int64 mo = _time_read_u16(tmp, 18);
-    int64 dy = _time_read_u16(tmp, 22);
-    int64 hr = _time_read_u16(tmp, 24);
-    int64 mn = _time_read_u16(tmp, 26);
-    int64 sc = _time_read_u16(tmp, 28);
+    time_unix_to_utc(unix_sec + (total_offset_min * 60), tmp);
+    int64 yr = pe_get_u64(tmp, 0);
+    int64 mo = pe_get_u64(tmp, 8);
+    int64 dy = pe_get_u64(tmp, 16);
+    int64 hr = pe_get_u64(tmp, 24);
+    int64 mn = pe_get_u64(tmp, 32);
+    int64 sc = pe_get_u64(tmp, 40);
     VirtualFree(tmp, 0, 32768);
-    when fn_fl != 0 { call_ptr(fn_fl, k32, 0, 0, 0, 0, 0, 0, 0); }
-    when ok == 0 {
-        VirtualFree(out, 0, 32768);
-        yield "";
-    }
     pe_set_byte(out, 0, 48 + ((yr / 1000) % 10));
     pe_set_byte(out, 1, 48 + ((yr / 100) % 10));
     pe_set_byte(out, 2, 48 + ((yr / 10) % 10));
@@ -144,7 +269,25 @@ process time_utc_iso() -> text {
     _time_put2(out, 14, mn);
     pe_set_byte(out, 16, 58);
     _time_put2(out, 17, sc);
-    pe_set_byte(out, 19, 90);
-    pe_set_byte(out, 20, 0);
+    when total_offset_min == 0 {
+        pe_set_byte(out, 19, 90);
+        pe_set_byte(out, 20, 0);
+    } otherwise {
+        int64 sgn = 43;
+        int64 abs_m = total_offset_min;
+        when total_offset_min < 0 { sgn = 45; abs_m = 0 - total_offset_min; }
+        pe_set_byte(out, 19, sgn);
+        _time_put2(out, 20, abs_m / 60);
+        pe_set_byte(out, 22, 58);
+        _time_put2(out, 23, abs_m % 60);
+        pe_set_byte(out, 25, 0);
+    }
     yield ptr_to_text(to_raw_ptr(out));
+}
+
+// UTC ISO-8601 timestamp ("YYYY-MM-DDTHH:MM:SSZ") across Win64, Linux, and macOS
+process time_utc_iso() -> text {
+    int64 ms = time_unix_ms();
+    when ms < 0 { yield ""; }
+    yield time_format_offset_iso(ms / 1000, 0);
 }

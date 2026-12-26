@@ -120,8 +120,10 @@ process coff_write_obj_ex_ptr⦅int64 sec_desc ⸴ int64 syms ⸴ int64 sym_cnt 
     cycle ri ≺ rel_cnt ⟦
         int64 r_src ↦ ri ⊗ 16 ·
         int64 r_dst ↦ rel_off ⊕ (ri ⊗ 10) ·
+        int64 r_sym ↦ ir_get_u32⦅rels ⸴ r_src ⊕ 4⦆ ·
+        when r_sym ≽ sym_cnt ⟦ r_sym ← 2 · ⟧
         pe_set_u32⦅buf ⸴ r_dst ⸴ ir_get_u32⦅rels ⸴ r_src⦆⦆ ·
-        pe_set_u32⦅buf ⸴ r_dst ⊕ 4 ⸴ ir_get_u32⦅rels ⸴ r_src ⊕ 4⦆⦆ ·
+        pe_set_u32⦅buf ⸴ r_dst ⊕ 4 ⸴ r_sym⦆ ·
         pe_set_u16⦅buf ⸴ r_dst ⊕ 8 ⸴ ir_get_u32⦅rels ⸴ r_src ⊕ 8⦆⦆ ·
         ri ← ri ⊕ 1 ·
     ⟧
@@ -1292,6 +1294,43 @@ process _elf_emit_tramp_termproc(int64 buf, int64 p) -> int64 {
     yield p;
 }
 
+process _elf_emit_tramp_send_recv(int64 buf, int64 p, int64 nr) -> int64 {
+    // xor r8d, r8d; xor r9d, r9d -> tail into syscall6
+    pe_set_byte(buf, p, 69); pe_set_byte(buf, p + 1, 49); pe_set_byte(buf, p + 2, 192); p = p + 3;
+    pe_set_byte(buf, p, 69); pe_set_byte(buf, p + 1, 49); pe_set_byte(buf, p + 2, 201); p = p + 3;
+    yield _elf_emit_tramp_syscall6(buf, p, nr);
+}
+
+process _elf_emit_tramp_stat(int64 buf, int64 p) -> int64 {
+    // posix_stat(path=rdi, out24=rsi) -> Linux sys_stat(4)
+    pe_set_byte(buf, p, 83); p = p + 1; // push rbx
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 129); pe_set_byte(buf, p + 2, 236); _elf_lnk_u32(buf, p + 3, 160); p = p + 7; // sub rsp, 160
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 243); p = p + 3; // mov rbx, rsi
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 230); p = p + 3; // mov rsi, rsp
+    pe_set_byte(buf, p, 184); _elf_lnk_u32(buf, p + 1, 4); p = p + 5; // mov eax, 4
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 5); p = p + 2; // syscall
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 192);
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 136); int64 j_fail = p + 5; p = p + 9; // js fail
+    pe_set_byte(buf, p, 139); pe_set_byte(buf, p + 1, 68); pe_set_byte(buf, p + 2, 36); pe_set_byte(buf, p + 3, 24); p = p + 4; // mov eax, [rsp+24]
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 67); pe_set_byte(buf, p + 3, 8); p = p + 4; // mov [rbx+8], rax
+    pe_set_byte(buf, p, 37); _elf_lnk_u32(buf, p + 1, 61440); p = p + 5; // and eax, 0xF000
+    pe_set_byte(buf, p, 61); _elf_lnk_u32(buf, p + 1, 16384); p = p + 5; // cmp eax, 0x4000
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 148); pe_set_byte(buf, p + 2, 192); p = p + 3; // sete al
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 182); pe_set_byte(buf, p + 2, 192); p = p + 3; // movzx eax, al
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 3); p = p + 3; // mov [rbx], rax
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 139); pe_set_byte(buf, p + 2, 68); pe_set_byte(buf, p + 3, 36); pe_set_byte(buf, p + 4, 48); p = p + 5; // mov rax, [rsp+48]
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 67); pe_set_byte(buf, p + 3, 16); p = p + 4; // mov [rbx+16], rax
+    pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 192); p = p + 2; // xor eax, eax
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 129); pe_set_byte(buf, p + 2, 196); _elf_lnk_u32(buf, p + 3, 160); p = p + 7;
+    pe_set_byte(buf, p, 91); pe_set_byte(buf, p + 1, 195); p = p + 2;
+    int64 l_fail = p;
+    _elf_patch_rel32(buf, j_fail, l_fail);
+    pe_set_byte(buf, p, 184); _elf_lnk_u32(buf, p + 1, 0 - 1); p = p + 5;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 129); pe_set_byte(buf, p + 2, 196); _elf_lnk_u32(buf, p + 3, 160); p = p + 7;
+    pe_set_byte(buf, p, 91); pe_set_byte(buf, p + 1, 195); p = p + 2;
+    yield p;
+}
+
 process elf_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 rodata_len, int64 data_buf, int64 data_len, int64 rel_buf, int64 rel_cnt, int64 entry_off, int64 out_path_ptr) -> int64 {
     int64 tramp_reserve = 8192;
     int64 full_code_len = code_len + tramp_reserve;
@@ -1361,6 +1400,24 @@ process elf_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 rod
     int64 t_tick64 = tp; tp = _elf_emit_tramp_tick64(elf_buf, tp);
     int64 t_sleep = tp; tp = _elf_emit_tramp_sleep(elf_buf, tp);
     int64 t_termproc = tp; tp = _elf_emit_tramp_termproc(elf_buf, tp);
+    int64 t_socket = tp; tp = _elf_emit_tramp_syscall3(elf_buf, tp, 41);
+    int64 t_bind = tp; tp = _elf_emit_tramp_syscall3(elf_buf, tp, 49);
+    int64 t_listen = tp; tp = _elf_emit_tramp_syscall3(elf_buf, tp, 50);
+    int64 t_accept = tp; tp = _elf_emit_tramp_syscall3(elf_buf, tp, 43);
+    int64 t_connect = tp; tp = _elf_emit_tramp_syscall3(elf_buf, tp, 42);
+    int64 t_send = tp; tp = _elf_emit_tramp_send_recv(elf_buf, tp, 44);
+    int64 t_recv = tp; tp = _elf_emit_tramp_send_recv(elf_buf, tp, 45);
+    int64 t_sendto = tp; tp = _elf_emit_tramp_syscall6(elf_buf, tp, 44);
+    int64 t_recvfrom = tp; tp = _elf_emit_tramp_syscall6(elf_buf, tp, 45);
+    int64 t_setsockopt = tp; tp = _elf_emit_tramp_syscall6(elf_buf, tp, 54);
+    int64 t_fcntl = tp; tp = _elf_emit_tramp_syscall3(elf_buf, tp, 72);
+    int64 t_getcwd = tp; tp = _elf_emit_tramp_syscall3(elf_buf, tp, 79);
+    int64 t_rename = tp; tp = _elf_emit_tramp_syscall3(elf_buf, tp, 82);
+    int64 t_chmod = tp; tp = _elf_emit_tramp_syscall3(elf_buf, tp, 90);
+    int64 t_getrandom = tp; tp = _elf_emit_tramp_syscall3(elf_buf, tp, 318);
+    int64 t_clkget = tp; tp = _elf_emit_tramp_syscall3(elf_buf, tp, 228);
+    int64 t_stat = tp; tp = _elf_emit_tramp_stat(elf_buf, tp);
+    int64 t_getdents = tp; tp = _elf_emit_tramp_syscall3(elf_buf, tp, 217);
     int64 t_cthread = tp;
     _elf_lnk_u32(elf_buf, tp, 1096040787); pe_set_byte(elf_buf, tp + 4, 85); tp = tp + 5; pe_set_byte(elf_buf, tp, 65); pe_set_byte(elf_buf, tp + 1, 86); tp = tp + 2;
     pe_set_u64(elf_buf, tp, 0 - 8552954127773824695); tp = tp + 8; pe_set_byte(elf_buf, tp, 206); pe_set_byte(elf_buf, tp + 1, 49); pe_set_byte(elf_buf, tp + 2, 255); tp = tp + 3;
@@ -1458,6 +1515,25 @@ process elf_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 rod
     pe_set_u64(elf_buf, got_foff + (47 * 8), text_vaddr + (t_fork - text_foff));
     pe_set_u64(elf_buf, got_foff + (48 * 8), text_vaddr + (t_execve - text_foff));
     pe_set_u64(elf_buf, got_foff + (49 * 8), text_vaddr + (t_wait4 - text_foff));
+    pe_set_u64(elf_buf, got_foff + (25 * 8), text_vaddr + (t_socket - text_foff));
+    pe_set_u64(elf_buf, got_foff + (26 * 8), text_vaddr + (t_bind - text_foff));
+    pe_set_u64(elf_buf, got_foff + (27 * 8), text_vaddr + (t_listen - text_foff));
+    pe_set_u64(elf_buf, got_foff + (28 * 8), text_vaddr + (t_accept - text_foff));
+    pe_set_u64(elf_buf, got_foff + (29 * 8), text_vaddr + (t_connect - text_foff));
+    pe_set_u64(elf_buf, got_foff + (30 * 8), text_vaddr + (t_send - text_foff));
+    pe_set_u64(elf_buf, got_foff + (31 * 8), text_vaddr + (t_recv - text_foff));
+    pe_set_u64(elf_buf, got_foff + (32 * 8), text_vaddr + (t_close - text_foff));
+    pe_set_u64(elf_buf, got_foff + (50 * 8), text_vaddr + (t_sendto - text_foff));
+    pe_set_u64(elf_buf, got_foff + (51 * 8), text_vaddr + (t_recvfrom - text_foff));
+    pe_set_u64(elf_buf, got_foff + (52 * 8), text_vaddr + (t_setsockopt - text_foff));
+    pe_set_u64(elf_buf, got_foff + (53 * 8), text_vaddr + (t_fcntl - text_foff));
+    pe_set_u64(elf_buf, got_foff + (54 * 8), text_vaddr + (t_getcwd - text_foff));
+    pe_set_u64(elf_buf, got_foff + (55 * 8), text_vaddr + (t_rename - text_foff));
+    pe_set_u64(elf_buf, got_foff + (56 * 8), text_vaddr + (t_chmod - text_foff));
+    pe_set_u64(elf_buf, got_foff + (57 * 8), text_vaddr + (t_getrandom - text_foff));
+    pe_set_u64(elf_buf, got_foff + (58 * 8), text_vaddr + (t_clkget - text_foff));
+    pe_set_u64(elf_buf, got_foff + (59 * 8), text_vaddr + (t_stat - text_foff));
+    pe_set_u64(elf_buf, got_foff + (60 * 8), text_vaddr + (t_getdents - text_foff));
 
     // Resolve all REL32 relocations in .text
     int64 ri = 0;
@@ -2146,6 +2222,110 @@ process _mlnk_emit_fsize(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, 
     yield p;
 }
 
+process _mlnk_emit_sockaddr_call(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, int64 got_vaddr, int64 got_slot) -> int64 {
+    // fn(fd=rdi, addr=rsi, addrlen=rdx): if edx==16 && word[rsi]==2 -> copy to [rsp] with sin_len=16, sin_family=2
+    pe_set_byte(buf, p, 131); pe_set_byte(buf, p + 1, 250); pe_set_byte(buf, p + 2, 16); // cmp edx, 16
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 133); int64 j_tail1 = p + 5; p = p + 9; // jne tail
+    pe_set_byte(buf, p, 102); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 62); pe_set_byte(buf, p + 3, 2); // cmp word [rsi], 2
+    pe_set_byte(buf, p + 4, 15); pe_set_byte(buf, p + 5, 133); int64 j_tail2 = p + 6; p = p + 10; // jne tail
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 236); pe_set_byte(buf, p + 3, 24); p = p + 4; // sub rsp, 24
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 139); pe_set_byte(buf, p + 2, 6); p = p + 3; // mov rax, [rsi]
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 4); pe_set_byte(buf, p + 3, 36); p = p + 4; // mov [rsp], rax
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 139); pe_set_byte(buf, p + 2, 70); pe_set_byte(buf, p + 3, 8); p = p + 4; // mov rax, [rsi+8]
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 68); pe_set_byte(buf, p + 3, 36); pe_set_byte(buf, p + 4, 8); p = p + 5; // mov [rsp+8], rax
+    pe_set_byte(buf, p, 198); pe_set_byte(buf, p + 1, 4); pe_set_byte(buf, p + 2, 36); pe_set_byte(buf, p + 3, 16); p = p + 4; // mov byte [rsp], 16
+    pe_set_byte(buf, p, 198); pe_set_byte(buf, p + 1, 68); pe_set_byte(buf, p + 2, 36); pe_set_byte(buf, p + 3, 1); pe_set_byte(buf, p + 4, 2); p = p + 5; // mov byte [rsp+1], 2
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 230); p = p + 3; // mov rsi, rsp
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, got_slot);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 196); pe_set_byte(buf, p + 3, 24); p = p + 4; // add rsp, 24
+    pe_set_byte(buf, p, 195); p = p + 1;
+    int64 l_tail = p;
+    _elf_patch_rel32(buf, j_tail1, l_tail);
+    _elf_patch_rel32(buf, j_tail2, l_tail);
+    yield _mlnk_jmp_got(buf, p, text_vaddr, text_foff, got_vaddr, got_slot);
+}
+
+process _mlnk_emit_sendto_fixup(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, int64 got_vaddr, int64 got_slot) -> int64 {
+    // sendto(fd=rdi, buf=rsi, len=rdx, flags=rcx, addr=r8, addrlen=r9)
+    pe_set_byte(buf, p, 65); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 249); pe_set_byte(buf, p + 3, 16); // cmp r9d, 16
+    pe_set_byte(buf, p + 4, 15); pe_set_byte(buf, p + 5, 133); int64 j_tail1 = p + 6; p = p + 10;
+    pe_set_byte(buf, p, 77); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 192); // test r8, r8
+    pe_set_byte(buf, p + 3, 15); pe_set_byte(buf, p + 4, 132); int64 j_tail2 = p + 5; p = p + 9;
+    pe_set_byte(buf, p, 102); pe_set_byte(buf, p + 1, 65); pe_set_byte(buf, p + 2, 131); pe_set_byte(buf, p + 3, 56); pe_set_byte(buf, p + 4, 2); // cmp word [r8], 2
+    pe_set_byte(buf, p + 5, 15); pe_set_byte(buf, p + 6, 133); int64 j_tail3 = p + 7; p = p + 11;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 236); pe_set_byte(buf, p + 3, 24); p = p + 4;
+    pe_set_byte(buf, p, 73); pe_set_byte(buf, p + 1, 139); pe_set_byte(buf, p + 2, 0); p = p + 3; // mov rax, [r8]
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 4); pe_set_byte(buf, p + 3, 36); p = p + 4;
+    pe_set_byte(buf, p, 73); pe_set_byte(buf, p + 1, 139); pe_set_byte(buf, p + 2, 64); pe_set_byte(buf, p + 3, 8); p = p + 4; // mov rax, [r8+8]
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 68); pe_set_byte(buf, p + 3, 36); pe_set_byte(buf, p + 4, 8); p = p + 5;
+    pe_set_byte(buf, p, 198); pe_set_byte(buf, p + 1, 4); pe_set_byte(buf, p + 2, 36); pe_set_byte(buf, p + 3, 16); p = p + 4;
+    pe_set_byte(buf, p, 198); pe_set_byte(buf, p + 1, 68); pe_set_byte(buf, p + 2, 36); pe_set_byte(buf, p + 3, 1); pe_set_byte(buf, p + 4, 2); p = p + 5;
+    pe_set_byte(buf, p, 73); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 224); p = p + 3; // mov r8, rsp
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, got_slot);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 196); pe_set_byte(buf, p + 3, 24); p = p + 4;
+    pe_set_byte(buf, p, 195); p = p + 1;
+    int64 l_tail = p;
+    _elf_patch_rel32(buf, j_tail1, l_tail);
+    _elf_patch_rel32(buf, j_tail2, l_tail);
+    _elf_patch_rel32(buf, j_tail3, l_tail);
+    yield _mlnk_jmp_got(buf, p, text_vaddr, text_foff, got_vaddr, got_slot);
+}
+
+process _mlnk_emit_send_recv(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, int64 got_vaddr, int64 got_slot) -> int64 {
+    pe_set_byte(buf, p, 69); pe_set_byte(buf, p + 1, 49); pe_set_byte(buf, p + 2, 192); p = p + 3;
+    pe_set_byte(buf, p, 69); pe_set_byte(buf, p + 1, 49); pe_set_byte(buf, p + 2, 201); p = p + 3;
+    yield _mlnk_jmp_got(buf, p, text_vaddr, text_foff, got_vaddr, got_slot);
+}
+
+process _mlnk_emit_clock_gettime(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, int64 got_vaddr) -> int64 {
+    // Map Linux CLOCK_MONOTONIC(1) -> Darwin CLOCK_MONOTONIC(6); CLOCK_REALTIME(0) stays 0
+    pe_set_byte(buf, p, 131); pe_set_byte(buf, p + 1, 255); pe_set_byte(buf, p + 2, 1); // cmp edi, 1
+    pe_set_byte(buf, p + 3, 117); pe_set_byte(buf, p + 4, 5); // jne +5
+    pe_set_byte(buf, p + 5, 191); _elf_lnk_u32(buf, p + 6, 6); p = p + 10; // mov edi, 6
+    yield _mlnk_jmp_got(buf, p, text_vaddr, text_foff, got_vaddr, 77);
+}
+
+process _mlnk_emit_stat(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, int64 got_vaddr, int64 got_slot) -> int64 {
+    // posix_stat(path=rdi, out24=rsi) -> Darwin _stat(path, &st144)
+    pe_set_byte(buf, p, 83); p = p + 1; // push rbx
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 129); pe_set_byte(buf, p + 2, 236); _elf_lnk_u32(buf, p + 3, 160); p = p + 7; // sub rsp, 160
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 243); p = p + 3; // mov rbx, rsi
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 230); p = p + 3; // mov rsi, rsp
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, got_slot);
+    pe_set_byte(buf, p, 133); pe_set_byte(buf, p + 1, 192);
+    pe_set_byte(buf, p + 2, 15); pe_set_byte(buf, p + 3, 136); int64 j_fail = p + 4; p = p + 8; // test eax, eax; js fail
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 183); pe_set_byte(buf, p + 2, 68); pe_set_byte(buf, p + 3, 36); pe_set_byte(buf, p + 4, 4); p = p + 5; // movzx eax, word [rsp+4]
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 67); pe_set_byte(buf, p + 3, 8); p = p + 4; // mov [rbx+8], rax
+    pe_set_byte(buf, p, 37); _elf_lnk_u32(buf, p + 1, 61440); p = p + 5; // and eax, 0xF000
+    pe_set_byte(buf, p, 61); _elf_lnk_u32(buf, p + 1, 16384); p = p + 5; // cmp eax, 0x4000
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 148); pe_set_byte(buf, p + 2, 192); p = p + 3;
+    pe_set_byte(buf, p, 15); pe_set_byte(buf, p + 1, 182); pe_set_byte(buf, p + 2, 192); p = p + 3;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 3); p = p + 3; // mov [rbx], rax
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 139); pe_set_byte(buf, p + 2, 68); pe_set_byte(buf, p + 3, 36); pe_set_byte(buf, p + 4, 96); p = p + 5; // mov rax, [rsp+96]
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 137); pe_set_byte(buf, p + 2, 67); pe_set_byte(buf, p + 3, 16); p = p + 4; // mov [rbx+16], rax
+    pe_set_byte(buf, p, 49); pe_set_byte(buf, p + 1, 192); p = p + 2;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 129); pe_set_byte(buf, p + 2, 196); _elf_lnk_u32(buf, p + 3, 160); p = p + 7;
+    pe_set_byte(buf, p, 91); pe_set_byte(buf, p + 1, 195); p = p + 2;
+    int64 l_fail = p;
+    _elf_patch_rel32(buf, j_fail, l_fail);
+    pe_set_byte(buf, p, 184); _elf_lnk_u32(buf, p + 1, 0 - 1); p = p + 5;
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 129); pe_set_byte(buf, p + 2, 196); _elf_lnk_u32(buf, p + 3, 160); p = p + 7;
+    pe_set_byte(buf, p, 91); pe_set_byte(buf, p + 1, 195); p = p + 2;
+    yield p;
+}
+
+process _mlnk_emit_readdir(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, int64 got_vaddr, int64 got_slot) -> int64 {
+    // posix_readdir(dirp=rdi) -> _readdir(dirp); if rax!=0 return rax+21 (d_name)
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 236); pe_set_byte(buf, p + 3, 8); p = p + 4;
+    p = _mlnk_call_got(buf, p, text_vaddr, text_foff, got_vaddr, got_slot);
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 133); pe_set_byte(buf, p + 2, 192);
+    pe_set_byte(buf, p + 3, 116); pe_set_byte(buf, p + 4, 4); p = p + 5; // test rax, rax; jz +4
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 192); pe_set_byte(buf, p + 3, 21); p = p + 4; // add rax, 21
+    pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 196); pe_set_byte(buf, p + 3, 8); p = p + 4;
+    pe_set_byte(buf, p, 195); p = p + 1;
+    yield p;
+}
+
 process _mlnk_emit_tick64(int64 buf, int64 p, int64 text_vaddr, int64 text_foff, int64 got_vaddr) -> int64 {
     pe_set_byte(buf, p, 72); pe_set_byte(buf, p + 1, 131); pe_set_byte(buf, p + 2, 236); pe_set_byte(buf, p + 3, 24); p = p + 4;
     pe_set_byte(buf, p, 191); _elf_lnk_u32(buf, p + 1, 6); p = p + 5; // CLOCK_MONOTONIC=6
@@ -2284,6 +2464,30 @@ process macho_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 r
     int64 t_tick64 = tp; tp = _mlnk_emit_tick64(mbuf, tp, text_vaddr, text_foff, got_vaddr);
     int64 t_sleep = tp; tp = _mlnk_emit_sleep(mbuf, tp, text_vaddr, text_foff, got_vaddr);
     int64 t_termproc = tp; tp = _mlnk_emit_termproc(mbuf, tp, text_vaddr, text_foff, got_vaddr);
+    int64 enosys_va = text_vaddr + (t_enosys - text_foff);
+    int64 si = 0;
+    cycle si < 64 { pe_set_u64(mbuf, got_foff + (si * 8), enosys_va); si = si + 1; }
+    pe_set_u64(mbuf, got_foff + (25 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 87);
+    pe_set_u64(mbuf, got_foff + (26 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_emit_sockaddr_call(mbuf, tp, text_vaddr, text_foff, got_vaddr, 88);
+    pe_set_u64(mbuf, got_foff + (27 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 89);
+    pe_set_u64(mbuf, got_foff + (28 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 90);
+    pe_set_u64(mbuf, got_foff + (29 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_emit_sockaddr_call(mbuf, tp, text_vaddr, text_foff, got_vaddr, 91);
+    pe_set_u64(mbuf, got_foff + (30 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_emit_send_recv(mbuf, tp, text_vaddr, text_foff, got_vaddr, 92);
+    pe_set_u64(mbuf, got_foff + (31 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_emit_send_recv(mbuf, tp, text_vaddr, text_foff, got_vaddr, 93);
+    pe_set_u64(mbuf, got_foff + (32 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 68);
+    pe_set_u64(mbuf, got_foff + (50 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_emit_sendto_fixup(mbuf, tp, text_vaddr, text_foff, got_vaddr, 92);
+    pe_set_u64(mbuf, got_foff + (51 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 93);
+    pe_set_u64(mbuf, got_foff + (52 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 94);
+    pe_set_u64(mbuf, got_foff + (53 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 95);
+    pe_set_u64(mbuf, got_foff + (54 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 96);
+    pe_set_u64(mbuf, got_foff + (55 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 97);
+    pe_set_u64(mbuf, got_foff + (56 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 98);
+    pe_set_u64(mbuf, got_foff + (57 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 99);
+    pe_set_u64(mbuf, got_foff + (58 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_emit_clock_gettime(mbuf, tp, text_vaddr, text_foff, got_vaddr);
+    pe_set_u64(mbuf, got_foff + (59 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_emit_stat(mbuf, tp, text_vaddr, text_foff, got_vaddr, 100);
+    pe_set_u64(mbuf, got_foff + (61 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 101);
+    pe_set_u64(mbuf, got_foff + (62 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_emit_readdir(mbuf, tp, text_vaddr, text_foff, got_vaddr, 102);
+    pe_set_u64(mbuf, got_foff + (63 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 103);
     int64 t_cthread = tp;
     _elf_lnk_u32(mbuf, tp, 1096040787); pe_set_byte(mbuf, tp + 4, 85); pe_set_byte(mbuf, tp + 5, 65); pe_set_byte(mbuf, tp + 6, 86); tp = tp + 7;
     pe_set_u64(mbuf, tp, 5320028006875169608); _elf_lnk_u32(mbuf, tp + 8, 2303577481); pe_set_byte(mbuf, tp + 12, 206); pe_set_byte(mbuf, tp + 13, 49); pe_set_byte(mbuf, tp + 14, 255); tp = tp + 15;
@@ -2323,10 +2527,7 @@ process macho_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 r
     _elf_patch_rel32(mbuf, mgec_f2, tp);
     pe_set_byte(mbuf, tp, 49); pe_set_byte(mbuf, tp + 1, 192); pe_set_byte(mbuf, tp + 2, 195); tp = tp + 3;
 
-    // Populate __got slots [0..63]
-    int64 enosys_va = text_vaddr + (t_enosys - text_foff);
-    int64 si = 0;
-    cycle si < 64 { pe_set_u64(mbuf, got_foff + (si * 8), enosys_va); si = si + 1; }
+    // Populate remaining __got slots [0..23, 44..49]
     pe_set_u64(mbuf, got_foff + (0 * 8), text_vaddr + (t_exit - text_foff));
     pe_set_u64(mbuf, got_foff + (1 * 8), text_vaddr + (t_stdh - text_foff));
     pe_set_u64(mbuf, got_foff + (2 * 8), text_vaddr + (t_write - text_foff));
@@ -2410,6 +2611,23 @@ process macho_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 r
     bp = _mlnk_bind_sym(mbuf, bp, 84 * 8, "_pthread_create");
     bp = _mlnk_bind_sym(mbuf, bp, 85 * 8, "_pthread_join");
     bp = _mlnk_bind_sym(mbuf, bp, 86 * 8, "_pthread_detach");
+    bp = _mlnk_bind_sym(mbuf, bp, 87 * 8, "_socket");
+    bp = _mlnk_bind_sym(mbuf, bp, 88 * 8, "_bind");
+    bp = _mlnk_bind_sym(mbuf, bp, 89 * 8, "_listen");
+    bp = _mlnk_bind_sym(mbuf, bp, 90 * 8, "_accept");
+    bp = _mlnk_bind_sym(mbuf, bp, 91 * 8, "_connect");
+    bp = _mlnk_bind_sym(mbuf, bp, 92 * 8, "_sendto");
+    bp = _mlnk_bind_sym(mbuf, bp, 93 * 8, "_recvfrom");
+    bp = _mlnk_bind_sym(mbuf, bp, 94 * 8, "_setsockopt");
+    bp = _mlnk_bind_sym(mbuf, bp, 95 * 8, "_fcntl");
+    bp = _mlnk_bind_sym(mbuf, bp, 96 * 8, "_getcwd");
+    bp = _mlnk_bind_sym(mbuf, bp, 97 * 8, "_rename");
+    bp = _mlnk_bind_sym(mbuf, bp, 98 * 8, "_chmod");
+    bp = _mlnk_bind_sym(mbuf, bp, 99 * 8, "_getentropy");
+    bp = _mlnk_bind_sym(mbuf, bp, 100 * 8, "_stat");
+    bp = _mlnk_bind_sym(mbuf, bp, 101 * 8, "_opendir");
+    bp = _mlnk_bind_sym(mbuf, bp, 102 * 8, "_readdir");
+    bp = _mlnk_bind_sym(mbuf, bp, 103 * 8, "_closedir");
     pe_set_byte(mbuf, bp, 0); bp = bp + 1; // BIND_OPCODE_DONE
     int64 bind_len = bp - bind_foff;
 

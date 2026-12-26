@@ -29,15 +29,23 @@ declare i64 @GetProcAddress(i64, i64)
 declare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64, i64, i64)
 declare i64 @AcquireCredentialsHandleA(i64, i64, i64, i64, i64, i64, i64, i64, i64)
 declare i64 @FreeCredentialsHandle(i64)
+declare i64 @posix_sendto(i64, i64, i64, i64, i64, i64)
+declare i64 @posix_recvfrom(i64, i64, i64, i64, i64, i64)
+declare i64 @posix_setsockopt(i64, i64, i64, i64, i64)
+declare i64 @posix_fcntl(i64, i64, i64)
 
 process _http_enable_nodelay⦅int64 sock⦆ → int64 ⟦
-    int64 h ↦ LoadLibraryA⦅"ws2_32.dll"⦆ ·
-    when h ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
-    int64 pfn ↦ GetProcAddress⦅h ⸴ "setsockopt"⦆ ·
-    when pfn ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
     int64 opt_buf ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
     when opt_buf ≡ 0 ⟦ yield 0 ⊖ 3 · ⟧
     pe_set_u64⦅opt_buf ⸴ 0 ⸴ 1⦆ ·
+    int64 h ↦ LoadLibraryA⦅"ws2_32.dll"⦆ ·
+    when h ≡ 0 ⟦
+        int64 prc ↦ posix_setsockopt⦅sock ⸴ 6 ⸴ 1 ⸴ opt_buf ⸴ 4⦆ ·
+        VirtualFree⦅opt_buf ⸴ 0 ⸴ 32768⦆ ·
+        yield prc ·
+    ⟧
+    int64 pfn ↦ GetProcAddress⦅h ⸴ "setsockopt"⦆ ·
+    when pfn ≡ 0 ⟦ VirtualFree⦅opt_buf ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 2 · ⟧
     int64 rc ↦ call_ptr⦅pfn ⸴ sock ⸴ 6 ⸴ 1 ⸴ opt_buf ⸴ 4 ⸴ 0 ⸴ 0 ⸴ 0⦆ ·
     VirtualFree⦅opt_buf ⸴ 0 ⸴ 32768⦆ ·
     yield rc ·
@@ -640,4 +648,225 @@ process http_schannel_tls_probe() -> int64 {
     VirtualFree(ts, 0, 32768);
     when rc == 0 { yield 1; }
     yield 0;
+}
+
+// ============================================================================
+// Unified 3-OS Networking API (Win64 Winsock2 + Linux/macOS BSD Sockets)
+// ============================================================================
+
+process net_init() -> int64 {
+    int64 h = LoadLibraryA("ws2_32.dll");
+    when h == 0 { yield 0; }
+    int64 wsa = VirtualAlloc(0, 512, 12288, 4);
+    when wsa == 0 { yield -1; }
+    int64 rc = WSAStartup(514, wsa);
+    VirtualFree(wsa, 0, 32768);
+    yield rc;
+}
+
+process net_cleanup() -> int64 {
+    int64 h = LoadLibraryA("ws2_32.dll");
+    when h == 0 { yield 0; }
+    yield WSACleanup();
+}
+
+process net_tcp_socket() -> int64 {
+    yield socket(2, 1, 0);
+}
+
+process net_udp_socket() -> int64 {
+    yield socket(2, 2, 0);
+}
+
+process net_close(int64 sock) -> int64 {
+    when sock < 0 { yield -1; }
+    yield closesocket(sock);
+}
+
+process net_set_timeout_ms(int64 sock, int64 ms) -> int64 {
+    when sock < 0 || ms < 0 { yield -1; }
+    int64 buf = VirtualAlloc(0, 32, 12288, 4);
+    when buf == 0 { yield -1; }
+    int64 h = LoadLibraryA("ws2_32.dll");
+    when h != 0 {
+        int64 pfn = GetProcAddress(h, "setsockopt");
+        int64 rc = -1;
+        when pfn != 0 {
+            pe_set_u32(buf, 0, ms);
+            rc = call_ptr(pfn, sock, 65535, 4102, buf, 4, 0, 0, 0);
+            call_ptr(pfn, sock, 65535, 4101, buf, 4, 0, 0, 0);
+        }
+        VirtualFree(buf, 0, 32768);
+        yield rc;
+    }
+    // POSIX timeval {tv_sec, tv_usec}
+    pe_set_u64(buf, 0, ms / 1000);
+    pe_set_u64(buf, 8, (ms % 1000) * 1000);
+    // Try Linux (SOL_SOCKET=1, SO_RCVTIMEO=20, SO_SNDTIMEO=21) then macOS (SOL_SOCKET=65535, SO_SNDTIMEO=4101, SO_RCVTIMEO=4102)
+    int64 rc = posix_setsockopt(sock, 1, 20, buf, 16);
+    when rc == 0 {
+        posix_setsockopt(sock, 1, 21, buf, 16);
+    } otherwise {
+        rc = posix_setsockopt(sock, 65535, 4102, buf, 16);
+        posix_setsockopt(sock, 65535, 4101, buf, 16);
+    }
+    VirtualFree(buf, 0, 32768);
+    yield rc;
+}
+
+process net_set_nonblocking(int64 sock, int64 nonblock) -> int64 {
+    when sock < 0 { yield -1; }
+    int64 h = LoadLibraryA("ws2_32.dll");
+    when h != 0 {
+        int64 pfn = GetProcAddress(h, "ioctlsocket");
+        when pfn == 0 { yield -1; }
+        int64 buf = VirtualAlloc(0, 16, 12288, 4);
+        when buf == 0 { yield -1; }
+        pe_set_u32(buf, 0, nonblock);
+        // FIONBIO = 0x8004667E
+        int64 rc = call_ptr(pfn, sock, 0 - 2147195266, buf, 0, 0, 0, 0, 0);
+        VirtualFree(buf, 0, 32768);
+        yield rc;
+    }
+    int64 flags = posix_fcntl(sock, 3, 0); // F_GETFL=3
+    when flags < 0 { yield -1; }
+    // Try O_NONBLOCK=2048 (Linux) or 4 (macOS) via F_SETFL=4
+    int64 new_fl = flags;
+    when nonblock != 0 { new_fl = flags | 4; }
+    otherwise { new_fl = flags & (0 - 5); }
+    int64 rc = posix_fcntl(sock, 4, new_fl);
+    when rc < 0 && nonblock != 0 {
+        rc = posix_fcntl(sock, 4, flags | 2048);
+    }
+    yield rc;
+}
+
+process net_udp_sendto_ipv4(int64 sock, int64 ip4_le, int64 port, int64 buf, int64 len) -> int64 {
+    when sock < 0 || buf == 0 || len < 0 { yield -1; }
+    int64 sa = VirtualAlloc(0, 32, 12288, 4);
+    when sa == 0 { yield -1; }
+    http_fill_sockaddr_ipv4(sa, port, ip4_le & 255, (ip4_le >> 8) & 255, (ip4_le >> 16) & 255, (ip4_le >> 24) & 255);
+    int64 h = LoadLibraryA("ws2_32.dll");
+    int64 rc = -1;
+    when h != 0 {
+        int64 pfn = GetProcAddress(h, "sendto");
+        when pfn != 0 { rc = call_ptr(pfn, sock, buf, len, 0, sa, 16, 0, 0); }
+    } otherwise {
+        rc = posix_sendto(sock, buf, len, 0, sa, 16);
+    }
+    VirtualFree(sa, 0, 32768);
+    yield rc;
+}
+
+process net_udp_recvfrom(int64 sock, int64 buf, int64 cap) -> int64 {
+    when sock < 0 || buf == 0 || cap <= 0 { yield -1; }
+    int64 sa = VirtualAlloc(0, 32, 12288, 4);
+    when sa == 0 { yield -1; }
+    pe_set_u32(sa + 16, 0, 16);
+    int64 h = LoadLibraryA("ws2_32.dll");
+    int64 rc = -1;
+    when h != 0 {
+        int64 pfn = GetProcAddress(h, "recvfrom");
+        when pfn != 0 { rc = call_ptr(pfn, sock, buf, cap, 0, sa, sa + 16, 0, 0); }
+    } otherwise {
+        rc = posix_recvfrom(sock, buf, cap, 0, sa, sa + 16);
+    }
+    VirtualFree(sa, 0, 32768);
+    yield rc;
+}
+
+// Parse dotted-quad IPv4 ("127.0.0.1") or "localhost" into 32-bit little-endian IPv4 word; returns 0 on success, -1 on failure
+process net_parse_ipv4(text host, int64 out_ip4) -> int64 {
+    when to_i64(host) == 0 || out_ip4 == 0 { yield -1; }
+    // Check "localhost"
+    when pe_get_byte(host, 0) == 108 && pe_get_byte(host, 1) == 111 && pe_get_byte(host, 2) == 99 && pe_get_byte(host, 3) == 97 && pe_get_byte(host, 4) == 108 && pe_get_byte(host, 5) == 104 && pe_get_byte(host, 6) == 111 && pe_get_byte(host, 7) == 115 && pe_get_byte(host, 8) == 116 && pe_get_byte(host, 9) == 0 {
+        pe_set_u32(out_ip4, 0, 16777343); // 127.0.0.1 in network byte order (0x0100007F)
+        yield 0;
+    }
+    int64 p = 0;
+    int64 oct = 0;
+    int64 ip = 0;
+    cycle oct < 4 {
+        int64 val = 0;
+        int64 digits = 0;
+        int64 ch = pe_get_byte(host, p);
+        cycle ch >= 48 && ch <= 57 {
+            val = (val * 10) + (ch - 48);
+            digits = digits + 1;
+            when val > 255 { yield -1; }
+            p = p + 1;
+            ch = pe_get_byte(host, p);
+        }
+        when digits == 0 { yield -1; }
+        ip = ip | (val << (oct * 8));
+        when oct < 3 {
+            when ch != 46 { yield -1; }
+            p = p + 1;
+        } otherwise {
+            when ch != 0 { yield -1; }
+        }
+        oct = oct + 1;
+    }
+    pe_set_u32(out_ip4, 0, ip);
+    yield 0;
+}
+
+process http_build_request_into(int64 dst, text method, text host, text path, text content_type, int64 body_ptr, int64 body_len, int64 keep_alive) -> int64 {
+    int64 p = _http_append_cstr(dst, 0, method);
+    pe_set_byte(dst, p, 32); p = p + 1;
+    p = _http_append_cstr(dst, p, path);
+    p = _http_append_cstr(dst, p, " HTTP/1.1\r\nHost: ");
+    p = _http_append_cstr(dst, p, host);
+    when keep_alive != 0 { p = _http_append_cstr(dst, p, "\r\nConnection: keep-alive\r\n"); }
+    otherwise { p = _http_append_cstr(dst, p, "\r\nConnection: close\r\n"); }
+    when body_len > 0 && to_i64(content_type) != 0 {
+        p = _http_append_cstr(dst, p, "Content-Type: ");
+        p = _http_append_cstr(dst, p, content_type);
+        p = _http_append_cstr(dst, p, "\r\nContent-Length: ");
+        p = _http_append_i64(dst, p, body_len);
+        p = _http_append_cstr(dst, p, "\r\n\r\n");
+        int64 i = 0;
+        cycle i < body_len {
+            pe_set_byte(dst, p + i, pe_get_byte(body_ptr, i));
+            i = i + 1;
+        }
+        p = p + body_len;
+    } otherwise {
+        p = _http_append_cstr(dst, p, "\r\n");
+    }
+    pe_set_byte(dst, p, 0);
+    yield p;
+}
+
+process http_client_get_ipv4(int64 ip4_le, int64 port, text host, text path, int64 out_buf, int64 out_cap) -> int64 {
+    when out_buf == 0 || out_cap <= 0 { yield -1; }
+    int64 s = net_tcp_socket();
+    when s < 0 { yield -1; }
+    net_set_timeout_ms(s, 5000);
+    int64 sa = VirtualAlloc(0, 32, 12288, 4);
+    int64 req = VirtualAlloc(0, 2048, 12288, 4);
+    when sa == 0 || req == 0 {
+        when sa != 0 { VirtualFree(sa, 0, 32768); }
+        when req != 0 { VirtualFree(req, 0, 32768); }
+        net_close(s);
+        yield -1;
+    }
+    http_fill_sockaddr_ipv4(sa, port, ip4_le & 255, (ip4_le >> 8) & 255, (ip4_le >> 16) & 255, (ip4_le >> 24) & 255);
+    int64 crc = connect(s, sa, 16);
+    VirtualFree(sa, 0, 32768);
+    when crc != 0 {
+        VirtualFree(req, 0, 32768);
+        net_close(s);
+        yield -1;
+    }
+    int64 rlen = http_build_request_into(req, "GET", host, path, "", 0, 0, 0);
+    int64 sent = http_send_all(s, req, rlen);
+    VirtualFree(req, 0, 32768);
+    when sent != rlen {
+        net_close(s);
+        yield -1;
+    }
+    int64 recvd = http_recv_message(s, out_buf, out_cap);
+    net_close(s);
+    yield recvd;
 }

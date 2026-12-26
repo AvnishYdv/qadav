@@ -16,6 +16,14 @@ declare i64 @VirtualFree(i64, i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
 declare i64 @pe_get_u64(i64, i64)
+declare i64 @posix_getcwd(i64, i64)
+declare i64 @posix_rename(i64, i64)
+declare i64 @posix_chmod(i64, i64)
+declare i64 @posix_stat(i64, i64)
+declare i64 @posix_getdents(i64, i64, i64)
+declare i64 @posix_opendir(i64)
+declare i64 @posix_readdir(i64)
+declare i64 @posix_closedir(i64)
 
 process _fs_get_size_64⦅int64 h⦆ → int64 ⟦
     int64 k32 ↦ LoadLibraryA⦅"kernel32.dll"⦆ ·
@@ -347,13 +355,19 @@ process _fs_cstr_len⦅text s⦆ → int64 ⟦
 ⟧
 
 process fs_getcwd⦅⦆ → text ⟦
+    int64 buf ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
+    when buf ≡ 0 ⟦ yield "" · ⟧
     int64 k32 ↦ LoadLibraryA⦅"kernel32.dll"⦆ ·
-    when k32 ≡ 0 ⟦ yield "" · ⟧
+    when k32 ≡ 0 ⟦
+        int64 prc ↦ posix_getcwd⦅buf ⸴ 4095⦆ ·
+        when prc ≼ 0 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · yield "" · ⟧
+        pe_set_byte⦅buf ⸴ 4095 ⸴ 0⦆ ·
+        yield ptr_to_text⦅to_raw_ptr⦅buf⦆⦆ ·
+    ⟧
     int64 fn_gd ↦ GetProcAddress⦅k32 ⸴ "GetCurrentDirectoryA"⦆ ·
     int64 fn_fl ↦ GetProcAddress⦅k32 ⸴ "FreeLibrary"⦆ ·
-    int64 buf ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
-    when fn_gd ≡ 0 ∨ buf ≡ 0 ⟦
-        when buf ≠ 0 ⟦ VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ · ⟧
+    when fn_gd ≡ 0 ⟦
+        VirtualFree⦅buf ⸴ 0 ⸴ 32768⦆ ·
         when fn_fl ≠ 0 ⟦ call_ptr⦅fn_fl ⸴ k32 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ · ⟧
         yield "" ·
     ⟧
@@ -367,10 +381,96 @@ process fs_getcwd⦅⦆ → text ⟦
     yield ptr_to_text⦅to_raw_ptr⦅buf⦆⦆ ·
 ⟧
 
+process _fs_posix_env_find⦅int64 tbl ⸴ text name ⸴ int64 nlen⦆ → int64 ⟦
+    int64 off ↦ 0 ·
+    cycle off ≺ 16384 ⟦
+        int64 b0 ↦ pe_get_byte⦅tbl ⸴ off⦆ ·
+        when b0 ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        int64 eq ↦ 1 ·
+        int64 i ↦ 0 ·
+        cycle i ≺ nlen ⟦
+            when pe_get_byte⦅tbl ⸴ off ⊕ i⦆ ≠ pe_get_byte⦅name ⸴ i⦆ ⟦ eq ← 0 · break · ⟧
+            i ← i ⊕ 1 ·
+        ⟧
+        when eq ≡ 1 ∧ pe_get_byte⦅tbl ⸴ off ⊕ nlen⦆ ≡ 61 ⟦
+            yield off ·
+        ⟧
+        cycle pe_get_byte⦅tbl ⸴ off⦆ ≠ 0 ⟦ off ← off ⊕ 1 · ⟧
+        off ← off ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 1 ·
+⟧
+
 process fs_getenv⦅text name⦆ → text ⟦
     when _fs_invalid_path⦅name⦆ ≠ 0 ⟦ yield "" · ⟧
     int64 k32 ↦ LoadLibraryA⦅"kernel32.dll"⦆ ·
-    when k32 ≡ 0 ⟦ yield "" · ⟧
+    when k32 ≡ 0 ⟦
+        int64 nlen ↦ _fs_cstr_len⦅name⦆ ·
+        int64 pfd ↦ fs_open⦅"/tmp/.qadav_env" ⸴ 0⦆ ·
+        when pfd ≽ 0 ⟦
+            int64 tbl ↦ VirtualAlloc⦅0 ⸴ 16384 ⸴ 12288 ⸴ 4⦆ ·
+            when tbl ≠ 0 ⟦
+                int64 trd ↦ fs_read⦅pfd ⸴ tbl ⸴ 16380⦆ ·
+                fs_close⦅pfd⦆ ·
+                when trd ≻ 0 ⟦
+                    int64 foff ↦ _fs_posix_env_find⦅tbl ⸴ name ⸴ nlen⦆ ·
+                    when foff ≽ 0 ⟦
+                        int64 voff ↦ foff ⊕ nlen ⊕ 1 ·
+                        int64 vlen ↦ 0 ·
+                        cycle pe_get_byte⦅tbl ⸴ voff ⊕ vlen⦆ ≠ 0 ⟦ vlen ← vlen ⊕ 1 · ⟧
+                        int64 out ↦ VirtualAlloc⦅0 ⸴ vlen ⊕ 8 ⸴ 12288 ⸴ 4⦆ ·
+                        when out ≠ 0 ⟦
+                            int64 k ↦ 0 ·
+                            cycle k ≺ vlen ⟦ pe_set_byte⦅out ⸴ k ⸴ pe_get_byte⦅tbl ⸴ voff ⊕ k⦆⦆ · k ← k ⊕ 1 · ⟧
+                            pe_set_byte⦅out ⸴ vlen ⸴ 0⦆ ·
+                            VirtualFree⦅tbl ⸴ 0 ⸴ 32768⦆ ·
+                            yield ptr_to_text⦅to_raw_ptr⦅out⦆⦆ ·
+                        ⟧
+                    ⟧
+                ⟧
+                VirtualFree⦅tbl ⸴ 0 ⸴ 32768⦆ ·
+            ⟧ otherwise ⟦ fs_close⦅pfd⦆ · ⟧
+        ⟧
+        // Fallback: /proc/self/environ on Linux
+        int64 efd ↦ fs_open⦅"/proc/self/environ" ⸴ 0⦆ ·
+        when efd ≽ 0 ⟦
+            int64 ebuf ↦ VirtualAlloc⦅0 ⸴ 32768 ⸴ 12288 ⸴ 4⦆ ·
+            when ebuf ≠ 0 ⟦
+                int64 erd ↦ fs_read⦅efd ⸴ ebuf ⸴ 32766⦆ ·
+                fs_close⦅efd⦆ ·
+                when erd ≻ 0 ⟦
+                    pe_set_byte⦅ebuf ⸴ erd ⸴ 0⦆ ·
+                    pe_set_byte⦅ebuf ⸴ erd ⊕ 1 ⸴ 0⦆ ·
+                    int64 p ↦ 0 ·
+                    cycle p ≺ erd ⟦
+                        int64 is_eq ↦ 1 ·
+                        int64 j ↦ 0 ·
+                        cycle j ≺ nlen ⟦
+                            when pe_get_byte⦅ebuf ⸴ p ⊕ j⦆ ≠ pe_get_byte⦅name ⸴ j⦆ ⟦ is_eq ← 0 · break · ⟧
+                            j ← j ⊕ 1 ·
+                        ⟧
+                        when is_eq ≡ 1 ∧ pe_get_byte⦅ebuf ⸴ p ⊕ nlen⦆ ≡ 61 ⟦
+                            int64 vs ↦ p ⊕ nlen ⊕ 1 ·
+                            int64 vl ↦ 0 ·
+                            cycle vs ⊕ vl ≺ erd ∧ pe_get_byte⦅ebuf ⸴ vs ⊕ vl⦆ ≠ 0 ⟦ vl ← vl ⊕ 1 · ⟧
+                            int64 vout ↦ VirtualAlloc⦅0 ⸴ vl ⊕ 8 ⸴ 12288 ⸴ 4⦆ ·
+                            when vout ≠ 0 ⟦
+                                int64 vi ↦ 0 ·
+                                cycle vi ≺ vl ⟦ pe_set_byte⦅vout ⸴ vi ⸴ pe_get_byte⦅ebuf ⸴ vs ⊕ vi⦆⦆ · vi ← vi ⊕ 1 · ⟧
+                                pe_set_byte⦅vout ⸴ vl ⸴ 0⦆ ·
+                                VirtualFree⦅ebuf ⸴ 0 ⸴ 32768⦆ ·
+                                yield ptr_to_text⦅to_raw_ptr⦅vout⦆⦆ ·
+                            ⟧
+                        ⟧
+                        cycle p ≺ erd ∧ pe_get_byte⦅ebuf ⸴ p⦆ ≠ 0 ⟦ p ← p ⊕ 1 · ⟧
+                        p ← p ⊕ 1 ·
+                    ⟧
+                ⟧
+                VirtualFree⦅ebuf ⸴ 0 ⸴ 32768⦆ ·
+            ⟧ otherwise ⟦ fs_close⦅efd⦆ · ⟧
+        ⟧
+        yield "" ·
+    ⟧
     int64 fn_ge ↦ GetProcAddress⦅k32 ⸴ "GetEnvironmentVariableA"⦆ ·
     int64 fn_fl ↦ GetProcAddress⦅k32 ⸴ "FreeLibrary"⦆ ·
     int64 buf ↦ VirtualAlloc⦅0 ⸴ 32768 ⸴ 12288 ⸴ 4⦆ ·
@@ -392,7 +492,43 @@ process fs_getenv⦅text name⦆ → text ⟦
 process fs_setenv⦅text name ⸴ text val⦆ → int64 ⟦
     when _fs_invalid_path⦅name⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 k32 ↦ LoadLibraryA⦅"kernel32.dll"⦆ ·
-    when k32 ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when k32 ≡ 0 ⟦
+        int64 tbl ↦ VirtualAlloc⦅0 ⸴ 16384 ⸴ 12288 ⸴ 4⦆ ·
+        when tbl ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        int64 cur_len ↦ 0 ·
+        int64 rfd ↦ fs_open⦅"/tmp/.qadav_env" ⸴ 0⦆ ·
+        when rfd ≽ 0 ⟦
+            cur_len ← fs_read⦅rfd ⸴ tbl ⸴ 16380⦆ ·
+            fs_close⦅rfd⦆ ·
+            when cur_len ≺ 0 ⟦ cur_len ← 0 · ⟧
+        ⟧
+        int64 nlen ↦ _fs_cstr_len⦅name⦆ ·
+        int64 vlen ↦ _fs_cstr_len⦅val⦆ ·
+        int64 old_off ↦ _fs_posix_env_find⦅tbl ⸴ name ⸴ nlen⦆ ·
+        when old_off ≽ 0 ⟦ pe_set_byte⦅tbl ⸴ old_off ⸴ 1⦆ · ⟧
+        int64 end_off ↦ 0 ·
+        cycle end_off ≺ 16380 ∧ pe_get_byte⦅tbl ⸴ end_off⦆ ≠ 0 ⟦
+            cycle end_off ≺ 16380 ∧ pe_get_byte⦅tbl ⸴ end_off⦆ ≠ 0 ⟦ end_off ← end_off ⊕ 1 · ⟧
+            end_off ← end_off ⊕ 1 ·
+        ⟧
+        when end_off ⊕ nlen ⊕ vlen ⊕ 4 ≽ 16384 ⟦ VirtualFree⦅tbl ⸴ 0 ⸴ 32768⦆ · yield 0 ⊖ 1 · ⟧
+        int64 i ↦ 0 ·
+        cycle i ≺ nlen ⟦ pe_set_byte⦅tbl ⸴ end_off ⊕ i ⸴ pe_get_byte⦅name ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+        pe_set_byte⦅tbl ⸴ end_off ⊕ nlen ⸴ 61⦆ ·
+        i ← 0 ·
+        cycle i ≺ vlen ⟦ pe_set_byte⦅tbl ⸴ end_off ⊕ nlen ⊕ 1 ⊕ i ⸴ pe_get_byte⦅val ⸴ i⦆⦆ · i ← i ⊕ 1 · ⟧
+        pe_set_byte⦅tbl ⸴ end_off ⊕ nlen ⊕ 1 ⊕ vlen ⸴ 0⦆ ·
+        pe_set_byte⦅tbl ⸴ end_off ⊕ nlen ⊕ 1 ⊕ vlen ⊕ 1 ⸴ 0⦆ ·
+        int64 wfd ↦ fs_open⦅"/tmp/.qadav_env" ⸴ 1⦆ ·
+        int64 wrc ↦ 0 ⊖ 1 ·
+        when wfd ≽ 0 ⟦
+            wrc ← fs_write⦅wfd ⸴ tbl ⸴ end_off ⊕ nlen ⊕ 1 ⊕ vlen ⊕ 2⦆ ·
+            fs_close⦅wfd⦆ ·
+        ⟧
+        VirtualFree⦅tbl ⸴ 0 ⸴ 32768⦆ ·
+        when wrc ≺ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        yield 0 ·
+    ⟧
     int64 fn_se ↦ GetProcAddress⦅k32 ⸴ "SetEnvironmentVariableA"⦆ ·
     int64 fn_fl ↦ GetProcAddress⦅k32 ⸴ "FreeLibrary"⦆ ·
     int64 ok ↦ 0 ·
@@ -407,7 +543,15 @@ process fs_setenv⦅text name ⸴ text val⦆ → int64 ⟦
 process fs_is_dir⦅text path⦆ → int64 ⟦
     when _fs_invalid_path⦅path⦆ ≠ 0 ⟦ yield 0 · ⟧
     int64 k32 ↦ LoadLibraryA⦅"kernel32.dll"⦆ ·
-    when k32 ≡ 0 ⟦ yield 0 · ⟧
+    when k32 ≡ 0 ⟦
+        int64 st ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+        when st ≡ 0 ⟦ yield 0 · ⟧
+        int64 rc ↦ posix_stat⦅to_i64⦅path⦆ ⸴ st⦆ ·
+        int64 d ↦ 0 ·
+        when rc ≡ 0 ⟦ d ← pe_get_u64⦅st ⸴ 0⦆ · ⟧
+        VirtualFree⦅st ⸴ 0 ⸴ 32768⦆ ·
+        yield d ·
+    ⟧
     int64 fn_ga ↦ GetProcAddress⦅k32 ⸴ "GetFileAttributesA"⦆ ·
     int64 fn_fl ↦ GetProcAddress⦅k32 ⸴ "FreeLibrary"⦆ ·
     int64 attr ↦ 0 ⊖ 1 ·
@@ -418,10 +562,38 @@ process fs_is_dir⦅text path⦆ → int64 ⟦
     yield 0 ·
 ⟧
 
+process fs_stat_size⦅text path⦆ → int64 ⟦
+    when _fs_invalid_path⦅path⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 k32 ↦ LoadLibraryA⦅"kernel32.dll"⦆ ·
+    when k32 ≡ 0 ⟦
+        int64 st ↦ VirtualAlloc⦅0 ⸴ 32 ⸴ 12288 ⸴ 4⦆ ·
+        when st ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+        int64 rc ↦ posix_stat⦅to_i64⦅path⦆ ⸴ st⦆ ·
+        int64 sz ↦ 0 ⊖ 1 ·
+        when rc ≡ 0 ⟦ sz ← pe_get_u64⦅st ⸴ 16⦆ · ⟧
+        VirtualFree⦅st ⸴ 0 ⸴ 32768⦆ ·
+        yield sz ·
+    ⟧
+    yield fs_size⦅path⦆ ·
+⟧
+
+process fs_chmod⦅text path ⸴ int64 mode⦆ → int64 ⟦
+    when _fs_invalid_path⦅path⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 k32 ↦ LoadLibraryA⦅"kernel32.dll"⦆ ·
+    when k32 ≡ 0 ⟦
+        when posix_chmod⦅to_i64⦅path⦆ ⸴ mode⦆ ≡ 0 ⟦ yield 0 · ⟧
+        yield 0 ⊖ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
 process fs_rename⦅text old_path ⸴ text new_path⦆ → int64 ⟦
     when _fs_invalid_path⦅old_path⦆ ≠ 0 ∨ _fs_invalid_path⦅new_path⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 k32 ↦ LoadLibraryA⦅"kernel32.dll"⦆ ·
-    when k32 ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when k32 ≡ 0 ⟦
+        when posix_rename⦅to_i64⦅old_path⦆ ⸴ to_i64⦅new_path⦆⦆ ≡ 0 ⟦ yield 0 · ⟧
+        yield 0 ⊖ 1 ·
+    ⟧
     int64 fn_mv ↦ GetProcAddress⦅k32 ⸴ "MoveFileExA"⦆ ·
     int64 fn_fl ↦ GetProcAddress⦅k32 ⸴ "FreeLibrary"⦆ ·
     int64 ok ↦ 0 ·
@@ -437,7 +609,75 @@ process fs_rename⦅text old_path ⸴ text new_path⦆ → int64 ⟦
 process fs_list_dir⦅text dir_path⦆ → text ⟦
     when _fs_invalid_path⦅dir_path⦆ ≠ 0 ⟦ yield "" · ⟧
     int64 k32 ↦ LoadLibraryA⦅"kernel32.dll"⦆ ·
-    when k32 ≡ 0 ⟦ yield "" · ⟧
+    when k32 ≡ 0 ⟦
+        int64 out_cap ↦ 65536 ·
+        int64 out ↦ VirtualAlloc⦅0 ⸴ out_cap ⸴ 12288 ⸴ 4⦆ ·
+        when out ≡ 0 ⟦ yield "" · ⟧
+        int64 out_len ↦ 0 ·
+        // Try macOS opendir/readdir/closedir first
+        int64 dirp ↦ posix_opendir⦅to_i64⦅dir_path⦆⦆ ·
+        when dirp ≠ 0 ∧ dirp ≠ (0 ⊖ 38) ⟦
+            int64 namep ↦ posix_readdir⦅dirp⦆ ·
+            cycle namep ≠ 0 ⟦
+                int64 b0 ↦ pe_get_byte⦅namep ⸴ 0⦆ ·
+                int64 b1 ↦ pe_get_byte⦅namep ⸴ 1⦆ ·
+                int64 b2 ↦ pe_get_byte⦅namep ⸴ 2⦆ ·
+                int64 skip ↦ 0 ·
+                when b0 ≡ 46 ∧ b1 ≡ 0 ⟦ skip ← 1 · ⟧
+                when b0 ≡ 46 ∧ b1 ≡ 46 ∧ b2 ≡ 0 ⟦ skip ← 1 · ⟧
+                when skip ≡ 0 ⟦
+                    int64 k ↦ 0 ·
+                    cycle pe_get_byte⦅namep ⸴ k⦆ ≠ 0 ∧ out_len ⊕ 2 ≺ out_cap ⟦
+                        pe_set_byte⦅out ⸴ out_len ⸴ pe_get_byte⦅namep ⸴ k⦆⦆ ·
+                        out_len ← out_len ⊕ 1 ·
+                        k ← k ⊕ 1 ·
+                    ⟧
+                    when out_len ⊕ 1 ≺ out_cap ⟦ pe_set_byte⦅out ⸴ out_len ⸴ 10⦆ · out_len ← out_len ⊕ 1 · ⟧
+                ⟧
+                namep ← posix_readdir⦅dirp⦆ ·
+            ⟧
+            posix_closedir⦅dirp⦆ ·
+            pe_set_byte⦅out ⸴ out_len ⸴ 0⦆ ·
+            yield ptr_to_text⦅to_raw_ptr⦅out⦆⦆ ·
+        ⟧
+        // Linux: open(dir_path, O_RDONLY) via CreateFileA + getdents64
+        int64 dfd ↦ CreateFileA⦅to_i64⦅dir_path⦆ ⸴ 0 ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
+        when dfd ≽ 0 ⟦
+            int64 dbuf ↦ VirtualAlloc⦅0 ⸴ 4096 ⸴ 12288 ⸴ 4⦆ ·
+            when dbuf ≠ 0 ⟦
+                int64 nread ↦ posix_getdents⦅dfd ⸴ dbuf ⸴ 4096⦆ ·
+                cycle nread ≻ 0 ⟦
+                    int64 pos ↦ 0 ·
+                    cycle pos ≺ nread ⟦
+                        int64 reclen ↦ pe_get_byte⦅dbuf ⸴ pos ⊕ 16⦆ ⊕ (pe_get_byte⦅dbuf ⸴ pos ⊕ 17⦆ << 8) ·
+                        when reclen ≼ 0 ⟦ break · ⟧
+                        int64 np ↦ dbuf ⊕ pos ⊕ 19 ·
+                        int64 b0 ↦ pe_get_byte⦅np ⸴ 0⦆ ·
+                        int64 b1 ↦ pe_get_byte⦅np ⸴ 1⦆ ·
+                        int64 b2 ↦ pe_get_byte⦅np ⸴ 2⦆ ·
+                        int64 skip ↦ 0 ·
+                        when b0 ≡ 46 ∧ b1 ≡ 0 ⟦ skip ← 1 · ⟧
+                        when b0 ≡ 46 ∧ b1 ≡ 46 ∧ b2 ≡ 0 ⟦ skip ← 1 · ⟧
+                        when skip ≡ 0 ⟦
+                            int64 k ↦ 0 ·
+                            cycle pe_get_byte⦅np ⸴ k⦆ ≠ 0 ∧ out_len ⊕ 2 ≺ out_cap ⟦
+                                pe_set_byte⦅out ⸴ out_len ⸴ pe_get_byte⦅np ⸴ k⦆⦆ ·
+                                out_len ← out_len ⊕ 1 ·
+                                k ← k ⊕ 1 ·
+                            ⟧
+                            when out_len ⊕ 1 ≺ out_cap ⟦ pe_set_byte⦅out ⸴ out_len ⸴ 10⦆ · out_len ← out_len ⊕ 1 · ⟧
+                        ⟧
+                        pos ← pos ⊕ reclen ·
+                    ⟧
+                    nread ← posix_getdents⦅dfd ⸴ dbuf ⸴ 4096⦆ ·
+                ⟧
+                VirtualFree⦅dbuf ⸴ 0 ⸴ 32768⦆ ·
+            ⟧
+            CloseHandle⦅dfd⦆ ·
+        ⟧
+        pe_set_byte⦅out ⸴ out_len ⸴ 0⦆ ·
+        yield ptr_to_text⦅to_raw_ptr⦅out⦆⦆ ·
+    ⟧
     int64 fn_ff ↦ GetProcAddress⦅k32 ⸴ "FindFirstFileA"⦆ ·
     int64 fn_fn ↦ GetProcAddress⦅k32 ⸴ "FindNextFileA"⦆ ·
     int64 fn_fc ↦ GetProcAddress⦅k32 ⸴ "FindClose"⦆ ·
