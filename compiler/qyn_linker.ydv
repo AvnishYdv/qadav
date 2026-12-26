@@ -1705,19 +1705,18 @@ process elf_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 rod
     pe_set_u64(elf_buf, rela_foff, dyn_got_vaddr); pe_set_u64(elf_buf, rela_foff + 8, (1 << 32) | 6);
     pe_set_u64(elf_buf, rela_foff + 24, dyn_got_vaddr + 8); pe_set_u64(elf_buf, rela_foff + 32, (2 << 32) | 6);
 
-    // .dynamic (11 entries * 16 = 176 bytes)
+    // .dynamic (10 entries * 16 = 160 bytes)
     pe_set_u64(elf_buf, dynamic_foff, 1); pe_set_u64(elf_buf, dynamic_foff + 8, 1);           // DT_NEEDED libc.so.6
-    pe_set_u64(elf_buf, dynamic_foff + 16, 1); pe_set_u64(elf_buf, dynamic_foff + 24, 11);       // DT_NEEDED libdl.so.2
-    pe_set_u64(elf_buf, dynamic_foff + 32, 4); pe_set_u64(elf_buf, dynamic_foff + 40, hash_va);  // DT_HASH
-    pe_set_u64(elf_buf, dynamic_foff + 48, 5); pe_set_u64(elf_buf, dynamic_foff + 56, dynstr_va);// DT_STRTAB
-    pe_set_u64(elf_buf, dynamic_foff + 64, 6); pe_set_u64(elf_buf, dynamic_foff + 72, dynsym_va);// DT_SYMTAB
-    pe_set_u64(elf_buf, dynamic_foff + 80, 7); pe_set_u64(elf_buf, dynamic_foff + 88, rela_va);  // DT_RELA
-    pe_set_u64(elf_buf, dynamic_foff + 96, 8); pe_set_u64(elf_buf, dynamic_foff + 104, 48);      // DT_RELASZ
-    pe_set_u64(elf_buf, dynamic_foff + 112, 9); pe_set_u64(elf_buf, dynamic_foff + 120, 24);     // DT_RELAENT
-    pe_set_u64(elf_buf, dynamic_foff + 128, 10); pe_set_u64(elf_buf, dynamic_foff + 136, 36);    // DT_STRSZ
-    pe_set_u64(elf_buf, dynamic_foff + 144, 11); pe_set_u64(elf_buf, dynamic_foff + 152, 24);    // DT_SYMENT
+    pe_set_u64(elf_buf, dynamic_foff + 16, 4); pe_set_u64(elf_buf, dynamic_foff + 24, hash_va);  // DT_HASH
+    pe_set_u64(elf_buf, dynamic_foff + 32, 5); pe_set_u64(elf_buf, dynamic_foff + 40, dynstr_va);// DT_STRTAB
+    pe_set_u64(elf_buf, dynamic_foff + 48, 6); pe_set_u64(elf_buf, dynamic_foff + 56, dynsym_va);// DT_SYMTAB
+    pe_set_u64(elf_buf, dynamic_foff + 64, 7); pe_set_u64(elf_buf, dynamic_foff + 72, rela_va);  // DT_RELA
+    pe_set_u64(elf_buf, dynamic_foff + 80, 8); pe_set_u64(elf_buf, dynamic_foff + 88, 48);      // DT_RELASZ
+    pe_set_u64(elf_buf, dynamic_foff + 96, 9); pe_set_u64(elf_buf, dynamic_foff + 104, 24);     // DT_RELAENT
+    pe_set_u64(elf_buf, dynamic_foff + 112, 10); pe_set_u64(elf_buf, dynamic_foff + 120, 36);    // DT_STRSZ
+    pe_set_u64(elf_buf, dynamic_foff + 128, 11); pe_set_u64(elf_buf, dynamic_foff + 136, 24);    // DT_SYMENT
 
-    // Emit ELF64 Header + 5 Program Headers (3 PT_LOAD + PT_INTERP + PT_DYNAMIC)
+    // Emit ELF64 Header + 6 Program Headers (PT_PHDR, PT_INTERP, 3 PT_LOAD, PT_DYNAMIC)
     pe_set_byte(elf_buf, 0, 127); pe_set_byte(elf_buf, 1, 69); pe_set_byte(elf_buf, 2, 76); pe_set_byte(elf_buf, 3, 70);
     pe_set_byte(elf_buf, 4, 2); pe_set_byte(elf_buf, 5, 1); pe_set_byte(elf_buf, 6, 1);
     _elf_lnk_u16(elf_buf, 16, 2);   // ET_EXEC
@@ -1729,23 +1728,28 @@ process elf_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 rod
     _elf_lnk_u32(elf_buf, 48, 0);
     _elf_lnk_u16(elf_buf, 52, 64);  // e_ehsize
     _elf_lnk_u16(elf_buf, 54, 56);  // e_phentsize
-    _elf_lnk_u16(elf_buf, 56, 5);   // e_phnum
+    _elf_lnk_u16(elf_buf, 56, 6);   // e_phnum
 
-    int64 interp_foff = 344;
+    int64 interp_foff = 400;
     int64 interp_va = 4194304 + interp_foff;
     _elf_lnk_cstr(elf_buf, interp_foff, "/lib64/ld-linux-x86-64.so.2");
 
-    _elf_lnk_pt_load(elf_buf, 64, 5, 0, 4194304, text_foff + actual_code_len, text_foff + actual_code_len);
-    _elf_lnk_pt_load(elf_buf, 120, 4, ro_foff, ro_vaddr, full_ro_len, full_ro_len);
-    _elf_lnk_pt_load(elf_buf, 176, 6, data_foff, data_vaddr, full_data_len, full_data_len);
-    // PT_INTERP (type=3, flags=4)
-    _elf_lnk_u32(elf_buf, 232, 3); _elf_lnk_u32(elf_buf, 236, 4);
-    pe_set_u64(elf_buf, 240, interp_foff); pe_set_u64(elf_buf, 248, interp_va); pe_set_u64(elf_buf, 256, interp_va);
-    pe_set_u64(elf_buf, 264, 28); pe_set_u64(elf_buf, 272, 28); pe_set_u64(elf_buf, 280, 1);
-    // PT_DYNAMIC (type=2, flags=6)
-    _elf_lnk_u32(elf_buf, 288, 2); _elf_lnk_u32(elf_buf, 292, 6);
-    pe_set_u64(elf_buf, 296, dynamic_foff); pe_set_u64(elf_buf, 304, dynamic_vaddr); pe_set_u64(elf_buf, 312, dynamic_vaddr);
-    pe_set_u64(elf_buf, 320, 176); pe_set_u64(elf_buf, 328, 176); pe_set_u64(elf_buf, 336, 8);
+    // PH0: PT_PHDR (type=6, flags=4)
+    _elf_lnk_u32(elf_buf, 64, 6); _elf_lnk_u32(elf_buf, 68, 4);
+    pe_set_u64(elf_buf, 72, 64); pe_set_u64(elf_buf, 80, 4194368); pe_set_u64(elf_buf, 88, 4194368);
+    pe_set_u64(elf_buf, 96, 336); pe_set_u64(elf_buf, 104, 336); pe_set_u64(elf_buf, 112, 8);
+    // PH1: PT_INTERP (type=3, flags=4)
+    _elf_lnk_u32(elf_buf, 120, 3); _elf_lnk_u32(elf_buf, 124, 4);
+    pe_set_u64(elf_buf, 128, interp_foff); pe_set_u64(elf_buf, 136, interp_va); pe_set_u64(elf_buf, 144, interp_va);
+    pe_set_u64(elf_buf, 152, 28); pe_set_u64(elf_buf, 160, 28); pe_set_u64(elf_buf, 168, 1);
+    // PH2..4: PT_LOAD (.text RX, .rodata R, .data RW)
+    _elf_lnk_pt_load(elf_buf, 176, 5, 0, 4194304, text_foff + actual_code_len, text_foff + actual_code_len);
+    _elf_lnk_pt_load(elf_buf, 232, 4, ro_foff, ro_vaddr, full_ro_len, full_ro_len);
+    _elf_lnk_pt_load(elf_buf, 288, 6, data_foff, data_vaddr, full_data_len, full_data_len);
+    // PH5: PT_DYNAMIC (type=2, flags=6)
+    _elf_lnk_u32(elf_buf, 344, 2); _elf_lnk_u32(elf_buf, 348, 6);
+    pe_set_u64(elf_buf, 352, dynamic_foff); pe_set_u64(elf_buf, 360, dynamic_vaddr); pe_set_u64(elf_buf, 368, dynamic_vaddr);
+    pe_set_u64(elf_buf, 376, 160); pe_set_u64(elf_buf, 384, 160); pe_set_u64(elf_buf, 392, 8);
 
     int64 h = CreateFileA(out_path_ptr, 1073741824, 0, 0, 2, 128, 0);
     when h == (0 - 1) { VirtualFree(elf_buf, 0, 32768); yield 0 - 2; }
