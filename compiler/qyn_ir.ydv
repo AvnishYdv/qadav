@@ -2871,6 +2871,111 @@ process ir_opt_dse(IRModule m) -> int64 {
     yield changes;
 }
 
+// M124.6: Dominator-based Global CSE across unique-predecessor basic blocks
+process ir_opt_gcse(IRModule m) -> int64 {
+    int64 bcnt = m.block_cnt;
+    when bcnt <= 1 || bcnt > 4096 { yield 0; }
+    int64 pcnt = VirtualAlloc(0, bcnt * 4, 12288, 4);
+    int64 upred = VirtualAlloc(0, bcnt * 4, 12288, 4);
+    when pcnt == 0 || upred == 0 {
+        when pcnt != 0 { VirtualFree(pcnt, 0, 32768); }
+        when upred != 0 { VirtualFree(upred, 0, 32768); }
+        yield 0;
+    }
+    int64 bi = 0;
+    cycle bi < bcnt { pe_set_u32(upred, bi * 4, 0 - 1); bi = bi + 1; }
+
+    // Count predecessors for each block
+    int64 i = 0;
+    cycle i < m.inst_cnt {
+        int64 off = i * 48;
+        int64 op = ir_get_u32(m.insts, off);
+        int64 b = ir_get_i32(m.insts, off + 20);
+        when op == 19 {
+            int64 t = ir_get_u64(m.insts, off + 24);
+            when t >= 0 && t < bcnt {
+                pe_set_u32(pcnt, t * 4, ir_get_u32(pcnt, t * 4) + 1);
+                pe_set_u32(upred, t * 4, b);
+            }
+        }
+        when op == 20 {
+            int64 t1 = ir_get_i32(m.insts, off + 16);
+            int64 t2 = ir_get_u64(m.insts, off + 24);
+            when t1 >= 0 && t1 < bcnt {
+                pe_set_u32(pcnt, t1 * 4, ir_get_u32(pcnt, t1 * 4) + 1);
+                pe_set_u32(upred, t1 * 4, b);
+            }
+            when t2 >= 0 && t2 < bcnt && t2 != t1 {
+                pe_set_u32(pcnt, t2 * 4, ir_get_u32(pcnt, t2 * 4) + 1);
+                pe_set_u32(upred, t2 * 4, b);
+            }
+        }
+        i = i + 1;
+    }
+
+    int64 changes = 0;
+    int64 j = 0;
+    cycle j < m.inst_cnt {
+        int64 joff = j * 48;
+        int64 jop = ir_get_u32(m.insts, joff);
+        int64 jblk = ir_get_i32(m.insts, joff + 20);
+        when jop >= 3 && jop <= 14 && jblk > 0 && jblk < bcnt && ir_get_u32(pcnt, jblk * 4) == 1 {
+            int64 pblk = ir_get_i32(upred, jblk * 4);
+            int64 jty = ir_get_u32(m.insts, joff + 4);
+            int64 js1 = ir_get_i32(m.insts, joff + 12);
+            int64 js2 = ir_get_i32(m.insts, joff + 16);
+            when pblk >= 0 && js1 >= 0 && js2 >= 0 && ir_op_cost(jop, jty) > 1 {
+                int64 is_comm = 0;
+                when jop == 3 || jop == 5 || jop == 8 || jop == 9 || jop == 10 || jop == 14 { is_comm = 1; }
+                // Scan predecessor block pblk for identical pure op
+                int64 k = 0;
+                int64 found_dst = 0 - 1;
+                cycle k < m.inst_cnt {
+                    int64 koff = k * 48;
+                    int64 kop = ir_get_u32(m.insts, koff);
+                    int64 kblk = ir_get_i32(m.insts, koff + 20);
+                    when kop != 0 && kblk == pblk {
+                        int64 kdst = ir_get_i32(m.insts, koff + 8);
+                        int64 ks1 = ir_get_i32(m.insts, koff + 12);
+                        int64 ks2 = ir_get_i32(m.insts, koff + 16);
+                        int64 kty = ir_get_u32(m.insts, koff + 4);
+                        when kop == jop && kty == jty && kdst >= 0 && ((ks1 == js1 && ks2 == js2) || (is_comm == 1 && ks1 == js2 && ks2 == js1)) {
+                            found_dst = kdst;
+                        }
+                        when found_dst >= 0 && (kdst == found_dst || kdst == js1 || kdst == js2) && (kop != jop || kdst != found_dst) {
+                            found_dst = 0 - 1;
+                        }
+                    }
+                    k = k + 1;
+                }
+                when found_dst >= 0 {
+                    // Verify found_dst, js1, js2 not redefined in jblk before j
+                    int64 clob = 0;
+                    int64 mchk = 0;
+                    cycle mchk < j {
+                        int64 moff = mchk * 48;
+                        when ir_get_u32(m.insts, moff) != 0 && ir_get_i32(m.insts, moff + 20) == jblk {
+                            int64 md = ir_get_i32(m.insts, moff + 8);
+                            when md == found_dst || md == js1 || md == js2 { clob = 1; break; }
+                        }
+                        mchk = mchk + 1;
+                    }
+                    when clob == 0 {
+                        pe_set_u32(m.insts, joff, 2);
+                        pe_set_u32(m.insts, joff + 12, found_dst);
+                        pe_set_u32(m.insts, joff + 16, 0 - 1);
+                        changes = changes + 1;
+                    }
+                }
+            }
+        }
+        j = j + 1;
+    }
+    VirtualFree(pcnt, 0, 32768);
+    VirtualFree(upred, 0, 32768);
+    yield changes;
+}
+
 // Optimizer Passes (M101): Fixed-point Intra-Block Const/CopyProp, Algebraic/Strength, CFG-Simp, Cost-Aware CSE, Multi-Block DCE
 process ir_optimize⦅IRModule m⦆ → int64 ⟦
     int64 is_const ↦ VirtualAlloc⦅0 ⸴ 65536 ⸴ 12288 ⸴ 4⦆ ·
@@ -3487,6 +3592,7 @@ process ir_optimize⦅IRModule m⦆ → int64 ⟦
             changes ← changes ⊕ ir_opt_ifconv⦅m⦆ ·
             changes ← changes ⊕ ir_opt_pcre⦅m⦆ ·
             changes ← changes ⊕ ir_opt_sccp⦅m⦆ ·
+            changes ← changes ⊕ ir_opt_gcse⦅m⦆ ·
             changes ← changes ⊕ ir_opt_dse⦅m⦆ ·
         ⟧
         total_changes ← total_changes ⊕ changes ·
