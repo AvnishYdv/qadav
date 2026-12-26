@@ -337,8 +337,14 @@ jobs:
           ./bin/qadav_macos_cli version
           set +e; ./bin/qadav_macos_qpk --help >/dev/null 2>&1; qrc=$?; set -e; test "$qrc" -ge 0
           printf 'Content-Length: 45\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"shutdown"}' | ./bin/qadav_macos_lsp | grep -q '"jsonrpc":"2.0"'
-          openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/ca.key -out /tmp/qadav_ca.pem -days 2 -subj "/CN=QadavTestCA" -addext "basicConstraints=critical,CA:TRUE"
-          openssl req -newkey rsa:2048 -nodes -keyout /tmp/srv.key -out /tmp/srv.csr -subj "/CN=localhost"
+
+      - name: Verify macOS TLS End-to-End (Valid, Untrusted, Hostname Mismatch, Wrong-CA)
+        run: |
+          printf "basicConstraints=critical,CA:TRUE\n" > /tmp/ca_ext.cnf
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/ca.key -out /tmp/ca.csr -subj "/CN=QadavTestCA" -outform PEM 2>/dev/null || true
+          openssl req -new -newkey rsa:2048 -nodes -keyout /tmp/ca.key -out /tmp/ca.csr -subj "/CN=QadavTestCA"
+          openssl x509 -req -in /tmp/ca.csr -signkey /tmp/ca.key -out /tmp/qadav_ca.pem -days 2 -extfile /tmp/ca_ext.cnf
+          openssl req -new -newkey rsa:2048 -nodes -keyout /tmp/srv.key -out /tmp/srv.csr -subj "/CN=localhost"
           printf "subjectAltName=DNS:localhost,IP:127.0.0.1\n" > /tmp/ext.cnf
           openssl x509 -req -in /tmp/srv.csr -CA /tmp/qadav_ca.pem -CAkey /tmp/ca.key -CAcreateserial -out /tmp/srv.crt -days 2 -extfile /tmp/ext.cnf
           openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/bad.key -out /tmp/bad.crt -days 1 -subj "/CN=localhost"
