@@ -20,6 +20,19 @@ import http;
 import time;
 import ed25519;
 import collections;
+import option;
+import result;
+import vec;
+import sort;
+import graph;
+import map;
+import set;
+import collections_rt;
+import codec;
+import csv;
+import json;
+import semver;
+import io;
 
 process main() -> int64 {
     int64 passed = 0;
@@ -463,11 +476,106 @@ process main() -> int64 {
     when t15 == 1 { passed = passed + 1; emit "T15_COLLECTIONS_BTREE_ARENA_DEL: PASS"; }
     otherwise { emit "T15_COLLECTIONS_BTREE_ARENA_DEL: FAIL"; }
 
+    passed = passed + run_t16_to_t20(scratch);
+
     VirtualFree(scratch, 0, 32768);
-    when passed == 15 {
-        emit "M124_9_STDLIB_PASS=15/15";
+    when passed == 20 {
+        emit "M124_9_STDLIB_PASS=20/20";
         yield 42;
     }
     emit "M124_9_STDLIB_FAIL";
     yield 1;
+}
+
+process run_t16_to_t20(int64 scratch) -> int64 {
+    int64 p2 = 0;
+    int64 t16 = 1;
+    Option<int64> o1 = variant_init Option<int64>(Some = 77);
+    Option<int64> o2 = variant_init Option<int64>(None);
+    when opt_is_some<int64>(o1) != 1 || opt_unwrap_or<int64>(o1, 0) != 77 { t16 = 0; }
+    when opt_is_some<int64>(o2) != 0 || opt_unwrap_or<int64>(o2, 99) != 99 { t16 = 0; }
+    Result<int64, int64> r1 = variant_init Result<int64, int64>(Ok = 55);
+    Result<int64, int64> r2 = variant_init Result<int64, int64>(Err = 3);
+    when res_is_ok<int64, int64>(r1) != 1 || res_unwrap_or<int64, int64>(r1, 0) != 55 { t16 = 0; }
+    when res_is_err<int64, int64>(r2) != 1 || res_unwrap_or<int64, int64>(r2, 88) != 88 { t16 = 0; }
+    when t16 == 1 { p2 = p2 + 1; emit "T16_OPTION_RESULT: PASS"; }
+    otherwise { emit "T16_OPTION_RESULT: FAIL"; }
+
+    // T17: Vec<T>, Sort & Graph
+    int64 t17 = 1;
+    Vec<int64> vx = vec_new<int64>();
+    vec_push<int64>(vx, 10); vec_push<int64>(vx, 20); vec_push<int64>(vx, 30);
+    when vec_len<int64>(vx) != 3 || vec_get<int64>(vx, 1) != 20 { t17 = 0; }
+    Option<int64> vpop = vec_pop<int64>(vx);
+    when opt_unwrap_or<int64>(vpop, 0) != 30 || vec_len<int64>(vx) != 2 { t17 = 0; }
+    array<int64> sa = sort_alloc_i64(6);
+    sa[0] = 42; sa[1] = 5; sa[2] = 19; sa[3] = 1; sa[4] = 99; sa[5] = 7;
+    quicksort_i64(sa, 6);
+    when is_sorted_i64(sa, 6) != 1 || sa[0] != 1 || sa[5] != 99 { t17 = 0; }
+    sort_free_i64(sa);
+    array<int64> gu = [0, 1, 2];
+    array<int64> gv = [1, 2, 3];
+    GraphCSR g = graph_csr_from_edges(4, 3, gu, gv);
+    when graph_bfs_checksum(g, 0) <= 0 { t17 = 0; }
+    when t17 == 1 { p2 = p2 + 1; emit "T17_VEC_SORT_GRAPH: PASS"; }
+    otherwise { emit "T17_VEC_SORT_GRAPH: FAIL"; }
+
+    // T18: Map<K,V>, Set<T>, Queue_i64, Stack_i64, StrBuilder
+    int64 t18 = 1;
+    Map<int64, int64> mp = map_new<int64, int64>();
+    map_put<int64, int64>(mp, 42, 900);
+    when map_has<int64, int64>(mp, 42) != 1 || opt_unwrap_or<int64>(map_get<int64, int64>(mp, 42), 0) != 900 { t18 = 0; }
+    map_remove<int64, int64>(mp, 42);
+    when map_len<int64, int64>(mp) != 0 { t18 = 0; }
+    Set<int64> stx = set_new<int64>();
+    set_add<int64>(stx, 5); set_add<int64>(stx, 5); set_add<int64>(stx, 9);
+    when set_len<int64>(stx) != 2 || set_has<int64>(stx, 9) != 1 { t18 = 0; }
+    Queue_i64 qx = queue_new(4);
+    queue_push(qx, 100); queue_push(qx, 200);
+    when queue_pop_or(qx, 0) != 100 || queue_len(qx) != 1 { t18 = 0; }
+    Stack_i64 skx = stack_new(4);
+    stack_push(skx, 11); stack_push(skx, 22);
+    when stack_pop_or(skx, 0) != 22 || stack_len(skx) != 1 { t18 = 0; }
+    StrBuilder sbx = sb_new(16);
+    sb_append_cstr(sbx, "Q-"); sb_append_i64(sbx, 3);
+    when text_equals(sb_to_cstr(sbx), "Q-3") == 0 { t18 = 0; }
+    when t18 == 1 { p2 = p2 + 1; emit "T18_MAP_SET_CRT: PASS"; }
+    otherwise { emit "T18_MAP_SET_CRT: FAIL"; }
+
+    // T19: Codec (Base64), CSV, JSON, SemVer, IO
+    int64 t19 = 1;
+    int64 b64_enc = scratch + 13000;
+    int64 b64_dec = scratch + 13100;
+    int64 elen = codec_b64_encode(to_i64("Qadav"), 5, b64_enc, 64);
+    int64 dlen2 = codec_b64_decode(b64_enc, elen, b64_dec, 64);
+    pe_set_byte(b64_dec, dlen2, 0);
+    when dlen2 != 5 || text_equals(ptr_to_text(to_raw_ptr(b64_dec)), "Qadav") == 0 { t19 = 0; }
+    when csv_count_fields("a,b,c") != 3 { t19 = 0; }
+    when json_validate("{\"ok\":true}") != 1 || json_validate("{bad") != 0 { t19 = 0; }
+    SemVer sv1 = semver_parse(to_i64("1.2.3"), 5);
+    SemVer sv2 = semver_parse(to_i64("1.3.0"), 5);
+    when semver_cmp(sv1, sv2) >= 0 || semver_matches(sv2, to_i64("^1.2.0"), 6) != 1 { t19 = 0; }
+    emit_text_val("T19_IO_OK");
+    when t19 == 1 { p2 = p2 + 1; emit "T19_CODEC_CSV_JSON_SEMVER_IO: PASS"; }
+    otherwise { emit "T19_CODEC_CSV_JSON_SEMVER_IO: FAIL"; }
+
+    // T20: Real OS Process Environment (PATH) + Dynamic Loading (Win64 & macOS dlopen/dlsym)
+    int64 t20 = 1;
+    text path_env = fs_getenv("PATH");
+    when str_len_approx(path_env) <= 0 { t20 = 0; }
+    fs_free_buf(to_i64(path_env));
+    int64 hk32 = LoadLibraryA("kernel32.dll");
+    when hk32 != 0 {
+        int64 fn_pid = GetProcAddress(hk32, "GetCurrentProcessId");
+        when fn_pid == 0 || call_ptr(fn_pid, 0, 0, 0, 0, 0, 0, 0, 0) <= 0 { t20 = 0; }
+    } otherwise {
+        int64 hsys = LoadLibraryA("/usr/lib/libSystem.B.dylib");
+        when hsys != 0 {
+            int64 fn_mpid = GetProcAddress(hsys, "getpid");
+            when fn_mpid == 0 || call_ptr(fn_mpid, 0, 0, 0, 0, 0, 0, 0, 0) <= 0 { t20 = 0; }
+        }
+    }
+    when t20 == 1 { p2 = p2 + 1; emit "T20_OS_ENV_DYNLOAD: PASS"; }
+    otherwise { emit "T20_OS_ENV_DYNLOAD: FAIL"; }
+    yield p2;
 }

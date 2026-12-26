@@ -2388,7 +2388,7 @@ process macho_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 r
     int64 data_seg_vaddr = vm_base + data_seg_foff;
     int64 got_foff = data_seg_foff;
     int64 got_vaddr = data_seg_vaddr;
-    int64 got_sz = 104 * 8; // 832 B
+    int64 got_sz = 106 * 8; // 848 B
     int64 data_foff = got_foff + got_sz;
     int64 data_vaddr = data_seg_vaddr + got_sz;
     int64 data_seg_sz = ((got_sz + data_len + 4095) / 4096) * 4096;
@@ -2545,8 +2545,11 @@ process macho_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 r
     pe_set_u64(mbuf, got_foff + (16 * 8), text_vaddr + (t_mkdir_w - text_foff));
     pe_set_u64(mbuf, got_foff + (17 * 8), text_vaddr + (t_cthread - text_foff));
     pe_set_u64(mbuf, got_foff + (18 * 8), text_vaddr + (t_gecthread - text_foff));
-    pe_set_u64(mbuf, got_foff + (19 * 8), text_vaddr + (t_null - text_foff));
-    pe_set_u64(mbuf, got_foff + (20 * 8), text_vaddr + (t_null - text_foff));
+    pe_set_u64(mbuf, got_foff + (19 * 8), text_vaddr + (tp - text_foff));
+    pe_set_byte(mbuf, tp, 190); _elf_lnk_u32(mbuf, tp + 1, 1); tp = tp + 5; // mov esi, 1 (RTLD_LAZY)
+    tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 104);
+    pe_set_u64(mbuf, got_foff + (20 * 8), text_vaddr + (tp - text_foff));
+    tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 105);
     pe_set_u64(mbuf, got_foff + (21 * 8), text_vaddr + (t_termproc - text_foff));
     pe_set_u64(mbuf, got_foff + (22 * 8), text_vaddr + (t_qpc - text_foff));
     pe_set_u64(mbuf, got_foff + (23 * 8), text_vaddr + (t_qpf - text_foff));
@@ -2628,6 +2631,8 @@ process macho_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 r
     bp = _mlnk_bind_sym(mbuf, bp, 101 * 8, "_opendir");
     bp = _mlnk_bind_sym(mbuf, bp, 102 * 8, "_readdir$INODE64");
     bp = _mlnk_bind_sym(mbuf, bp, 103 * 8, "_closedir");
+    bp = _mlnk_bind_sym(mbuf, bp, 104 * 8, "_dlopen");
+    bp = _mlnk_bind_sym(mbuf, bp, 105 * 8, "_dlsym");
     pe_set_byte(mbuf, bp, 0); bp = bp + 1; // BIND_OPCODE_DONE
     int64 bind_len = bp - bind_foff;
 

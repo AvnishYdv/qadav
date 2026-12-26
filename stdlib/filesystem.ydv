@@ -405,6 +405,25 @@ process fs_getenv⦅text name⦆ → text ⟦
     when _fs_invalid_path⦅name⦆ ≠ 0 ⟦ yield "" · ⟧
     int64 k32 ↦ LoadLibraryA⦅"kernel32.dll"⦆ ·
     when k32 ≡ 0 ⟦
+        // macOS: check real process environment via libSystem.B.dylib getenv
+        int64 hsys ↦ LoadLibraryA⦅"/usr/lib/libSystem.B.dylib"⦆ ·
+        when hsys ≠ 0 ⟦
+            int64 fn_mge ↦ GetProcAddress⦅hsys ⸴ "getenv"⦆ ·
+            when fn_mge ≠ 0 ⟦
+                int64 valp ↦ call_ptr⦅fn_mge ⸴ to_i64⦅name⦆ ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ ·
+                when valp ≠ 0 ⟦
+                    int64 vl_m ↦ 0 ·
+                    cycle pe_get_byte⦅valp ⸴ vl_m⦆ ≠ 0 ⟦ vl_m ← vl_m ⊕ 1 · ⟧
+                    int64 mout ↦ VirtualAlloc⦅0 ⸴ vl_m ⊕ 8 ⸴ 12288 ⸴ 4⦆ ·
+                    when mout ≠ 0 ⟦
+                        int64 mk ↦ 0 ·
+                        cycle mk ≺ vl_m ⟦ pe_set_byte⦅mout ⸴ mk ⸴ pe_get_byte⦅valp ⸴ mk⦆⦆ · mk ← mk ⊕ 1 · ⟧
+                        pe_set_byte⦅mout ⸴ vl_m ⸴ 0⦆ ·
+                        yield ptr_to_text⦅to_raw_ptr⦅mout⦆⦆ ·
+                    ⟧
+                ⟧
+            ⟧
+        ⟧
         int64 nlen ↦ _fs_cstr_len⦅name⦆ ·
         int64 pfd ↦ fs_open⦅"/tmp/.qadav_env" ⸴ 0⦆ ·
         when pfd ≽ 0 ⟦
@@ -493,6 +512,15 @@ process fs_setenv⦅text name ⸴ text val⦆ → int64 ⟦
     when _fs_invalid_path⦅name⦆ ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
     int64 k32 ↦ LoadLibraryA⦅"kernel32.dll"⦆ ·
     when k32 ≡ 0 ⟦
+        int64 hsys ↦ LoadLibraryA⦅"/usr/lib/libSystem.B.dylib"⦆ ·
+        when hsys ≠ 0 ⟦
+            int64 fn_mse ↦ GetProcAddress⦅hsys ⸴ "setenv"⦆ ·
+            when fn_mse ≠ 0 ⟦
+                int64 mrc ↦ call_ptr⦅fn_mse ⸴ to_i64⦅name⦆ ⸴ to_i64⦅val⦆ ⸴ 1 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ ·
+                when mrc ≡ 0 ⟦ yield 0 · ⟧
+                yield 0 ⊖ 1 ·
+            ⟧
+        ⟧
         int64 tbl ↦ VirtualAlloc⦅0 ⸴ 16384 ⸴ 12288 ⸴ 4⦆ ·
         when tbl ≡ 0 ⟦ yield 0 ⊖ 1 · ⟧
         int64 cur_len ↦ 0 ·

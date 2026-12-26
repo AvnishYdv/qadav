@@ -46,6 +46,28 @@ process ulcm_init_and_run⦅int64 dim ⸴ int64 slots ⸴ int64 out_dim⦆ → U
     Tensor2D y ↦ tensor2d_from_arr⦅1 ⸴ out_dim ⸴ yd⦆ ·
     ai_fused_linear_relu_into⦅x ⸴ w ⸴ b ⸴ y⦆ ·
 
+    // Real 5-step gradient descent on linear layer toward target=1.0
+    float64 target0 ↦ 1.0 ·
+    float64 diff0 ↦ yd[0] ⊖ target0 ·
+    float64 loss_before ↦ 0.5 ⊗ diff0 ⊗ diff0 ·
+    int64 step ↦ 0 ·
+    cycle step ≺ 5 ⟦
+        float64 g0 ↦ yd[0] ⊖ target0 ·
+        when yd[0] ≼ 0.0 ⟦ g0 ← 0.0 · ⟧
+        int64 wi ↦ 0 ·
+        cycle wi ≺ dim ⟦
+            wd[wi ⊗ out_dim] ← wd[wi ⊗ out_dim] ⊖ (0.05 ⊗ g0 ⊗ xd[wi]) ·
+            wi ← wi ⊕ 1 ·
+        ⟧
+        bd[0] ← bd[0] ⊖ (0.05 ⊗ g0) ·
+        ai_fused_linear_relu_into⦅x ⸴ w ⸴ b ⸴ y⦆ ·
+        step ← step ⊕ 1 ·
+    ⟧
+    float64 diff1 ↦ yd[0] ⊖ target0 ·
+    float64 loss_after ↦ 0.5 ⊗ diff1 ⊗ diff1 ·
+    int64 tr_ok ↦ 0 ·
+    when loss_after ≺ loss_before ⟦ tr_ok ← 1 · ⟧
+
     // Continual associative memory (QnmfV4Fabric -> QnmfCompactQ8)
     QnmfV4Fabric qv4 ↦ qnmf_v4_new⦅dim ⸴ slots⦆ ·
     array<float64> k_arr ↦ mem_arena_alloc_f64⦅ap ⸴ dim⦆ ·
@@ -60,11 +82,13 @@ process ulcm_init_and_run⦅int64 dim ⸴ int64 slots ⸴ int64 out_dim⦆ → U
     float64 rv0 ↦ r_arr[0] ·
     when rv0 ≻ 0.9 ⟦ rec_ok ← 1 · ⟧
     float64 out0 ↦ yd[0] ·
+    int64 tot_b ↦ ap.total_bytes ·
+    mem_arena_free⦅ap⦆ ·
 
     yield record_init UnifiedLcmState ⟦
-        arena_bytes ↦ ap.total_bytes ⸴
+        arena_bytes ↦ tot_b ⸴
         out_val ↦ out0 ⸴
         recall_ok ↦ rec_ok ⸴
-        trained_ok ↦ 1
+        trained_ok ↦ tr_ok
     ⟧ ·
 ⟧

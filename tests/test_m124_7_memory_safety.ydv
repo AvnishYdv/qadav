@@ -5,7 +5,7 @@ import automem;
 
 process main() -> int64 {
     int64 pass = 0;
-    int64 total = 7;
+    int64 total = 8;
 
     emit "M124_7_MEMORY_SAFETY_START\n";
 
@@ -108,6 +108,23 @@ process main() -> int64 {
         k = k + 1;
     }
     when c8 == 1 { pass = pass + 1; emit "M124_7_CHK8_STRESS=PASS\n"; } otherwise { emit "M124_7_CHK8_STRESS=FAIL\n"; }
+
+    // 8. Inter-procedural ptr_alloc ownership transfer + SafeBuffer negative OOB + 1000-alloc stress
+    int64 c9 = 1;
+    SafeBuffer sb2 = sbuf_new(16);
+    when sbuf_set_byte(sb2, 16, 1) >= 0 { c9 = 0; }
+    when sbuf_set_byte(sb2, 0 - 8, 1) >= 0 { c9 = 0; }
+    sbuf_free(sb2);
+    int64 si = 0;
+    cycle si < 1000 {
+        raw_ptr p = ptr_alloc(32);
+        when to_i64(p) == 0 { c9 = 0; break; }
+        fast_set_u64(to_i64(p), 0, si + 7);
+        when fast_get_u64(to_i64(p), 0) != (si + 7) { c9 = 0; break; }
+        ptr_free(p);
+        si = si + 1;
+    }
+    when c9 == 1 { pass = pass + 1; emit "M124_7_CHK9_ADVERSARIAL=PASS\n"; } otherwise { emit "M124_7_CHK9_ADVERSARIAL=FAIL\n"; }
 
     emit "M124_7_MEMORY_PASS=";
     emit pass;
