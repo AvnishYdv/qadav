@@ -4,10 +4,11 @@ import filesystem;
 import time;
 import rt_os;
 import memory;
+import http;
 
 process main() -> int64 {
     int64 pass = 0;
-    int64 total = 4;
+    int64 total = 5;
 
     emit "M124_5_UNIFIED_RUNTIME_START\n";
 
@@ -93,6 +94,27 @@ process main() -> int64 {
         emit "CHK4_QSLAB_SAFETY=PASS\n";
     } otherwise {
         emit "CHK4_QSLAB_SAFETY=FAIL\n";
+    }
+
+    // 5. Cross-OS Socket + Platform-Neutral TLS Probe + Capability Matrix (M124.5)
+    int64 cap_ok = 1;
+    int64 ci = 1;
+    cycle ci <= 10 {
+        when os_supports_runtime_cap(os_target_win64(), ci) != 1 { cap_ok = 0; }
+        when os_supports_runtime_cap(os_target_linux_x64(), ci) != 1 { cap_ok = 0; }
+        when os_supports_runtime_cap(os_target_macos_x64(), ci) != 1 { cap_ok = 0; }
+        ci = ci + 1;
+    }
+    when net_init() != 0 { cap_ok = 0; }
+    int64 sock5 = net_tcp_socket();
+    when sock5 < 0 { cap_ok = 0; } otherwise { net_close(sock5); }
+    net_cleanup();
+    when LoadLibraryA("Secur32.dll") != 0 && http_tls_probe() != 1 { cap_ok = 0; }
+    when cap_ok == 1 {
+        pass = pass + 1;
+        emit "CHK5_SOCKET_TLS_CAPS=PASS\n";
+    } otherwise {
+        emit "CHK5_SOCKET_TLS_CAPS=FAIL\n";
     }
 
     emit "M124_5_UNIFIED_PASS=";

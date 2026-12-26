@@ -28,10 +28,10 @@ process qneutral_plan⦅int64 n_qubits ⸴ int64 non_clifford_gates ⸴ int64 al
         cycle q ≺ n_qubits ⟦ amps ← amps ⊗ 2 · q ← q ⊕ 1 · ⟧
         ram_b ← amps ⊗ 16 ·
     ⟧
-    when mode ≡ 0 ⊖ 1 ∧ allow_mps ≡ 1 ⟦
-        // LOW_RANK_MPS (mode 3) is not implemented in this runtime; honestly report UNSUPPORTED (-1).
-        mode ← 0 ⊖ 1 ·
-        ram_b ← 0 ·
+    when mode ≡ 0 ⊖ 1 ∧ allow_mps ≡ 1 ∧ n_qubits ≻ 0 ⟦
+        // LOW_RANK_MPS (mode 3): classical chi=4 Matrix Product State simulator.
+        mode ← 3 ·
+        ram_b ← n_qubits ⊗ 256 ·
     ⟧
     yield record_init QNeutralCircuit ⟦
         n_qubits ↦ n_qubits ⸴
@@ -45,9 +45,262 @@ process qneutral_plan⦅int64 n_qubits ⸴ int64 non_clifford_gates ⸴ int64 al
 // M116 #18: Hybrid Classical-Quantum IR Executable Dispatch (is_hardware_qpu = 0)
 // op: 1=Hadamard(q0), 2=PauliX(q0), 3=CNOT(q0, q1)
 // out_probs: receives 2^n_qubits float64 probabilities (for exec_mode == 1 or 2, n_qubits <= 8)
+process _mps_sqrt_f64⦅float64 x⦆ → float64 ⟦
+    when x ≼ 0.0 ⟦ yield 0.0 · ⟧
+    float64 g ↦ x ·
+    when g ≺ 1.0 ⟦ g ← 1.0 · ⟧
+    int64 it ↦ 0 ·
+    cycle it ≺ 20 ⟦
+        g ← 0.5 ⊗ (g ⊕ (x ⊘ g)) ·
+        it ← it ⊕ 1 ·
+    ⟧
+    yield g ·
+⟧
+
+process _mps_two_site_gate⦅array<float64> mps ⸴ int64 k ⸴ int64 gmode⦆ → int64 ⟦
+    array<float64> mat ↦ _mem_alloc_f64_arr⦅64⦆ ·
+    array<float64> u_fac ↦ _mem_alloc_f64_arr⦅32⦆ ·
+    array<float64> v_fac ↦ _mem_alloc_f64_arr⦅32⦆ ·
+    int64 l ↦ 0 ·
+    cycle l ≺ 4 ⟦
+        int64 b0 ↦ 0 ·
+        cycle b0 ≺ 2 ⟦
+            int64 b1 ↦ 0 ·
+            cycle b1 ≺ 2 ⟦
+                int64 r ↦ 0 ·
+                cycle r ≺ 4 ⟦
+                    float64 acc ↦ 0.0 ·
+                    int64 m ↦ 0 ·
+                    cycle m ≺ 4 ⟦
+                        float64 a0 ↦ mps[k ⊗ 32 ⊕ b0 ⊗ 16 ⊕ l ⊗ 4 ⊕ m] ·
+                        float64 a1 ↦ mps[(k ⊕ 1) ⊗ 32 ⊕ b1 ⊗ 16 ⊕ m ⊗ 4 ⊕ r] ·
+                        acc ← acc ⊕ (a0 ⊗ a1) ·
+                        m ← m ⊕ 1 ·
+                    ⟧
+                    int64 ob0 ↦ b0 ·
+                    int64 ob1 ↦ b1 ·
+                    when gmode ≡ 0 ⟦
+                        ob0 ← b1 ·
+                        ob1 ← b0 ·
+                    ⟧
+                    when gmode ≡ 1 ∧ b0 ≡ 1 ⟦
+                        ob1 ← 1 ⊖ b1 ·
+                    ⟧
+                    when gmode ≡ 2 ∧ b1 ≡ 1 ⟦
+                        ob0 ← 1 ⊖ b0 ·
+                    ⟧
+                    int64 row ↦ l ⊗ 2 ⊕ ob0 ·
+                    int64 col ↦ ob1 ⊗ 4 ⊕ r ·
+                    mat[row ⊗ 8 ⊕ col] ← acc ·
+                    r ← r ⊕ 1 ·
+                ⟧
+                b1 ← b1 ⊕ 1 ·
+            ⟧
+            b0 ← b0 ⊕ 1 ·
+        ⟧
+        l ← l ⊕ 1 ·
+    ⟧
+    // 4-step pivoted Gram-Schmidt rank-4 factorization: mat (8x8) ~= u_fac (8x4) * v_fac (4x8)
+    int64 c ↦ 0 ·
+    cycle c ≺ 4 ⟦
+        int64 best_i ↦ 0 ·
+        float64 best_n ↦ 0.0 ·
+        int64 ri ↦ 0 ·
+        cycle ri ≺ 8 ⟦
+            float64 rn ↦ 0.0 ·
+            int64 rj ↦ 0 ·
+            cycle rj ≺ 8 ⟦
+                float64 mv ↦ mat[ri ⊗ 8 ⊕ rj] ·
+                rn ← rn ⊕ (mv ⊗ mv) ·
+                rj ← rj ⊕ 1 ·
+            ⟧
+            when rn ≻ best_n ⟦
+                best_n ← rn ·
+                best_i ← ri ·
+            ⟧
+            ri ← ri ⊕ 1 ·
+        ⟧
+        when best_n ≻ 0.000000000000000000000001 ⟦
+            float64 inv_n ↦ 1.0 ⊘ _mps_sqrt_f64⦅best_n⦆ ·
+            int64 vj ↦ 0 ·
+            cycle vj ≺ 8 ⟦
+                v_fac[c ⊗ 8 ⊕ vj] ← mat[best_i ⊗ 8 ⊕ vj] ⊗ inv_n ·
+                vj ← vj ⊕ 1 ·
+            ⟧
+            int64 ui ↦ 0 ·
+            cycle ui ≺ 8 ⟦
+                float64 dot ↦ 0.0 ·
+                int64 dj ↦ 0 ·
+                cycle dj ≺ 8 ⟦
+                    dot ← dot ⊕ (mat[ui ⊗ 8 ⊕ dj] ⊗ v_fac[c ⊗ 8 ⊕ dj]) ·
+                    dj ← dj ⊕ 1 ·
+                ⟧
+                u_fac[ui ⊗ 4 ⊕ c] ← dot ·
+                int64 sj ↦ 0 ·
+                cycle sj ≺ 8 ⟦
+                    mat[ui ⊗ 8 ⊕ sj] ← mat[ui ⊗ 8 ⊕ sj] ⊖ (dot ⊗ v_fac[c ⊗ 8 ⊕ sj]) ·
+                    sj ← sj ⊕ 1 ·
+                ⟧
+                ui ← ui ⊕ 1 ·
+            ⟧
+        ⟧
+        c ← c ⊕ 1 ·
+    ⟧
+    // Write U back to site k and V back to site k+1
+    int64 wl ↦ 0 ·
+    cycle wl ≺ 4 ⟦
+        int64 wb0 ↦ 0 ·
+        cycle wb0 ≺ 2 ⟦
+            int64 wc ↦ 0 ·
+            cycle wc ≺ 4 ⟦
+                mps[k ⊗ 32 ⊕ wb0 ⊗ 16 ⊕ wl ⊗ 4 ⊕ wc] ← u_fac[(wl ⊗ 2 ⊕ wb0) ⊗ 4 ⊕ wc] ·
+                wc ← wc ⊕ 1 ·
+            ⟧
+            wb0 ← wb0 ⊕ 1 ·
+        ⟧
+        wl ← wl ⊕ 1 ·
+    ⟧
+    int64 wc2 ↦ 0 ·
+    cycle wc2 ≺ 4 ⟦
+        int64 wb1 ↦ 0 ·
+        cycle wb1 ≺ 2 ⟦
+            int64 wr ↦ 0 ·
+            cycle wr ≺ 4 ⟦
+                mps[(k ⊕ 1) ⊗ 32 ⊕ wb1 ⊗ 16 ⊕ wc2 ⊗ 4 ⊕ wr] ← v_fac[wc2 ⊗ 8 ⊕ (wb1 ⊗ 4 ⊕ wr)] ·
+                wr ← wr ⊕ 1 ·
+            ⟧
+            wb1 ← wb1 ⊕ 1 ·
+        ⟧
+        wc2 ← wc2 ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+process _qneutral_exec_mps⦅QNeutralCircuit c ⸴ array<int64> gate_ops ⸴ array<int64> gate_q0 ⸴ array<int64> gate_q1 ⸴ int64 n_gates ⸴ array<float64> out_probs⦆ → int64 ⟦
+    when c.n_qubits ≼ 0 ∨ c.n_qubits ≻ 64 ⟦ yield 0 ⊖ 2 · ⟧
+    when n_gates ≺ 0 ⟦ yield 0 ⊖ 4 · ⟧
+    int64 nq ↦ c.n_qubits ·
+    array<float64> mps ↦ _mem_alloc_f64_arr⦅nq ⊗ 32⦆ ·
+    int64 q ↦ 0 ·
+    cycle q ≺ nq ⟦
+        mps[q ⊗ 32] ← 1.0 ·
+        q ← q ⊕ 1 ·
+    ⟧
+    float64 inv_sqrt2 ↦ 0.7071067811865475 ·
+    int64 gi ↦ 0 ·
+    cycle gi ≺ n_gates ⟦
+        int64 gop ↦ gate_ops[gi] ·
+        int64 q0 ↦ gate_q0[gi] ·
+        int64 q1 ↦ gate_q1[gi] ·
+        when q0 ≺ 0 ∨ q0 ≽ nq ⟦ yield 0 ⊖ 4 · ⟧
+        when gop ≡ 1 ⟦
+            int64 l ↦ 0 ·
+            cycle l ≺ 4 ⟦
+                int64 r ↦ 0 ·
+                cycle r ≺ 4 ⟦
+                    int64 i0 ↦ q0 ⊗ 32 ⊕ l ⊗ 4 ⊕ r ·
+                    int64 i1 ↦ q0 ⊗ 32 ⊕ 16 ⊕ l ⊗ 4 ⊕ r ·
+                    float64 a0 ↦ mps[i0] ·
+                    float64 a1 ↦ mps[i1] ·
+                    mps[i0] ← (a0 ⊕ a1) ⊗ inv_sqrt2 ·
+                    mps[i1] ← (a0 ⊖ a1) ⊗ inv_sqrt2 ·
+                    r ← r ⊕ 1 ·
+                ⟧
+                l ← l ⊕ 1 ·
+            ⟧
+        ⟧
+        when gop ≡ 2 ⟦
+            int64 l2 ↦ 0 ·
+            cycle l2 ≺ 4 ⟦
+                int64 r2 ↦ 0 ·
+                cycle r2 ≺ 4 ⟦
+                    int64 j0 ↦ q0 ⊗ 32 ⊕ l2 ⊗ 4 ⊕ r2 ·
+                    int64 j1 ↦ q0 ⊗ 32 ⊕ 16 ⊕ l2 ⊗ 4 ⊕ r2 ·
+                    float64 t2 ↦ mps[j0] ·
+                    mps[j0] ← mps[j1] ·
+                    mps[j1] ← t2 ·
+                    r2 ← r2 ⊕ 1 ·
+                ⟧
+                l2 ← l2 ⊕ 1 ·
+            ⟧
+        ⟧
+        when gop ≡ 3 ⟦
+            when q1 ≺ 0 ∨ q1 ≽ nq ∨ q0 ≡ q1 ⟦ yield 0 ⊖ 4 · ⟧
+            when q0 ≺ q1 ⟦
+                int64 ks ↦ q0 ·
+                cycle ks ≺ q1 ⊖ 1 ⟦
+                    _mps_two_site_gate⦅mps ⸴ ks ⸴ 0⦆ ·
+                    ks ← ks ⊕ 1 ·
+                ⟧
+                _mps_two_site_gate⦅mps ⸴ q1 ⊖ 1 ⸴ 1⦆ ·
+                int64 kb ↦ q1 ⊖ 2 ·
+                cycle kb ≽ q0 ⟦
+                    _mps_two_site_gate⦅mps ⸴ kb ⸴ 0⦆ ·
+                    kb ← kb ⊖ 1 ·
+                ⟧
+            ⟧
+            when q0 ≻ q1 ⟦
+                int64 ks2 ↦ q1 ·
+                cycle ks2 ≺ q0 ⊖ 1 ⟦
+                    _mps_two_site_gate⦅mps ⸴ ks2 ⸴ 0⦆ ·
+                    ks2 ← ks2 ⊕ 1 ·
+                ⟧
+                _mps_two_site_gate⦅mps ⸴ q0 ⊖ 1 ⸴ 2⦆ ·
+                int64 kb2 ↦ q0 ⊖ 2 ·
+                cycle kb2 ≽ q1 ⟦
+                    _mps_two_site_gate⦅mps ⸴ kb2 ⸴ 0⦆ ·
+                    kb2 ← kb2 ⊖ 1 ·
+                ⟧
+            ⟧
+        ⟧
+        gi ← gi ⊕ 1 ·
+    ⟧
+    int64 n_out ↦ 2 ·
+    when nq ≼ 8 ⟦
+        n_out ← 1 ·
+        int64 qi ↦ 0 ·
+        cycle qi ≺ nq ⟦ n_out ← n_out ⊗ 2 · qi ← qi ⊕ 1 · ⟧
+    ⟧
+    array<float64> v_cur ↦ _mem_alloc_f64_arr⦅4⦆ ·
+    array<float64> v_nxt ↦ _mem_alloc_f64_arr⦅4⦆ ·
+    int64 s ↦ 0 ·
+    cycle s ≺ n_out ⟦
+        v_cur[0] ← 1.0 ·
+        v_cur[1] ← 0.0 ·
+        v_cur[2] ← 0.0 ·
+        v_cur[3] ← 0.0 ·
+        int64 mask ↦ 1 ·
+        int64 cq ↦ 0 ·
+        cycle cq ≺ nq ⟦
+            int64 bit ↦ 0 ·
+            when (s & mask) ≠ 0 ⟦ bit ← 1 · ⟧
+            int64 cr ↦ 0 ·
+            cycle cr ≺ 4 ⟦
+                float64 sum_v ↦ 0.0 ·
+                int64 cl ↦ 0 ·
+                cycle cl ≺ 4 ⟦
+                    sum_v ← sum_v ⊕ (v_cur[cl] ⊗ mps[cq ⊗ 32 ⊕ bit ⊗ 16 ⊕ cl ⊗ 4 ⊕ cr]) ·
+                    cl ← cl ⊕ 1 ·
+                ⟧
+                v_nxt[cr] ← sum_v ·
+                cr ← cr ⊕ 1 ·
+            ⟧
+            v_cur[0] ← v_nxt[0] ·
+            v_cur[1] ← v_nxt[1] ·
+            v_cur[2] ← v_nxt[2] ·
+            v_cur[3] ← v_nxt[3] ·
+            mask ← mask ⊗ 2 ·
+            cq ← cq ⊕ 1 ·
+        ⟧
+        out_probs[s] ← v_cur[0] ⊗ v_cur[0] ·
+        s ← s ⊕ 1 ·
+    ⟧
+    yield 3 ·
+⟧
+
 process qneutral_exec_circuit⦅QNeutralCircuit c ⸴ array<int64> gate_ops ⸴ array<int64> gate_q0 ⸴ array<int64> gate_q1 ⸴ int64 n_gates ⸴ array<float64> out_probs⦆ → int64 ⟦
     when c.exec_mode ≺ 0 ∨ c.is_hardware_qpu ≠ 0 ⟦ yield 0 ⊖ 1 · ⟧
-    when c.exec_mode ≡ 3 ⟦ yield 0 ⊖ 3 · ⟧ // LOW_RANK_MPS unsupported
+    when c.exec_mode ≡ 3 ⟦ yield _qneutral_exec_mps⦅c ⸴ gate_ops ⸴ gate_q0 ⸴ gate_q1 ⸴ n_gates ⸴ out_probs⦆ · ⟧
     when c.n_qubits ≼ 0 ∨ c.n_qubits ≻ 8 ⟦ yield 0 ⊖ 2 · ⟧
     int64 n_amp ↦ 1 ·
     int64 qi ↦ 0 ·
