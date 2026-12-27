@@ -999,20 +999,23 @@ process _dbg_posix_main⦅int64 exe_path⦆ → int64 ⟦
     ⟧
 
     int64 rip0 ↦ pe_get_u64⦅regs ⸴ 128⦆ ·
-    emit "[QDBG-POSIX] Attached pid=" · _d_emit_i64⦅pid⦆ · emit " rip=" · _d_emit_hex⦅rip0⦆ · emit "\n" ·
+    emit "[QDBG-POSIX] Attached pid=" · _d_emit_i64⦅pid⦆ · emit " wstatus=" · _d_emit_i64⦅ws⦆ · emit " rip=" · _d_emit_hex⦅rip0⦆ · emit "\n" ·
     int64 pkrc ↦ posix_ptrace⦅2 ⸴ pid ⸴ rip0 ⸴ pkw⦆ ·
+    emit "[QDBG-POSIX] PTRACE_PEEKDATA req=2 rc=" · _d_emit_i64⦅pkrc⦆ · emit "\n" ·
     when pkrc ≡ 0 ⟦ emit "[QDBG-POSIX] PEEKDATA ok\n" · ⟧
 
-    posix_ptrace⦅9 ⸴ pid ⸴ 0 ⸴ 0⦆ ·
-    posix_wait4⦅pid ⸴ wst ⸴ 0 ⸴ 0⦆ ·
+    int64 ssrc ↦ posix_ptrace⦅9 ⸴ pid ⸴ 0 ⸴ 0⦆ ·
+    int64 swrc ↦ posix_wait4⦅pid ⸴ wst ⸴ 0 ⸴ 0⦆ ·
     int64 ws_s ↦ _d_u32⦅wst ⸴ 0⦆ ·
+    emit "[QDBG-POSIX] PTRACE_SINGLESTEP req=9 rc=" · _d_emit_i64⦅ssrc⦆ · emit " wait=" · _d_emit_i64⦅swrc⦆ · emit " wstatus=" · _d_emit_i64⦅ws_s⦆ · emit "\n" ·
     when (ws_s & 127) ≡ 127 ⟦
-        posix_ptrace⦅12 ⸴ pid ⸴ 0 ⸴ regs⦆ ·
+        int64 grc2 ↦ posix_ptrace⦅12 ⸴ pid ⸴ 0 ⸴ regs⦆ ·
         int64 rip1 ↦ pe_get_u64⦅regs ⸴ 128⦆ ·
-        emit "[QDBG-POSIX] SINGLESTEP ok rip=" · _d_emit_hex⦅rip1⦆ · emit "\n" ·
-        posix_ptrace⦅7 ⸴ pid ⸴ 0 ⸴ 0⦆ ·
-        posix_wait4⦅pid ⸴ wst ⸴ 0 ⸴ 0⦆ ·
+        emit "[QDBG-POSIX] SINGLESTEP ok grc=" · _d_emit_i64⦅grc2⦆ · emit " rip=" · _d_emit_hex⦅rip1⦆ · emit "\n" ·
+        int64 crc ↦ posix_ptrace⦅7 ⸴ pid ⸴ 0 ⸴ 0⦆ ·
+        int64 cwrc ↦ posix_wait4⦅pid ⸴ wst ⸴ 0 ⸴ 0⦆ ·
         ws_s ← _d_u32⦅wst ⸴ 0⦆ ·
+        emit "[QDBG-POSIX] PTRACE_CONT req=7 rc=" · _d_emit_i64⦅crc⦆ · emit " wait=" · _d_emit_i64⦅cwrc⦆ · emit " wstatus=" · _d_emit_i64⦅ws_s⦆ · emit "\n" ·
     ⟧
     int64 exit_p ↦ (ws_s >> 8) & 255 ·
     emit "[QDBG-POSIX] Target exited with code=" · _d_emit_i64⦅exit_p⦆ · emit "\n" ·

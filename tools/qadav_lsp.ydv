@@ -14,6 +14,7 @@ declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
 declare i64 @WaitForSingleObject(i64, i64)
 declare i64 @GetExitCodeProcess(i64, i64)
 declare i64 @TerminateProcess(i64, i64)
+declare i64 @LoadLibraryA(i64)
 declare i64 @VirtualAlloc(i64, i64, i64, i64)
 declare i64 @VirtualFree(i64, i64, i64)
 declare i64 @pe_get_byte(i64, i64)
@@ -586,7 +587,7 @@ process _lsp_run_compiler_check(int64 doc, int64 dlen, int64 err_buf, int64 line
     pe_set_u64(line_out, 0, 0);
     pe_set_u64(diag_out, 0, 0);
     int64 h = CreateFileA("_qadav_lsp_chk.ydv", 1073741824, 0, 0, 2, 128, 0);
-    when h == (0 - 1) {
+    when h < 0 {
         _lsp_append_cstr(err_buf, 0, "Failed to write temporary check file");
         pe_set_byte(err_buf, 36, 0);
         yield -1;
@@ -596,6 +597,15 @@ process _lsp_run_compiler_check(int64 doc, int64 dlen, int64 err_buf, int64 line
     VirtualFree(wr, 0, 32768);
     CloseHandle(h);
 
+    when LoadLibraryA("kernel32.dll") == 0 {
+        int64 h_nat = CreateFileA("bin/qyn_native", 0 - 2147483648, 1, 0, 3, 128, 0);
+        when h_nat < 0 {
+            DeleteFileA("_qadav_lsp_chk.ydv");
+            yield 0;
+        }
+        CloseHandle(h_nat);
+    }
+
     int64 sa = VirtualAlloc(0, 32, 12288, 4);
     pe_set_u32(sa, 0, 24); pe_set_u64(sa, 8, 0); pe_set_u32(sa, 16, 1);
     int64 h_err = CreateFileA("_qadav_lsp_err.txt", 1073741824, 3, sa, 2, 128, 0);
@@ -604,7 +614,7 @@ process _lsp_run_compiler_check(int64 doc, int64 dlen, int64 err_buf, int64 line
     int64 pi = VirtualAlloc(0, 64, 12288, 4);
     pe_set_u32(si, 0, 104);
     int64 inh = 0;
-    when h_err != (0 - 1) {
+    when h_err >= 0 {
         pe_set_u32(si, 60, 256); pe_set_u64(si, 88, h_err); pe_set_u64(si, 96, h_err);
         inh = 1;
     }
@@ -618,7 +628,7 @@ process _lsp_run_compiler_check(int64 doc, int64 dlen, int64 err_buf, int64 line
         pe_set_byte(cl, cp, 0);
         ok = CreateProcessA(0, cl, 0, 0, inh, 134217728, 0, 0, si, pi);
     }
-    when h_err != (0 - 1) { CloseHandle(h_err); }
+    when h_err >= 0 { CloseHandle(h_err); }
 
     int64 rc = -1;
     when ok != 0 {
@@ -646,7 +656,7 @@ process _lsp_run_compiler_check(int64 doc, int64 dlen, int64 err_buf, int64 line
     when rc > 0 && rc != 124 {
         int64 gen_rd = 0 - 2147483648;
         int64 hr = CreateFileA("_qadav_lsp_err.txt", gen_rd, 1, 0, 3, 128, 0);
-        when hr != (0 - 1) {
+        when hr >= 0 {
             int64 nr2 = VirtualAlloc(0, 16, 12288, 4);
             int64 rbuf = VirtualAlloc(0, 4096, 12288, 4);
             int64 rlen = 0;
