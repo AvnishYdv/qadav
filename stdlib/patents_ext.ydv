@@ -277,3 +277,151 @@ process ttpcr_verify_witness⦅int64 type_tag ⸴ int64 claim_hash ⸴ int64 evi
     when ttpcr_mint_witness⦅type_tag ⸴ claim_hash ⸴ evidence_hash ⸴ policy_key⦆ ≡ witness ⟦ yield 1 · ⟧
     yield 0 ·
 ⟧
+
+// #2 PSKE: Prime-Symbolic Knowledge Engine
+process pske_encode_factors⦅int64 n ⸴ array<int64> out_primes ⸴ int64 max_p⦆ → int64 ⟦
+    when n ≺ 2 ∨ max_p ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 rem ↦ n ·
+    int64 cnt ↦ 0 ·
+    int64 d ↦ 2 ·
+    cycle d ⊗ d ≼ rem ⟦
+        cycle (rem ⊘ d) ⊗ d ≡ rem ⟦
+            when cnt ≽ max_p ⟦ yield 0 ⊖ 2 · ⟧
+            out_primes[cnt] ← d ·
+            cnt ← cnt ⊕ 1 ·
+            rem ← rem ⊘ d ·
+        ⟧
+        d ← d ⊕ 1 ·
+    ⟧
+    when rem ≻ 1 ⟦
+        when cnt ≽ max_p ⟦ yield 0 ⊖ 2 · ⟧
+        out_primes[cnt] ← rem ·
+        cnt ← cnt ⊕ 1 ·
+    ⟧
+    yield cnt ·
+⟧
+
+process pske_verify_gcd⦅int64 a ⸴ int64 b⦆ → int64 ⟦
+    when a ≺ 0 ⟦ a ← 0 ⊖ a · ⟧
+    when b ≺ 0 ⟦ b ← 0 ⊖ b · ⟧
+    cycle b ≠ 0 ⟦
+        int64 t ↦ a ⊖ ((a ⊘ b) ⊗ b) ·
+        a ← b ·
+        b ← t ·
+    ⟧
+    yield a ·
+⟧
+
+// #3 QTEM: Quasinary Computing & Topological Energy Minimization (Ising {-1,0,+1})
+process qtem_minimize_ising⦅array<int64> spins ⸴ array<float64> couplings ⸴ int64 n ⸴ int64 sweeps⦆ → float64 ⟦
+    when n ≼ 0 ∨ sweeps ≼ 0 ⟦ yield 0.0 ⊖ 999999.0 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        int64 s ↦ spins[i] ·
+        when s ≠ (0 ⊖ 1) ∧ s ≠ 0 ∧ s ≠ 1 ⟦ yield 0.0 ⊖ 999999.0 · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    int64 sw ↦ 0 ·
+    cycle sw ≺ sweeps ⟦
+        i ← 0 ·
+        cycle i ≺ n ⟦
+            float64 field ↦ 0.0 ·
+            int64 j ↦ 0 ·
+            cycle j ≺ n ⟦
+                when j ≠ i ⟦ field ← field ⊕ (couplings[(i ⊗ n) ⊕ j] ⊗ spins[j]) · ⟧
+                j ← j ⊕ 1 ·
+            ⟧
+            when field ≻ 0.0 ⟦ spins[i] ← 1 · ⟧
+            otherwise ⟦ when field ≺ 0.0 ⟦ spins[i] ← 0 ⊖ 1 · ⟧ ⟧
+            i ← i ⊕ 1 ·
+        ⟧
+        sw ← sw ⊕ 1 ·
+    ⟧
+    float64 energy ↦ 0.0 ·
+    i ← 0 ·
+    cycle i ≺ n ⟦
+        int64 j ↦ i ⊕ 1 ·
+        cycle j ≺ n ⟦
+            energy ← energy ⊖ (couplings[(i ⊗ n) ⊕ j] ⊗ spins[i] ⊗ spins[j]) ·
+            j ← j ⊕ 1 ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield energy ·
+⟧
+
+// #6 QEEH: Quantum-Entangled Ethical Hamiltonian
+process qeeh_eval_hamiltonian⦅array<float64> action ⸴ array<float64> harm_weights ⸴ int64 d ⸴ float64 max_energy⦆ → int64 ⟦
+    when d ≼ 0 ∨ max_energy ≺ 0.0 ⟦ yield 0 ⊖ 1 · ⟧
+    float64 h_val ↦ 0.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ d ⟦
+        float64 w ↦ harm_weights[i] ·
+        when w ≺ 0.0 ⟦ yield 0 ⊖ 2 · ⟧
+        float64 a ↦ action[i] ·
+        h_val ← h_val ⊕ (w ⊗ a ⊗ a) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    when h_val ≼ max_energy ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+// #11 QERA: Quantum-Entangled Reasoning Attestation (SHA3-256 hash chain)
+process qera_attest_trace⦅array<int64> step_hashes ⸴ int64 n_steps ⸴ int64 init_seed⦆ → int64 ⟦
+    when n_steps ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 acc ↦ _pat_sha3_u64_pair⦅init_seed ⸴ n_steps ⸴ 11⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n_steps ⟦
+        int64 sh ↦ step_hashes[i] ·
+        when sh ≡ 0 ⟦ yield 0 ⊖ 2 · ⟧
+        acc ← _pat_sha3_u64_pair⦅acc ⸴ sh ⸴ i ⊕ 1⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield acc & 9223372036854775807 ·
+⟧
+
+// #14 CB-SRCPP: Cross-Boundary Semantic Recall with Privacy Preservation
+process cbsrcpp_recall_isolated⦅array<int64> blinded_keys ⸴ array<int64> vals ⸴ int64 n ⸴ int64 query_key ⸴ int64 domain_salt⦆ → int64 ⟦
+    when n ≼ 0 ∨ domain_salt ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 target ↦ _pat_sha3_u64_pair⦅query_key ⸴ domain_salt ⸴ 14⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        when blinded_keys[i] ≡ target ⟦ yield vals[i] · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ⊖ 2 ·
+⟧
+
+// #23 RSCA: Recursive Self-Compilation Attestation
+process rsca_attest_fixpoint⦅int64 s1_hash ⸴ int64 s2_hash ⸴ int64 s3_hash ⸴ int64 src_hash⦆ → int64 ⟦
+    when s1_hash ≡ 0 ∨ s2_hash ≡ 0 ∨ s3_hash ≡ 0 ∨ src_hash ≡ 0 ⟦ yield 0 · ⟧
+    when s2_hash ≠ s3_hash ⟦ yield 0 · ⟧
+    yield _pat_sha3_u64_pair⦅s2_hash ⸴ src_hash ⸴ 23⦆ ·
+⟧
+
+// #24 CTSA: Compile-Time Type Safety Attestation
+process ctsa_attest_ir_types⦅array<int64> vreg_tys ⸴ int64 n_vregs ⸴ int64 module_id⦆ → int64 ⟦
+    when n_vregs ≼ 0 ∨ module_id ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 acc ↦ _pat_sha3_u64_pair⦅module_id ⸴ n_vregs ⸴ 24⦆ ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n_vregs ⟦
+        int64 vt ↦ vreg_tys[i] ·
+        when vt ≺ 1 ∨ vt ≻ 4 ⟦ yield 0 ⊖ 2 · ⟧
+        acc ← _pat_sha3_u64_pair⦅acc ⸴ vt ⸴ i ⊕ 1⦆ ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield acc & 9223372036854775807 ·
+⟧
+
+// #25 PCC: Proof-Carrying Codegen
+process pcc_certify_codegen⦅int64 ir_digest ⸴ int64 machine_digest ⸴ int64 abi_id⦆ → int64 ⟦
+    when ir_digest ≡ 0 ∨ machine_digest ≡ 0 ∨ abi_id ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    yield _pat_sha3_u64_pair⦅ir_digest ⸴ machine_digest ⸴ abi_id ⊕ 2500⦆ & 9223372036854775807 ·
+⟧
+
+process pcc_verify_codegen⦅int64 ir_digest ⸴ int64 machine_digest ⸴ int64 abi_id ⸴ int64 cert⦆ → int64 ⟦
+    when cert ≼ 0 ⟦ yield 0 · ⟧
+    int64 exp ↦ pcc_certify_codegen⦅ir_digest ⸴ machine_digest ⸴ abi_id⦆ ·
+    when exp ≻ 0 ∧ exp ≡ cert ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
