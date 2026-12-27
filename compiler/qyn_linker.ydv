@@ -1453,7 +1453,7 @@ process elf_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 rod
     when text_aligned < 4096 { text_aligned = 4096; }
 
     int64 got_off = ((rodata_len + 7) / 8) * 8;
-    int64 dyn_ro_off = got_off + (64 * 8);
+    int64 dyn_ro_off = got_off + (68 * 8);
     int64 full_ro_len = dyn_ro_off + 256;
     int64 ro_foff = text_foff + text_aligned;
     int64 ro_vaddr = 4194304 + ro_foff;
@@ -1611,7 +1611,7 @@ process elf_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 rod
     int64 got_vaddr = ro_vaddr + got_off;
     int64 enosys_va = text_vaddr + (t_enosys - text_foff);
     int64 si = 0;
-    cycle si < 64 {
+    cycle si < 68 {
         pe_set_u64(elf_buf, got_foff + (si * 8), enosys_va);
         si = si + 1;
     }
@@ -1675,7 +1675,7 @@ process elf_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 rod
         int64 target_va = 0;
         when sym_id == 1 { target_va = ro_vaddr; }
         when sym_id == 45 { target_va = data_vaddr; }
-        when (sym_id >= 2 && sym_id < 45) || (sym_id >= 46 && sym_id < 66) { target_va = got_vaddr + ((sym_id - 2) * 8); }
+        when (sym_id >= 2 && sym_id < 45) || (sym_id >= 46 && sym_id < 68) { target_va = got_vaddr + ((sym_id - 2) * 8); }
         when target_va != 0 {
             int64 addend = _elf_lnk_get_s32(elf_buf, text_foff + patch_off);
             int64 disp32 = (target_va + addend) - (text_vaddr + patch_off + 4);
@@ -2719,7 +2719,7 @@ process macho_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 r
     int64 t_getexitcode = tp; tp = _mlnk_emit_getexitcode(mbuf, tp, text_vaddr, text_foff, got_vaddr);
     int64 enosys_va = text_vaddr + (t_enosys - text_foff);
     int64 si = 0;
-    cycle si < 64 { pe_set_u64(mbuf, got_foff + (si * 8), enosys_va); si = si + 1; }
+    cycle si < 68 { pe_set_u64(mbuf, got_foff + (si * 8), enosys_va); si = si + 1; }
     pe_set_u64(mbuf, got_foff + (25 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 87);
     pe_set_u64(mbuf, got_foff + (26 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_emit_sockaddr_call(mbuf, tp, text_vaddr, text_foff, got_vaddr, 88);
     pe_set_u64(mbuf, got_foff + (27 * 8), text_vaddr + (tp - text_foff)); tp = _mlnk_jmp_got(mbuf, tp, text_vaddr, text_foff, got_vaddr, 89);
@@ -2814,7 +2814,6 @@ process macho_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 r
     pe_set_u64(mbuf, got_foff + (47 * 8), text_vaddr + (t_fork - text_foff));
     pe_set_u64(mbuf, got_foff + (48 * 8), text_vaddr + (t_execve - text_foff));
     pe_set_u64(mbuf, got_foff + (49 * 8), text_vaddr + (t_wait4 - text_foff));
-    pe_set_u64(mbuf, got_foff + (64 * 8), text_vaddr + (t_null - text_foff));
 
     // Resolve all REL32 relocations in .text
     int64 ri = 0;
@@ -2826,6 +2825,7 @@ process macho_link_raw(int64 code_buf, int64 code_len, int64 rodata_buf, int64 r
         when sym_id == 1 { target_va = ro_vaddr; }
         when sym_id == 45 { target_va = data_vaddr; }
         when (sym_id >= 2 && sym_id < 45) || (sym_id >= 46 && sym_id < 66) { target_va = got_vaddr + ((sym_id - 2) * 8); }
+        when sym_id == 66 { target_va = got_vaddr + (24 * 8); }
         when target_va != 0 {
             int64 addend = _elf_lnk_get_s32(mbuf, text_foff + patch_off);
             int64 disp32 = (target_va + addend) - (text_vaddr + patch_off + 4);
