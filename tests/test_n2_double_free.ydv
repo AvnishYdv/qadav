@@ -103,17 +103,17 @@ process main() -> int64 {
     p = p + _n2df_chk("static_invalid_free",
         "process main() -> int64 { int64 x = 65536; raw_ptr a = to_raw_ptr(x); ptr_free(a); yield 0; }", 36);
 
-    // 4. Dynamic conditional double-free -> rc=99
-    p = p + _n2df_exec("dyn_cond_df",
-        "process main() -> int64 { raw_ptr a = ptr_alloc(32); int64 c = 1; when c == 1 { ptr_free(a); } ptr_free(a); yield 0; }", 0, 99);
+    // 4. Static conditional double-free -> code=34
+    p = p + _n2df_chk("stat_cond_df",
+        "process main() -> int64 { raw_ptr a = ptr_alloc(32); int64 c = 1; when c == 1 { ptr_free(a); } ptr_free(a); yield 0; }", 34);
 
     // 5. Dynamic loop double-free -> rc=99
     p = p + _n2df_exec("dyn_loop_df",
         "process main() -> int64 { raw_ptr a = ptr_alloc(32); int64 i = 0; cycle i < 2 { ptr_free(a); i = i + 1; } yield 0; }", 0, 99);
 
-    // 6. Dynamic cross-function double-free -> rc=99
-    p = p + _n2df_exec("dyn_crossfn_df",
-        "process k(raw_ptr q) -> int64 { ptr_free(q); yield 0; }\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); raw_ptr b = a; k(b); ptr_free(a); yield 0; }", 0, 99);
+    // 6. Static cross-function alias double-free -> code=34
+    p = p + _n2df_chk("stat_crossfn_df",
+        "process k(raw_ptr q) -> int64 { ptr_free(q); yield 0; }\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); raw_ptr b = a; k(b); ptr_free(a); yield 0; }", 34);
 
     // 7. Dynamic cross-function invalid unallocated free -> rc=99
     p = p + _n2df_exec("dyn_invalid_unalloc",

@@ -3429,7 +3429,7 @@ process _qyn_n2_sym_is_stale⦅int64 ctx ⸴ int64 slot⦆ → int64 ⟦
     int64 nb ↦ 15000000 ⊕ (slot ⊗ 64) ·
     int64 aid ↦ ctx_get_u32⦅ctx ⸴ nb ⊕ 4⦆ ·
     when aid ≻ 0 ∧ aid ≺ 4096 ⟦
-        when ctx_get_u32⦅ctx ⸴ 15400000 ⊕ (aid ⊗ 4)⦆ ≡ 1 ⟦ yield 1 · ⟧
+        when ctx_get_u32⦅ctx ⸴ 15400000 ⊕ (aid ⊗ 4)⦆ ≠ 0 ⟦ yield 1 · ⟧
     ⟧
     yield 0 ·
 ⟧
@@ -4587,7 +4587,7 @@ process qyn_parse_primary⦅int64 ctx⦆ → int64 ⟦
             when (ctx_get_u64⦅ctx ⸴ 408⦆ ≡ 8 ∨ ctx_get_u64⦅ctx ⸴ 408⦆ ≡ 9) ∧ ctx_get_u64⦅ctx ⸴ 432⦆ ≻ 0 ⟦
                 when ctx_get_u64⦅ctx ⸴ 432⦆ ≻ arr_reg_esc ⟦ arr_reg_esc ← ctx_get_u64⦅ctx ⸴ 432⦆ · ⟧
                 arr_reg_aid ← ctx_get_u64⦅ctx ⸴ 416⦆ ·
-            ⟧
+            ⟧ otherwise ⟦ when ctx_get_u64⦅ctx ⸴ 416⦆ ≻ 0 ∧ arr_reg_aid ≡ 0 ⟦ arr_reg_aid ← ctx_get_u64⦅ctx ⸴ 416⦆ · ⟧ ⟧
             arr_ety ← _qyn_leg_arr_elem_check⦅ctx ⸴ arr_n ⸴ arr_ety ⸴ arr_all_z0 ⸴ ctx_get_u64⦅ctx ⸴ 136⦆ ⸴ ctx_get_u64⦅ctx ⸴ 376⦆⦆ ·
             when arr_ety ≺ 0 ⟦
                 int64 _nd_a ↦ ctx_set_u64⦅ctx ⸴ 256 ⸴ arr_d⦆ ·
@@ -4650,7 +4650,7 @@ process qyn_parse_primary⦅int64 ctx⦆ → int64 ⟦
         _qyn_n2_expr_reset⦅ctx⦆ ·
         when arr_reg_esc ≻ 0 ⟦
             pe_set_u64⦅ctx ⸴ 408 ⸴ 9⦆ · pe_set_u64⦅ctx ⸴ 416 ⸴ arr_reg_aid⦆ · pe_set_u64⦅ctx ⸴ 432 ⸴ arr_reg_esc⦆ ·
-        ⟧
+        ⟧ otherwise ⟦ when arr_reg_aid ≻ 0 ⟦ pe_set_u64⦅ctx ⸴ 416 ⸴ arr_reg_aid⦆ · ⟧ ⟧
         yield qyn_parse_postfix_idx⦅ctx⦆ ·
     ⟧
 
@@ -4819,7 +4819,7 @@ process qyn_parse_primary⦅int64 ctx⦆ → int64 ⟦
             when (ctx_get_u64⦅ctx ⸴ 408⦆ ≡ 8 ∨ ctx_get_u64⦅ctx ⸴ 408⦆ ≡ 9) ∧ ctx_get_u64⦅ctx ⸴ 432⦆ ≻ 0 ⟦
                 when ctx_get_u64⦅ctx ⸴ 432⦆ ≻ rec_reg_esc ⟦ rec_reg_esc ← ctx_get_u64⦅ctx ⸴ 432⦆ · ⟧
                 rec_reg_aid ← ctx_get_u64⦅ctx ⸴ 416⦆ ·
-            ⟧
+            ⟧ otherwise ⟦ when ctx_get_u64⦅ctx ⸴ 416⦆ ≻ 0 ∧ rec_reg_aid ≡ 0 ⟦ rec_reg_aid ← ctx_get_u64⦅ctx ⸴ 416⦆ · ⟧ ⟧
             int64 fld_disp ↦ ctx_get_u32⦅ctx ⸴ foff_t ⊕ 16⦆ ·
             p ← ctx_get_u64⦅ctx ⸴ 56⦆ ·
             // mov rcx, [rsp] (48 8B 0C 24); mov [rcx + fld_disp], rax (48 89 81 <disp32>)
@@ -4840,7 +4840,7 @@ process qyn_parse_primary⦅int64 ctx⦆ → int64 ⟦
         _qyn_n2_expr_reset⦅ctx⦆ ·
         when rec_reg_esc ≻ 0 ⟦
             pe_set_u64⦅ctx ⸴ 408 ⸴ 9⦆ · pe_set_u64⦅ctx ⸴ 416 ⸴ rec_reg_aid⦆ · pe_set_u64⦅ctx ⸴ 432 ⸴ rec_reg_esc⦆ ·
-        ⟧
+        ⟧ otherwise ⟦ when rec_reg_aid ≻ 0 ⟦ pe_set_u64⦅ctx ⸴ 416 ⸴ rec_reg_aid⦆ · ⟧ ⟧
         yield 0 ·
     ⟧
 
@@ -9725,6 +9725,7 @@ process _ir_be_alloc_heap⦅int64 st ⸴ IRModule m ⸴ int64 sz_vreg⦆ → int
 ⟧
 
 process _ir_be_err⦅int64 st ⸴ int64 code ⸴ int64 tok⦆ → int64 ⟦
+    when ctx_get_u64⦅st ⸴ 224⦆ ≠ 0 ⟦ yield 0 · ⟧
     int64 ctx ↦ ctx_get_u64⦅st ⸴ 0⦆ ·
     pe_set_u64⦅st ⸴ 224 ⸴ code⦆ ·
     when tok ≽ 0 ⟦
@@ -9892,7 +9893,7 @@ process _ir_be_n2_is_stale⦅int64 st ⸴ int64 vr⦆ → int64 ⟦
     int64 aid ↦ ir_get_u32⦅sp ⸴ 4⦆ ·
     int64 fa ↦ ctx_get_u64⦅st ⸴ 480⦆ ·
     when fa ≠ 0 ∧ aid ≻ 0 ∧ aid ≺ 4096 ⟦
-        when ir_get_u32⦅fa ⸴ aid ⊗ 4⦆ ≡ 1 ⟦ yield 1 · ⟧
+        when ir_get_u32⦅fa ⸴ aid ⊗ 4⦆ ≠ 0 ⟦ yield 1 · ⟧
     ⟧
     yield 0 ·
 ⟧
@@ -11272,8 +11273,8 @@ process _ir_be_expr_p⦅int64 st ⸴ IRModule m ⸴ int64 min_p⦆ → int64 ⟦
             int64 sym_l ↦ _ir_be_find_sym⦅ctx ⸴ ctx_get_u64⦅st ⸴ 56⦆ ⸴ ctx_get_u64⦅st ⸴ 64⦆ ⸴ p⦆ ·
             when sym_l ≽ 0 ⟦
                 int64 s_own_i ↦ _ir_be_n2_get_own⦅st ⸴ sym_l⦆ ·
-                when s_own_i ≡ 2 ⟦ _ir_be_err⦅st ⸴ 16 ⸴ p⦆ · yield sym_l · ⟧
-                when s_own_i ≡ 4 ∨ _ir_be_n2_is_stale⦅st ⸴ sym_l⦆ ≠ 0 ⟦ _ir_be_err⦅st ⸴ 34 ⸴ p⦆ · yield sym_l · ⟧
+                when s_own_i ≡ 2 ⟦ _ir_be_err⦅st ⸴ 16 ⸴ p⦆ · pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 1⦆ · yield sym_l · ⟧
+                when s_own_i ≡ 4 ∨ _ir_be_n2_is_stale⦅st ⸴ sym_l⦆ ≠ 0 ⟦ _ir_be_err⦅st ⸴ 34 ⸴ p⦆ · pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 1⦆ · yield sym_l · ⟧
                 _ir_be_n2_load_vr⦅st ⸴ sym_l⦆ ·
                 lhs ← sym_l · pe_set_u64⦅st ⸴ 8 ⸴ p ⊕ 1⦆ ·
                 lty ← _ir_be_get_qt⦅st ⸴ lhs⦆ ·

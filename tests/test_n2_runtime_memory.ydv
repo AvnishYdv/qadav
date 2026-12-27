@@ -76,27 +76,27 @@ process main() -> int64 {
 
     // 1. Dynamic UAF pe_get_byte -> rc=99
     p = p + _n2rt_exec("uaf_get_byte",
-        "declare i64 @pe_get_byte(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 c = 1; when c == 1 { ptr_free(a); } int64 v = pe_get_byte(a, 0); emit v; yield 0; }", 99);
+        "declare i64 @pe_get_byte(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 z = 0; int64 p = to_i64(a) + z; ptr_free(a); int64 v = pe_get_byte(p, 0); emit v; yield 0; }", 99);
 
     // 2. Dynamic UAF pe_set_byte -> rc=99
     p = p + _n2rt_exec("uaf_set_byte",
-        "declare void @pe_set_byte(i64, i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 c = 1; when c == 1 { ptr_free(a); } pe_set_byte(a, 0, 77); yield 0; }", 99);
+        "declare void @pe_set_byte(i64, i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 z = 0; int64 p = to_i64(a) + z; ptr_free(a); pe_set_byte(p, 0, 77); yield 0; }", 99);
 
     // 3. Dynamic UAF pe_get_u64 -> rc=99
     p = p + _n2rt_exec("uaf_get_u64",
-        "declare i64 @pe_get_u64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 c = 1; when c == 1 { ptr_free(a); } int64 v = pe_get_u64(a, 0); emit v; yield 0; }", 99);
+        "declare i64 @pe_get_u64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 z = 0; int64 p = to_i64(a) + z; ptr_free(a); int64 v = pe_get_u64(p, 0); emit v; yield 0; }", 99);
 
     // 4. Dynamic UAF pe_set_u64 -> rc=99
     p = p + _n2rt_exec("uaf_set_u64",
-        "declare void @pe_set_u64(i64, i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 c = 1; when c == 1 { ptr_free(a); } pe_set_u64(a, 0, 99); yield 0; }", 99);
+        "declare void @pe_set_u64(i64, i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 z = 0; int64 p = to_i64(a) + z; ptr_free(a); pe_set_u64(p, 0, 99); yield 0; }", 99);
 
     // 5. Dynamic UAF pe_get_f64 -> rc=99
     p = p + _n2rt_exec("uaf_get_f64",
-        "declare f64 @pe_get_f64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 c = 1; when c == 1 { ptr_free(a); } float64 f = pe_get_f64(a, 0); emit f; yield 0; }", 99);
+        "declare f64 @pe_get_f64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 z = 0; int64 p = to_i64(a) + z; ptr_free(a); float64 f = pe_get_f64(p, 0); emit f; yield 0; }", 99);
 
     // 6. Dynamic UAF pe_set_f64 -> rc=99
     p = p + _n2rt_exec("uaf_set_f64",
-        "declare void @pe_set_f64(i64, i64, f64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 c = 1; when c == 1 { ptr_free(a); } pe_set_f64(a, 0, 3.5); yield 0; }", 99);
+        "declare void @pe_set_f64(i64, i64, f64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(32); int64 z = 0; int64 p = to_i64(a) + z; ptr_free(a); pe_set_f64(p, 0, 3.5); yield 0; }", 99);
 
     // 7. Quarantine wrap-around & table slot recycling stress (450 alloc/free loops -> rc=0)
     p = p + _n2rt_exec("quarantine_450_ok",
@@ -104,14 +104,14 @@ process main() -> int64 {
 
     // 8. Quarantine wrap-around + UAF on 451st alloc -> rc=99
     p = p + _n2rt_exec("quarantine_451_uaf",
-        "declare void @pe_set_u64(i64, i64, i64)\ndeclare i64 @pe_get_u64(i64, i64)\nprocess step(int64 i) -> int64 { raw_ptr a = ptr_alloc(64); pe_set_u64(a, 0, i); ptr_free(a); yield 0; }\nprocess main() -> int64 { int64 i = 0; cycle i < 450 { step(i); i = i + 1; } raw_ptr z = ptr_alloc(64); int64 c = 1; when c == 1 { ptr_free(z); } yield pe_get_u64(z, 0); }", 99);
+        "declare void @pe_set_u64(i64, i64, i64)\ndeclare i64 @pe_get_u64(i64, i64)\nprocess step(int64 i) -> int64 { raw_ptr a = ptr_alloc(64); pe_set_u64(a, 0, i); ptr_free(a); yield 0; }\nprocess main() -> int64 { int64 i = 0; cycle i < 450 { step(i); i = i + 1; } raw_ptr z = ptr_alloc(64); int64 zv = 0; int64 zp = to_i64(z) + zv; ptr_free(z); yield pe_get_u64(zp, 0); }", 99);
 
     // 9. Large alloc (> 64KB slab threshold): valid cycle (rc=0) + dynamic UAF (rc=99)
     p = p + _n2rt_exec("large_alloc_ok",
         "declare void @pe_set_u64(i64, i64, i64)\ndeclare i64 @pe_get_u64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(131072); pe_set_u64(a, 65536, 987654); int64 v = pe_get_u64(a, 65536); ptr_free(a); when v != 987654 { yield 1; } yield 0; }", 0);
 
     p = p + _n2rt_exec("large_alloc_uaf",
-        "declare i64 @pe_get_u64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(131072); int64 c = 1; when c == 1 { ptr_free(a); } yield pe_get_u64(a, 65536); }", 99);
+        "declare i64 @pe_get_u64(i64, i64)\nprocess main() -> int64 { raw_ptr a = ptr_alloc(131072); int64 z = 0; int64 p = to_i64(a) + z; ptr_free(a); yield pe_get_u64(p, 65536); }", 99);
 
     // 10. Multi-threaded CreateThread concurrent ptr_alloc/pe_set_u64/pe_get_u64/ptr_free stress -> rc=0
     p = p + _n2rt_exec("mt_4threads_800ops",
