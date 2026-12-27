@@ -5,6 +5,8 @@ declare void @pe_set_u64(i64, i64, i64)
 declare i64 @pe_get_u64(i64, i64)
 declare i64 @fast_get_u64(i64, i64)
 declare void @fast_set_u64(i64, i64, i64)
+declare f64 @pe_get_f64(i64, i64)
+declare void @pe_set_f64(i64, i64, f64)
 
 process _adv_sccp(int64 x) -> int64 {
     int64 c1 = 10 * 4 + 2;
@@ -93,9 +95,27 @@ process _adv_avx2_vec_xor(int64 dst, int64 a, int64 b, int64 n) -> int64 {
     yield n;
 }
 
+process _adv_avx2_vec_f64_add(int64 dst, int64 a, int64 b, int64 n) -> int64 {
+    int64 i = 0;
+    cycle i < n {
+        pe_set_f64(dst, i * 8, pe_get_f64(a, i * 8) + pe_get_f64(b, i * 8));
+        i = i + 1;
+    }
+    yield n;
+}
+
+process _adv_avx2_vec_f64_mul(int64 dst, int64 a, int64 b, int64 n) -> int64 {
+    int64 i = 0;
+    cycle i < n {
+        pe_set_f64(dst, i * 8, pe_get_f64(a, i * 8) * pe_get_f64(b, i * 8));
+        i = i + 1;
+    }
+    yield n;
+}
+
 process main() -> int64 {
     int64 pass = 0;
-    int64 total = 7;
+    int64 total = 8;
 
     // 1. SCCP check
     int64 r1 = _adv_sccp(17);
@@ -168,6 +188,45 @@ process main() -> int64 {
     ptr_free(vb);
     ptr_free(vc);
     when map_ok == 1 { pass = pass + 1; emit "OPT_CHK7_AVX2_MAP=PASS\n"; } otherwise { emit "OPT_CHK7_AVX2_MAP=FAIL\n"; }
+
+    // 8. Float64 AVX2 Elementwise Vectorization (vaddpd + vmulpd with tail n=67)
+    raw_ptr fa = ptr_alloc(80 * 8);
+    raw_ptr fb = ptr_alloc(80 * 8);
+    raw_ptr fc = ptr_alloc(80 * 8);
+    int64 fi = 0;
+    cycle fi < 67 {
+        float64 ffi = fi;
+        pe_set_f64(to_i64(fa), fi * 8, ffi + 1.5);
+        pe_set_f64(to_i64(fb), fi * 8, ffi * 2.0 + 0.5);
+        fi = fi + 1;
+    }
+    _adv_avx2_vec_f64_add(to_i64(fc), to_i64(fa), to_i64(fb), 67);
+    int64 f64_ok = 1;
+    int64 fj = 0;
+    cycle fj < 67 {
+        float64 ffj = fj;
+        float64 got_a = pe_get_f64(to_i64(fc), fj * 8);
+        float64 exp_a = (ffj + 1.5) + (ffj * 2.0 + 0.5);
+        float64 diff_a = got_a - exp_a;
+        when diff_a < 0.0 { diff_a = 0.0 - diff_a; }
+        when diff_a > 0.000001 { f64_ok = 0; }
+        fj = fj + 1;
+    }
+    _adv_avx2_vec_f64_mul(to_i64(fc), to_i64(fa), to_i64(fb), 67);
+    int64 fk = 0;
+    cycle fk < 67 {
+        float64 ffk = fk;
+        float64 got_m = pe_get_f64(to_i64(fc), fk * 8);
+        float64 exp_m = (ffk + 1.5) * (ffk * 2.0 + 0.5);
+        float64 diff_m = got_m - exp_m;
+        when diff_m < 0.0 { diff_m = 0.0 - diff_m; }
+        when diff_m > 0.000001 { f64_ok = 0; }
+        fk = fk + 1;
+    }
+    ptr_free(fa);
+    ptr_free(fb);
+    ptr_free(fc);
+    when f64_ok == 1 { pass = pass + 1; emit "OPT_CHK8_AVX2_F64=PASS\n"; } otherwise { emit "OPT_CHK8_AVX2_F64=FAIL\n"; }
 
     emit "M124_6_OPT_DIFF_PASS=";
     emit pass;
