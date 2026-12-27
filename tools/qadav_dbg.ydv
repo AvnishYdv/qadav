@@ -948,7 +948,7 @@ process _dbg_apply_action⦅int64 st ⸴ int64 act ⸴ int64 cur_fn ⸴ int64 cu
     yield 0 ·
 ⟧
 
-process _dbg_posix_main⦅int64 exe_path⦆ → int64 ⟦
+process _dbg_posix_main⦅int64 exe_path ⸴ int64 interactive⦆ → int64 ⟦
     int64 hf ↦ CreateFileA⦅exe_path ⸴ 2147483648 ⸴ 1 ⸴ 0 ⸴ 3 ⸴ 128 ⸴ 0⦆ ·
     when hf ≺ 0 ⟦
         emit "[QDBG] Error: target binary not found\n" ·
@@ -1004,18 +1004,99 @@ process _dbg_posix_main⦅int64 exe_path⦆ → int64 ⟦
     emit "[QDBG-POSIX] PTRACE_PEEKDATA req=2 rc=" · _d_emit_i64⦅pkrc⦆ · emit "\n" ·
     when pkrc ≡ 0 ⟦ emit "[QDBG-POSIX] PEEKDATA ok\n" · ⟧
 
-    int64 ssrc ↦ posix_ptrace⦅9 ⸴ pid ⸴ 0 ⸴ 0⦆ ·
-    int64 swrc ↦ posix_wait4⦅pid ⸴ wst ⸴ 0 ⸴ 0⦆ ·
-    int64 ws_s ↦ _d_u32⦅wst ⸴ 0⦆ ·
-    emit "[QDBG-POSIX] PTRACE_SINGLESTEP req=9 rc=" · _d_emit_i64⦅ssrc⦆ · emit " wait=" · _d_emit_i64⦅swrc⦆ · emit " wstatus=" · _d_emit_i64⦅ws_s⦆ · emit "\n" ·
-    when (ws_s & 127) ≡ 127 ⟦
-        int64 grc2 ↦ posix_ptrace⦅12 ⸴ pid ⸴ 0 ⸴ regs⦆ ·
-        int64 rip1 ↦ pe_get_u64⦅regs ⸴ 128⦆ ·
-        emit "[QDBG-POSIX] SINGLESTEP ok grc=" · _d_emit_i64⦅grc2⦆ · emit " rip=" · _d_emit_hex⦅rip1⦆ · emit "\n" ·
-        int64 crc ↦ posix_ptrace⦅7 ⸴ pid ⸴ 0 ⸴ 0⦆ ·
-        int64 cwrc ↦ posix_wait4⦅pid ⸴ wst ⸴ 0 ⸴ 0⦆ ·
+    int64 ws_s ↦ ws ·
+    when interactive ≡ 1 ⟦
+        int64 bp_addr ↦ 0 · int64 bp_orig ↦ 0 · int64 bp_active ↦ 0 ·
+        int64 lbuf ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
+        int64 rd_n ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
+        int64 h_in ↦ GetStdHandle⦅0 ⊖ 10⦆ ·
+        int64 loop_on ↦ 1 ·
+        cycle loop_on ≡ 1 ⟦
+            emit "(qdbg-posix) " ·
+            int64 li ↦ 0 ·
+            cycle li ≺ 250 ⟦
+                pe_set_u32⦅rd_n ⸴ 0 ⸴ 0⦆ ·
+                int64 rok ↦ ReadFile⦅h_in ⸴ lbuf ⊕ li ⸴ 1 ⸴ rd_n ⸴ 0⦆ ·
+                when rok ≡ 0 ∨ _d_u32⦅rd_n ⸴ 0⦆ ≡ 0 ⟦ when li ≡ 0 ⟦ loop_on ← 0 · ⟧ break · ⟧
+                int64 ch ↦ pe_get_byte⦅lbuf ⸴ li⦆ ·
+                when ch ≡ 10 ⟦ break · ⟧
+                when ch ≠ 13 ⟦ li ← li ⊕ 1 · ⟧
+            ⟧
+            pe_set_byte⦅lbuf ⸴ li ⸴ 0⦆ ·
+            when loop_on ≡ 1 ∧ li ≻ 0 ⟦
+                int64 c0 ↦ pe_get_byte⦅lbuf ⸴ 0⦆ ·
+                when c0 ≡ 113 ⟦
+                    posix_ptrace⦅7 ⸴ pid ⸴ 0 ⸴ 0⦆ ·
+                    posix_wait4⦅pid ⸴ wst ⸴ 0 ⸴ 0⦆ ·
+                    ws_s ← _d_u32⦅wst ⸴ 0⦆ ·
+                    loop_on ← 0 ·
+                ⟧ otherwise ⟦ when c0 ≡ 114 ⟦
+                    posix_ptrace⦅12 ⸴ pid ⸴ 0 ⸴ regs⦆ ·
+                    emit "RIP=" · _d_emit_hex⦅pe_get_u64⦅regs ⸴ 128⦆⦆ ·
+                    emit " RSP=" · _d_emit_hex⦅pe_get_u64⦅regs ⸴ 152⦆⦆ ·
+                    emit " RBP=" · _d_emit_hex⦅pe_get_u64⦅regs ⸴ 32⦆⦆ ·
+                    emit " RAX=" · _d_emit_hex⦅pe_get_u64⦅regs ⸴ 80⦆⦆ ·
+                    emit "\n" ·
+                ⟧ otherwise ⟦ when c0 ≡ 120 ∧ li ≻ 2 ⟦
+                    int64 xa ↦ _d_parse_i64⦅lbuf ⊕ 2 ⸴ li ⊖ 2⦆ ·
+                    int64 xrc ↦ posix_ptrace⦅2 ⸴ pid ⸴ xa ⸴ pkw⦆ ·
+                    when xrc ≡ 0 ⟦ emit "MEM=" · _d_emit_hex⦅pe_get_u64⦅pkw ⸴ 0⦆⦆ · emit "\n" · ⟧
+                    otherwise ⟦ emit "PEEKDATA err\n" · ⟧
+                ⟧ otherwise ⟦ when c0 ≡ 98 ∧ li ≻ 2 ⟦
+                    bp_addr ← _d_parse_i64⦅lbuf ⊕ 2 ⸴ li ⊖ 2⦆ ·
+                    when posix_ptrace⦅2 ⸴ pid ⸴ bp_addr ⸴ pkw⦆ ≡ 0 ⟦
+                        bp_orig ← pe_get_u64⦅pkw ⸴ 0⦆ ·
+                        int64 patched ↦ (bp_orig & (0 ⊖ 256)) | 204 ·
+                        when posix_ptrace⦅4 ⸴ pid ⸴ bp_addr ⸴ patched⦆ ≡ 0 ⟦
+                            bp_active ← 1 ·
+                            emit "BP set at " · _d_emit_hex⦅bp_addr⦆ · emit "\n" ·
+                        ⟧
+                    ⟧
+                ⟧ otherwise ⟦ when c0 ≡ 115 ⟦
+                    posix_ptrace⦅9 ⸴ pid ⸴ 0 ⸴ 0⦆ ·
+                    posix_wait4⦅pid ⸴ wst ⸴ 0 ⸴ 0⦆ ·
+                    ws_s ← _d_u32⦅wst ⸴ 0⦆ ·
+                    when (ws_s & 127) ≠ 127 ⟦ loop_on ← 0 · ⟧
+                    otherwise ⟦
+                        posix_ptrace⦅12 ⸴ pid ⸴ 0 ⸴ regs⦆ ·
+                        emit "STEP RIP=" · _d_emit_hex⦅pe_get_u64⦅regs ⸴ 128⦆⦆ · emit "\n" ·
+                    ⟧
+                ⟧ otherwise ⟦ when c0 ≡ 99 ⟦
+                    posix_ptrace⦅7 ⸴ pid ⸴ 0 ⸴ 0⦆ ·
+                    posix_wait4⦅pid ⸴ wst ⸴ 0 ⸴ 0⦆ ·
+                    ws_s ← _d_u32⦅wst ⸴ 0⦆ ·
+                    when (ws_s & 127) ≠ 127 ⟦ loop_on ← 0 · ⟧
+                    otherwise ⟦
+                        posix_ptrace⦅12 ⸴ pid ⸴ 0 ⸴ regs⦆ ·
+                        int64 crip ↦ pe_get_u64⦅regs ⸴ 128⦆ ·
+                        when bp_active ≡ 1 ∧ (crip ⊖ 1) ≡ bp_addr ⟦
+                            posix_ptrace⦅4 ⸴ pid ⸴ bp_addr ⸴ bp_orig⦆ ·
+                            pe_set_u64⦅regs ⸴ 128 ⸴ bp_addr⦆ ·
+                            posix_ptrace⦅13 ⸴ pid ⸴ 0 ⸴ regs⦆ ·
+                            bp_active ← 0 ·
+                            emit "BP hit at " · _d_emit_hex⦅bp_addr⦆ · emit "\n" ·
+                        ⟧ otherwise ⟦
+                            emit "STOP RIP=" · _d_emit_hex⦅crip⦆ · emit "\n" ·
+                        ⟧
+                    ⟧
+                ⟧ ⟧ ⟧ ⟧ ⟧ ⟧
+            ⟧
+        ⟧
+        VirtualFree⦅lbuf ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅rd_n ⸴ 0 ⸴ 32768⦆ ·
+    ⟧ otherwise ⟦
+        int64 ssrc ↦ posix_ptrace⦅9 ⸴ pid ⸴ 0 ⸴ 0⦆ ·
+        int64 swrc ↦ posix_wait4⦅pid ⸴ wst ⸴ 0 ⸴ 0⦆ ·
         ws_s ← _d_u32⦅wst ⸴ 0⦆ ·
-        emit "[QDBG-POSIX] PTRACE_CONT req=7 rc=" · _d_emit_i64⦅crc⦆ · emit " wait=" · _d_emit_i64⦅cwrc⦆ · emit " wstatus=" · _d_emit_i64⦅ws_s⦆ · emit "\n" ·
+        emit "[QDBG-POSIX] PTRACE_SINGLESTEP req=9 rc=" · _d_emit_i64⦅ssrc⦆ · emit " wait=" · _d_emit_i64⦅swrc⦆ · emit " wstatus=" · _d_emit_i64⦅ws_s⦆ · emit "\n" ·
+        when (ws_s & 127) ≡ 127 ⟦
+            int64 grc2 ↦ posix_ptrace⦅12 ⸴ pid ⸴ 0 ⸴ regs⦆ ·
+            int64 rip1 ↦ pe_get_u64⦅regs ⸴ 128⦆ ·
+            emit "[QDBG-POSIX] SINGLESTEP ok grc=" · _d_emit_i64⦅grc2⦆ · emit " rip=" · _d_emit_hex⦅rip1⦆ · emit "\n" ·
+            int64 crc ↦ posix_ptrace⦅7 ⸴ pid ⸴ 0 ⸴ 0⦆ ·
+            int64 cwrc ↦ posix_wait4⦅pid ⸴ wst ⸴ 0 ⸴ 0⦆ ·
+            ws_s ← _d_u32⦅wst ⸴ 0⦆ ·
+            emit "[QDBG-POSIX] PTRACE_CONT req=7 rc=" · _d_emit_i64⦅crc⦆ · emit " wait=" · _d_emit_i64⦅cwrc⦆ · emit " wstatus=" · _d_emit_i64⦅ws_s⦆ · emit "\n" ·
+        ⟧
     ⟧
     int64 exit_p ↦ (ws_s >> 8) & 255 ·
     emit "[QDBG-POSIX] Target exited with code=" · _d_emit_i64⦅exit_p⦆ · emit "\n" ·
@@ -1030,9 +1111,26 @@ process main⦅⦆ → int64 ⟦
     int64 a3 ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
     int64 argc ↦ _d_parse_args⦅GetCommandLineA⦅⦆ ⸴ a1 ⸴ a2 ⸴ a3⦆ ·
     when argc ≺ 2 ⟦
-        emit "Usage: qadav_dbg <target.exe> [or <src.ydv> <target.exe>]\n" ·
+        emit "Usage: qadav_dbg [--capabilities] [-i] <target.exe> [or <src.ydv> <target.exe>]\n" ·
         yield 1 ·
     ⟧
+    when _d_cstr_eq⦅a1 ⸴ "--capabilities"⦆ ≡ 1 ⟦
+        int64 k32_c ↦ LoadLibraryA⦅"kernel32.dll"⦆ ·
+        when k32_c ≠ 0 ⟦
+            emit "QDBG_PLATFORM=win64-pe32+\n" ·
+            emit "QDBG_CAPS=WaitForDebugEvent,INT3_BP,TF_SINGLESTEP,QDBG_V2_SYMBOLS,REGS,MEM_RW,BACKTRACE\n" ·
+        ⟧ otherwise ⟦
+            emit "QDBG_PLATFORM=posix-x64\n" ·
+            emit "QDBG_LINUX_CAPS=PTRACE_TRACEME,GETREGS,SETREGS,PEEKDATA,POKEDATA,INT3_BP,SINGLESTEP,CONT,REPL(-i)\n" ·
+            emit "QDBG_MACOS_LIMITS=PT_TRACE_ME+PT_CONTINUE_ONLY;GETREGS/PEEKDATA/MACH_TASK_FOR_PID_RESTRICTED_BY_SIP\n" ·
+        ⟧
+        yield 0 ·
+    ⟧
+    int64 posix_inter ↦ 0 ·
+    when _d_cstr_eq⦅a1 ⸴ "-i"⦆ ≡ 1 ∧ argc ≽ 3 ⟦
+        posix_inter ← 1 ·
+        a1 ← a2 ·
+    ⟧ otherwise ⟦ when argc ≽ 3 ∧ _d_cstr_eq⦅a2 ⸴ "-i"⦆ ≡ 1 ⟦ posix_inter ← 1 · ⟧ ⟧
 
     int64 exe_path ↦ a1 ·
     int64 a1_len ↦ _d_cstr_len⦅a1⦆ ·
@@ -1064,7 +1162,7 @@ process main⦅⦆ → int64 ⟦
 
     int64 k32 ↦ LoadLibraryA⦅"kernel32.dll"⦆ ·
     when k32 ≡ 0 ⟦
-        int64 prc ↦ _dbg_posix_main⦅exe_path⦆ ·
+        int64 prc ↦ _dbg_posix_main⦅exe_path ⸴ posix_inter⦆ ·
         VirtualFree⦅st ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅qdbg_path ⸴ 0 ⸴ 32768⦆ ·
         VirtualFree⦅a1 ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅a2 ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅a3 ⸴ 0 ⸴ 32768⦆ ·
         yield prc ·
