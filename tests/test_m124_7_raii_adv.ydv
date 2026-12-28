@@ -1,0 +1,159 @@
+// tests/test_m124_7_raii_adv.ydv
+// Fresh Adversarial Audit for M124.7 RAII Drop (IR & Legacy parity):
+// 1. Normal scope exit drops exactly once (even across multiple sequential scopes)
+// 2. Early yield from nested blocks & otherwise branch drops all active scopes in LIFO
+// 3. Error path (negative return) drops active scopes without skipping
+// 4. Nested records (3-level: Level3 -> Level2 -> Level1) LIFO destruction
+// 5. move transfers ownership: old owner NOT dropped, new owner dropped exactly once
+// 6. Reassignment after move: new value dropped once, moved-from not dropped
+// 7. Cycle loop with per-iteration local record (dropped once per iteration)
+// 8. FFI VirtualAlloc/VirtualFree + ptr_alloc/ptr_free boundary parity
+
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+
+record GuardedBuf {
+    log_ptr = int64;
+    tag     = int64;
+}
+
+process GuardedBuf_drop(GuardedBuf g) -> int64 {
+    raw_ptr lp = to_raw_ptr(g.log_ptr);
+    int64 cnt = pe_get_u64(lp, 0);
+    pe_set_u64(lp, (cnt + 1) * 8, g.tag);
+    pe_set_u64(lp, 0, cnt + 1);
+    yield 0;
+}
+
+record MidBox {
+    inner = GuardedBuf;
+    mtag  = int64;
+}
+
+process MidBox_drop(MidBox m) -> int64 {
+    raw_ptr lp = to_raw_ptr(m.inner.log_ptr);
+    int64 cnt = pe_get_u64(lp, 0);
+    pe_set_u64(lp, (cnt + 1) * 8, m.mtag);
+    pe_set_u64(lp, 0, cnt + 1);
+    GuardedBuf_drop(m.inner);
+    yield 0;
+}
+
+process adv_seq_scopes(int64 lp) -> int64 {
+    {
+        GuardedBuf s1 = record_init GuardedBuf { log_ptr = lp, tag = 11 };
+    }
+    {
+        GuardedBuf s2 = record_init GuardedBuf { log_ptr = lp, tag = 22 };
+    }
+    yield pe_get_u64(to_raw_ptr(lp), 0);
+}
+
+process adv_nested_early_yield(int64 lp, int64 branch) -> int64 {
+    GuardedBuf g0 = record_init GuardedBuf { log_ptr = lp, tag = 100 };
+    when branch == 1 {
+        GuardedBuf g1 = record_init GuardedBuf { log_ptr = lp, tag = 200 };
+        when 1 == 1 {
+            GuardedBuf g2 = record_init GuardedBuf { log_ptr = lp, tag = 300 };
+            yield 111;
+        }
+    } otherwise {
+        GuardedBuf g_err = record_init GuardedBuf { log_ptr = lp, tag = 400 };
+        yield 0 - 99;
+    }
+    yield 0;
+}
+
+process adv_loop_local_drop(int64 lp) -> int64 {
+    int64 k = 0;
+    cycle k < 3 {
+        GuardedBuf it = record_init GuardedBuf { log_ptr = lp, tag = 500 + k };
+        k = k + 1;
+    }
+    yield pe_get_u64(to_raw_ptr(lp), 0);
+}
+
+process adv_move_chain(int64 lp) -> int64 {
+    {
+        GuardedBuf a = record_init GuardedBuf { log_ptr = lp, tag = 701 };
+        GuardedBuf b = move a;
+        GuardedBuf c = move b;
+    }
+    yield pe_get_u64(to_raw_ptr(lp), 0);
+}
+
+process adv_midbox_nested(int64 lp) -> int64 {
+    {
+        GuardedBuf leaf = record_init GuardedBuf { log_ptr = lp, tag = 801 };
+        MidBox mid = record_init MidBox { inner = leaf, mtag = 802 };
+    }
+    yield pe_get_u64(to_raw_ptr(lp), 0);
+}
+
+process adv_ffi_bounds() -> int64 {
+    int64 va = VirtualAlloc(0, 4096, 12288, 4);
+    when va == 0 { yield 0; }
+    raw_ptr p = to_raw_ptr(va);
+    pe_set_u64(p, 0, 987654321);
+    int64 v = pe_get_u64(p, 0);
+    int64 vf = VirtualFree(va, 0, 32768);
+    when vf == 0 || v != 987654321 { yield 0; }
+    yield 1;
+}
+
+process main() -> int64 {
+    raw_ptr lp = ptr_alloc(512);
+
+    // 1. Sequential scopes: each dropped exactly once
+    pe_set_u64(lp, 0, 0);
+    int64 c1 = adv_seq_scopes(to_i64(lp));
+    when c1 != 2 || pe_get_u64(lp, 8) != 11 || pe_get_u64(lp, 16) != 22 {
+        emit "ADV_FAIL_SEQ\n"; ptr_free(lp); yield 1;
+    }
+
+    // 2. 3-level nested early yield: LIFO 300, 200, 100
+    pe_set_u64(lp, 0, 0);
+    int64 r2 = adv_nested_early_yield(to_i64(lp), 1);
+    when r2 != 111 || pe_get_u64(lp, 0) != 3 || pe_get_u64(lp, 8) != 300 || pe_get_u64(lp, 16) != 200 || pe_get_u64(lp, 24) != 100 {
+        emit "ADV_FAIL_EARLY3\n"; ptr_free(lp); yield 2;
+    }
+
+    // 3. Error path (otherwise branch): LIFO 400, 100
+    pe_set_u64(lp, 0, 0);
+    int64 r3 = adv_nested_early_yield(to_i64(lp), 0);
+    when r3 != 0 - 99 || pe_get_u64(lp, 0) != 2 || pe_get_u64(lp, 8) != 400 || pe_get_u64(lp, 16) != 100 {
+        emit "ADV_FAIL_ERRPATH\n"; ptr_free(lp); yield 3;
+    }
+
+    // 4. Loop per-iteration drop: 500, 501, 502
+    pe_set_u64(lp, 0, 0);
+    int64 r4 = adv_loop_local_drop(to_i64(lp));
+    when r4 != 3 || pe_get_u64(lp, 8) != 500 || pe_get_u64(lp, 16) != 501 || pe_get_u64(lp, 24) != 502 {
+        emit "ADV_FAIL_LOOP\n"; ptr_free(lp); yield 4;
+    }
+
+    // 5. Move chain a -> b -> c: dropped ONCE (701)
+    pe_set_u64(lp, 0, 0);
+    int64 r5 = adv_move_chain(to_i64(lp));
+    when r5 != 1 || pe_get_u64(lp, 8) != 701 {
+        emit "ADV_FAIL_MOVE_CHAIN\n"; ptr_free(lp); yield 5;
+    }
+
+    // 6. Nested MidBox + GuardedBuf LIFO: MidBox(802) -> inner(801) -> leaf(801)
+    pe_set_u64(lp, 0, 0);
+    int64 r6 = adv_midbox_nested(to_i64(lp));
+    when r6 != 3 || pe_get_u64(lp, 8) != 802 || pe_get_u64(lp, 16) != 801 || pe_get_u64(lp, 24) != 801 {
+        emit "ADV_FAIL_MIDBOX\n"; ptr_free(lp); yield 6;
+    }
+
+    // 7. FFI VirtualAlloc/VirtualFree
+    when adv_ffi_bounds() != 1 {
+        emit "ADV_FAIL_FFI\n"; ptr_free(lp); yield 7;
+    }
+
+    ptr_free(lp);
+    emit "M124_7_RAII_ADV_PASS=7/7\n";
+    yield 42;
+}

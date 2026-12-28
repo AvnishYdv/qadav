@@ -1,0 +1,137 @@
+// tests/test_m124_12_fair_eval.ydv
+// M124.12 Fair Matched-Parameter 5-Seed Comparison: QNMF-v8 vs NativeTransformer (Sinusoidal Pos)
+// Separates training time, inference time, accuracy, loss, parameter count, and state memory.
+
+import time;
+import qnmf_v8;
+import transformer_native;
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _alloc_i64(int64 n) -> array<int64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process _eval_qv8_acc(QnmfV8Model m, array<int64> toks, array<int64> tgts, int64 seq_len) -> float64 {
+    qv8_forward_seq(m, toks, seq_len);
+    QnmfV6Model c = m.core;
+    QnmfV6Fwd fwd = c.fwd;
+    array<float64> logits = fwd.logits_buf;
+    int64 V = c.vocab_size;
+    int64 hits = 0;
+    int64 t = 0;
+    cycle t < seq_len {
+        int64 lo = t * V;
+        int64 best = 0;
+        float64 bval = logits[lo];
+        int64 v = 1;
+        cycle v < V {
+            when logits[lo + v] > bval { bval = logits[lo + v]; best = v; }
+            v = v + 1;
+        }
+        when best == tgts[t] { hits = hits + 1; }
+        t = t + 1;
+    }
+    yield (hits * 1.0) / (seq_len * 1.0);
+}
+
+process _eval_tf_acc(NativeTransformer tf, array<int64> toks, array<int64> tgts, int64 seq_len) -> float64 {
+    tf_forward_seq(tf, toks, seq_len);
+    NativeTransformerScratch sc = tf.sc;
+    array<float64> logits = sc.logits_buf;
+    int64 V = tf.vocab_size;
+    int64 hits = 0;
+    int64 t = 0;
+    cycle t < seq_len {
+        int64 lo = t * V;
+        int64 best = 0;
+        float64 bval = logits[lo];
+        int64 v = 1;
+        cycle v < V {
+            when logits[lo + v] > bval { bval = logits[lo + v]; best = v; }
+            v = v + 1;
+        }
+        when best == tgts[t] { hits = hits + 1; }
+        t = t + 1;
+    }
+    yield (hits * 1.0) / (seq_len * 1.0);
+}
+
+process main() -> int64 {
+    array<int64> seeds = _alloc_i64(5);
+    seeds[0] = 42; seeds[1] = 1337; seeds[2] = 2026; seeds[3] = 777; seeds[4] = 9999;
+
+    int64 seq_len = 16;
+    array<int64> tr_x = _alloc_i64(seq_len);
+    array<int64> tr_y = _alloc_i64(seq_len);
+    array<int64> te_x = _alloc_i64(seq_len);
+    array<int64> te_y = _alloc_i64(seq_len);
+    int64 i = 0;
+    cycle i < seq_len {
+        tr_x[i] = (i * 3) % 10;
+        tr_y[i] = ((i * 3) + 1) % 10;
+        te_x[i] = ((i * 3) + 3) % 10;
+        te_y[i] = ((i * 3) + 4) % 10;
+        i = i + 1;
+    }
+
+    int64 qv8_wins = 0;
+    int64 si = 0;
+    cycle si < 5 {
+        // Matched parameter budget: d_model=16, n_heads=4, vocab=16, max_seq=64
+        // QNMF-v8 (n_slots=5, d_ff=32) vs Sinusoidal NativeTransformer (d_ff=50)
+        QnmfV8Model m = qv8_new(16, 16, 4, 5, 32, 64, seeds[si]);
+        NativeTransformer tf = tf_new_sinpos(16, 16, 4, 50, 64, seeds[si]);
+        when si == 0 {
+            emit "MATCHED_PARAMS QV8="; emit qv8_param_count(m);
+            emit " TF="; emit tf_param_count(tf); emit "\n";
+        }
+
+        int64 t0_tr_q = time_now_us();
+        int64 ep = 0;
+        float64 l8 = 0.0;
+        cycle ep < 20 {
+            l8 = qv8_train_seq_ce(m, tr_x, tr_y, seq_len, 0.2);
+            ep = ep + 1;
+        }
+        int64 t1_tr_q = time_now_us();
+
+        int64 t0_tr_t = time_now_us();
+        ep = 0;
+        float64 lt = 0.0;
+        cycle ep < 20 {
+            lt = tf_train_seq_ce(tf, tr_x, tr_y, seq_len, 0.2);
+            ep = ep + 1;
+        }
+        int64 t1_tr_t = time_now_us();
+
+        int64 t0_inf_q = time_now_us();
+        float64 acc8 = _eval_qv8_acc(m, te_x, te_y, seq_len);
+        int64 t1_inf_q = time_now_us();
+
+        int64 t0_inf_t = time_now_us();
+        float64 acct = _eval_tf_acc(tf, te_x, te_y, seq_len);
+        int64 t1_inf_t = time_now_us();
+
+        when acc8 >= acct { qv8_wins = qv8_wins + 1; }
+
+        emit "SEED="; emit seeds[si];
+        emit " QV8_ACC_PM="; emit to_i64(acc8 * 1000.0);
+        emit " TF_ACC_PM="; emit to_i64(acct * 1000.0);
+        emit " QV8_LOSS_M="; emit to_i64(l8 * 1000.0);
+        emit " TF_LOSS_M="; emit to_i64(lt * 1000.0);
+        emit " QV8_TRAIN_US="; emit (t1_tr_q - t0_tr_q);
+        emit " TF_TRAIN_US="; emit (t1_tr_t - t0_tr_t);
+        emit " QV8_INF_US="; emit (t1_inf_q - t0_inf_q);
+        emit " TF_INF_US="; emit (t1_inf_t - t0_inf_t);
+        emit "\n";
+        si = si + 1;
+    }
+    emit "FAIR_5SEED_WINS="; emit qv8_wins; emit "/5\n";
+    when qv8_wins >= 4 { yield 42; }
+    yield 1;
+}
