@@ -1,0 +1,122 @@
+// tests/test_m124_7_raii.ydv
+// M124.7 RAII Completion: normal exit, early yield, error path, nested records,
+// move double-drop prevention, and FFI VirtualAlloc/VirtualFree on IR & Legacy.
+
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+
+record GuardedBuf {
+    log_ptr = int64;
+    tag     = int64;
+}
+
+process GuardedBuf_drop(GuardedBuf g) -> int64 {
+    raw_ptr lp = to_raw_ptr(g.log_ptr);
+    int64 cnt = pe_get_u64(lp, 0);
+    pe_set_u64(lp, (cnt + 1) * 8, g.tag);
+    pe_set_u64(lp, 0, cnt + 1);
+    yield 0;
+}
+
+record OuterBuf {
+    inner = GuardedBuf;
+    otag  = int64;
+}
+
+process OuterBuf_drop(OuterBuf o) -> int64 {
+    raw_ptr lp = to_raw_ptr(o.inner.log_ptr);
+    int64 cnt = pe_get_u64(lp, 0);
+    pe_set_u64(lp, (cnt + 1) * 8, o.otag);
+    pe_set_u64(lp, 0, cnt + 1);
+    GuardedBuf_drop(o.inner);
+    yield 0;
+}
+
+process test_normal_lifo(int64 lp) -> int64 {
+    {
+        GuardedBuf a = record_init GuardedBuf { log_ptr = lp, tag = 10 };
+        GuardedBuf b = record_init GuardedBuf { log_ptr = lp, tag = 20 };
+    }
+    yield pe_get_u64(to_raw_ptr(lp), 0);
+}
+
+process test_early_and_err(int64 lp, int64 mode) -> int64 {
+    GuardedBuf outer = record_init GuardedBuf { log_ptr = lp, tag = 100 };
+    when mode == 1 {
+        GuardedBuf inner = record_init GuardedBuf { log_ptr = lp, tag = 200 };
+        yield 77;
+    }
+    when mode == 2 {
+        yield 0 - 1;
+    }
+    yield 88;
+}
+
+process test_nested(int64 lp) -> int64 {
+    {
+        GuardedBuf g = record_init GuardedBuf { log_ptr = lp, tag = 31 };
+        OuterBuf o = record_init OuterBuf { inner = g, otag = 30 };
+    }
+    yield pe_get_u64(to_raw_ptr(lp), 0);
+}
+
+process test_move_no_double_drop(int64 lp) -> int64 {
+    {
+        GuardedBuf src = record_init GuardedBuf { log_ptr = lp, tag = 55 };
+        GuardedBuf dst = move src;
+    }
+    yield pe_get_u64(to_raw_ptr(lp), 0);
+}
+
+process test_ffi_valloc_vfree() -> int64 {
+    int64 va = VirtualAlloc(0, 4096, 12288, 4);
+    when va == 0 { yield 0; }
+    int64 vf = VirtualFree(va, 0, 32768);
+    when vf == 0 { yield 0; }
+    yield 1;
+}
+
+process main() -> int64 {
+    raw_ptr lp = ptr_alloc(256);
+    pe_set_u64(lp, 0, 0);
+
+    int64 n1 = test_normal_lifo(to_i64(lp));
+    when n1 != 2 || pe_get_u64(lp, 8) != 20 || pe_get_u64(lp, 16) != 10 {
+        emit "FAIL_NORMAL\n"; ptr_free(lp); yield 1;
+    }
+
+    pe_set_u64(lp, 0, 0);
+    int64 r1 = test_early_and_err(to_i64(lp), 1);
+    when r1 != 77 || pe_get_u64(lp, 0) != 2 || pe_get_u64(lp, 8) != 200 || pe_get_u64(lp, 16) != 100 {
+        emit "FAIL_EARLY\n"; ptr_free(lp); yield 2;
+    }
+
+    pe_set_u64(lp, 0, 0);
+    int64 r2 = test_early_and_err(to_i64(lp), 2);
+    when r2 != 0 - 1 || pe_get_u64(lp, 0) != 1 || pe_get_u64(lp, 8) != 100 {
+        emit "FAIL_ERR\n"; ptr_free(lp); yield 3;
+    }
+
+    pe_set_u64(lp, 0, 0);
+    int64 rn = test_nested(to_i64(lp));
+    when rn != 3 || pe_get_u64(lp, 8) != 30 || pe_get_u64(lp, 16) != 31 || pe_get_u64(lp, 24) != 31 {
+        emit "FAIL_NESTED\n"; ptr_free(lp); yield 4;
+    }
+
+    pe_set_u64(lp, 0, 0);
+    int64 rm = test_move_no_double_drop(to_i64(lp));
+    when rm != 1 || pe_get_u64(lp, 8) != 55 {
+        emit "FAIL_MOVE\n"; ptr_free(lp); yield 5;
+    }
+
+    int64 rffi = test_ffi_valloc_vfree();
+    when rffi != 1 {
+        emit "FAIL_FFI\n"; ptr_free(lp); yield 6;
+    }
+
+    ptr_free(lp);
+    emit "M124_7_RAII_PASS=6/6\n";
+    yield 42;
+}

@@ -1,0 +1,54 @@
+// tests/bench_m124_6_verify.ydv
+// M124.6 Reproducible Benchmark: O0 vs O2 (AVX2) vs Legacy Scalar Fallback
+// Identical input, full-array checksum, internal GetTickCount64 + external Stopwatch.
+
+declare i64 @fast_get_u64(i64, i64)
+declare void @fast_set_u64(i64, i64, i64)
+declare i64 @GetTickCount64()
+declare i64 @cpuid_leaf7_ebx()
+
+process _bench_vec_add(int64 dst, int64 a, int64 b, int64 n) -> int64 {
+    int64 i = 0;
+    cycle i < n {
+        fast_set_u64(dst, i * 8, fast_get_u64(a, i * 8) + fast_get_u64(b, i * 8));
+        i = i + 1;
+    }
+    yield n;
+}
+
+process main() -> int64 {
+    int64 avx2_cap = (cpuid_leaf7_ebx() >> 5) & 1;
+    int64 n = 4096;
+    raw_ptr va = ptr_alloc(n * 8);
+    raw_ptr vb = ptr_alloc(n * 8);
+    raw_ptr vc = ptr_alloc(n * 8);
+    int64 i = 0;
+    cycle i < n {
+        fast_set_u64(to_i64(va), i * 8, i + 1);
+        fast_set_u64(to_i64(vb), i * 8, i + 2);
+        i = i + 1;
+    }
+    int64 t0 = GetTickCount64();
+    int64 rep = 0;
+    cycle rep < 10000 {
+        _bench_vec_add(to_i64(vc), to_i64(va), to_i64(vb), n);
+        rep = rep + 1;
+    }
+    int64 t1 = GetTickCount64();
+    int64 chk = 0;
+    int64 j = 0;
+    cycle j < n {
+        chk = chk + fast_get_u64(to_i64(vc), j * 8);
+        j = j + 1;
+    }
+    ptr_free(va);
+    ptr_free(vb);
+    ptr_free(vc);
+
+    emit "AVX2_CAP="; emit avx2_cap; emit "\n";
+    emit "CHK="; emit chk; emit "\n";
+    emit "BENCH_MS="; emit (t1 - t0); emit "\n";
+    // Sum_{i=0..4095} (2*i + 3) = 4096*4095 + 4096*3 = 16789504
+    when chk == 16789504 { yield 42; }
+    yield 1;
+}
