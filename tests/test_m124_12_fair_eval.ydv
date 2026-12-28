@@ -82,13 +82,24 @@ process main() -> int64 {
     int64 qv8_wins = 0;
     int64 si = 0;
     cycle si < 5 {
-        // Matched parameter budget: d_model=16, n_heads=4, vocab=16, max_seq=64
-        // QNMF-v8 (n_slots=5, d_ff=32) vs Sinusoidal NativeTransformer (d_ff=50)
-        QnmfV8Model m = qv8_new(16, 16, 4, 5, 32, 64, seeds[si]);
-        NativeTransformer tf = tf_new_sinpos(16, 16, 4, 50, 64, seeds[si]);
+        // Exact matched parameter budget: V=12, D=12, H=4, max_seq=64
+        // QNMF-v8 (n_slots=5, d_ff=36) = 2288 params; Sinusoidal NativeTransformer (d_ff=56) = 2288 params
+        QnmfV8Model m = qv8_new(12, 12, 4, 5, 36, 64, seeds[si]);
+        NativeTransformer tf = tf_new_sinpos(12, 12, 4, 56, 64, seeds[si]);
         when si == 0 {
-            emit "MATCHED_PARAMS QV8="; emit qv8_param_count(m);
-            emit " TF="; emit tf_param_count(tf); emit "\n";
+            int64 qp = qv8_param_count(m);
+            int64 tp = tf_param_count(tf);
+            int64 ind_q = (2 * 12 * 12) + (4 * 12 * 12) + (2 * ((12 * 4) + 4)) + 12 + (3 * 12 * 36) + 12;
+            int64 ind_t = (2 * 12 * 12) + (4 * 12 * 12) + (12 * 56) + 56 + (56 * 12) + 12 + 12;
+            int64 q_mem_b = (qp * 8) + (5 * 12 * 8);
+            int64 t_mem_b = (tp * 8) + (16 * 16 * 8) + (4 * 16 * 16 * 8);
+            emit "EXACT_MATCHED_PARAMS QV8="; emit qp;
+            emit " TF="; emit tp;
+            emit " IND_Q="; emit ind_q;
+            emit " IND_T="; emit ind_t;
+            emit " QV8_MEM_B="; emit q_mem_b;
+            emit " TF_MEM_B="; emit t_mem_b; emit "\n";
+            when qp != tp || qp != ind_q || tp != ind_t { emit "FAIL_PARAM_MISMATCH\n"; yield 99; }
         }
 
         int64 t0_tr_q = time_now_us();

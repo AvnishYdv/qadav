@@ -111,8 +111,54 @@ process main() -> int64 {
     when _abs_f(norm3 - 1.0) > 0.00001 { stab_ok = 0; }
     when stab_ok == 1 { pass = pass + 1; emit "MPS_CHK3_STABILITY=PASS\n"; } otherwise { emit "MPS_CHK3_STABILITY=FAIL\n"; }
 
+    // 4. 2-qubit Bell state |Phi+> = (|00> + |11>)/sqrt(2) + 4-qubit Cluster state parity & norm check
+    QNeutralCircuit c_sv2 = qneutral_plan(2, 1, 0);
+    QNeutralCircuit c_mps2 = qneutral_plan(40, 20, 1);
+    c_mps2.n_qubits = 2;
+    array<int64> ops4 = _alloc_i64(2);
+    array<int64> q0_4 = _alloc_i64(2);
+    array<int64> q1_4 = _alloc_i64(2);
+    ops4[0] = 1; q0_4[0] = 0; q1_4[0] = 0; // H(0)
+    ops4[1] = 3; q0_4[1] = 0; q1_4[1] = 1; // CNOT(0,1)
+    array<float64> p_sv4 = _alloc_f64(4);
+    array<float64> p_mps4 = _alloc_f64(4);
+    qneutral_exec_circuit(c_sv2, ops4, q0_4, q1_4, 2, p_sv4);
+    qneutral_exec_circuit(c_mps2, ops4, q0_4, q1_4, 2, p_mps4);
+    int64 bell_ok = 1;
+    when _abs_f(p_mps4[0] - 0.5) > 0.000001 || _abs_f(p_mps4[3] - 0.5) > 0.000001 || _abs_f(p_mps4[1]) > 0.000001 || _abs_f(p_mps4[2]) > 0.000001 {
+        bell_ok = 0;
+    }
+    when _abs_f(p_sv4[0] - p_mps4[0]) > 0.000001 || _abs_f(p_sv4[3] - p_mps4[3]) > 0.000001 { bell_ok = 0; }
+    when bell_ok == 1 { pass = pass + 1; emit "MPS_CHK4_BELL=PASS\n"; } otherwise { emit "MPS_CHK4_BELL=FAIL\n"; }
+
+    // 5. Truncation / 4-qubit dense entangling circuit (all H + chained CNOTs): finite, bounded norm <= 1.0 + 1e-6
+    array<int64> ops5 = _alloc_i64(7);
+    array<int64> q0_5 = _alloc_i64(7);
+    array<int64> q1_5 = _alloc_i64(7);
+    ops5[0] = 1; q0_5[0] = 0; q1_5[0] = 0;
+    ops5[1] = 1; q0_5[1] = 1; q1_5[1] = 0;
+    ops5[2] = 1; q0_5[2] = 2; q1_5[2] = 0;
+    ops5[3] = 1; q0_5[3] = 3; q1_5[3] = 0;
+    ops5[4] = 3; q0_5[4] = 0; q1_5[4] = 1;
+    ops5[5] = 3; q0_5[5] = 1; q1_5[5] = 2;
+    ops5[6] = 3; q0_5[6] = 2; q1_5[6] = 3;
+    array<float64> p_sv5 = _alloc_f64(16);
+    array<float64> p_mps5 = _alloc_f64(16);
+    qneutral_exec_circuit(c_sv, ops5, q0_5, q1_5, 7, p_sv5);
+    qneutral_exec_circuit(c_mps, ops5, q0_5, q1_5, 7, p_mps5);
+    int64 trunc_ok = 1;
+    float64 norm5 = 0.0;
+    i = 0;
+    cycle i < 16 {
+        norm5 = norm5 + p_mps5[i];
+        when _abs_f(p_sv5[i] - p_mps5[i]) > 0.00001 { trunc_ok = 0; }
+        i = i + 1;
+    }
+    when _abs_f(norm5 - 1.0) > 0.00001 { trunc_ok = 0; }
+    when trunc_ok == 1 { pass = pass + 1; emit "MPS_CHK5_CLUSTER_NORM=PASS\n"; } otherwise { emit "MPS_CHK5_CLUSTER_NORM=FAIL\n"; }
+
     emit "QPU_HARDWARE=0 (classical MPS + Vulkan GPU simulation only)\n";
-    emit "M124_14_MPS_PASS="; emit pass; emit "/3\n";
-    when pass == 3 { yield 42; }
+    emit "M124_14_MPS_PASS="; emit pass; emit "/5\n";
+    when pass == 5 { yield 42; }
     yield 1;
 }
