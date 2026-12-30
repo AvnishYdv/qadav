@@ -1,0 +1,94 @@
+// examples/gui_file_viewer/file_viewer.ydv
+// Independent Reusable Pure-.ydv Native Win32 Desktop App (ZERO AI, ZERO Neural Studio)
+// Demonstrates: Native Win32 Menu + ListBox + Open File Dialog (COMDLG32) + Persistent Loop.
+
+import gui_win32;
+
+declare i64 @GetCommandLineA()
+
+process _fv_has_flag(int64 cmd, text flag) -> int64 {
+    int64 fp = to_i64(flag);
+    int64 fl = 0;
+    cycle pe_get_byte(fp, fl) != 0 { fl = fl + 1; }
+    int64 cl = 0;
+    cycle pe_get_byte(cmd, cl) != 0 { cl = cl + 1; }
+    when cl < fl { yield 0; }
+    int64 i = 0;
+    cycle i <= (cl - fl) {
+        int64 ok = 1; int64 j = 0;
+        cycle j < fl { when pe_get_byte(cmd, i + j) != pe_get_byte(fp, j) { ok = 0; break; } j = j + 1; }
+        when ok == 1 { yield 1; }
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process _fv_on_close(int64 hwnd, int64 id, int64 gui) -> int64 {
+    gui_destroy(gui, hwnd);
+    yield 1;
+}
+
+process _fv_dlg_proc(int64 hwnd, int64 msg, int64 wp, int64 lp) -> int64 {
+    int64 ctx = gui_ctx_from_hwnd(hwnd);
+    when ctx == 0 { yield 0; }
+    yield gui_dispatch_msg(ctx, hwnd, msg, wp, lp);
+}
+
+process main() -> int64 {
+    int64 selftest = _fv_has_flag(GetCommandLineA(), "--self-test");
+    int64 gui = gui_init();
+    gui_set_user_data(gui, gui);
+    gui_on_click(gui, 304, fn_addr(_fv_on_close));
+
+    int64 form = gui_form_new("Qadav File Viewer (Menu + ListBox + Open Dialog)", 100, 80, 320, 180);
+    gui_add_label(form, 301, 12, 10, 290, 14, "Select a file using File -> Open or the Open button:");
+    gui_add_listbox(form, 302, 12, 30, 290, 96);
+    gui_add_button(form, 303, 12, 138, 95, 20, "Open File...");
+    gui_add_button(form, 304, 207, 138, 95, 20, "Close");
+
+    int64 hwnd = gui_create_form_cb(gui, form, fn_addr(_fv_dlg_proc));
+    int64 menu = gui_menu_new(gui);
+    gui_menu_add_item(gui, menu, 303, "Open");
+    gui_menu_add_item(gui, menu, 304, "Exit");
+    int64 mok = gui_menu_attach(gui, hwnd, menu);
+    gui_show(gui, hwnd);
+
+    gui_list_add(gui, hwnd, 302, "README.md");
+    gui_list_add(gui, hwnd, 302, "M124_ROADMAP_AND_ACCEPTANCE_MATRIX.md");
+    int64 pbuf = VirtualAlloc(0, 512, 12288, 4);
+    int64 rc = 0;
+
+    when selftest == 0 {
+        int64 msg = VirtualAlloc(0, 64, 12288, 4);
+        int64 fn_iw = pe_get_u64(gui, 88);
+        int64 fn_pm = pe_get_u64(gui, 48);
+        int64 fn_tm = pe_get_u64(gui, 56);
+        int64 fn_dm = pe_get_u64(gui, 64);
+        cycle call_ptr(fn_iw, hwnd, 0, 0, 0, 0, 0, 0, 0) != 0 {
+            when call_ptr(fn_pm, msg, 0, 0, 0, 1, 0, 0, 0) != 0 {
+                call_ptr(fn_tm, msg, 0, 0, 0, 0, 0, 0, 0);
+                call_ptr(fn_dm, msg, 0, 0, 0, 0, 0, 0, 0);
+                when gui_take_pending_command(gui) == 303 {
+                    when gui_open_file_dialog(hwnd, "Open File", pbuf, 260) != 0 {
+                        gui_list_add(gui, hwnd, 302, ptr_to_text(to_raw_ptr(pbuf)));
+                    }
+                }
+            } otherwise { Sleep(10); }
+        }
+        VirtualFree(msg, 0, 32768);
+    } otherwise {
+        int64 lcnt = gui_list_count(gui, hwnd, 302);
+        int64 cok = gui_comdlg_probe();
+        int64 ab = gui_is_window(gui, hwnd);
+        gui_click_button(gui, hwnd, 304);
+        int64 aa = gui_is_window(gui, hwnd);
+        emit "FV_SELFTEST menu="; emit mok; emit " list_count="; emit lcnt;
+        emit " comdlg="; emit cok; emit " alive_before="; emit ab; emit " alive_after="; emit aa; emit "\n";
+        when mok != 0 && lcnt == 2 && cok == 1 && ab != 0 && aa == 0 { rc = 0; } otherwise { rc = 1; }
+    }
+
+    VirtualFree(pbuf, 0, 32768);
+    gui_form_free(form);
+    gui_close(gui);
+    yield rc;
+}
