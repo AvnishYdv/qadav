@@ -1,0 +1,134 @@
+// examples/ecosystem_projects/proj_f_ai_web_deploy.ydv
+// Project F: Native QNMF-v8 AI Model Deployed via Qadav Native HTTP Server (127.0.0.1:18082)
+// Trains QnmfV8Model, then serves GET /health and GET /predict?token=<0..9> JSON responses.
+
+import http;
+import qnmf_v8;
+import gpu_accel;
+
+declare i64 @bind(i64, i64, i64)
+declare i64 @listen(i64, i64)
+declare i64 @accept(i64, i64, i64)
+
+process _f_alloc_i64(int64 n) -> array<int64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process _f_append_cstr(int64 buf, int64 pos, text s) -> int64 {
+    int64 p = to_i64(s);
+    int64 i = 0;
+    cycle pe_get_byte(p, i) != 0 { pe_set_byte(buf, pos + i, pe_get_byte(p, i)); i = i + 1; }
+    pe_set_byte(buf, pos + i, 0);
+    yield pos + i;
+}
+
+process _f_append_i64(int64 buf, int64 pos, int64 v) -> int64 {
+    when v == 0 { pe_set_byte(buf, pos, 48); pe_set_byte(buf, pos + 1, 0); yield pos + 1; }
+    int64 n = v; int64 p = pos;
+    when n < 0 { pe_set_byte(buf, p, 45); p = p + 1; n = 0 - n; }
+    int64 st = p;
+    cycle n > 0 { int64 q = n / 10; pe_set_byte(buf, p, 48 + (n - (q * 10))); p = p + 1; n = q; }
+    int64 l = st; int64 r = p - 1;
+    cycle l < r { int64 tl = pe_get_byte(buf, l); pe_set_byte(buf, l, pe_get_byte(buf, r)); pe_set_byte(buf, r, tl); l = l + 1; r = r - 1; }
+    pe_set_byte(buf, p, 0);
+    yield p;
+}
+
+process _f_match(int64 req, int64 rlen, text prefix) -> int64 {
+    int64 pp = to_i64(prefix);
+    int64 i = 0;
+    cycle pe_get_byte(pp, i) != 0 {
+        when i >= rlen || pe_get_byte(req, i) != pe_get_byte(pp, i) { yield 0; }
+        i = i + 1;
+    }
+    yield 1;
+}
+
+process main() -> int64 {
+    // 1. Train QNMF-v8 model on sequence next-token prediction
+    QnmfV8Model m = qv8_new(12, 12, 4, 5, 36, 64, 42);
+    array<int64> tx = _f_alloc_i64(16);
+    array<int64> ty = _f_alloc_i64(16);
+    int64 i = 0;
+    cycle i < 16 {
+        tx[i] = i % 10;
+        ty[i] = (i + 1) % 10;
+        i = i + 1;
+    }
+    int64 ep = 0;
+    cycle ep < 30 { qv8_train_seq_ce(m, tx, ty, 16, 0.2); ep = ep + 1; }
+
+    int64 caps = VirtualAlloc(0, 64, 12288, 4);
+    int64 hw_mode = gpu_probe_caps(caps);
+    VirtualFree(caps, 0, 32768);
+
+    // 2. Start HTTP Inference Server on 127.0.0.1:18082
+    when net_init() != 0 { yield 1; }
+    int64 lsock = net_tcp_socket();
+    int64 sa = VirtualAlloc(0, 64, 12288, 4);
+    http_fill_sockaddr_ipv4(sa, 18082, 127, 0, 0, 1);
+    when bind(lsock, sa, 16) != 0 { yield 2; }
+    when listen(lsock, 16) != 0 { yield 3; }
+
+    int64 req_buf = VirtualAlloc(0, 16384, 12288, 4);
+    int64 body_buf = VirtualAlloc(0, 16384, 12288, 4);
+    int64 resp_buf = VirtualAlloc(0, 32768, 12288, 4);
+    array<int64> qtok = _f_alloc_i64(1);
+
+    emit "PROJF_AI_SERVER listening http://127.0.0.1:18082/\n";
+
+    cycle 1 == 1 {
+        int64 csock = accept(lsock, 0, 0);
+        when csock >= 0 {
+            net_set_timeout_ms(csock, 3000);
+            int64 rlen = http_recv_message(csock, req_buf, 16383);
+            when rlen > 0 {
+                int64 bp = 0;
+                int64 status = 200;
+                when _f_match(req_buf, rlen, "GET /health") == 1 {
+                    bp = _f_append_cstr(body_buf, 0, "{\"status\":\"ok\",\"model\":\"QnmfV8\",\"params\":");
+                    bp = _f_append_i64(body_buf, bp, qv8_param_count(m));
+                    bp = _f_append_cstr(body_buf, bp, ",\"hw_backend\":");
+                    bp = _f_append_i64(body_buf, bp, hw_mode);
+                    bp = _f_append_cstr(body_buf, bp, "}");
+                } otherwise {
+                    when _f_match(req_buf, rlen, "GET /predict?token=") == 1 {
+                        int64 ch = pe_get_byte(req_buf, 19);
+                        int64 tok = ch - 48;
+                        when tok < 0 || tok > 9 {
+                            status = 400;
+                            bp = _f_append_cstr(body_buf, 0, "{\"error\":\"token out of range 0..9\"}");
+                        } otherwise {
+                            qtok[0] = tok;
+                            qv8_forward_seq(m, qtok, 1);
+                            QnmfV6Model c = m.core;
+                            QnmfV6Fwd fwd = c.fwd;
+                            array<float64> logits = fwd.logits_buf;
+                            int64 best = 0;
+                            float64 bv = logits[0];
+                            int64 v = 1;
+                            cycle v < 12 { when logits[v] > bv { bv = logits[v]; best = v; } v = v + 1; }
+                            bp = _f_append_cstr(body_buf, 0, "{\"input_token\":");
+                            bp = _f_append_i64(body_buf, bp, tok);
+                            bp = _f_append_cstr(body_buf, bp, ",\"predicted_next\":");
+                            bp = _f_append_i64(body_buf, bp, best);
+                            bp = _f_append_cstr(body_buf, bp, ",\"top_logit_m\":");
+                            bp = _f_append_i64(body_buf, bp, to_i64(bv * 1000.0));
+                            bp = _f_append_cstr(body_buf, bp, "}");
+                        }
+                    } otherwise {
+                        status = 404;
+                        bp = _f_append_cstr(body_buf, 0, "{\"error\":\"not found\"}");
+                    }
+                }
+                int64 wlen = http_build_response_into(resp_buf, status, "application/json", body_buf, bp, 0);
+                http_send_all(csock, resp_buf, wlen);
+            }
+            net_close(csock);
+        }
+    }
+    yield 0;
+}

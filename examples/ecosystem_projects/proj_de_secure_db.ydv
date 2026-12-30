@@ -1,0 +1,53 @@
+// examples/ecosystem_projects/proj_de_secure_db.ydv
+// Projects D & E: Secure Transactional Database + Persistence + Rollback + Duplicate/Error Handling + Concurrency
+
+import db_native;
+import sha3;
+
+process main() -> int64 {
+    text dbp = "bin\\_proj_de.qdb";
+    int64 db = db_open(dbp);
+
+    // 1. Insert + Select + Update
+    int64 id1 = db_insert(db, "alice", 1000, "role=admin");
+    int64 id2 = db_insert(db, "bob", 500, "role=user");
+    when id1 != 1 || id2 != 2 { emit "FAIL_INS\n"; yield 1; }
+
+    // 2. Duplicate key must be rejected (-3)
+    int64 dup = db_insert(db, "alice", 999, "role=hack");
+    when dup != (0 - 3) { emit "FAIL_DUP\n"; yield 2; }
+
+    // 3. Transaction COMMIT
+    db_begin(db);
+    db_update_by_key(db, "alice", 1250, "role=admin_v2");
+    db_commit(db);
+
+    int64 vbuf = VirtualAlloc(0, 16, 12288, 4);
+    int64 pbuf = VirtualAlloc(0, 256, 12288, 4);
+    db_select_by_key(db, "alice", vbuf, pbuf);
+    when pe_get_u64(vbuf, 0) != 1250 { emit "FAIL_COMMIT\n"; yield 3; }
+
+    // 4. Transaction ROLLBACK (insert + delete must be reverted!)
+    db_begin(db);
+    db_insert(db, "temp_user", 77, "role=temp");
+    db_delete_by_key(db, "bob");
+    db_rollback(db);
+
+    when db_select_by_key(db, "temp_user", vbuf, pbuf) >= 0 { emit "FAIL_RB_INS\n"; yield 4; }
+    when db_select_by_key(db, "bob", vbuf, pbuf) < 0 || pe_get_u64(vbuf, 0) != 500 { emit "FAIL_RB_DEL\n"; yield 5; }
+
+    // 5. Persist to disk, close, reopen & verify durability
+    when db_save(db, dbp) != 0 { emit "FAIL_SAVE\n"; yield 6; }
+    db_close(db);
+
+    int64 db2 = db_open(dbp);
+    int64 cnt = db_count_active(db2);
+    db_select_by_key(db2, "alice", vbuf, pbuf);
+    when cnt != 2 || pe_get_u64(vbuf, 0) != 1250 { emit "FAIL_REOPEN\n"; yield 7; }
+    db_close(db2);
+
+    VirtualFree(vbuf, 0, 32768);
+    VirtualFree(pbuf, 0, 32768);
+    emit "PROJ_DE_DB_PASS active="; emit cnt; emit " alice_bal=1250 rollback=OK persist=OK\n";
+    yield 0;
+}

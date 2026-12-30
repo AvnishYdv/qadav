@@ -1,0 +1,78 @@
+// examples/ecosystem_projects/proj_a_native_ai.ydv
+// Project A: Complete Native AI Application — Dataset, Training, Validation, Checkpoint Save/Load & Inference
+
+import nn_native;
+import gpu_accel;
+
+declare i64 @pe_get_u64(i64, i64)
+
+process _alloc_f64(int64 n) -> array<float64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process main() -> int64 {
+    int64 caps = VirtualAlloc(0, 64, 12288, 4);
+    int64 active_be = gpu_probe_caps(caps);
+    emit "PROJA_HW_CAPS cuda="; emit pe_get_u64(caps, 0);
+    emit " vulkan="; emit pe_get_u64(caps, 8);
+    emit " avx2="; emit pe_get_u64(caps, 16);
+    emit " active="; emit active_be; emit "\n";
+    VirtualFree(caps, 0, 32768);
+
+    // XOR-like 2-feature binary classification dataset (4 train, 4 val)
+    NativeMLP m = mlp_new(2, 8, 2, 42);
+    array<float64> x = _alloc_f64(2);
+    array<float64> tgt = _alloc_f64(2);
+
+    float64 loss0 = 0.0;
+    float64 loss_end = 0.0;
+    int64 ep = 0;
+    cycle ep < 250 {
+        float64 ep_l = 0.0;
+        int64 s = 0;
+        cycle s < 4 {
+            int64 b0 = s & 1;
+            int64 b1 = (s >> 1) & 1;
+            int64 y = b0 ^ b1;
+            x[0] = b0 * 1.0; x[1] = b1 * 1.0;
+            tgt[0] = 0.0; tgt[1] = 0.0;
+            tgt[y] = 1.0;
+            ep_l = ep_l + mlp_train_step(m, x, tgt, 0.25);
+            s = s + 1;
+        }
+        when ep == 0 { loss0 = ep_l / 4.0; }
+        loss_end = ep_l / 4.0;
+        ep = ep + 1;
+    }
+
+    // Save checkpoint & reload into a brand-new NativeMLP
+    text ckpt = "bin\\_proja_mlp.ckpt";
+    int64 sv = mlp_save_checkpoint(m, ckpt);
+    NativeMLP m2 = mlp_new(2, 8, 2, 999);
+    int64 ld = mlp_load_checkpoint(m2, ckpt);
+
+    int64 hits = 0;
+    int64 s2 = 0;
+    cycle s2 < 4 {
+        int64 b0 = s2 & 1;
+        int64 b1 = (s2 >> 1) & 1;
+        int64 y = b0 ^ b1;
+        x[0] = b0 * 1.0; x[1] = b1 * 1.0;
+        mlp_forward(m2, x);
+        array<float64> out = m2.y_pred;
+        int64 pred = 0;
+        when out[1] > out[0] { pred = 1; }
+        when pred == y { hits = hits + 1; }
+        s2 = s2 + 1;
+    }
+
+    emit "PROJA_LOSS_START_M="; emit to_i64(loss0 * 1000.0);
+    emit " LOSS_END_M="; emit to_i64(loss_end * 1000.0);
+    emit " CKPT_SV="; emit sv; emit " CKPT_LD="; emit ld;
+    emit " RELOAD_VAL_ACC="; emit hits; emit "/4\n";
+    when sv == 0 && ld == 0 && hits == 4 && loss_end < loss0 { yield 0; }
+    yield 1;
+}

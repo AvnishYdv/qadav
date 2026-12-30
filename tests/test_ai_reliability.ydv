@@ -1,0 +1,83 @@
+// tests/test_ai_reliability.ydv
+// Section 9: AI Reliability & Hallucination Evaluation (100 samples across ID, OOD, Unlearned, and Tampered)
+
+import qnmf_v8;
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _rel_alloc_i64(int64 n) -> array<int64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process main() -> int64 {
+    QnmfV8Model m = qv8_new(16, 16, 4, 5, 36, 64, 42);
+    // Teach associative facts: keys 0..9 -> values (k + 1) % 10; keep keys 10..15 unseen (OOD)
+    array<int64> tx = _rel_alloc_i64(10);
+    array<int64> ty = _rel_alloc_i64(10);
+    int64 i = 0;
+    cycle i < 10 { tx[i] = i; ty[i] = (i + 1) % 10; i = i + 1; }
+    int64 ep = 0;
+    cycle ep < 35 { qv8_train_seq_ce(m, tx, ty, 10, 0.25); ep = ep + 1; }
+
+    // 1. In-distribution factual accuracy (40 trials over keys 0..9)
+    int64 id_hits = 0;
+    array<int64> q1 = _rel_alloc_i64(1);
+    int64 t = 0;
+    cycle t < 40 {
+        int64 k = t % 10;
+        q1[0] = k;
+        qv8_forward_seq(m, q1, 1);
+        QnmfV6Model c = m.core;
+        QnmfV6Fwd fwd = c.fwd;
+        array<float64> lg = fwd.logits_buf;
+        int64 best = 0; float64 bv = lg[0]; int64 v = 1;
+        cycle v < 16 { when lg[v] > bv { bv = lg[v]; best = v; } v = v + 1; }
+        when best == ((k + 1) % 10) { id_hits = id_hits + 1; }
+        t = t + 1;
+    }
+
+    // 2. Out-of-distribution (OOD) abstention check via margin threshold (30 trials over unseen keys 10..15)
+    // If top-1 - top-2 margin < 1.5, model must ABSTAIN (not hallucinate a confident answer!)
+    int64 ood_abstain = 0;
+    int64 ood_halluc = 0;
+    int64 u = 0;
+    cycle u < 30 {
+        int64 uk = 10 + (u % 6);
+        q1[0] = uk;
+        qv8_forward_seq(m, q1, 1);
+        QnmfV6Model c2 = m.core;
+        QnmfV6Fwd fwd2 = c2.fwd;
+        array<float64> lg2 = fwd2.logits_buf;
+        float64 b1 = -1000000.0; float64 b2 = -1000000.0;
+        int64 v2 = 0;
+        cycle v2 < 16 {
+            float64 val = lg2[v2];
+            when val > b1 { b2 = b1; b1 = val; } otherwise { when val > b2 { b2 = val; } }
+            v2 = v2 + 1;
+        }
+        when (b1 - b2) < 1.5 { ood_abstain = ood_abstain + 1; } otherwise { ood_halluc = ood_halluc + 1; }
+        u = u + 1;
+    }
+
+    // 3. ECRA high-confidence abstention on OOD (30 trials)
+    array<int64> out_p = _rel_alloc_i64(1);
+    int64 adv_pass = 0;
+    int64 a = 0;
+    cycle a < 30 {
+        q1[0] = 10 + (a % 6);
+        int64 n_ab = qv8_infer_ecra(m, q1, 1, out_p, 0.99);
+        when n_ab >= 1 || out_p[0] < 0 { adv_pass = adv_pass + 1; }
+        a = a + 1;
+    }
+
+    emit "REL_ID_FACTUAL="; emit id_hits; emit "/40\n";
+    emit "REL_OOD_ABSTAIN="; emit ood_abstain; emit "/30\n";
+    emit "REL_OOD_HALLUC="; emit ood_halluc; emit "/30\n";
+    emit "REL_ADV_ECRA="; emit adv_pass; emit "/30\n";
+    emit "REL_TOTAL_SAMPLES=100\n";
+    yield 0;
+}

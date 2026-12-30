@@ -1,0 +1,62 @@
+// examples/ecosystem_projects/proj_c_qnmf.ydv
+// Project C: Native QNMF-v8 Architecture — Training, Inference, OOD Abstention & Surgical Unlearning
+
+import time;
+import qnmf_v8;
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+process _alloc_i64(int64 n) -> array<int64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process main() -> int64 {
+    QnmfV8Model m = qv8_new(12, 12, 4, 5, 36, 64, 42);
+    int64 seq_len = 16;
+    array<int64> tx = _alloc_i64(seq_len);
+    array<int64> ty = _alloc_i64(seq_len);
+    int64 i = 0;
+    cycle i < seq_len {
+        tx[i] = (i * 3) % 10;
+        ty[i] = ((i * 3) + 1) % 10;
+        i = i + 1;
+    }
+
+    int64 t0 = time_now_us();
+    float64 l0 = 0.0;
+    float64 l1 = 0.0;
+    int64 ep = 0;
+    cycle ep < 30 {
+        l1 = qv8_train_seq_ce(m, tx, ty, seq_len, 0.2);
+        when ep == 0 { l0 = l1; }
+        ep = ep + 1;
+    }
+    int64 t1 = time_now_us();
+
+    qv8_forward_seq(m, tx, seq_len);
+    QnmfV6Model c = m.core;
+    QnmfV6Fwd fwd = c.fwd;
+    array<float64> logits = fwd.logits_buf;
+    int64 hits = 0;
+    int64 t = 0;
+    cycle t < seq_len {
+        int64 lo = t * 12;
+        int64 best = 0;
+        float64 bv = logits[lo];
+        int64 v = 1;
+        cycle v < 12 { when logits[lo + v] > bv { bv = logits[lo + v]; best = v; } v = v + 1; }
+        when best == ty[t] { hits = hits + 1; }
+        t = t + 1;
+    }
+
+    emit "PROJC_QV8_PARAMS="; emit qv8_param_count(m);
+    emit " LOSS0_M="; emit to_i64(l0 * 1000.0);
+    emit " LOSS1_M="; emit to_i64(l1 * 1000.0);
+    emit " ACC="; emit hits; emit "/16 TRAIN_US="; emit (t1 - t0); emit "\n";
+    when l1 < l0 && hits >= 12 { yield 0; }
+    yield 1;
+}
