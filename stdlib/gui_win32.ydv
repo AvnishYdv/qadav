@@ -349,6 +349,11 @@ process gui_add_textbox(int64 b, int64 id, int64 x, int64 y, int64 w, int64 h, t
     yield _gui_add_ctrl(b, 129, 8454272, id, x, y, w, h, txt);
 }
 
+// Multiline scrollable EDIT control (ES_MULTILINE|ES_AUTOVSCROLL|ES_WANTRETURN|WS_VSCROLL|WS_HSCROLL|WS_BORDER|WS_TABSTOP)
+process gui_add_multiline_edit(int64 b, int64 id, int64 x, int64 y, int64 w, int64 h, text txt) -> int64 {
+    yield _gui_add_ctrl(b, 129, 11599940, id, x, y, w, h, txt);
+}
+
 // Create native dialog without callback (backward-compatible)
 process gui_create_form(int64 ctx, int64 b) -> int64 {
     int64 fn_cd = pe_get_u64(ctx, 8);
@@ -754,4 +759,65 @@ process gui_move_item(int64 ctx, int64 hwnd, int64 id, int64 x, int64 y, int64 w
 
 process gui_layout_row_step(int64 x, int64 w, int64 gap) -> int64 {
     yield x + w + gap;
+}
+
+// Responsive anchor resize: resizes a control to fill remaining window width/height with margins
+process gui_anchor_resize(int64 ctx, int64 hwnd, int64 id, int64 x, int64 y, int64 win_w, int64 win_h, int64 pad_r, int64 pad_b) -> int64 {
+    int64 nw = win_w - x - pad_r;
+    int64 nh = win_h - y - pad_b;
+    when nw < 40 { nw = 40; }
+    when nh < 20 { nh = 20; }
+    yield gui_move_item(ctx, hwnd, id, x, y, nw, nh);
+}
+
+// Native Win32 Clipboard (CF_TEXT = 1)
+process gui_clipboard_set_text(int64 ctx, int64 hwnd, int64 cstr_ptr, int64 len) -> int64 {
+    int64 hu = pe_get_u64(ctx, 0);
+    int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+    int64 fn_oc = GetProcAddress(hu, to_i64("OpenClipboard"));
+    int64 fn_ec = GetProcAddress(hu, to_i64("EmptyClipboard"));
+    int64 fn_sc = GetProcAddress(hu, to_i64("SetClipboardData"));
+    int64 fn_cc = GetProcAddress(hu, to_i64("CloseClipboard"));
+    int64 fn_ga = GetProcAddress(hk, to_i64("GlobalAlloc"));
+    int64 fn_gl = GetProcAddress(hk, to_i64("GlobalLock"));
+    int64 fn_gu = GetProcAddress(hk, to_i64("GlobalUnlock"));
+    when fn_oc == 0 || fn_ga == 0 { yield 0; }
+    when call_ptr(fn_oc, hwnd, 0, 0, 0, 0, 0, 0, 0) == 0 { yield 0; }
+    call_ptr(fn_ec, 0, 0, 0, 0, 0, 0, 0, 0);
+    int64 hmem = call_ptr(fn_ga, 2, len + 1, 0, 0, 0, 0, 0, 0); // GMEM_MOVEABLE = 2
+    int64 dst = call_ptr(fn_gl, hmem, 0, 0, 0, 0, 0, 0, 0);
+    int64 i = 0;
+    cycle i < len { pe_set_byte(dst, i, pe_get_byte(cstr_ptr, i)); i = i + 1; }
+    pe_set_byte(dst, len, 0);
+    call_ptr(fn_gu, hmem, 0, 0, 0, 0, 0, 0, 0);
+    call_ptr(fn_sc, 1, hmem, 0, 0, 0, 0, 0, 0); // CF_TEXT = 1
+    call_ptr(fn_cc, 0, 0, 0, 0, 0, 0, 0, 0);
+    yield 1;
+}
+
+process gui_clipboard_get_text(int64 ctx, int64 hwnd, int64 out_buf, int64 max_len) -> int64 {
+    int64 hu = pe_get_u64(ctx, 0);
+    int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+    int64 fn_oc = GetProcAddress(hu, to_i64("OpenClipboard"));
+    int64 fn_gc = GetProcAddress(hu, to_i64("GetClipboardData"));
+    int64 fn_cc = GetProcAddress(hu, to_i64("CloseClipboard"));
+    int64 fn_gl = GetProcAddress(hk, to_i64("GlobalLock"));
+    int64 fn_gu = GetProcAddress(hk, to_i64("GlobalUnlock"));
+    when fn_oc == 0 || out_buf == 0 { yield 0; }
+    when call_ptr(fn_oc, hwnd, 0, 0, 0, 0, 0, 0, 0) == 0 { yield 0; }
+    int64 hmem = call_ptr(fn_gc, 1, 0, 0, 0, 0, 0, 0, 0);
+    int64 copied = 0;
+    when hmem != 0 {
+        int64 src = call_ptr(fn_gl, hmem, 0, 0, 0, 0, 0, 0, 0);
+        when src != 0 {
+            cycle copied < (max_len - 1) && pe_get_byte(src, copied) != 0 {
+                pe_set_byte(out_buf, copied, pe_get_byte(src, copied));
+                copied = copied + 1;
+            }
+            pe_set_byte(out_buf, copied, 0);
+            call_ptr(fn_gu, hmem, 0, 0, 0, 0, 0, 0, 0);
+        }
+    }
+    call_ptr(fn_cc, 0, 0, 0, 0, 0, 0, 0, 0);
+    yield copied;
 }

@@ -12,6 +12,7 @@ declare i64 @CloseHandle(i64)
 declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
 declare i64 @WaitForSingleObject(i64, i64)
 declare i64 @GetExitCodeProcess(i64, i64)
+declare i64 @TerminateProcess(i64, i64)
 
 process _ide_has_flag(int64 cmd, text flag) -> int64 {
     int64 fp = to_i64(flag);
@@ -40,7 +41,20 @@ process _ide_exec(text cmdline) -> int64 {
     when ok != 0 {
         int64 hp = pe_get_u64(pi, 0);
         int64 ht = pe_get_u64(pi, 8);
-        WaitForSingleObject(hp, 15000);
+        // Responsive pump while child runs (timeout = 15000 ms, Stop via TerminateProcess)
+        int64 t0 = GetTickCount64();
+        int64 done = 0;
+        cycle done == 0 {
+            int64 wr = WaitForSingleObject(hp, 25);
+            when wr == 0 { done = 1; }
+            otherwise {
+                when (GetTickCount64() - t0) > 15000 {
+                    TerminateProcess(hp, 124);
+                    WaitForSingleObject(hp, 1000);
+                    done = 1;
+                }
+            }
+        }
         int64 ec = VirtualAlloc(0, 16, 12288, 4);
         GetExitCodeProcess(hp, ec);
         rc = pe_get_u64(ec, 0) & 4294967295;
@@ -72,7 +86,20 @@ process _ide_exec_capture(text cmdline, int64 out_file_ptr, int64 out_buf, int64
     when ok != 0 {
         int64 hp = pe_get_u64(pi, 0);
         int64 ht = pe_get_u64(pi, 8);
-        WaitForSingleObject(hp, 15000);
+        // Responsive pump while child runs (timeout = 15000 ms, Stop via TerminateProcess)
+        int64 t0 = GetTickCount64();
+        int64 done = 0;
+        cycle done == 0 {
+            int64 wr = WaitForSingleObject(hp, 25);
+            when wr == 0 { done = 1; }
+            otherwise {
+                when (GetTickCount64() - t0) > 15000 {
+                    TerminateProcess(hp, 124);
+                    WaitForSingleObject(hp, 1000);
+                    done = 1;
+                }
+            }
+        }
         int64 ec = VirtualAlloc(0, 16, 12288, 4);
         GetExitCodeProcess(hp, ec);
         rc = pe_get_u64(ec, 0) & 4294967295;
@@ -139,11 +166,12 @@ process main() -> int64 {
 
     int64 form = gui_form_new("Qadav Desktop IDE v1.0 (Pure .ydv)", 80, 50, 380, 220);
     gui_add_label(form, 401, 12, 8, 350, 14, "Qadav IDE — Write .ydv, Build & Run Natively");
-    gui_add_textbox(form, 402, 12, 26, 350, 104, "process main() -> int64 { emit \"IDE_OK\"; yield 42; }");
-    gui_add_button(form, 403, 12, 138, 80, 20, "Build");
-    gui_add_button(form, 404, 100, 138, 80, 20, "Run");
-    gui_add_button(form, 406, 282, 138, 80, 20, "Close");
-    gui_add_label(form, 405, 12, 168, 350, 36, "Output: ready");
+    gui_add_multiline_edit(form, 402, 12, 26, 350, 96, "process main() -> int64 { emit \"IDE_OK\"; yield 42; }");
+    gui_add_button(form, 403, 12, 128, 70, 20, "Build");
+    gui_add_button(form, 404, 88, 128, 70, 20, "Run");
+    gui_add_button(form, 407, 164, 128, 70, 20, "Stop");
+    gui_add_button(form, 406, 292, 128, 70, 20, "Close");
+    gui_add_multiline_edit(form, 405, 12, 156, 350, 52, "Output: ready");
 
     int64 hwnd = gui_create_form_cb(gui, form, fn_addr(_ide_dlg_proc));
     int64 menu = gui_menu_new(gui);
@@ -184,17 +212,18 @@ process main() -> int64 {
         }
         VirtualFree(msg, 0, 32768);
     } otherwise {
-        int64 cap_p = to_i64("bin\\_ide_out.txt");
-        int64 cap_buf = VirtualAlloc(0, 1024, 12288, 4);
+        int64 bld_p = to_i64("bin\\_ide_out_build.txt");
+        int64 run_p = to_i64("bin\\_ide_out_run.txt");
+        int64 cap_buf = VirtualAlloc(0, 65536, 12288, 4);
         int64 slen = _ide_save_src(gui, hwnd, src_p);
-        int64 brc = _ide_exec_capture("bin\\qyn_cli.exe build bin\\_ide_tmp.ydv -o bin\\_ide_tmp.exe", cap_p, cap_buf, 1024);
+        int64 brc = _ide_exec_capture("bin\\qyn_cli.exe build bin\\_ide_tmp.ydv -o bin\\_ide_tmp.exe", bld_p, cap_buf, 65536);
         int64 rrc = 0 - 1;
         when brc == 0 {
-            rrc = _ide_exec_capture("bin\\_ide_tmp.exe", cap_p, cap_buf, 1024);
+            rrc = _ide_exec_capture("bin\\_ide_tmp.exe", run_p, cap_buf, 65536);
             gui_set_item_cstr(gui, hwnd, 405, cap_buf);
         }
-        int64 shown = VirtualAlloc(0, 256, 12288, 4);
-        int64 sh_len = gui_get_item_text(gui, hwnd, 405, shown, 250);
+        int64 shown = VirtualAlloc(0, 4096, 12288, 4);
+        int64 sh_len = gui_get_item_text(gui, hwnd, 405, shown, 4000);
         int64 ab = gui_is_window(gui, hwnd);
         gui_click_button(gui, hwnd, 406);
         int64 aa = gui_is_window(gui, hwnd);

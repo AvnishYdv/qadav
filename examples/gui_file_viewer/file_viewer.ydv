@@ -62,7 +62,7 @@ process main() -> int64 {
     int64 form = gui_form_new("Qadav File Viewer (Menu + ListBox + Real File Reader)", 100, 80, 360, 220);
     gui_add_label(form, 301, 12, 10, 330, 14, "File Viewer — Open a real file to read its contents:");
     gui_add_listbox(form, 302, 12, 28, 330, 56);
-    gui_add_textbox(form, 305, 12, 90, 330, 82, "Preview will appear here...");
+    gui_add_multiline_edit(form, 305, 12, 90, 330, 82, "Preview will appear here...");
     gui_add_button(form, 303, 12, 182, 95, 20, "Open File...");
     gui_add_button(form, 304, 247, 182, 95, 20, "Close");
 
@@ -75,8 +75,8 @@ process main() -> int64 {
 
     gui_list_add(gui, hwnd, 302, "README.md");
     gui_list_add(gui, hwnd, 302, "M124_ROADMAP_AND_ACCEPTANCE_MATRIX.md");
-    int64 pbuf = VirtualAlloc(0, 512, 12288, 4);
-    int64 cbuf = VirtualAlloc(0, 2048, 12288, 4);
+    int64 pbuf = VirtualAlloc(0, 8192, 12288, 4);
+    int64 cbuf = VirtualAlloc(0, 32768, 12288, 4);
     int64 rc = 0;
 
     when selftest == 0 {
@@ -101,19 +101,23 @@ process main() -> int64 {
         }
         VirtualFree(msg, 0, 32768);
     } otherwise {
-        // Real file read test against README.md on disk!
-        int64 nread = _fv_read_file(to_i64("README.md"), cbuf, 512);
+        // Real large file read (>2KB) into multiline scrollable viewer + clipboard roundtrip test
+        int64 nread = _fv_read_file(to_i64("M124_ROADMAP_AND_ACCEPTANCE_MATRIX.md"), cbuf, 16384);
         when nread > 0 { gui_set_item_cstr(gui, hwnd, 305, cbuf); }
-        int64 vlen = gui_get_item_text(gui, hwnd, 305, pbuf, 256);
+        int64 vlen = gui_get_item_text(gui, hwnd, 305, pbuf, 8000);
+        int64 clip_ok = gui_clipboard_set_text(gui, hwnd, to_i64("QADAV_CLIP_OK"), 13);
+        int64 cgot = gui_clipboard_get_text(gui, hwnd, pbuf, 64);
         int64 lcnt = gui_list_count(gui, hwnd, 302);
         int64 cok = gui_comdlg_probe();
+        int64 rsz = gui_anchor_resize(gui, hwnd, 305, 12, 90, 720, 440, 24, 64);
         int64 ab = gui_is_window(gui, hwnd);
         gui_click_button(gui, hwnd, 304);
         int64 aa = gui_is_window(gui, hwnd);
         emit "FV_SELFTEST menu="; emit mok; emit " list_count="; emit lcnt;
         emit " real_file_bytes="; emit nread; emit " viewer_len="; emit vlen;
+        emit " clip="; emit clip_ok; emit "/"; emit cgot; emit " resize="; emit rsz;
         emit " comdlg="; emit cok; emit " alive_before="; emit ab; emit " alive_after="; emit aa; emit "\n";
-        when mok != 0 && lcnt == 2 && nread > 0 && vlen > 0 && cok == 1 && ab != 0 && aa == 0 { rc = 0; } otherwise { rc = 1; }
+        when mok != 0 && lcnt == 2 && nread > 2000 && vlen > 2000 && cok == 1 && ab != 0 && aa == 0 { rc = 0; } otherwise { rc = 1; }
     }
 
     VirtualFree(cbuf, 0, 32768);
