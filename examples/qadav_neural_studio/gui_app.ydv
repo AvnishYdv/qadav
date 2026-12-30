@@ -253,7 +253,7 @@ process main() -> int64 {
     gui_set_user_data(gui, gui);
     gui_on_click(gui, 107, fn_addr(_ns_on_close));
 
-    int64 form = gui_form_new("Qadav Neural Studio v3.0 — 3-Model Desktop IDE", 60, 40, 400, 260);
+    int64 form = gui_form_new("Qadav Neural Studio v3.0 - 3-Model Desktop IDE", 60, 40, 400, 260);
     gui_add_label(form, 101, 12, 8, 360, 14, "Qadav Neural Studio (QNMF-v8 | Transformer | NativeMLP)");
     gui_add_combobox(form, 109, 12, 26, 130, 80);
     gui_add_button(form, 112, 148, 26, 68, 16, "Open Data");
@@ -273,6 +273,7 @@ process main() -> int64 {
     gui_menu_add_item(gui, menu, 112, "Open Dataset");
     gui_menu_add_item(gui, menu, 113, "Save Checkpoint");
     gui_menu_add_item(gui, menu, 114, "Load Checkpoint");
+    gui_menu_add_item(gui, menu, 115, "Bench QNMF vs TF");
     gui_menu_attach(gui, hwnd, menu);
 
     int64 pmenu = gui_popup_menu_new(gui);
@@ -309,8 +310,40 @@ process main() -> int64 {
                     _ns_do_infer_any(gui, hwnd, gui_combo_get_sel(gui, hwnd, 109), qm, tfm, mlp, qbuf, fwd.logits_buf);
                 }
                 when cmd == 110 {
-                    qv8_train_seq_ce(qm, tx, ty, n_ds, 0.22);
+                    float64 lv_new = 0.0;
+                    int64 ep2 = 0;
+                    cycle ep2 < 6 {
+                        lv_new = qv8_train_seq_ce(qm, tx, ty, n_ds, 0.22);
+                        ep2 = ep2 + 1;
+                    }
+                    // Shift loss history left & append fresh measured loss, then redraw live GDI chart
+                    int64 si = 0;
+                    cycle si < 5 { loss_hist[si] = loss_hist[si + 1]; si = si + 1; }
+                    loss_hist[5] = to_i64(lv_new * 1000.0);
                     gui_draw_loss_chart(gdi, hwnd, 14, 245, 360, 105, loss_hist, 6);
+                    int64 sbuf = VirtualAlloc(0, 256, 12288, 4);
+                    int64 sp = _ns_cat(sbuf, 0, "Status: Trained +6 epochs | loss_m=");
+                    _ns_cat_i64(sbuf, sp, loss_hist[5]);
+                    gui_set_item_cstr(gui, hwnd, 105, sbuf);
+                    VirtualFree(sbuf, 0, 32768);
+                }
+                when cmd == 115 {
+                    int64 tq0 = GetTickCount64();
+                    int64 bi = 0;
+                    cycle bi < 20 { qv8_forward_seq(qm, tx, 16); bi = bi + 1; }
+                    int64 qms = GetTickCount64() - tq0;
+                    int64 tt0 = GetTickCount64();
+                    bi = 0;
+                    cycle bi < 20 { tf_forward_seq(tfm, tx, 16); bi = bi + 1; }
+                    int64 tms = GetTickCount64() - tt0;
+                    int64 bbuf = VirtualAlloc(0, 256, 12288, 4);
+                    int64 bp = _ns_cat(bbuf, 0, "Bench (20x seq=16): QNMF=");
+                    bp = _ns_cat_i64(bbuf, bp, qms);
+                    bp = _ns_cat(bbuf, bp, " ms | TF=");
+                    bp = _ns_cat_i64(bbuf, bp, tms);
+                    _ns_cat(bbuf, bp, " ms");
+                    gui_set_item_cstr(gui, hwnd, 106, bbuf);
+                    VirtualFree(bbuf, 0, 32768);
                 }
                 when cmd == 112 {
                     when gui_open_file_dialog(hwnd, "Open Token Dataset", path_buf, 260) != 0 {
