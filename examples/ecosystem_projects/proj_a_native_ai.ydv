@@ -1,5 +1,5 @@
 // examples/ecosystem_projects/proj_a_native_ai.ydv
-// Project A: Complete Native AI Application — Dataset, Training, Validation, Checkpoint Save/Load & Inference
+// Project A: 64-Sample 4-Class Quadrant Dataset, Training, Checkpoint Save/Load & Exact Parity Check
 
 import nn_native;
 import gpu_accel;
@@ -13,6 +13,11 @@ process _alloc_f64(int64 n) -> array<float64> {
     yield hdr;
 }
 
+process _abs_f(float64 x) -> float64 {
+    when x < 0.0 { yield 0.0 - x; }
+    yield x;
+}
+
 process main() -> int64 {
     int64 caps = VirtualAlloc(0, 64, 12288, 4);
     int64 active_be = gpu_probe_caps(caps);
@@ -22,57 +27,77 @@ process main() -> int64 {
     emit " active="; emit active_be; emit "\n";
     VirtualFree(caps, 0, 32768);
 
-    // XOR-like 2-feature binary classification dataset (4 train, 4 val)
-    NativeMLP m = mlp_new(2, 8, 2, 42);
+    // 64-sample reproducible 4-class quadrant dataset (8x8 grid in [-1, 1]^2)
+    NativeMLP m = mlp_new(2, 16, 4, 42);
     array<float64> x = _alloc_f64(2);
-    array<float64> tgt = _alloc_f64(2);
+    array<float64> tgt = _alloc_f64(4);
 
     float64 loss0 = 0.0;
     float64 loss_end = 0.0;
     int64 ep = 0;
-    cycle ep < 250 {
+    cycle ep < 120 {
         float64 ep_l = 0.0;
         int64 s = 0;
-        cycle s < 4 {
-            int64 b0 = s & 1;
-            int64 b1 = (s >> 1) & 1;
-            int64 y = b0 ^ b1;
-            x[0] = b0 * 1.0; x[1] = b1 * 1.0;
-            tgt[0] = 0.0; tgt[1] = 0.0;
-            tgt[y] = 1.0;
-            ep_l = ep_l + mlp_train_step(m, x, tgt, 0.25);
+        cycle s < 64 {
+            int64 gx = s & 7;
+            int64 gy = (s >> 3) & 7;
+            float64 fx = ((gx * 1.0) - 3.5) / 3.5;
+            float64 fy = ((gy * 1.0) - 3.5) / 3.5;
+            int64 cls = 0;
+            when fx >= 0.0 && fy >= 0.0 { cls = 0; }
+            when fx < 0.0 && fy >= 0.0 { cls = 1; }
+            when fx < 0.0 && fy < 0.0 { cls = 2; }
+            when fx >= 0.0 && fy < 0.0 { cls = 3; }
+            x[0] = fx; x[1] = fy;
+            tgt[0] = 0.0; tgt[1] = 0.0; tgt[2] = 0.0; tgt[3] = 0.0;
+            tgt[cls] = 1.0;
+            ep_l = ep_l + mlp_train_step(m, x, tgt, 0.08);
             s = s + 1;
         }
-        when ep == 0 { loss0 = ep_l / 4.0; }
-        loss_end = ep_l / 4.0;
+        when ep == 0 { loss0 = ep_l / 64.0; }
+        loss_end = ep_l / 64.0;
         ep = ep + 1;
     }
 
-    // Save checkpoint & reload into a brand-new NativeMLP
-    text ckpt = "bin\\_proja_mlp.ckpt";
+    text ckpt = "bin\\_proja_mlp64.ckpt";
     int64 sv = mlp_save_checkpoint(m, ckpt);
-    NativeMLP m2 = mlp_new(2, 8, 2, 999);
+    NativeMLP m2 = mlp_new(2, 16, 4, 999);
     int64 ld = mlp_load_checkpoint(m2, ckpt);
 
     int64 hits = 0;
+    int64 exact_parity = 1;
     int64 s2 = 0;
-    cycle s2 < 4 {
-        int64 b0 = s2 & 1;
-        int64 b1 = (s2 >> 1) & 1;
-        int64 y = b0 ^ b1;
-        x[0] = b0 * 1.0; x[1] = b1 * 1.0;
+    cycle s2 < 64 {
+        int64 gx2 = s2 & 7;
+        int64 gy2 = (s2 >> 3) & 7;
+        float64 fx2 = ((gx2 * 1.0) - 3.5) / 3.5;
+        float64 fy2 = ((gy2 * 1.0) - 3.5) / 3.5;
+        int64 cls2 = 0;
+        when fx2 >= 0.0 && fy2 >= 0.0 { cls2 = 0; }
+        when fx2 < 0.0 && fy2 >= 0.0 { cls2 = 1; }
+        when fx2 < 0.0 && fy2 < 0.0 { cls2 = 2; }
+        when fx2 >= 0.0 && fy2 < 0.0 { cls2 = 3; }
+        x[0] = fx2; x[1] = fy2;
+
+        mlp_forward(m, x);
+        array<float64> o1 = m.y_pred;
+        float64 p0 = o1[0]; float64 p1 = o1[1]; float64 p2 = o1[2]; float64 p3 = o1[3];
+
         mlp_forward(m2, x);
-        array<float64> out = m2.y_pred;
-        int64 pred = 0;
-        when out[1] > out[0] { pred = 1; }
-        when pred == y { hits = hits + 1; }
+        array<float64> o2 = m2.y_pred;
+        when _abs_f(p0 - o2[0]) > 0.0001 || _abs_f(p1 - o2[1]) > 0.0001 || _abs_f(p2 - o2[2]) > 0.0001 || _abs_f(p3 - o2[3]) > 0.0001 {
+            exact_parity = 0;
+        }
+        int64 best = 0; float64 bv = o2[0]; int64 k = 1;
+        cycle k < 4 { when o2[k] > bv { bv = o2[k]; best = k; } k = k + 1; }
+        when best == cls2 { hits = hits + 1; }
         s2 = s2 + 1;
     }
 
-    emit "PROJA_LOSS_START_M="; emit to_i64(loss0 * 1000.0);
+    emit "PROJA_64_LOSS_START_M="; emit to_i64(loss0 * 1000.0);
     emit " LOSS_END_M="; emit to_i64(loss_end * 1000.0);
-    emit " CKPT_SV="; emit sv; emit " CKPT_LD="; emit ld;
-    emit " RELOAD_VAL_ACC="; emit hits; emit "/4\n";
-    when sv == 0 && ld == 0 && hits == 4 && loss_end < loss0 { yield 0; }
+    emit " CKPT_PARITY="; emit exact_parity;
+    emit " ACC="; emit hits; emit "/64\n";
+    when sv == 0 && ld == 0 && exact_parity == 1 && hits >= 56 && loss_end < loss0 { yield 0; }
     yield 1;
 }

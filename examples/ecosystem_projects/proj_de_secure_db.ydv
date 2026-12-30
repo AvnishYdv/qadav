@@ -1,53 +1,105 @@
 // examples/ecosystem_projects/proj_de_secure_db.ydv
-// Projects D & E: Secure Transactional Database + Persistence + Rollback + Duplicate/Error Handling + Concurrency
+// Projects D & E: Transactional DB ACID + Rollback + Persistence + Corrupt File Rejection + Concurrent Access
 
 import db_native;
 import sha3;
 
+declare i64 @CreateThread(i64, i64, i64, i64, i64, i64)
+declare i64 @WaitForSingleObject(i64, i64)
+declare i64 @DeleteFileA(i64)
+
+process _db_worker(int64 arg) -> int64 {
+    int64 db = pe_get_u64(arg, 0);
+    int64 tid = pe_get_u64(arg, 8);
+    // Each thread updates a shared counter key atomically via db_native mutex
+    int64 i = 0;
+    cycle i < 25 {
+        db_update_by_key(db, "shared_ctr", (tid * 100) + i, "concurrent_ok");
+        i = i + 1;
+    }
+    yield 0;
+}
+
 process main() -> int64 {
     text dbp = "bin\\_proj_de.qdb";
+    DeleteFileA(to_i64(dbp));
     int64 db = db_open(dbp);
 
-    // 1. Insert + Select + Update
     int64 id1 = db_insert(db, "alice", 1000, "role=admin");
     int64 id2 = db_insert(db, "bob", 500, "role=user");
-    when id1 != 1 || id2 != 2 { emit "FAIL_INS\n"; yield 1; }
+    int64 id3 = db_insert(db, "shared_ctr", 0, "init");
+    when id1 != 1 || id2 != 2 || id3 != 3 { emit "FAIL_INS\n"; yield 1; }
 
-    // 2. Duplicate key must be rejected (-3)
     int64 dup = db_insert(db, "alice", 999, "role=hack");
     when dup != (0 - 3) { emit "FAIL_DUP\n"; yield 2; }
 
-    // 3. Transaction COMMIT
+    // COMMIT
     db_begin(db);
     db_update_by_key(db, "alice", 1250, "role=admin_v2");
     db_commit(db);
 
-    int64 vbuf = VirtualAlloc(0, 16, 12288, 4);
-    int64 pbuf = VirtualAlloc(0, 256, 12288, 4);
-    db_select_by_key(db, "alice", vbuf, pbuf);
-    when pe_get_u64(vbuf, 0) != 1250 { emit "FAIL_COMMIT\n"; yield 3; }
-
-    // 4. Transaction ROLLBACK (insert + delete must be reverted!)
+    // ROLLBACK
     db_begin(db);
     db_insert(db, "temp_user", 77, "role=temp");
     db_delete_by_key(db, "bob");
     db_rollback(db);
 
-    when db_select_by_key(db, "temp_user", vbuf, pbuf) >= 0 { emit "FAIL_RB_INS\n"; yield 4; }
-    when db_select_by_key(db, "bob", vbuf, pbuf) < 0 || pe_get_u64(vbuf, 0) != 500 { emit "FAIL_RB_DEL\n"; yield 5; }
+    int64 vbuf = VirtualAlloc(0, 16, 12288, 4);
+    int64 pbuf = VirtualAlloc(0, 256, 12288, 4);
+    when db_select_by_key(db, "temp_user", vbuf, pbuf) >= 0 { emit "FAIL_RB_INS\n"; yield 3; }
+    when db_select_by_key(db, "bob", vbuf, pbuf) < 0 || pe_get_u64(vbuf, 0) != 500 { emit "FAIL_RB_DEL\n"; yield 4; }
 
-    // 5. Persist to disk, close, reopen & verify durability
-    when db_save(db, dbp) != 0 { emit "FAIL_SAVE\n"; yield 6; }
+    // 4-thread concurrent DB updates
+    int64 ths = VirtualAlloc(0, 64, 12288, 4);
+    int64 args = VirtualAlloc(0, 128, 12288, 4);
+    int64 t = 0;
+    cycle t < 4 {
+        int64 ap = args + (t * 16);
+        pe_set_u64(ap, 0, db);
+        pe_set_u64(ap, 8, t + 1);
+        int64 h = CreateThread(0, 0, fn_addr(_db_worker), ap, 0, 0);
+        pe_set_u64(ths, t * 8, h);
+        t = t + 1;
+    }
+    int64 wt = 0;
+    cycle wt < 4 {
+        WaitForSingleObject(pe_get_u64(ths, wt * 8), 10000);
+        wt = wt + 1;
+    }
+    int64 ct = 0;
+    cycle ct < 4 { CloseHandle(pe_get_u64(ths, ct * 8)); ct = ct + 1; }
+    VirtualFree(ths, 0, 32768);
+    VirtualFree(args, 0, 32768);
+
+    when db_save(db, dbp) != 0 { emit "FAIL_SAVE\n"; yield 5; }
     db_close(db);
 
+    // Reopen & verify durability
     int64 db2 = db_open(dbp);
     int64 cnt = db_count_active(db2);
     db_select_by_key(db2, "alice", vbuf, pbuf);
-    when cnt != 2 || pe_get_u64(vbuf, 0) != 1250 { emit "FAIL_REOPEN\n"; yield 7; }
+    when cnt != 3 || pe_get_u64(vbuf, 0) != 1250 { emit "FAIL_REOPEN\n"; yield 6; }
     db_close(db2);
+
+    // Corrupt file recovery check: write invalid magic bytes, db_open must reject corrupt header & start clean (0 rows)
+    text badp = "bin\\_proj_de_corrupt.qdb";
+    int64 hb = CreateFileA(to_i64(badp), 1073741824, 0, 0, 2, 128, 0);
+    int64 zbuf = VirtualAlloc(0, 512, 12288, 4);
+    pe_set_u64(zbuf, 0, 123456789); // invalid magic
+    pe_set_u64(zbuf, 8, 999);       // invalid row count
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    WriteFile(hb, zbuf, 512, wr, 0);
+    CloseHandle(hb);
+    int64 db_bad = db_open(badp);
+    int64 bad_cnt = db_count_active(db_bad);
+    db_close(db_bad);
+    DeleteFileA(to_i64(badp));
+    VirtualFree(zbuf, 0, 32768);
+    VirtualFree(wr, 0, 32768);
+    when bad_cnt != 0 { emit "FAIL_CORRUPT\n"; yield 7; }
 
     VirtualFree(vbuf, 0, 32768);
     VirtualFree(pbuf, 0, 32768);
-    emit "PROJ_DE_DB_PASS active="; emit cnt; emit " alice_bal=1250 rollback=OK persist=OK\n";
+    emit "PROJ_DE_DB_PASS active="; emit cnt; emit " concurrency=4threads corrupt_recovery=OK\n";
     yield 0;
 }

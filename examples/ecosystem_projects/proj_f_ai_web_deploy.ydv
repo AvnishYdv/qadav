@@ -37,6 +37,22 @@ process _f_append_i64(int64 buf, int64 pos, int64 v) -> int64 {
     yield p;
 }
 
+process _f_contains(int64 buf, int64 rlen, text sub) -> int64 {
+    int64 sp = to_i64(sub);
+    int64 slen = 0;
+    cycle pe_get_byte(sp, slen) != 0 { slen = slen + 1; }
+    when slen == 0 { yield 1; }
+    when rlen < slen { yield 0; }
+    int64 i = 0;
+    cycle i <= (rlen - slen) {
+        int64 ok = 1; int64 j = 0;
+        cycle j < slen { when pe_get_byte(buf, i + j) != pe_get_byte(sp, j) { ok = 0; break; } j = j + 1; }
+        when ok == 1 { yield 1; }
+        i = i + 1;
+    }
+    yield 0;
+}
+
 process _f_match(int64 req, int64 rlen, text prefix) -> int64 {
     int64 pp = to_i64(prefix);
     int64 i = 0;
@@ -96,6 +112,10 @@ process main() -> int64 {
                     bp = _f_append_cstr(body_buf, bp, "}");
                 } otherwise {
                     when _f_match(req_buf, rlen, "GET /predict?token=") == 1 {
+                        when _f_contains(req_buf, rlen, "Authorization: Bearer qadav_sec_300") == 0 {
+                            status = 401;
+                            bp = _f_append_cstr(body_buf, 0, "{\"error\":\"unauthorized\",\"hint\":\"Authorization: Bearer qadav_sec_300 required\"}");
+                        } otherwise {
                         int64 ch = pe_get_byte(req_buf, 19);
                         int64 tok = ch - 48;
                         when tok < 0 || tok > 9 {
@@ -118,6 +138,7 @@ process main() -> int64 {
                             bp = _f_append_cstr(body_buf, bp, ",\"top_logit_m\":");
                             bp = _f_append_i64(body_buf, bp, to_i64(bv * 1000.0));
                             bp = _f_append_cstr(body_buf, bp, "}");
+                        }
                         }
                     } otherwise {
                         status = 404;
