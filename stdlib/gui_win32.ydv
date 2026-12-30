@@ -726,3 +726,32 @@ process gui_save_file_dialog(int64 hwnd, text title, int64 out_path, int64 max_l
     VirtualFree(ofn, 0, 32768);
     yield ok;
 }
+
+// Native Popup / Context Menu (CreatePopupMenu / TrackPopupMenu / DestroyMenu)
+process gui_popup_menu_new(int64 ctx) -> int64 {
+    int64 hu = pe_get_u64(ctx, 0);
+    int64 fn_cp = GetProcAddress(hu, to_i64("CreatePopupMenu"));
+    when fn_cp == 0 { yield 0; }
+    yield call_ptr(fn_cp, 0, 0, 0, 0, 0, 0, 0, 0);
+}
+
+process gui_popup_menu_destroy(int64 ctx, int64 hmenu) -> int64 {
+    int64 hu = pe_get_u64(ctx, 0);
+    int64 fn_dm = GetProcAddress(hu, to_i64("DestroyMenu"));
+    when hmenu == 0 || fn_dm == 0 { yield 0; }
+    yield call_ptr(fn_dm, hmenu, 0, 0, 0, 0, 0, 0, 0);
+}
+
+// Layout & Resize helper (MoveWindow)
+process gui_move_item(int64 ctx, int64 hwnd, int64 id, int64 x, int64 y, int64 w, int64 h) -> int64 {
+    int64 hc = gui_get_item(ctx, hwnd, id);
+    when hc == 0 { yield 0; }
+    int64 hu = pe_get_u64(ctx, 0);
+    int64 fn_mw = GetProcAddress(hu, to_i64("MoveWindow"));
+    when fn_mw == 0 { yield 0; }
+    yield call_ptr(fn_mw, hc, x, y, w, h, 1, 0, 0);
+}
+
+process gui_layout_row_step(int64 x, int64 w, int64 gap) -> int64 {
+    yield x + w + gap;
+}

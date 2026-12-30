@@ -1,17 +1,19 @@
 // examples/gui_file_viewer/file_viewer.ydv
 // Independent Reusable Pure-.ydv Native Win32 Desktop App (ZERO AI, ZERO Neural Studio)
-// Demonstrates: Native Win32 Menu + ListBox + Open File Dialog (COMDLG32) + Persistent Loop.
+// Features: Native Win32 Menu + ListBox + Open File Dialog + REAL File Reading (CreateFileA/ReadFile)
 
 import gui_win32;
 
 declare i64 @GetCommandLineA()
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @GetFileSize(i64, i64)
+declare i64 @CloseHandle(i64)
 
 process _fv_has_flag(int64 cmd, text flag) -> int64 {
     int64 fp = to_i64(flag);
-    int64 fl = 0;
-    cycle pe_get_byte(fp, fl) != 0 { fl = fl + 1; }
-    int64 cl = 0;
-    cycle pe_get_byte(cmd, cl) != 0 { cl = cl + 1; }
+    int64 fl = 0; cycle pe_get_byte(fp, fl) != 0 { fl = fl + 1; }
+    int64 cl = 0; cycle pe_get_byte(cmd, cl) != 0 { cl = cl + 1; }
     when cl < fl { yield 0; }
     int64 i = 0;
     cycle i <= (cl - fl) {
@@ -21,6 +23,23 @@ process _fv_has_flag(int64 cmd, text flag) -> int64 {
         i = i + 1;
     }
     yield 0;
+}
+
+// Reads up to max_bytes from a real file on disk into out_buf (NUL-terminated), returns bytes read or -1
+process _fv_read_file(int64 path_ptr, int64 out_buf, int64 max_bytes) -> int64 {
+    int64 h = CreateFileA(path_ptr, 2147483648, 1, 0, 3, 128, 0);
+    when h == (0 - 1) { yield 0 - 1; }
+    int64 sz = GetFileSize(h, 0);
+    int64 to_read = sz;
+    when to_read > (max_bytes - 1) { to_read = max_bytes - 1; }
+    int64 rd = VirtualAlloc(0, 16, 12288, 4);
+    int64 ok = ReadFile(h, out_buf, to_read, rd, 0);
+    int64 got = pe_get_u64(rd, 0);
+    CloseHandle(h);
+    VirtualFree(rd, 0, 32768);
+    when ok == 0 { yield 0 - 2; }
+    pe_set_byte(out_buf, got, 0);
+    yield got;
 }
 
 process _fv_on_close(int64 hwnd, int64 id, int64 gui) -> int64 {
@@ -40,11 +59,12 @@ process main() -> int64 {
     gui_set_user_data(gui, gui);
     gui_on_click(gui, 304, fn_addr(_fv_on_close));
 
-    int64 form = gui_form_new("Qadav File Viewer (Menu + ListBox + Open Dialog)", 100, 80, 320, 180);
-    gui_add_label(form, 301, 12, 10, 290, 14, "Select a file using File -> Open or the Open button:");
-    gui_add_listbox(form, 302, 12, 30, 290, 96);
-    gui_add_button(form, 303, 12, 138, 95, 20, "Open File...");
-    gui_add_button(form, 304, 207, 138, 95, 20, "Close");
+    int64 form = gui_form_new("Qadav File Viewer (Menu + ListBox + Real File Reader)", 100, 80, 360, 220);
+    gui_add_label(form, 301, 12, 10, 330, 14, "File Viewer — Open a real file to read its contents:");
+    gui_add_listbox(form, 302, 12, 28, 330, 56);
+    gui_add_textbox(form, 305, 12, 90, 330, 82, "Preview will appear here...");
+    gui_add_button(form, 303, 12, 182, 95, 20, "Open File...");
+    gui_add_button(form, 304, 247, 182, 95, 20, "Close");
 
     int64 hwnd = gui_create_form_cb(gui, form, fn_addr(_fv_dlg_proc));
     int64 menu = gui_menu_new(gui);
@@ -56,6 +76,7 @@ process main() -> int64 {
     gui_list_add(gui, hwnd, 302, "README.md");
     gui_list_add(gui, hwnd, 302, "M124_ROADMAP_AND_ACCEPTANCE_MATRIX.md");
     int64 pbuf = VirtualAlloc(0, 512, 12288, 4);
+    int64 cbuf = VirtualAlloc(0, 2048, 12288, 4);
     int64 rc = 0;
 
     when selftest == 0 {
@@ -71,22 +92,31 @@ process main() -> int64 {
                 when gui_take_pending_command(gui) == 303 {
                     when gui_open_file_dialog(hwnd, "Open File", pbuf, 260) != 0 {
                         gui_list_add(gui, hwnd, 302, ptr_to_text(to_raw_ptr(pbuf)));
+                        int64 nb = _fv_read_file(pbuf, cbuf, 1024);
+                        when nb >= 0 { gui_set_item_cstr(gui, hwnd, 305, cbuf); }
+                        otherwise { gui_set_item_text(gui, hwnd, 305, "Error: unable to read file"); }
                     }
                 }
             } otherwise { Sleep(10); }
         }
         VirtualFree(msg, 0, 32768);
     } otherwise {
+        // Real file read test against README.md on disk!
+        int64 nread = _fv_read_file(to_i64("README.md"), cbuf, 512);
+        when nread > 0 { gui_set_item_cstr(gui, hwnd, 305, cbuf); }
+        int64 vlen = gui_get_item_text(gui, hwnd, 305, pbuf, 256);
         int64 lcnt = gui_list_count(gui, hwnd, 302);
         int64 cok = gui_comdlg_probe();
         int64 ab = gui_is_window(gui, hwnd);
         gui_click_button(gui, hwnd, 304);
         int64 aa = gui_is_window(gui, hwnd);
         emit "FV_SELFTEST menu="; emit mok; emit " list_count="; emit lcnt;
+        emit " real_file_bytes="; emit nread; emit " viewer_len="; emit vlen;
         emit " comdlg="; emit cok; emit " alive_before="; emit ab; emit " alive_after="; emit aa; emit "\n";
-        when mok != 0 && lcnt == 2 && cok == 1 && ab != 0 && aa == 0 { rc = 0; } otherwise { rc = 1; }
+        when mok != 0 && lcnt == 2 && nread > 0 && vlen > 0 && cok == 1 && ab != 0 && aa == 0 { rc = 0; } otherwise { rc = 1; }
     }
 
+    VirtualFree(cbuf, 0, 32768);
     VirtualFree(pbuf, 0, 32768);
     gui_form_free(form);
     gui_close(gui);
