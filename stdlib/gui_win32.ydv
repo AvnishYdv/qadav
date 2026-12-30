@@ -260,6 +260,17 @@ process gui_dispatch_msg(int64 ctx, int64 hwnd, int64 msg, int64 wparam, int64 l
         }
         yield 0;
     }
+    // WM_DROPFILES = 0x0233 = 563
+    when msg == 563 {
+        pe_set_u64(ctx, 608, pe_get_u64(ctx, 608) + 1); // drop_count
+        pe_set_u64(ctx, 616, wparam);                  // last_hdrop
+        int64 dfn = pe_get_u64(ctx, 624);
+        when dfn != 0 {
+            call_ptr(dfn, hwnd, wparam, udata, 0, 0, 0, 0, 0);
+            yield 1;
+        }
+        yield 0;
+    }
     yield 0;
 }
 
@@ -820,4 +831,225 @@ process gui_clipboard_get_text(int64 ctx, int64 hwnd, int64 out_buf, int64 max_l
     }
     call_ptr(fn_cc, 0, 0, 0, 0, 0, 0, 0, 0);
     yield copied;
+}
+
+// =========================================================================
+// PHASE 2 COMPLETION APIs: UTF-16 Unicode, Unicode Clipboard, WM_DROPFILES,
+// Common Controls (TabControl, TreeView, ProgressBar, ScrollBar), Focus,
+// Folder Selection Dialog (SHBrowseForFolderA), Context Menu TrackPopupMenu,
+// and Automatic Vertical/Horizontal Stack Layout Helpers.
+// =========================================================================
+
+// UTF-8 -> UTF-16LE converter (handles ASCII + 2-byte + 3-byte UTF-8; returns UTF-16 code units)
+process gui_utf8_to_utf16(int64 src, int64 dst_u16, int64 max_units) -> int64 {
+    int64 si = 0;
+    int64 di = 0;
+    cycle pe_get_byte(src, si) != 0 && di < (max_units - 1) {
+        int64 b0 = pe_get_byte(src, si);
+        int64 cp = b0;
+        when b0 < 128 {
+            si = si + 1;
+        } otherwise {
+            when (b0 & 224) == 192 {
+                int64 b1 = pe_get_byte(src, si + 1);
+                cp = ((b0 & 31) << 6) | (b1 & 63);
+                si = si + 2;
+            } otherwise {
+                when (b0 & 240) == 224 {
+                    int64 b1 = pe_get_byte(src, si + 1);
+                    int64 b2 = pe_get_byte(src, si + 2);
+                    cp = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63);
+                    si = si + 3;
+                } otherwise {
+                    cp = 63; // '?' replacement for unsupported 4-byte surrogate
+                    si = si + 1;
+                }
+            }
+        }
+        pe_set_byte(dst_u16, di * 2, cp & 255);
+        pe_set_byte(dst_u16, (di * 2) + 1, (cp >> 8) & 255);
+        di = di + 1;
+    }
+    pe_set_byte(dst_u16, di * 2, 0);
+    pe_set_byte(dst_u16, (di * 2) + 1, 0);
+    yield di;
+}
+
+// Set any control's text using native Win32 SetWindowTextW (UTF-16LE)
+process gui_set_item_text_w(int64 ctx, int64 hwnd, int64 id, int64 utf16_ptr) -> int64 {
+    int64 hc = gui_get_item(ctx, hwnd, id);
+    when hc == 0 || utf16_ptr == 0 { yield 0; }
+    int64 hu = pe_get_u64(ctx, 0);
+    int64 fn_sw = GetProcAddress(hu, to_i64("SetWindowTextW"));
+    when fn_sw == 0 { yield 0; }
+    yield call_ptr(fn_sw, hc, utf16_ptr, 0, 0, 0, 0, 0, 0);
+}
+
+// Unicode Clipboard (CF_UNICODETEXT = 13)
+process gui_clipboard_set_unicode(int64 ctx, int64 hwnd, int64 utf16_ptr, int64 n_units) -> int64 {
+    int64 hu = pe_get_u64(ctx, 0);
+    int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+    int64 fn_oc = GetProcAddress(hu, to_i64("OpenClipboard"));
+    int64 fn_ec = GetProcAddress(hu, to_i64("EmptyClipboard"));
+    int64 fn_sc = GetProcAddress(hu, to_i64("SetClipboardData"));
+    int64 fn_cc = GetProcAddress(hu, to_i64("CloseClipboard"));
+    int64 fn_ga = GetProcAddress(hk, to_i64("GlobalAlloc"));
+    int64 fn_gl = GetProcAddress(hk, to_i64("GlobalLock"));
+    int64 fn_gu = GetProcAddress(hk, to_i64("GlobalUnlock"));
+    when fn_oc == 0 || fn_ga == 0 { yield 0; }
+    when call_ptr(fn_oc, hwnd, 0, 0, 0, 0, 0, 0, 0) == 0 { yield 0; }
+    call_ptr(fn_ec, 0, 0, 0, 0, 0, 0, 0, 0);
+    int64 nbytes = (n_units + 1) * 2;
+    int64 hmem = call_ptr(fn_ga, 2, nbytes, 0, 0, 0, 0, 0, 0);
+    int64 dst = call_ptr(fn_gl, hmem, 0, 0, 0, 0, 0, 0, 0);
+    int64 i = 0;
+    cycle i < (n_units * 2) { pe_set_byte(dst, i, pe_get_byte(utf16_ptr, i)); i = i + 1; }
+    pe_set_byte(dst, n_units * 2, 0);
+    pe_set_byte(dst, (n_units * 2) + 1, 0);
+    call_ptr(fn_gu, hmem, 0, 0, 0, 0, 0, 0, 0);
+    call_ptr(fn_sc, 13, hmem, 0, 0, 0, 0, 0, 0); // CF_UNICODETEXT = 13
+    call_ptr(fn_cc, 0, 0, 0, 0, 0, 0, 0, 0);
+    yield 1;
+}
+
+// Drag-and-Drop (shell32.dll DragAcceptFiles / DragQueryFileA / DragFinish)
+process gui_on_drop_files(int64 ctx, int64 fn_cb) -> int64 { pe_set_u64(ctx, 624, fn_cb); yield 0; }
+process gui_drop_count(int64 ctx) -> int64 { yield pe_get_u64(ctx, 608); }
+process gui_last_hdrop(int64 ctx) -> int64 { yield pe_get_u64(ctx, 616); }
+
+process gui_enable_drop_files(int64 hwnd, int64 enable) -> int64 {
+    int64 hs = LoadLibraryA(to_i64("shell32.dll"));
+    int64 fn_da = GetProcAddress(hs, to_i64("DragAcceptFiles"));
+    when hwnd == 0 || fn_da == 0 { yield 0; }
+    call_ptr(fn_da, hwnd, enable, 0, 0, 0, 0, 0, 0);
+    yield 1;
+}
+
+process gui_drag_query_file(int64 hdrop, int64 index, int64 out_path, int64 max_len) -> int64 {
+    int64 hs = LoadLibraryA(to_i64("shell32.dll"));
+    int64 fn_dq = GetProcAddress(hs, to_i64("DragQueryFileA"));
+    when hdrop == 0 || fn_dq == 0 { yield 0; }
+    yield call_ptr(fn_dq, hdrop, index, out_path, max_len, 0, 0, 0, 0);
+}
+
+process gui_drag_finish(int64 hdrop) -> int64 {
+    int64 hs = LoadLibraryA(to_i64("shell32.dll"));
+    int64 fn_df = GetProcAddress(hs, to_i64("DragFinish"));
+    when hdrop == 0 || fn_df == 0 { yield 0; }
+    call_ptr(fn_df, hdrop, 0, 0, 0, 0, 0, 0, 0);
+    yield 1;
+}
+
+// Common Controls helper (comctl32.dll InitCommonControlsEx)
+process gui_init_common_controls() -> int64 {
+    int64 hc = LoadLibraryA(to_i64("comctl32.dll"));
+    int64 fn_ic = GetProcAddress(hc, to_i64("InitCommonControlsEx"));
+    when fn_ic == 0 { yield 0; }
+    int64 icc = VirtualAlloc(0, 16, 12288, 4);
+    pe_set_u64(icc, 0, 8 | (255 << 32)); // dwSize=8, dwICC=0xFF (BAR|TREEVIEW|TAB|LISTVIEW)
+    int64 ok = call_ptr(fn_ic, icc, 0, 0, 0, 0, 0, 0, 0);
+    VirtualFree(icc, 0, 32768);
+    yield ok;
+}
+
+// Named-class DLGITEMTEMPLATE control helper (for ProgressBar, TreeView, TabControl)
+process _gui_add_named_ctrl(int64 b, text class_name, int64 style, int64 id, int64 x, int64 y, int64 w, int64 h, text txt) -> int64 {
+    int64 buf = pe_get_u64(b, 0);
+    int64 off = _gui_align4(pe_get_u64(b, 8));
+    off = _gui_w32(buf, off, 1342177280 | style); // WS_CHILD | WS_VISIBLE
+    off = _gui_w32(buf, off, 0);
+    off = _gui_w16(buf, off, x);
+    off = _gui_w16(buf, off, y);
+    off = _gui_w16(buf, off, w);
+    off = _gui_w16(buf, off, h);
+    off = _gui_w16(buf, off, id);
+    off = _gui_w_utf16(buf, off, class_name);
+    off = _gui_w_utf16(buf, off, txt);
+    off = _gui_w16(buf, off, 0);
+    pe_set_u64(b, 8, off);
+    int64 cnt = pe_get_u64(b, 16) + 1;
+    pe_set_u64(b, 16, cnt);
+    _gui_w16(buf, 8, cnt);
+    yield cnt;
+}
+
+process gui_add_scrollbar(int64 b, int64 id, int64 x, int64 y, int64 w, int64 h, int64 vertical) -> int64 {
+    yield _gui_add_ctrl(b, 132, vertical, id, x, y, w, h, ""); // 0x0084 = SCROLLBAR, SBS_VERT=1
+}
+
+process gui_add_progressbar(int64 b, int64 id, int64 x, int64 y, int64 w, int64 h) -> int64 {
+    yield _gui_add_named_ctrl(b, "msctls_progress32", 0, id, x, y, w, h, "");
+}
+
+process gui_progress_set(int64 ctx, int64 hwnd, int64 id, int64 pos) -> int64 {
+    int64 hp = gui_get_item(ctx, hwnd, id);
+    when hp == 0 { yield 0; }
+    yield call_ptr(pe_get_u64(ctx, 144), hp, 1026, pos, 0, 0, 0, 0, 0); // PBM_SETPOS = 0x0402
+}
+
+process gui_add_treeview(int64 b, int64 id, int64 x, int64 y, int64 w, int64 h) -> int64 {
+    yield _gui_add_named_ctrl(b, "SysTreeView32", 8388647, id, x, y, w, h, ""); // WS_BORDER|TVS_HASLINES|LINESATROOT|HASBUTTONS
+}
+
+process gui_add_tabcontrol(int64 b, int64 id, int64 x, int64 y, int64 w, int64 h) -> int64 {
+    yield _gui_add_named_ctrl(b, "SysTabControl32", 65536, id, x, y, w, h, ""); // WS_TABSTOP
+}
+
+// Keyboard focus
+process gui_set_focus(int64 ctx, int64 hwnd, int64 id) -> int64 {
+    int64 hc = gui_get_item(ctx, hwnd, id);
+    when hc == 0 { yield 0; }
+    int64 hu = pe_get_u64(ctx, 0);
+    int64 fn_sf = GetProcAddress(hu, to_i64("SetFocus"));
+    when fn_sf == 0 { yield 0; }
+    yield call_ptr(fn_sf, hc, 0, 0, 0, 0, 0, 0, 0);
+}
+
+// Popup / Context Menu tracking (TrackPopupMenu)
+process gui_popup_menu_show(int64 ctx, int64 hmenu, int64 hwnd, int64 x, int64 y) -> int64 {
+    int64 hu = pe_get_u64(ctx, 0);
+    int64 fn_tp = GetProcAddress(hu, to_i64("TrackPopupMenu"));
+    when hmenu == 0 || hwnd == 0 || fn_tp == 0 { yield 0; }
+    // TPM_LEFTALIGN | TPM_RETURNCMD = 0x0100 = 256
+    yield call_ptr(fn_tp, hmenu, 256, x, y, 0, hwnd, 0, 0);
+}
+
+// Folder selection dialog probe & interactive picker (shell32.dll SHBrowseForFolderA)
+process gui_shell32_probe() -> int64 {
+    int64 hs = LoadLibraryA(to_i64("shell32.dll"));
+    when hs == 0 { yield 0; }
+    int64 a = GetProcAddress(hs, to_i64("SHBrowseForFolderA"));
+    int64 b = GetProcAddress(hs, to_i64("SHGetPathFromIDListA"));
+    int64 c = GetProcAddress(hs, to_i64("DragAcceptFiles"));
+    when a != 0 && b != 0 && c != 0 { yield 1; }
+    yield 0;
+}
+
+process gui_select_folder_dialog(int64 hwnd, text title, int64 out_path) -> int64 {
+    int64 hs = LoadLibraryA(to_i64("shell32.dll"));
+    int64 fn_bf = GetProcAddress(hs, to_i64("SHBrowseForFolderA"));
+    int64 fn_gp = GetProcAddress(hs, to_i64("SHGetPathFromIDListA"));
+    when fn_bf == 0 || fn_gp == 0 || out_path == 0 { yield 0; }
+    // BROWSEINFOA (64 bytes on x64)
+    int64 bi = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u64(bi, 0, hwnd);
+    pe_set_u64(bi, 24, to_i64(title));
+    int64 pidl = call_ptr(fn_bf, bi, 0, 0, 0, 0, 0, 0, 0);
+    int64 ok = 0;
+    when pidl != 0 {
+        ok = call_ptr(fn_gp, pidl, out_path, 0, 0, 0, 0, 0, 0);
+    }
+    VirtualFree(bi, 0, 32768);
+    yield ok;
+}
+
+// Automatic stack layout helpers (reposition control & return next cursor coordinate)
+process gui_layout_stack_v(int64 ctx, int64 hwnd, int64 id, int64 x, int64 y, int64 w, int64 h, int64 gap) -> int64 {
+    gui_move_item(ctx, hwnd, id, x, y, w, h);
+    yield y + h + gap;
+}
+
+process gui_layout_stack_h(int64 ctx, int64 hwnd, int64 id, int64 x, int64 y, int64 w, int64 h, int64 gap) -> int64 {
+    gui_move_item(ctx, hwnd, id, x, y, w, h);
+    yield x + w + gap;
 }

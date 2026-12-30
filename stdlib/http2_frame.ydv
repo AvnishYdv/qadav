@@ -1,0 +1,50 @@
+// stdlib/http2_frame.ydv — Pure-.ydv RFC 9113 HTTP/2 Binary Frame Codec
+// Zero external dependencies. Encodes/decodes 9-byte HTTP/2 frame headers and validates
+// the 24-byte HTTP/2 client connection preface ("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n").
+
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+// Encode 9-byte RFC 9113 frame header into out_buf. Returns 9, or -1 on invalid length/stream_id.
+process h2_encode_frame_header(int64 length, int64 ftype, int64 flags, int64 stream_id, int64 out_buf) -> int64 {
+    when length < 0 || length > 16777215 || stream_id < 0 || out_buf == 0 { yield 0 - 1; }
+    pe_set_byte(out_buf, 0, (length >> 16) & 255);
+    pe_set_byte(out_buf, 1, (length >> 8) & 255);
+    pe_set_byte(out_buf, 2, length & 255);
+    pe_set_byte(out_buf, 3, ftype & 255);
+    pe_set_byte(out_buf, 4, flags & 255);
+    int64 sid = stream_id & 2147483647; // R bit (MSB) must be 0
+    pe_set_byte(out_buf, 5, (sid >> 24) & 255);
+    pe_set_byte(out_buf, 6, (sid >> 16) & 255);
+    pe_set_byte(out_buf, 7, (sid >> 8) & 255);
+    pe_set_byte(out_buf, 8, sid & 255);
+    yield 9;
+}
+
+// Decode 9-byte RFC 9113 frame header into meta_ptr: +0 length, +8 type, +16 flags, +24 stream_id.
+process h2_decode_frame_header(int64 in_buf, int64 in_len, int64 meta_ptr) -> int64 {
+    when in_len < 9 || in_buf == 0 || meta_ptr == 0 { yield 0 - 1; }
+    int64 length = (pe_get_byte(in_buf, 0) << 16) | (pe_get_byte(in_buf, 1) << 8) | pe_get_byte(in_buf, 2);
+    int64 ftype = pe_get_byte(in_buf, 3);
+    int64 flags = pe_get_byte(in_buf, 4);
+    int64 sid = ((pe_get_byte(in_buf, 5) & 127) << 24) | (pe_get_byte(in_buf, 6) << 16) | (pe_get_byte(in_buf, 7) << 8) | pe_get_byte(in_buf, 8);
+    pe_set_u64(meta_ptr, 0, length);
+    pe_set_u64(meta_ptr, 8, ftype);
+    pe_set_u64(meta_ptr, 16, flags);
+    pe_set_u64(meta_ptr, 24, sid);
+    yield 9;
+}
+
+// Validate 24-byte HTTP/2 client connection preface
+process h2_check_preface(int64 buf, int64 len) -> int64 {
+    when len < 24 || buf == 0 { yield 0; }
+    text pref = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    int64 pp = to_i64(pref);
+    int64 i = 0;
+    cycle i < 24 {
+        when pe_get_byte(buf, i) != pe_get_byte(pp, i) { yield 0; }
+        i = i + 1;
+    }
+    yield 1;
+}

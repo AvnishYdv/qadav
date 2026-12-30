@@ -1,0 +1,75 @@
+// tests/test_ws_h2_gui_ext.ydv
+// Verification gate for newly added core ecosystem modules:
+//   - stdlib/websocket.ydv (RFC 6455 masked + unmasked encode/decode roundtrip)
+//   - stdlib/http2_frame.ydv (RFC 9113 9-byte header codec + 24-byte preface validator)
+//   - stdlib/gui_win32.ydv (UTF-16 Unicode, CF_UNICODETEXT clipboard, shell32/comctl32,
+//     TabControl, TreeView, ProgressBar, ScrollBar, Focus, Layout stack)
+
+import websocket;
+import http2_frame;
+import gui_win32;
+
+process main() -> int64 {
+    // 1. WebSocket RFC 6455 masked text frame roundtrip
+    int64 ws_buf = VirtualAlloc(0, 256, 12288, 4);
+    int64 ws_out = VirtualAlloc(0, 256, 12288, 4);
+    int64 ws_meta = VirtualAlloc(0, 64, 12288, 4);
+    text msg = "QadavWS";
+    int64 enc_len = ws_encode_frame(1, to_i64(msg), 7, 1, 305419896, ws_buf);
+    int64 dec_len = ws_decode_frame(ws_buf, enc_len, ws_out, 200, ws_meta);
+    int64 ws_ok = (enc_len == 13 && dec_len == 13 && pe_get_u64(ws_meta, 0) == 1 && pe_get_u64(ws_meta, 16) == 1 && pe_get_u64(ws_meta, 24) == 7 && pe_get_byte(ws_out, 0) == 81 && pe_get_byte(ws_out, 6) == 83);
+
+    // 2. HTTP/2 RFC 9113 frame header roundtrip & preface validation
+    int64 h2_buf = VirtualAlloc(0, 64, 12288, 4);
+    int64 h2_meta = VirtualAlloc(0, 64, 12288, 4);
+    int64 h2_e = h2_encode_frame_header(1024, 1, 5, 7, h2_buf);
+    int64 h2_d = h2_decode_frame_header(h2_buf, h2_e, h2_meta);
+    int64 h2_ok = (h2_e == 9 && h2_d == 9 && pe_get_u64(h2_meta, 0) == 1024 && pe_get_u64(h2_meta, 8) == 1 && pe_get_u64(h2_meta, 16) == 5 && pe_get_u64(h2_meta, 24) == 7);
+    text pref = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+    int64 pref_ok = h2_check_preface(to_i64(pref), 24);
+    int64 pref_bad = h2_check_preface(to_i64("GET / HTTP/1.1\r\n\r\n      "), 24);
+
+    // 3. GUI Framework Phase 2 APIs
+    int64 cc_ok = gui_init_common_controls();
+    int64 sh_ok = gui_shell32_probe();
+    int64 u16 = VirtualAlloc(0, 256, 12288, 4);
+    int64 ulen = gui_utf8_to_utf16(to_i64("Qadav"), u16, 64);
+
+    int64 gui = gui_init();
+    int64 form = gui_form_new("Ext Test", 40, 40, 300, 180);
+    gui_add_tabcontrol(form, 601, 10, 10, 260, 24);
+    gui_add_treeview(form, 602, 10, 40, 120, 80);
+    gui_add_progressbar(form, 603, 140, 40, 130, 16);
+    gui_add_scrollbar(form, 604, 140, 64, 130, 16, 0);
+    int64 hwnd = gui_create_form(gui, form);
+    gui_show(gui, hwnd);
+    int64 h_tab = gui_get_item(gui, hwnd, 601);
+    int64 h_tv = gui_get_item(gui, hwnd, 602);
+    int64 h_pb = gui_get_item(gui, hwnd, 603);
+    int64 h_sb = gui_get_item(gui, hwnd, 604);
+    gui_progress_set(gui, hwnd, 603, 75);
+    int64 tw_ok = gui_set_item_text_w(gui, hwnd, 601, u16);
+    int64 cu_ok = gui_clipboard_set_unicode(gui, hwnd, u16, ulen);
+    int64 dr_ok = gui_enable_drop_files(hwnd, 1);
+    int64 ny = gui_layout_stack_v(gui, hwnd, 603, 140, 40, 130, 16, 8);
+    int64 nx = gui_layout_stack_h(gui, hwnd, 604, 140, ny, 130, 16, 8);
+    gui_set_focus(gui, hwnd, 602);
+    gui_destroy(gui, hwnd);
+    gui_form_free(form);
+    gui_close(gui);
+
+    emit "WS_RFC6455="; emit ws_ok; emit " H2_RFC9113="; emit h2_ok;
+    emit " H2_PREF="; emit pref_ok; emit "/"; emit pref_bad; emit "\n";
+    emit "GUI_EXT cc="; emit cc_ok; emit " shell32="; emit sh_ok;
+    emit " u16_len="; emit ulen; emit " clip_u="; emit cu_ok; emit " drop="; emit dr_ok;
+    emit " tab="; emit h_tab != 0; emit " tv="; emit h_tv != 0; emit " pb="; emit h_pb != 0; emit " sb="; emit h_sb != 0;
+    emit " stack_y="; emit ny; emit " stack_x="; emit nx; emit "\n";
+
+    VirtualFree(u16, 0, 32768); VirtualFree(h2_meta, 0, 32768); VirtualFree(h2_buf, 0, 32768);
+    VirtualFree(ws_meta, 0, 32768); VirtualFree(ws_out, 0, 32768); VirtualFree(ws_buf, 0, 32768);
+
+    when ws_ok == 1 && h2_ok == 1 && pref_ok == 1 && pref_bad == 0 && cc_ok != 0 && sh_ok == 1 && ulen == 5 && cu_ok == 1 && dr_ok == 1 && h_tab != 0 && h_tv != 0 && h_pb != 0 && h_sb != 0 && ny == 64 && nx == 278 {
+        yield 0;
+    }
+    yield 1;
+}

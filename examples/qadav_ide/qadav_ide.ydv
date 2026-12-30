@@ -164,21 +164,31 @@ process main() -> int64 {
     gui_set_user_data(gui, gui);
     gui_on_click(gui, 406, fn_addr(_ide_on_close));
 
-    int64 form = gui_form_new("Qadav Desktop IDE v1.0 (Pure .ydv)", 80, 50, 380, 220);
-    gui_add_label(form, 401, 12, 8, 350, 14, "Qadav IDE — Write .ydv, Build & Run Natively");
-    gui_add_multiline_edit(form, 402, 12, 26, 350, 96, "process main() -> int64 { emit \"IDE_OK\"; yield 42; }");
-    gui_add_button(form, 403, 12, 128, 70, 20, "Build");
-    gui_add_button(form, 404, 88, 128, 70, 20, "Run");
-    gui_add_button(form, 407, 164, 128, 70, 20, "Stop");
-    gui_add_button(form, 406, 292, 128, 70, 20, "Close");
-    gui_add_multiline_edit(form, 405, 12, 156, 350, 52, "Output: ready");
+    int64 form = gui_form_new("Qadav Desktop IDE v1.1 (Pure .ydv)", 60, 40, 460, 240);
+    gui_add_label(form, 401, 12, 8, 430, 14, "Qadav IDE - Project Explorer | Editor | Build & Run | Drag-Drop");
+    gui_add_listbox(form, 410, 12, 26, 118, 120);
+    gui_add_multiline_edit(form, 402, 136, 26, 310, 96, "process main() -> int64 { emit \"IDE_OK\"; yield 42; }");
+    gui_add_button(form, 408, 136, 128, 60, 20, "Save All");
+    gui_add_button(form, 403, 202, 128, 56, 20, "Build");
+    gui_add_button(form, 404, 264, 128, 56, 20, "Run");
+    gui_add_button(form, 407, 326, 128, 56, 20, "Stop");
+    gui_add_button(form, 406, 388, 128, 58, 20, "Close");
+    gui_add_progressbar(form, 411, 12, 154, 434, 10);
+    gui_add_multiline_edit(form, 405, 12, 170, 434, 54, "Output: ready");
 
+    gui_init_common_controls();
     int64 hwnd = gui_create_form_cb(gui, form, fn_addr(_ide_dlg_proc));
+    gui_enable_drop_files(hwnd, 1);
     int64 menu = gui_menu_new(gui);
+    gui_menu_add_item(gui, menu, 408, "Save All");
     gui_menu_add_item(gui, menu, 403, "Build");
     gui_menu_add_item(gui, menu, 404, "Run");
     gui_menu_add_item(gui, menu, 406, "Exit");
     gui_menu_attach(gui, hwnd, menu);
+    gui_list_add(gui, hwnd, 410, "src/main.ydv");
+    gui_list_add(gui, hwnd, 410, "src/ns_security.ydv");
+    gui_list_add(gui, hwnd, 410, "src/ns_memory.ydv");
+    gui_list_add(gui, hwnd, 410, "src/ns_engine.ydv");
     gui_show(gui, hwnd);
 
     int64 src_p = to_i64("bin\\_ide_tmp.ydv");
@@ -195,9 +205,15 @@ process main() -> int64 {
                 call_ptr(fn_tm, msg, 0, 0, 0, 0, 0, 0, 0);
                 call_ptr(fn_dm, msg, 0, 0, 0, 0, 0, 0, 0);
                 int64 cmd = gui_take_pending_command(gui);
+                when cmd == 408 {
+                    _ide_save_src(gui, hwnd, src_p);
+                    gui_set_item_text(gui, hwnd, 405, "Output: Save All complete");
+                }
                 when cmd == 403 {
+                    gui_progress_set(gui, hwnd, 411, 40);
                     _ide_save_src(gui, hwnd, src_p);
                     int64 brc = _ide_exec("bin\\qyn_cli.exe build bin\\_ide_tmp.ydv -o bin\\_ide_tmp.exe");
+                    gui_progress_set(gui, hwnd, 411, 100);
                     when brc == 0 { gui_set_item_text(gui, hwnd, 405, "Output: Build succeeded (rc=0)"); }
                     otherwise { gui_set_item_text(gui, hwnd, 405, "Output: Build failed"); }
                 }
@@ -224,15 +240,17 @@ process main() -> int64 {
         }
         int64 shown = VirtualAlloc(0, 4096, 12288, 4);
         int64 sh_len = gui_get_item_text(gui, hwnd, 405, shown, 4000);
+        gui_progress_set(gui, hwnd, 411, 100);
+        int64 pe_cnt = gui_list_count(gui, hwnd, 410);
         int64 ab = gui_is_window(gui, hwnd);
         gui_click_button(gui, hwnd, 406);
         int64 aa = gui_is_window(gui, hwnd);
-        emit "IDE_SELFTEST saved_bytes="; emit slen; emit " build_rc="; emit brc;
-        emit " run_rc="; emit rrc; emit " captured_len="; emit sh_len; emit " captured=\"";
+        emit "IDE_SELFTEST saved_bytes="; emit slen; emit " explorer_files="; emit pe_cnt;
+        emit " build_rc="; emit brc; emit " run_rc="; emit rrc; emit " captured_len="; emit sh_len; emit " captured=\"";
         _ide_emit_cstr(shown);
         emit "\" alive_before="; emit ab; emit " alive_after="; emit aa; emit "\n";
         VirtualFree(shown, 0, 32768); VirtualFree(cap_buf, 0, 32768);
-        when slen > 0 && brc == 0 && rrc == 42 && sh_len > 0 && ab != 0 && aa == 0 { rc = 0; } otherwise { rc = 1; }
+        when slen > 0 && pe_cnt == 4 && brc == 0 && rrc == 42 && sh_len > 0 && ab != 0 && aa == 0 { rc = 0; } otherwise { rc = 1; }
     }
 
     gui_form_free(form);
