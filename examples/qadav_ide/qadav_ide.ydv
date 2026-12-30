@@ -7,6 +7,7 @@ import gui_win32;
 declare i64 @GetCommandLineA()
 declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
 declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
 declare i64 @CloseHandle(i64)
 declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
 declare i64 @WaitForSingleObject(i64, i64)
@@ -48,6 +49,64 @@ process _ide_exec(text cmdline) -> int64 {
     }
     VirtualFree(cb, 0, 32768); VirtualFree(pi, 0, 32768); VirtualFree(si, 0, 32768);
     yield rc;
+}
+
+process _ide_exec_capture(text cmdline, int64 out_file_ptr, int64 out_buf, int64 max_bytes) -> int64 {
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 64, 12288, 4);
+    int64 sa = VirtualAlloc(0, 32, 12288, 4);
+    int64 cb = VirtualAlloc(0, 512, 12288, 4);
+    int64 cp = to_i64(cmdline); int64 i = 0;
+    cycle pe_get_byte(cp, i) != 0 { pe_set_byte(cb, i, pe_get_byte(cp, i)); i = i + 1; }
+    // Inheritable SECURITY_ATTRIBUTES for redirecting child stdout to out_file_ptr
+    pe_set_u64(sa, 0, 24);
+    pe_set_u64(sa, 8, 0);
+    pe_set_u64(sa, 16, 1);
+    int64 hf = CreateFileA(out_file_ptr, 1073741824, 3, sa, 2, 128, 0);
+    pe_set_u64(si, 0, 104);
+    pe_set_u64(si, 60, 256); // STARTF_USESTDHANDLES
+    pe_set_u64(si, 88, hf);  // hStdOutput
+    pe_set_u64(si, 96, hf);  // hStdError
+    int64 ok = CreateProcessA(0, cb, 0, 0, 1, 0, 0, 0, si, pi);
+    int64 rc = 0 - 1;
+    when ok != 0 {
+        int64 hp = pe_get_u64(pi, 0);
+        int64 ht = pe_get_u64(pi, 8);
+        WaitForSingleObject(hp, 15000);
+        int64 ec = VirtualAlloc(0, 16, 12288, 4);
+        GetExitCodeProcess(hp, ec);
+        rc = pe_get_u64(ec, 0) & 4294967295;
+        VirtualFree(ec, 0, 32768);
+        CloseHandle(ht); CloseHandle(hp);
+    }
+    when hf != (0 - 1) { CloseHandle(hf); }
+    // Read captured stdout into out_buf
+    pe_set_byte(out_buf, 0, 0);
+    int64 hr = CreateFileA(out_file_ptr, 2147483648, 1, 0, 3, 128, 0);
+    when hr != (0 - 1) {
+        int64 rd = VirtualAlloc(0, 16, 12288, 4);
+        ReadFile(hr, out_buf, max_bytes - 1, rd, 0);
+        int64 got = pe_get_u64(rd, 0);
+        pe_set_byte(out_buf, got, 0);
+        CloseHandle(hr); VirtualFree(rd, 0, 32768);
+    }
+    VirtualFree(cb, 0, 32768); VirtualFree(pi, 0, 32768); VirtualFree(sa, 0, 32768); VirtualFree(si, 0, 32768);
+    yield rc;
+}
+
+process _ide_emit_cstr(int64 p) -> int64 {
+    int64 i = 0;
+    cycle pe_get_byte(p, i) != 0 { i = i + 1; }
+    when i > 0 {
+        int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+        int64 fn_gsh = GetProcAddress(hk, to_i64("GetStdHandle"));
+        int64 fn_wf = GetProcAddress(hk, to_i64("WriteFile"));
+        int64 wr = VirtualAlloc(0, 16, 12288, 4);
+        int64 h = call_ptr(fn_gsh, 0 - 11, 0, 0, 0, 0, 0, 0, 0);
+        call_ptr(fn_wf, h, p, i, wr, 0, 0, 0, 0);
+        VirtualFree(wr, 0, 32768);
+    }
+    yield i;
 }
 
 process _ide_save_src(int64 gui, int64 hwnd, int64 path_ptr) -> int64 {
@@ -115,23 +174,36 @@ process main() -> int64 {
                     otherwise { gui_set_item_text(gui, hwnd, 405, "Output: Build failed"); }
                 }
                 when cmd == 404 {
-                    int64 rrc = _ide_exec("bin\\_ide_tmp.exe");
-                    when rrc >= 0 { gui_set_item_text(gui, hwnd, 405, "Output: Program ran cleanly"); }
+                    int64 cap_p2 = to_i64("bin\\_ide_out.txt");
+                    int64 cap_b2 = VirtualAlloc(0, 1024, 12288, 4);
+                    int64 rrc = _ide_exec_capture("bin\\_ide_tmp.exe", cap_p2, cap_b2, 1024);
+                    when rrc >= 0 { gui_set_item_cstr(gui, hwnd, 405, cap_b2); }
+                    VirtualFree(cap_b2, 0, 32768);
                 }
             } otherwise { Sleep(10); }
         }
         VirtualFree(msg, 0, 32768);
     } otherwise {
+        int64 cap_p = to_i64("bin\\_ide_out.txt");
+        int64 cap_buf = VirtualAlloc(0, 1024, 12288, 4);
         int64 slen = _ide_save_src(gui, hwnd, src_p);
-        int64 brc = _ide_exec("bin\\qyn_cli.exe build bin\\_ide_tmp.ydv -o bin\\_ide_tmp.exe");
+        int64 brc = _ide_exec_capture("bin\\qyn_cli.exe build bin\\_ide_tmp.ydv -o bin\\_ide_tmp.exe", cap_p, cap_buf, 1024);
         int64 rrc = 0 - 1;
-        when brc == 0 { rrc = _ide_exec("bin\\_ide_tmp.exe"); }
+        when brc == 0 {
+            rrc = _ide_exec_capture("bin\\_ide_tmp.exe", cap_p, cap_buf, 1024);
+            gui_set_item_cstr(gui, hwnd, 405, cap_buf);
+        }
+        int64 shown = VirtualAlloc(0, 256, 12288, 4);
+        int64 sh_len = gui_get_item_text(gui, hwnd, 405, shown, 250);
         int64 ab = gui_is_window(gui, hwnd);
         gui_click_button(gui, hwnd, 406);
         int64 aa = gui_is_window(gui, hwnd);
         emit "IDE_SELFTEST saved_bytes="; emit slen; emit " build_rc="; emit brc;
-        emit " run_rc="; emit rrc; emit " alive_before="; emit ab; emit " alive_after="; emit aa; emit "\n";
-        when slen > 0 && brc == 0 && rrc == 42 && ab != 0 && aa == 0 { rc = 0; } otherwise { rc = 1; }
+        emit " run_rc="; emit rrc; emit " captured_len="; emit sh_len; emit " captured=\"";
+        _ide_emit_cstr(shown);
+        emit "\" alive_before="; emit ab; emit " alive_after="; emit aa; emit "\n";
+        VirtualFree(shown, 0, 32768); VirtualFree(cap_buf, 0, 32768);
+        when slen > 0 && brc == 0 && rrc == 42 && sh_len > 0 && ab != 0 && aa == 0 { rc = 0; } otherwise { rc = 1; }
     }
 
     gui_form_free(form);
