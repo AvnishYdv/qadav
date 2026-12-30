@@ -1,0 +1,438 @@
+// stdlib/gui_win32.ydv — Pure-.ydv Event-Driven Native Windows Desktop GUI Framework (USER32.dll)
+//
+// Architecture:
+//   - Zero Electron, zero HTML/CSS/JS, zero web server, zero C/C++/Python/Rust/Go.
+//   - Dynamically binds USER32.dll via LoadLibraryA / GetProcAddress / call_ptr.
+//   - Uses CreateDialogIndirectParamA (4 Win64 ABI register args: RCX, RDX, R8, R9)
+//     with in-memory DLGTEMPLATE / DLGITEMTEMPLATE buffers for native controls:
+//       STATIC Label (atom 0x0082), BUTTON (atom 0x0080), EDIT TextBox (atom 0x0081).
+//   - Supports real OS WM_COMMAND (0x0111), WM_CLOSE (0x0010), WM_KEYDOWN (0x0100),
+//     and WM_LBUTTONDOWN (0x0201) dispatch via a Qadav DialogProc callback passed via fn_addr(...).
+//   - Per-window context ownership via Win32 SetPropA / GetPropA / RemovePropA ("qctx").
+//
+// Limitations:
+//   - Windows only (USER32.dll).
+//   - Up to 16 registered button click handlers per Win32GuiCtx.
+//   - Fixed-size 4096-byte DLGTEMPLATE builder buffer per form.
+
+declare i64 @LoadLibraryA(i64)
+declare i64 @GetProcAddress(i64, i64)
+declare i64 @call_ptr(i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @GetTickCount64()
+declare i64 @Sleep(i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+// Context layout (512 bytes):
+//   +0   h_user32
+//   +8   CreateDialogIndirectParamA
+//   +16  ShowWindow
+//   +24  UpdateWindow
+//   +32  DestroyWindow
+//   +40  IsWindowVisible
+//   +48  PeekMessageA
+//   +56  TranslateMessage
+//   +64  DispatchMessageA
+//   +72  SetWindowTextA
+//   +80  GetDlgItem
+//   +88  IsWindow
+//   +96  SetDlgItemTextA
+//   +104 GetDlgItemTextA
+//   +112 MessageBoxA
+//   +120 SetPropA
+//   +128 GetPropA
+//   +136 RemovePropA
+//   +144 SendMessageA
+//   +152 user_data (opaque app state pointer/value passed to callbacks)
+//   +160 handler_count (0..16)
+//   +168 last_wm_command_id
+//   +176 wm_command_count
+//   +184 on_key_fn (optional: fn(hwnd, vk_code, user_data))
+//   +192 on_mouse_fn (optional: fn(hwnd, lparam_xy, user_data))
+//   +200 handlers[16]: each entry 16 bytes -> (+0 ctrl_id, +8 fn_addr)  [200..455]
+//   +464 active_hwnd
+process gui_init() -> int64 {
+    int64 hu = LoadLibraryA(to_i64("user32.dll"));
+    int64 ctx = VirtualAlloc(0, 512, 12288, 4);
+    pe_set_u64(ctx, 0, hu);
+    pe_set_u64(ctx, 8, GetProcAddress(hu, to_i64("CreateDialogIndirectParamA")));
+    pe_set_u64(ctx, 16, GetProcAddress(hu, to_i64("ShowWindow")));
+    pe_set_u64(ctx, 24, GetProcAddress(hu, to_i64("UpdateWindow")));
+    pe_set_u64(ctx, 32, GetProcAddress(hu, to_i64("DestroyWindow")));
+    pe_set_u64(ctx, 40, GetProcAddress(hu, to_i64("IsWindowVisible")));
+    pe_set_u64(ctx, 48, GetProcAddress(hu, to_i64("PeekMessageA")));
+    pe_set_u64(ctx, 56, GetProcAddress(hu, to_i64("TranslateMessage")));
+    pe_set_u64(ctx, 64, GetProcAddress(hu, to_i64("DispatchMessageA")));
+    pe_set_u64(ctx, 72, GetProcAddress(hu, to_i64("SetWindowTextA")));
+    pe_set_u64(ctx, 80, GetProcAddress(hu, to_i64("GetDlgItem")));
+    pe_set_u64(ctx, 88, GetProcAddress(hu, to_i64("IsWindow")));
+    pe_set_u64(ctx, 96, GetProcAddress(hu, to_i64("SetDlgItemTextA")));
+    pe_set_u64(ctx, 104, GetProcAddress(hu, to_i64("GetDlgItemTextA")));
+    pe_set_u64(ctx, 112, GetProcAddress(hu, to_i64("MessageBoxA")));
+    pe_set_u64(ctx, 120, GetProcAddress(hu, to_i64("SetPropA")));
+    pe_set_u64(ctx, 128, GetProcAddress(hu, to_i64("GetPropA")));
+    pe_set_u64(ctx, 136, GetProcAddress(hu, to_i64("RemovePropA")));
+    pe_set_u64(ctx, 144, GetProcAddress(hu, to_i64("SendMessageA")));
+    pe_set_u64(ctx, 152, 0);
+    pe_set_u64(ctx, 160, 0);
+    pe_set_u64(ctx, 168, 0);
+    pe_set_u64(ctx, 176, 0);
+    pe_set_u64(ctx, 184, 0);
+    pe_set_u64(ctx, 192, 0);
+    pe_set_u64(ctx, 464, 0);
+    yield ctx;
+}
+
+process gui_user32_handle(int64 ctx) -> int64 {
+    when ctx == 0 { yield 0; }
+    yield pe_get_u64(ctx, 0);
+}
+
+process gui_set_user_data(int64 ctx, int64 data) -> int64 {
+    when ctx == 0 { yield 0; }
+    pe_set_u64(ctx, 152, data);
+    yield 1;
+}
+
+process gui_get_user_data(int64 ctx) -> int64 {
+    when ctx == 0 { yield 0; }
+    yield pe_get_u64(ctx, 152);
+}
+
+process gui_wm_command_count(int64 ctx) -> int64 {
+    when ctx == 0 { yield 0; }
+    yield pe_get_u64(ctx, 176);
+}
+
+process gui_last_command_id(int64 ctx) -> int64 {
+    when ctx == 0 { yield 0; }
+    yield pe_get_u64(ctx, 168);
+}
+
+process gui_take_pending_command(int64 ctx) -> int64 {
+    when ctx == 0 { yield 0; }
+    int64 id = pe_get_u64(ctx, 472);
+    pe_set_u64(ctx, 472, 0);
+    yield id;
+}
+
+// Register a button click callback: handler(hwnd, ctrl_id, user_data) -> int64
+process gui_on_click(int64 ctx, int64 ctrl_id, int64 handler_fn) -> int64 {
+    when ctx == 0 || handler_fn == 0 { yield 0 - 1; }
+    int64 cnt = pe_get_u64(ctx, 160);
+    when cnt >= 16 { yield 0 - 2; }
+    int64 slot = 200 + (cnt * 16);
+    pe_set_u64(ctx, slot, ctrl_id);
+    pe_set_u64(ctx, slot + 8, handler_fn);
+    pe_set_u64(ctx, 160, cnt + 1);
+    yield cnt;
+}
+
+process gui_on_key(int64 ctx, int64 handler_fn) -> int64 {
+    when ctx == 0 { yield 0 - 1; }
+    pe_set_u64(ctx, 184, handler_fn);
+    yield 0;
+}
+
+process gui_on_mouse(int64 ctx, int64 handler_fn) -> int64 {
+    when ctx == 0 { yield 0 - 1; }
+    pe_set_u64(ctx, 192, handler_fn);
+    yield 0;
+}
+
+// Lookup per-window context from USER32 property table
+process gui_ctx_from_hwnd(int64 hwnd) -> int64 {
+    when hwnd == 0 { yield 0; }
+    int64 hu = LoadLibraryA(to_i64("user32.dll"));
+    int64 fn_gp = GetProcAddress(hu, to_i64("GetPropA"));
+    when fn_gp == 0 { yield 0; }
+    yield call_ptr(fn_gp, hwnd, to_i64("qctx"), 0, 0, 0, 0, 0, 0);
+}
+
+process _gui_invoke_click(int64 ctx, int64 hwnd, int64 ctrl_id, int64 udata) -> int64 {
+    int64 cnt = pe_get_u64(ctx, 160);
+    int64 i = 0;
+    cycle i < cnt {
+        int64 slot = 200 + (i * 16);
+        int64 cid = pe_get_u64(ctx, slot);
+        when cid == ctrl_id {
+            int64 hfn = pe_get_u64(ctx, slot + 8);
+            when hfn != 0 {
+                call_ptr(hfn, hwnd, ctrl_id, udata, 0, 0, 0, 0, 0);
+                yield 1;
+            }
+        }
+        i = i + 1;
+    }
+    yield 0;
+}
+
+// Real OS event dispatcher invoked from a Qadav DialogProc callback.
+// Handles WM_COMMAND (273), WM_CLOSE (16), WM_KEYDOWN (256), WM_LBUTTONDOWN (513).
+process gui_dispatch_msg(int64 ctx, int64 hwnd, int64 msg, int64 wparam, int64 lparam) -> int64 {
+    when ctx == 0 { yield 0; }
+    int64 udata = pe_get_u64(ctx, 152);
+    // WM_COMMAND = 0x0111 = 273
+    when msg == 273 {
+        int64 ctrl_id = wparam & 65535;
+        int64 notify = (wparam >> 16) & 65535;
+        when notify == 0 { // BN_CLICKED = 0
+            pe_set_u64(ctx, 168, ctrl_id);
+            pe_set_u64(ctx, 176, pe_get_u64(ctx, 176) + 1);
+            pe_set_u64(ctx, 472, ctrl_id);
+            yield _gui_invoke_click(ctx, hwnd, ctrl_id, udata);
+        }
+        yield 0;
+    }
+    // WM_CLOSE = 0x0010 = 16
+    when msg == 16 {
+        int64 fn_dw = pe_get_u64(ctx, 32);
+        call_ptr(fn_dw, hwnd, 0, 0, 0, 0, 0, 0, 0);
+        yield 1;
+    }
+    // WM_KEYDOWN = 0x0100 = 256
+    when msg == 256 {
+        int64 kfn = pe_get_u64(ctx, 184);
+        when kfn != 0 {
+            call_ptr(kfn, hwnd, wparam, udata, 0, 0, 0, 0, 0);
+            yield 1;
+        }
+        yield 0;
+    }
+    // WM_LBUTTONDOWN = 0x0201 = 513
+    when msg == 513 {
+        int64 mfn = pe_get_u64(ctx, 192);
+        when mfn != 0 {
+            call_ptr(mfn, hwnd, lparam, udata, 0, 0, 0, 0, 0);
+            yield 1;
+        }
+        yield 0;
+    }
+    yield 0;
+}
+
+// Helper: write little-endian 16-bit and 32-bit integers into dialog template
+process _gui_w16(int64 buf, int64 off, int64 v) -> int64 {
+    pe_set_byte(buf, off, v & 255);
+    pe_set_byte(buf, off + 1, (v >> 8) & 255);
+    yield off + 2;
+}
+
+process _gui_w32(int64 buf, int64 off, int64 v) -> int64 {
+    off = _gui_w16(buf, off, v & 65535);
+    off = _gui_w16(buf, off, (v >> 16) & 65535);
+    yield off;
+}
+
+process _gui_align4(int64 off) -> int64 {
+    int64 rem = off & 3;
+    when rem == 0 { yield off; }
+    yield off + (4 - rem);
+}
+
+process _gui_w_utf16(int64 buf, int64 off, text s) -> int64 {
+    int64 p = to_i64(s);
+    int64 i = 0;
+    cycle pe_get_byte(p, i) != 0 {
+        off = _gui_w16(buf, off, pe_get_byte(p, i));
+        i = i + 1;
+    }
+    off = _gui_w16(buf, off, 0);
+    yield off;
+}
+
+// Dialog builder buffer (4096 bytes)
+process gui_form_new(text title, int64 x, int64 y, int64 w, int64 h) -> int64 {
+    int64 b = VirtualAlloc(0, 64, 12288, 4);
+    int64 buf = VirtualAlloc(0, 4096, 12288, 4);
+    pe_set_u64(b, 0, buf);
+    int64 off = 0;
+    // style = WS_OVERLAPPEDWINDOW | WS_VISIBLE = 0x10CF0000 = 282001408
+    off = _gui_w32(buf, off, 282001408);
+    off = _gui_w32(buf, off, 0);
+    off = _gui_w16(buf, off, 0);
+    off = _gui_w16(buf, off, x);
+    off = _gui_w16(buf, off, y);
+    off = _gui_w16(buf, off, w);
+    off = _gui_w16(buf, off, h);
+    off = _gui_w16(buf, off, 0);
+    off = _gui_w16(buf, off, 0);
+    off = _gui_w_utf16(buf, off, title);
+    pe_set_u64(b, 8, off);
+    pe_set_u64(b, 16, 0);
+    yield b;
+}
+
+process _gui_add_ctrl(int64 b, int64 class_atom, int64 style, int64 id, int64 x, int64 y, int64 w, int64 h, text txt) -> int64 {
+    int64 buf = pe_get_u64(b, 0);
+    int64 off = _gui_align4(pe_get_u64(b, 8));
+    // WS_CHILD | WS_VISIBLE = 0x50000000 = 1342177280
+    off = _gui_w32(buf, off, 1342177280 | style);
+    off = _gui_w32(buf, off, 0);
+    off = _gui_w16(buf, off, x);
+    off = _gui_w16(buf, off, y);
+    off = _gui_w16(buf, off, w);
+    off = _gui_w16(buf, off, h);
+    off = _gui_w16(buf, off, id);
+    off = _gui_w16(buf, off, 65535);
+    off = _gui_w16(buf, off, class_atom);
+    off = _gui_w_utf16(buf, off, txt);
+    off = _gui_w16(buf, off, 0);
+    pe_set_u64(b, 8, off);
+    int64 cnt = pe_get_u64(b, 16) + 1;
+    pe_set_u64(b, 16, cnt);
+    _gui_w16(buf, 8, cnt);
+    yield cnt;
+}
+
+process gui_add_label(int64 b, int64 id, int64 x, int64 y, int64 w, int64 h, text txt) -> int64 {
+    yield _gui_add_ctrl(b, 130, 0, id, x, y, w, h, txt);
+}
+
+process gui_add_button(int64 b, int64 id, int64 x, int64 y, int64 w, int64 h, text txt) -> int64 {
+    yield _gui_add_ctrl(b, 128, 65536, id, x, y, w, h, txt);
+}
+
+process gui_add_textbox(int64 b, int64 id, int64 x, int64 y, int64 w, int64 h, text txt) -> int64 {
+    yield _gui_add_ctrl(b, 129, 8454272, id, x, y, w, h, txt);
+}
+
+// Create native dialog without callback (backward-compatible)
+process gui_create_form(int64 ctx, int64 b) -> int64 {
+    int64 fn_cd = pe_get_u64(ctx, 8);
+    when fn_cd == 0 || b == 0 { yield 0; }
+    int64 tpl = pe_get_u64(b, 0);
+    int64 hwnd = call_ptr(fn_cd, 0, tpl, 0, 0, 0, 0, 0, 0);
+    when hwnd != 0 {
+        pe_set_u64(ctx, 464, hwnd);
+        call_ptr(pe_get_u64(ctx, 120), hwnd, to_i64("qctx"), ctx, 0, 0, 0, 0, 0);
+    }
+    yield hwnd;
+}
+
+// Create native dialog WITH a real Win32 DLGPROC callback (fn_addr)
+process gui_create_form_cb(int64 ctx, int64 b, int64 dlg_proc_fn) -> int64 {
+    int64 fn_cd = pe_get_u64(ctx, 8);
+    when fn_cd == 0 || b == 0 { yield 0; }
+    int64 tpl = pe_get_u64(b, 0);
+    int64 hwnd = call_ptr(fn_cd, 0, tpl, 0, dlg_proc_fn, 0, 0, 0, 0);
+    when hwnd != 0 {
+        pe_set_u64(ctx, 464, hwnd);
+        call_ptr(pe_get_u64(ctx, 120), hwnd, to_i64("qctx"), ctx, 0, 0, 0, 0, 0);
+    }
+    yield hwnd;
+}
+
+process gui_get_item(int64 ctx, int64 hwnd, int64 id) -> int64 {
+    when hwnd == 0 { yield 0; }
+    yield call_ptr(pe_get_u64(ctx, 80), hwnd, id, 0, 0, 0, 0, 0, 0);
+}
+
+process gui_set_item_text(int64 ctx, int64 hwnd, int64 id, text txt) -> int64 {
+    when hwnd == 0 { yield 0; }
+    yield call_ptr(pe_get_u64(ctx, 96), hwnd, id, to_i64(txt), 0, 0, 0, 0, 0);
+}
+
+process gui_set_item_cstr(int64 ctx, int64 hwnd, int64 id, int64 cstr_ptr) -> int64 {
+    when hwnd == 0 { yield 0; }
+    yield call_ptr(pe_get_u64(ctx, 96), hwnd, id, cstr_ptr, 0, 0, 0, 0, 0);
+}
+
+process gui_get_item_text(int64 ctx, int64 hwnd, int64 id, int64 out_buf, int64 max_len) -> int64 {
+    when hwnd == 0 { yield 0; }
+    yield call_ptr(pe_get_u64(ctx, 104), hwnd, id, out_buf, max_len, 0, 0, 0, 0);
+}
+
+// Send real OS BM_CLICK (0x00F5 = 245) to a native Win32 BUTTON HWND so USER32 dispatches WM_COMMAND
+process gui_click_button(int64 ctx, int64 hwnd, int64 btn_id) -> int64 {
+    int64 hb = gui_get_item(ctx, hwnd, btn_id);
+    when hb == 0 { yield 0; }
+    yield call_ptr(pe_get_u64(ctx, 144), hb, 245, 0, 0, 0, 0, 0, 0);
+}
+
+process gui_is_window(int64 ctx, int64 hwnd) -> int64 {
+    when ctx == 0 || hwnd == 0 { yield 0; }
+    yield call_ptr(pe_get_u64(ctx, 88), hwnd, 0, 0, 0, 0, 0, 0, 0);
+}
+
+// Reusable TextBox integer parser/validator: returns 1 on valid non-negative int, 0 on invalid
+process gui_parse_uint(int64 buf, int64 len, int64 out_val_ptr) -> int64 {
+    when len <= 0 { yield 0; }
+    int64 val = 0;
+    int64 i = 0;
+    int64 digits = 0;
+    cycle i < len {
+        int64 ch = pe_get_byte(buf, i);
+        when ch == 0 { break; }
+        when ch == 32 || ch == 9 { i = i + 1; }
+        otherwise {
+            when ch < 48 || ch > 57 { yield 0; }
+            val = (val * 10) + (ch - 48);
+            digits = digits + 1;
+            when digits > 9 { yield 0; }
+            i = i + 1;
+        }
+    }
+    when digits == 0 { yield 0; }
+    pe_set_u64(out_val_ptr, 0, val);
+    yield 1;
+}
+
+process gui_show(int64 ctx, int64 hwnd) -> int64 {
+    when hwnd == 0 { yield 0; }
+    call_ptr(pe_get_u64(ctx, 16), hwnd, 5, 0, 0, 0, 0, 0, 0);
+    call_ptr(pe_get_u64(ctx, 24), hwnd, 0, 0, 0, 0, 0, 0, 0);
+    yield call_ptr(pe_get_u64(ctx, 40), hwnd, 0, 0, 0, 0, 0, 0, 0);
+}
+
+process gui_pump_ms(int64 ctx, int64 hwnd, int64 duration_ms) -> int64 {
+    int64 msg = VirtualAlloc(0, 64, 12288, 4);
+    int64 t0 = GetTickCount64();
+    int64 handled = 0;
+    int64 fn_iw = pe_get_u64(ctx, 88);
+    int64 fn_pm = pe_get_u64(ctx, 48);
+    int64 fn_tm = pe_get_u64(ctx, 56);
+    int64 fn_dm = pe_get_u64(ctx, 64);
+    cycle (GetTickCount64() - t0) < duration_ms {
+        when call_ptr(fn_iw, hwnd, 0, 0, 0, 0, 0, 0, 0) == 0 { break; }
+        when call_ptr(fn_pm, msg, 0, 0, 0, 1, 0, 0, 0) != 0 {
+            call_ptr(fn_tm, msg, 0, 0, 0, 0, 0, 0, 0);
+            call_ptr(fn_dm, msg, 0, 0, 0, 0, 0, 0, 0);
+            handled = handled + 1;
+        } otherwise {
+            Sleep(10);
+        }
+    }
+    VirtualFree(msg, 0, 32768);
+    yield handled;
+}
+
+process gui_destroy(int64 ctx, int64 hwnd) -> int64 {
+    when hwnd == 0 { yield 0; }
+    call_ptr(pe_get_u64(ctx, 136), hwnd, to_i64("qctx"), 0, 0, 0, 0, 0, 0);
+    yield call_ptr(pe_get_u64(ctx, 32), hwnd, 0, 0, 0, 0, 0, 0, 0);
+}
+
+process gui_form_free(int64 b) -> int64 {
+    when b != 0 {
+        int64 buf = pe_get_u64(b, 0);
+        when buf != 0 { VirtualFree(buf, 0, 32768); }
+        VirtualFree(b, 0, 32768);
+    }
+    yield 0;
+}
+
+process gui_close(int64 ctx) -> int64 {
+    when ctx != 0 {
+        int64 hwnd = pe_get_u64(ctx, 464);
+        when hwnd != 0 && gui_is_window(ctx, hwnd) != 0 {
+            call_ptr(pe_get_u64(ctx, 136), hwnd, to_i64("qctx"), 0, 0, 0, 0, 0, 0);
+        }
+        VirtualFree(ctx, 0, 32768);
+    }
+    yield 0;
+}

@@ -1,0 +1,114 @@
+// examples/qadav_neural_studio/src/main.ydv
+// QADAV NEURAL STUDIO v3.0 — Modular Multi-File Native Application (Wires ALL 25/25 Innovations!)
+// Modules: ns_security.ydv (10) + ns_memory.ydv (2 + db_native) + ns_engine.ydv (11) + QnmfV8 (#4) + AAD (#22) = 25/25!
+
+import qnmf_v8;
+import ns_security;
+import ns_memory;
+import ns_engine;
+
+declare i64 @QueryPerformanceCounter(i64)
+declare i64 @QueryPerformanceFrequency(i64)
+
+process _m_alloc_i64(int64 n) -> array<int64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process _m_now_us(int64 fb, int64 cb) -> int64 {
+    QueryPerformanceCounter(cb);
+    int64 f = pe_get_u64(fb, 0);
+    int64 c = pe_get_u64(cb, 0);
+    when f <= 0 { yield 0; }
+    yield (c * 1000000) / f;
+}
+
+process main() -> int64 {
+    int64 fb = VirtualAlloc(0, 16, 12288, 4);
+    int64 cb = VirtualAlloc(0, 16, 12288, 4);
+    QueryPerformanceFrequency(fb);
+
+    emit "============================================================\n";
+    emit "  QADAV NEURAL STUDIO v3.0 (Modular Multi-File, 25/25 Live) \n";
+    emit "============================================================\n";
+
+    // 1. Hardware Probe
+    int64 caps = VirtualAlloc(0, 64, 12288, 4);
+    int64 hw = gpu_probe_caps(caps);
+    emit "[1] HW_PROBE : cuda="; emit pe_get_u64(caps, 0);
+    emit " vulkan="; emit pe_get_u64(caps, 8);
+    emit " avx2="; emit pe_get_u64(caps, 16);
+    emit " active="; emit hw; emit "\n";
+    VirtualFree(caps, 0, 32768);
+
+    // 2. Train QNMF-v8 (#4 CIR/QNMF-v8)
+    QnmfV8Model m = qv8_new(32, 16, 4, 8, 48, 1024, 42);
+    array<int64> tx = _m_alloc_i64(24);
+    array<int64> ty = _m_alloc_i64(24);
+    int64 i = 0;
+    cycle i < 24 { tx[i] = i % 16; ty[i] = (i + 1) % 16; i = i + 1; }
+    int64 t0 = _m_now_us(fb, cb);
+    float64 l0 = 0.0; float64 l1 = 0.0;
+    int64 ep = 0;
+    cycle ep < 45 {
+        float64 lv = qv8_train_seq_ce(m, tx, ty, 24, 0.22);
+        when ep == 0 { l0 = lv; }
+        l1 = lv;
+        ep = ep + 1;
+    }
+    int64 t1 = _m_now_us(fb, cb);
+    emit "[2] QNMF_V8_TRAIN : params="; emit qv8_param_count(m);
+    emit " loss="; emit to_i64(l0 * 1000.0); emit "->"; emit to_i64(l1 * 1000.0);
+    emit " train_ms="; emit (t1 - t0) / 1000; emit "\n";
+
+    // 3. Wire ALL 25 Innovations across the 3 modules
+    QnmfV6Model core = m.core;
+    int64 sec_n = ns_run_security_pipeline(core.tok_emb);
+    int64 mem_n = ns_run_memory_and_db();
+    int64 eng_n = ns_run_compute_innovations();
+
+    // 4. Calibrated AAD (#22) inference on trained (0..15) vs unseen OOD (24..31) with margin gate=3.5
+    array<int64> qbuf = _m_alloc_i64(1);
+    QnmfV6Fwd fwd = core.fwd;
+    array<float64> logits = fwd.logits_buf;
+    int64 id_ok = 0;
+    int64 k = 0;
+    cycle k < 16 {
+        qbuf[0] = k;
+        qv8_forward_seq(m, qbuf, 1);
+        int64 p = aad_variance_margin_decode(logits, 32, 3.5, 0.1);
+        when p == ((k + 1) % 16) { id_ok = id_ok + 1; }
+        k = k + 1;
+    }
+    int64 ood_abs = 0;
+    int64 u = 24;
+    cycle u < 32 {
+        qbuf[0] = u;
+        qv8_forward_seq(m, qbuf, 1);
+        when aad_variance_margin_decode(logits, 32, 3.5, 0.1) == -1 { ood_abs = ood_abs + 1; }
+        u = u + 1;
+    }
+    int64 total_wired = sec_n + mem_n + eng_n + 2; // + #4 QNMF-v8 + #22 AAD
+    emit "[3] MODULAR_WIRING : sec="; emit sec_n;
+    emit " mem_db="; emit mem_n;
+    emit " engine="; emit eng_n;
+    emit " model_aad=2 TOTAL_INNOVATIONS_LIVE="; emit total_wired; emit "/25\n";
+    emit "[4] CALIBRATED_AAD (gate=3.5) : ID_ACC="; emit id_ok; emit "/16 OOD_ABSTAIN="; emit ood_abs; emit "/8\n";
+
+    // 5. Long-context N=1024 inference check
+    array<int64> lseq = _m_alloc_i64(1024);
+    int64 li = 0;
+    cycle li < 1024 { lseq[li] = li % 16; li = li + 1; }
+    int64 tl0 = _m_now_us(fb, cb);
+    qv8_forward_seq(m, lseq, 1024);
+    int64 tl1 = _m_now_us(fb, cb);
+    emit "[5] LONG_CONTEXT_1024 : "; emit (tl1 - tl0) / 1000; emit " ms\n";
+    emit "============================================================\n";
+
+    VirtualFree(fb, 0, 32768);
+    VirtualFree(cb, 0, 32768);
+    when total_wired == 25 && id_ok == 16 && ood_abs == 8 { yield 0; }
+    yield 1;
+}

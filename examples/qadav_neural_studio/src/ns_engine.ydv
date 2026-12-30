@@ -1,0 +1,88 @@
+// examples/qadav_neural_studio/src/ns_engine.ydv
+// Wires: #1 Tensor/NN, #2 PSKE, #3 QTEM, #6 QEEH, #10 QECMT, #12 QECMA, #17 AGKE, #18 CDAGA, #19 BARAT, #20 SEA, #21 EEA
+
+import ai_ir;
+import patents_ext;
+import gpu_accel;
+
+process ns_eng_alloc_f64(int64 n) -> array<float64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process ns_eng_alloc_i64(int64 n) -> array<int64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process ns_run_compute_innovations() -> int64 {
+    // #1 Zero-Libc Tensor/NN fused linear+ReLU
+    array<float64> fa = ns_eng_alloc_f64(4); fa[0] = 2.0;
+    array<float64> fb = ns_eng_alloc_f64(4); fb[0] = 3.0;
+    array<float64> fc = ns_eng_alloc_f64(4);
+    array<float64> bi = ns_eng_alloc_f64(2);
+    Tensor2D ta = tensor2d_from_arr(2, 2, fa);
+    Tensor2D tb = tensor2d_from_arr(2, 2, fb);
+    Tensor2D tc = tensor2d_from_arr(2, 2, fc);
+    Tensor2D tbi = tensor2d_from_arr(1, 2, bi);
+    int64 p1 = ai_fused_linear_relu_into(ta, tb, tbi, tc);
+
+    // #2 PSKE prime-symbolic factor encoding
+    array<int64> pr = ns_eng_alloc_i64(8);
+    int64 nf = pske_encode_factors(30, pr, 8);
+    int64 g = pske_verify_gcd(30, 42);
+
+    // #3 QTEM quasinary Ising energy minimization
+    array<int64> sp = ns_eng_alloc_i64(2); sp[0] = 1; sp[1] = -1;
+    array<float64> jj = ns_eng_alloc_f64(4); jj[1] = 1.0; jj[2] = 1.0;
+    float64 en = qtem_minimize_ising(sp, jj, 2, 4);
+
+    // #6 QEEH ethical Hamiltonian gate
+    array<float64> ac = ns_eng_alloc_f64(2); ac[0] = 0.25; ac[1] = -0.25;
+    array<float64> hw = ns_eng_alloc_f64(2); hw[0] = 1.0; hw[1] = 1.0;
+    int64 qeeh_ok = qeeh_eval_hamiltonian(ac, hw, 2, 1.0);
+
+    // #10 QECMT cross-model projection
+    array<float64> s10 = ns_eng_alloc_f64(2); s10[0] = 1.0; s10[1] = 2.0;
+    array<float64> d10 = ns_eng_alloc_f64(2);
+    int64 q10_ok = qecmt_project_transfer(s10, 2, d10, 2);
+
+    // #12 QECMA cross-modal cosine attestation
+    array<float64> ma = ns_eng_alloc_f64(2); ma[0] = 1.0;
+    array<float64> mb = ns_eng_alloc_f64(2); mb[0] = 0.95; mb[1] = 0.1;
+    int64 q12_ok = qecma_attest_cross_modal(ma, mb, 2, 0.9);
+
+    // #17 AGKE SPIR-V 1.5 compute shader validation via gpu_accel
+    int64 vk_mode = gpu_vec_dispatch_check(256);
+
+    // #18 CDAGA cosine-guarded gradient aggregation
+    array<float64> gr = ns_eng_alloc_f64(2); gr[0] = 1.0; gr[1] = 0.0;
+    array<float64> gp = ns_eng_alloc_f64(2); gp[0] = 0.9; gp[1] = 0.1;
+    array<float64> go = ns_eng_alloc_f64(2);
+    int64 q18_ok = cdaga_cosine_guarded_agg(gr, gp, go, 2, 4.0, 0.8);
+
+    // #19 BARAT Byzantine median-of-3 trimming 1e6 outlier
+    array<float64> b1 = ns_eng_alloc_f64(2); b1[0] = 1.0; b1[1] = 2.0;
+    array<float64> b2 = ns_eng_alloc_f64(2); b2[0] = 1.2; b2[1] = 2.2;
+    array<float64> b3 = ns_eng_alloc_f64(2); b3[0] = 1000000.0; b3[1] = -1000000.0;
+    array<float64> bo = ns_eng_alloc_f64(2);
+    int64 q19_ok = barat_median3(b1, b2, b3, bo, 2);
+
+    // #20 SEA trust-region descent check
+    array<float64> dl = ns_eng_alloc_f64(2); dl[0] = -0.1; dl[1] = -0.2;
+    array<float64> gd = ns_eng_alloc_f64(2); gd[0] = 1.0; gd[1] = 1.0;
+    int64 q20_ok = sea_verify_trust_region(dl, gd, 2, 1.0);
+
+    // #21 EEA action envelope clamping
+    array<float64> ev = ns_eng_alloc_f64(2); ev[0] = 0.2; ev[1] = -2.0;
+    int64 clamped = eea_clamp_envelope(ev, 2, 0.5);
+
+    when p1 == 0 && nf == 3 && g == 6 && en < -0.99 && qeeh_ok == 1 && q10_ok == 0 && q12_ok == 1 && vk_mode >= 2 && q18_ok == 0 && q19_ok == 0 && bo[0] < 1.21 && q20_ok == 1 && clamped == 1 {
+        yield 11; // 11 compute/safety innovations active
+    }
+    yield 0;
+}

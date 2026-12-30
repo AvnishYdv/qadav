@@ -210,6 +210,48 @@ process _qcli_find_sdk_paths⦅int64 exe_dir_out ⸴ int64 sdk_root_out⦆ → i
     yield 0 ·
 ⟧
 
+process _qcli_append_src_dir⦅int64 dst ⸴ int64 pos ⸴ int64 src_path⦆ → int64 ⟦
+    int64 p ↦ pos ·
+    int64 last_sep ↦ 0 ⊖ 1 ·
+    int64 i ↦ 0 ·
+    cycle pe_get_byte⦅src_path ⸴ i⦆ ≠ 0 ⟦
+        int64 ch ↦ pe_get_byte⦅src_path ⸴ i⦆ ·
+        when ch ≡ 92 ∨ ch ≡ 47 ⟦ last_sep ← i · ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    when last_sep ≻ 0 ⟦
+        p ← _qcli_cat⦅dst ⸴ p ⸴ " -I \""⦆ ·
+        int64 k ↦ 0 ·
+        cycle k ≺ last_sep ⟦
+            pe_set_byte⦅dst ⸴ p ⸴ pe_get_byte⦅src_path ⸴ k⦆⦆ ·
+            p ← p ⊕ 1 ·
+            k ← k ⊕ 1 ·
+        ⟧
+        pe_set_byte⦅dst ⸴ p ⸴ 34⦆ ·
+        p ← p ⊕ 1 ·
+        pe_set_byte⦅dst ⸴ p ⸴ 0⦆ ·
+        // If src_path is inside <proj>\src\, also auto-add <proj>\.qpk\deps
+        int64 prev_sep ↦ 0 ⊖ 1 ·
+        int64 j ↦ 0 ·
+        cycle j ≺ last_sep ⟦
+            int64 c2 ↦ pe_get_byte⦅src_path ⸴ j⦆ ·
+            when c2 ≡ 92 ∨ c2 ≡ 47 ⟦ prev_sep ← j · ⟧
+            j ← j ⊕ 1 ·
+        ⟧
+        when prev_sep ≻ 0 ⟦
+            p ← _qcli_cat⦅dst ⸴ p ⸴ " -I \""⦆ ·
+            int64 m ↦ 0 ·
+            cycle m ≼ prev_sep ⟦
+                pe_set_byte⦅dst ⸴ p ⸴ pe_get_byte⦅src_path ⸴ m⦆⦆ ·
+                p ← p ⊕ 1 ·
+                m ← m ⊕ 1 ·
+            ⟧
+            p ← _qcli_cat⦅dst ⸴ p ⸴ ".qpk\\deps\""⦆ ·
+        ⟧
+    ⟧
+    yield p ·
+⟧
+
 process _qcli_append_includes⦅int64 dst ⸴ int64 pos ⸴ int64 sdk_root⦆ → int64 ⟦
     int64 p ↦ _qcli_cat⦅dst ⸴ pos ⸴ " -I .qpk\\deps -I src"⦆ ·
     when _qcli_file_exists⦅"stdlib\\io.ydv"⦆ ≡ 1 ∨ pe_get_byte⦅sdk_root ⸴ 0⦆ ≡ 0 ⟦
@@ -501,6 +543,7 @@ process main⦅⦆ → int64 ⟦
     ⟧
     when _qcli_eq⦅a1 ⸴ "build"⦆ ≡ 1 ⟦
         int64 p2 ↦ _qcli_cat_ptr⦅suf ⸴ 0 ⸴ a2⦆ ·
+        p2 ← _qcli_append_src_dir⦅suf ⸴ p2 ⸴ a2⦆ ·
         p2 ← _qcli_append_includes⦅suf ⸴ p2 ⸴ sdk_root⦆ ·
         p2 ← _qcli_cat⦅suf ⸴ p2 ⸴ " --ir-backend"⦆ ·
         p2 ← _qcli_cat_ptr⦅suf ⸴ p2 ⸴ extra_flags⦆ ·
@@ -513,6 +556,7 @@ process main⦅⦆ → int64 ⟦
     when _qcli_eq⦅a1 ⸴ "run"⦆ ≡ 1 ∨ _qcli_eq⦅a1 ⸴ "test"⦆ ≡ 1 ⟦
         int64 tc0 ↦ _qcli_now_us⦅qpc_buf ⸴ freq⦆ ·
         int64 p3 ↦ _qcli_cat_ptr⦅suf ⸴ 0 ⸴ a2⦆ ·
+        p3 ← _qcli_append_src_dir⦅suf ⸴ p3 ⸴ a2⦆ ·
         p3 ← _qcli_append_includes⦅suf ⸴ p3 ⸴ sdk_root⦆ ·
         p3 ← _qcli_cat⦅suf ⸴ p3 ⸴ " --ir-backend"⦆ ·
         p3 ← _qcli_cat_ptr⦅suf ⸴ p3 ⸴ extra_flags⦆ ·

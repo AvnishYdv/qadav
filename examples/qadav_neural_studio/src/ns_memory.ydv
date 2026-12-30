@@ -1,0 +1,54 @@
+// examples/qadav_neural_studio/src/ns_memory.ydv
+// Wires: #9 QEMP/QSlab, #14 CB-SRCPP k-anonymity isolated recall, db_native transactional store
+
+import memory;
+import patents_ext;
+import db_native;
+
+declare i64 @DeleteFileA(i64)
+
+process ns_mem_alloc_i64(int64 n) -> array<int64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process ns_run_memory_and_db() -> int64 {
+    // #9 QEMP/QSlab alloc/free/double-free protection
+    QSlab sl = slab_new(64, 4);
+    int64 sp = slab_alloc(sl);
+    int64 f_ok = slab_free(sl, sp);
+    int64 f_df = slab_free(sl, sp);
+    slab_destroy(sl);
+
+    // #14 CB-SRCPP k-anonymity domain-isolated knowledge recall
+    array<int64> dom = ns_mem_alloc_i64(4); dom[0] = 1; dom[1] = 1; dom[2] = 1; dom[3] = 2;
+    array<int64> bkt = ns_mem_alloc_i64(4); bkt[0] = 5; bkt[1] = 5; bkt[2] = 5; bkt[3] = 5;
+    array<int64> val = ns_mem_alloc_i64(4); val[0] = 10; val[1] = 20; val[2] = 30; val[3] = 999;
+    int64 k_ok = cbsrcpp_k_anon_recall(dom, bkt, val, 4, 1, 5, 3);
+    int64 k_block = cbsrcpp_k_anon_recall(dom, bkt, val, 4, 2, 5, 2);
+
+    // Persistent transactional db_native store (commit + rollback poison)
+    text dbp = "bin\\_neural_studio.qdb";
+    DeleteFileA(to_i64(dbp));
+    int64 db = db_open(dbp);
+    db_begin(db);
+    db_insert(db, "rule_alpha", 1, "tok_0_to_1");
+    db_insert(db, "rule_beta", 2, "tok_1_to_2");
+    db_insert(db, "model_arch", 8, "QnmfV8_O_N");
+    db_commit(db);
+    db_begin(db);
+    db_insert(db, "poison_row", 999, "blocked");
+    db_rollback(db);
+    db_save(db, dbp);
+    db_close(db);
+    int64 db2 = db_open(dbp);
+    int64 rows = db_count_active(db2);
+    db_close(db2);
+
+    when sp > 0 && f_ok == 0 && f_df == -2 && k_ok == 20 && k_block == -3 && rows == 3 {
+        yield 2; // 2 memory/privacy innovations (#9, #14) + db_native OK
+    }
+    yield 0;
+}

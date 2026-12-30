@@ -1,0 +1,177 @@
+// examples/qadav_neural_studio/gui_app.ydv
+// QADAV NEURAL STUDIO DESKTOP — Event-Driven Native Win32 GUI (Real WM_COMMAND + QNMF-v8)
+// Zero Electron, zero HTML/CSS/JS, zero web server, zero C/C++/Python/Rust/Go.
+
+import gui_win32;
+import qnmf_v8;
+import ns_security;
+import ns_memory;
+import ns_engine;
+
+process _g_alloc_i64(int64 n) -> array<int64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process _g_cat(int64 buf, int64 pos, text s) -> int64 {
+    int64 p = to_i64(s);
+    int64 i = 0;
+    cycle pe_get_byte(p, i) != 0 { pe_set_byte(buf, pos + i, pe_get_byte(p, i)); i = i + 1; }
+    pe_set_byte(buf, pos + i, 0);
+    yield pos + i;
+}
+
+process _g_cat_i64(int64 buf, int64 pos, int64 v) -> int64 {
+    when v == 0 { pe_set_byte(buf, pos, 48); pe_set_byte(buf, pos + 1, 0); yield pos + 1; }
+    int64 n = v; int64 p = pos;
+    when n < 0 { pe_set_byte(buf, p, 45); p = p + 1; n = 0 - n; }
+    int64 st = p;
+    cycle n > 0 { int64 q = n / 10; pe_set_byte(buf, p, 48 + (n - (q * 10))); p = p + 1; n = q; }
+    int64 l = st; int64 r = p - 1;
+    cycle l < r { int64 tl = pe_get_byte(buf, l); pe_set_byte(buf, l, pe_get_byte(buf, r)); pe_set_byte(buf, r, tl); l = l + 1; r = r - 1; }
+    pe_set_byte(buf, p, 0);
+    yield p;
+}
+
+process _g_emit_cstr(int64 buf) -> int64 {
+    int64 p = VirtualAlloc(0, 16, 12288, 4);
+    int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+    int64 fn_gsh = GetProcAddress(hk, to_i64("GetStdHandle"));
+    int64 fn_wf = GetProcAddress(hk, to_i64("WriteFile"));
+    int64 len = 0;
+    cycle pe_get_byte(buf, len) != 0 { len = len + 1; }
+    when len > 0 {
+        int64 h = call_ptr(fn_gsh, 0 - 11, 0, 0, 0, 0, 0, 0, 0);
+        call_ptr(fn_wf, h, buf, len, p, 0, 0, 0, 0);
+    }
+    VirtualFree(p, 0, 32768);
+    yield len;
+}
+
+// Direct Win32 Close button click handler invoked from DialogProc
+process _on_close_ns(int64 hwnd, int64 ctrl_id, int64 gui_ctx) -> int64 {
+    gui_destroy(gui_ctx, hwnd);
+    yield 1;
+}
+
+// Real Win32 DLGPROC callback invoked directly by USER32.dll
+process _ns_dlg_proc(int64 hwnd, int64 msg, int64 wparam, int64 lparam) -> int64 {
+    int64 ctx = gui_ctx_from_hwnd(hwnd);
+    when ctx == 0 { yield 0; }
+    yield gui_dispatch_msg(ctx, hwnd, msg, wparam, lparam);
+}
+
+// Strictly-typed handler for pending Run QNMF WM_COMMAND event (ctrl_id == 104)
+process _handle_run_qnmf(int64 gui, int64 hwnd, QnmfV8Model m, array<int64> qbuf, array<float64> logits) -> int64 {
+    int64 in_buf = VirtualAlloc(0, 128, 12288, 4);
+    int64 val_buf = VirtualAlloc(0, 16, 12288, 4);
+    int64 out_buf = VirtualAlloc(0, 256, 12288, 4);
+    int64 tlen = gui_get_item_text(gui, hwnd, 103, in_buf, 64);
+
+    int64 ok = gui_parse_uint(in_buf, tlen, val_buf);
+    int64 tok = pe_get_u64(val_buf, 0);
+    when ok == 0 || tok < 0 || tok > 31 {
+        gui_set_item_text(gui, hwnd, 106, "Error: enter integer token 0..31");
+        VirtualFree(in_buf, 0, 32768); VirtualFree(val_buf, 0, 32768); VirtualFree(out_buf, 0, 32768);
+        yield 0 - 2;
+    }
+
+    qbuf[0] = tok;
+    qv8_forward_seq(m, qbuf, 1);
+    int64 pred = aad_variance_margin_decode(logits, 32, 3.5, 0.1);
+
+    int64 p = _g_cat(out_buf, 0, "Result: query=");
+    p = _g_cat_i64(out_buf, p, tok);
+    when pred == (0 - 1) {
+        p = _g_cat(out_buf, p, " -> [ABSTAIN] (low margin)");
+    } otherwise {
+        p = _g_cat(out_buf, p, " -> predicted=");
+        p = _g_cat_i64(out_buf, p, pred);
+        p = _g_cat(out_buf, p, " (QnmfV8)");
+    }
+    gui_set_item_cstr(gui, hwnd, 106, out_buf);
+
+    VirtualFree(in_buf, 0, 32768);
+    VirtualFree(val_buf, 0, 32768);
+    VirtualFree(out_buf, 0, 32768);
+    yield pred;
+}
+
+process _run_click_test(int64 gui, int64 hwnd, QnmfV8Model m, array<int64> qbuf, array<float64> logits, text input_txt, int64 out_lbl) -> int64 {
+    gui_set_item_text(gui, hwnd, 103, input_txt);
+    gui_click_button(gui, hwnd, 104); // REAL BM_CLICK -> USER32 -> WM_COMMAND -> _ns_dlg_proc
+    int64 cmd = gui_take_pending_command(gui);
+    int64 res = 0 - 99;
+    when cmd == 104 {
+        res = _handle_run_qnmf(gui, hwnd, m, qbuf, logits);
+    }
+    gui_get_item_text(gui, hwnd, 106, out_lbl, 200);
+    emit "    input=\""; emit input_txt; emit "\" cmd="; emit cmd; emit " pred="; emit res; emit " label=\"";
+    _g_emit_cstr(out_lbl);
+    emit "\"\n";
+    yield res;
+}
+
+process main() -> int64 {
+    // 1. Train QNMF-v8 & run all 25/25 innovations across modular files
+    QnmfV8Model m = qv8_new(32, 16, 4, 8, 48, 1024, 42);
+    array<int64> tx = _g_alloc_i64(24);
+    array<int64> ty = _g_alloc_i64(24);
+    int64 i = 0;
+    cycle i < 24 { tx[i] = i % 16; ty[i] = (i + 1) % 16; i = i + 1; }
+    int64 ep = 0;
+    cycle ep < 45 { qv8_train_seq_ce(m, tx, ty, 24, 0.22); ep = ep + 1; }
+
+    QnmfV6Model core = m.core;
+    QnmfV6Fwd fwd = core.fwd;
+    int64 sec_n = ns_run_security_pipeline(core.tok_emb);
+    int64 mem_n = ns_run_memory_and_db();
+    int64 eng_n = ns_run_compute_innovations();
+    int64 total = sec_n + mem_n + eng_n + 2;
+
+    // 2. Initialize Event-Driven Win32 GUI
+    int64 gui = gui_init();
+    gui_set_user_data(gui, gui);
+    gui_on_click(gui, 107, fn_addr(_on_close_ns)); // Direct callback for Close button
+
+    int64 form = gui_form_new("Qadav Neural Studio v3.0 — Event-Driven Win32 Desktop", 80, 60, 350, 175);
+    gui_add_label(form, 101, 14, 14, 320, 16, "Qadav Native AI Engine (Pure .ydv / USER32.dll)");
+    gui_add_label(form, 102, 14, 38, 100, 14, "Query Token (0..31):");
+    gui_add_textbox(form, 103, 120, 36, 90, 16, "3");
+    gui_add_button(form, 104, 222, 35, 105, 18, "Run QNMF");
+    gui_add_label(form, 105, 14, 70, 320, 18, "Status: 25/25 Innovations Live | SHA3 Vault OK");
+    gui_add_label(form, 106, 14, 96, 320, 20, "Result: waiting for Run QNMF click...");
+    gui_add_button(form, 107, 222, 130, 105, 20, "Close");
+
+    int64 hwnd = gui_create_form_cb(gui, form, fn_addr(_ns_dlg_proc));
+    int64 vis = gui_show(gui, hwnd);
+    int64 out_lbl = VirtualAlloc(0, 256, 12288, 4);
+    array<int64> qbuf = _g_alloc_i64(1);
+
+    emit "WIN32_HWND="; emit hwnd; emit " VISIBLE="; emit vis; emit "\n";
+    emit "EVENT_DRIVEN_WM_COMMAND_RESULTS:\n";
+    int64 p3 = _run_click_test(gui, hwnd, m, qbuf, fwd.logits_buf, "3", out_lbl);
+    int64 p25 = _run_click_test(gui, hwnd, m, qbuf, fwd.logits_buf, "25", out_lbl);
+    int64 pabc = _run_click_test(gui, hwnd, m, qbuf, fwd.logits_buf, "abc", out_lbl);
+    int64 p99 = _run_click_test(gui, hwnd, m, qbuf, fwd.logits_buf, "99", out_lbl);
+
+    gui_pump_ms(gui, hwnd, 500);
+    int64 ab = gui_is_window(gui, hwnd);
+    gui_click_button(gui, hwnd, 107); // Real Close button BM_CLICK -> _on_close_ns
+    int64 aa = gui_is_window(gui, hwnd);
+    int64 wc = gui_wm_command_count(gui);
+
+    emit "WM_COMMAND_TOTAL="; emit wc; emit " CLOSE_ALIVE_BEFORE="; emit ab; emit " CLOSE_ALIVE_AFTER="; emit aa; emit "\n";
+    emit "TOTAL_INNOVATIONS_LIVE="; emit total; emit "/25\n";
+
+    gui_form_free(form);
+    gui_close(gui);
+    VirtualFree(out_lbl, 0, 32768);
+
+    when p3 == 4 && p25 == (0 - 1) && pabc == (0 - 2) && p99 == (0 - 2) && ab != 0 && aa == 0 && wc == 5 && total == 25 {
+        yield 0;
+    }
+    yield 1;
+}

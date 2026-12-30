@@ -1,0 +1,115 @@
+// examples/gui_counter_app/counter_app.ydv
+// Independent Reusable GUI Example (ZERO AI, ZERO Neural Studio)
+// Demonstrates any Qadav developer importing stdlib/gui_win32.ydv to build an event-driven desktop app.
+
+import gui_win32;
+
+process _c_cat(int64 buf, int64 pos, text s) -> int64 {
+    int64 p = to_i64(s);
+    int64 i = 0;
+    cycle pe_get_byte(p, i) != 0 { pe_set_byte(buf, pos + i, pe_get_byte(p, i)); i = i + 1; }
+    pe_set_byte(buf, pos + i, 0);
+    yield pos + i;
+}
+
+process _c_cat_i64(int64 buf, int64 pos, int64 v) -> int64 {
+    when v == 0 { pe_set_byte(buf, pos, 48); pe_set_byte(buf, pos + 1, 0); yield pos + 1; }
+    int64 n = v; int64 p = pos;
+    when n < 0 { pe_set_byte(buf, p, 45); p = p + 1; n = 0 - n; }
+    int64 st = p;
+    cycle n > 0 { int64 q = n / 10; pe_set_byte(buf, p, 48 + (n - (q * 10))); p = p + 1; n = q; }
+    int64 l = st; int64 r = p - 1;
+    cycle l < r { int64 tl = pe_get_byte(buf, l); pe_set_byte(buf, l, pe_get_byte(buf, r)); pe_set_byte(buf, r, tl); l = l + 1; r = r - 1; }
+    pe_set_byte(buf, p, 0);
+    yield p;
+}
+
+// AppState (32 bytes): +0 gui_ctx, +8 counter_value
+process _on_add(int64 hwnd, int64 ctrl_id, int64 st) -> int64 {
+    int64 gui = pe_get_u64(st, 0);
+    int64 buf = VirtualAlloc(0, 128, 12288, 4);
+    int64 valp = VirtualAlloc(0, 16, 12288, 4);
+    int64 tlen = gui_get_item_text(gui, hwnd, 201, buf, 64);
+    int64 ok = gui_parse_uint(buf, tlen, valp);
+    int64 step = pe_get_u64(valp, 0);
+    when ok == 0 {
+        gui_set_item_text(gui, hwnd, 204, "Error: enter valid step");
+        VirtualFree(buf, 0, 32768); VirtualFree(valp, 0, 32768);
+        yield 0;
+    }
+    int64 next_v = pe_get_u64(st, 8) + step;
+    pe_set_u64(st, 8, next_v);
+    int64 p = _c_cat(buf, 0, "Count: ");
+    _c_cat_i64(buf, p, next_v);
+    gui_set_item_cstr(gui, hwnd, 204, buf);
+    VirtualFree(buf, 0, 32768); VirtualFree(valp, 0, 32768);
+    yield 1;
+}
+
+process _on_reset(int64 hwnd, int64 ctrl_id, int64 st) -> int64 {
+    int64 gui = pe_get_u64(st, 0);
+    pe_set_u64(st, 8, 0);
+    gui_set_item_text(gui, hwnd, 204, "Count: 0");
+    yield 1;
+}
+
+process _on_close_c(int64 hwnd, int64 ctrl_id, int64 st) -> int64 {
+    gui_destroy(pe_get_u64(st, 0), hwnd);
+    yield 1;
+}
+
+process _ctr_dlg_proc(int64 hwnd, int64 msg, int64 wparam, int64 lparam) -> int64 {
+    int64 ctx = gui_ctx_from_hwnd(hwnd);
+    when ctx == 0 { yield 0; }
+    yield gui_dispatch_msg(ctx, hwnd, msg, wparam, lparam);
+}
+
+process main() -> int64 {
+    int64 gui = gui_init();
+    int64 st = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u64(st, 0, gui);
+    pe_set_u64(st, 8, 0);
+
+    gui_set_user_data(gui, st);
+    gui_on_click(gui, 202, fn_addr(_on_add));
+    gui_on_click(gui, 203, fn_addr(_on_reset));
+    gui_on_click(gui, 205, fn_addr(_on_close_c));
+
+    int64 form = gui_form_new("Qadav Independent Counter App", 120, 90, 260, 120);
+    gui_add_textbox(form, 201, 14, 16, 70, 16, "5");
+    gui_add_button(form, 202, 94, 15, 70, 18, "Add Step");
+    gui_add_button(form, 203, 172, 15, 70, 18, "Reset");
+    gui_add_label(form, 204, 14, 48, 220, 18, "Count: 0");
+    gui_add_button(form, 205, 172, 82, 70, 18, "Close");
+
+    int64 hwnd = gui_create_form_cb(gui, form, fn_addr(_ctr_dlg_proc));
+    gui_show(gui, hwnd);
+    int64 out = VirtualAlloc(0, 128, 12288, 4);
+
+    // Real OS BM_CLICK events through USER32.dll
+    gui_click_button(gui, hwnd, 202); // +5 -> 5
+    gui_set_item_text(gui, hwnd, 201, "10");
+    gui_click_button(gui, hwnd, 202); // +10 -> 15
+    int64 v15 = pe_get_u64(st, 8);
+    gui_get_item_text(gui, hwnd, 204, out, 100);
+    emit "COUNTER_AFTER_ADDS="; emit v15; emit " label_b0="; emit pe_get_byte(out, 0); emit " len="; emit gui_get_item_text(gui, hwnd, 204, out, 100); emit "\n";
+
+    gui_click_button(gui, hwnd, 203); // Reset -> 0
+    int64 v0 = pe_get_u64(st, 8);
+    int64 rlen = gui_get_item_text(gui, hwnd, 204, out, 100);
+    emit "COUNTER_AFTER_RESET="; emit v0; emit " label_b0="; emit pe_get_byte(out, 0); emit " len="; emit rlen; emit "\n";
+
+    int64 ab = gui_is_window(gui, hwnd);
+    gui_click_button(gui, hwnd, 205); // Close
+    int64 aa = gui_is_window(gui, hwnd);
+    int64 wc = gui_wm_command_count(gui);
+    emit "COUNTER_WM_COMMANDS="; emit wc; emit " alive_before="; emit ab; emit " alive_after="; emit aa; emit "\n";
+
+    gui_form_free(form);
+    gui_close(gui);
+    VirtualFree(out, 0, 32768);
+    VirtualFree(st, 0, 32768);
+
+    when v15 == 15 && v0 == 0 && wc == 4 && ab != 0 && aa == 0 { yield 0; }
+    yield 1;
+}
