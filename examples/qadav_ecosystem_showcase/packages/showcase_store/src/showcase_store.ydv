@@ -1,0 +1,156 @@
+// showcase_store.ydv — State store, form validation & JSON serialization (depends on showcase_core)
+
+import showcase_core;
+
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+
+// Store layout in 16KB buffer:
+// +0: total_requests (u64)
+// +8: valid_submissions (u64)
+// +16: rejected_submissions (u64)
+// +24: entry_count (u64, max 16)
+// +64 + idx*128: project[64] | owner[48] | priority[16]
+
+process store_new() -> int64 {
+    int64 st = VirtualAlloc(0, 16384, 12288, 4);
+    pe_set_u64(st, 0, 0);
+    pe_set_u64(st, 8, 0);
+    pe_set_u64(st, 16, 0);
+    pe_set_u64(st, 24, 0);
+    yield st;
+}
+
+process store_inc_requests(int64 st) -> int64 {
+    int64 n = pe_get_u64(st, 0) + 1;
+    pe_set_u64(st, 0, n);
+    yield n;
+}
+
+process store_url_decode(int64 src, int64 slen, int64 dst, int64 max_len) -> int64 {
+    int64 i = 0;
+    int64 o = 0;
+    cycle i < slen && o < (max_len - 1) {
+        int64 c = pe_get_byte(src, i);
+        when c == 43 {
+            pe_set_byte(dst, o, 32); // '+' -> ' '
+            o = o + 1;
+            i = i + 1;
+        } otherwise {
+            when c == 37 && (i + 2) < slen {
+                int64 h1 = pe_get_byte(src, i + 1);
+                int64 h2 = pe_get_byte(src, i + 2);
+                int64 v1 = 0;
+                when h1 >= 48 && h1 <= 57 { v1 = h1 - 48; }
+                when h1 >= 65 && h1 <= 70 { v1 = h1 - 55; }
+                when h1 >= 97 && h1 <= 102 { v1 = h1 - 87; }
+                int64 v2 = 0;
+                when h2 >= 48 && h2 <= 57 { v2 = h2 - 48; }
+                when h2 >= 65 && h2 <= 70 { v2 = h2 - 55; }
+                when h2 >= 97 && h2 <= 102 { v2 = h2 - 87; }
+                pe_set_byte(dst, o, (v1 * 16) + v2);
+                o = o + 1;
+                i = i + 3;
+            } otherwise {
+                pe_set_byte(dst, o, c);
+                o = o + 1;
+                i = i + 1;
+            }
+        }
+    }
+    pe_set_byte(dst, o, 0);
+    yield o;
+}
+
+process store_extract_form_field(int64 body, int64 blen, text key, int64 out_buf, int64 max_len) -> int64 {
+    pe_set_byte(out_buf, 0, 0);
+    int64 kp = to_i64(key);
+    int64 klen = sc_cstr_len(kp);
+    int64 i = 0;
+    cycle i < blen {
+        // Match key= at start or right after '&'
+        int64 at_start = 0;
+        when i == 0 { at_start = 1; }
+        when i > 0 && pe_get_byte(body, i - 1) == 38 { at_start = 1; }
+        when at_start == 1 && (i + klen + 1) <= blen && pe_get_byte(body, i + klen) == 61 {
+            int64 m = 1;
+            int64 j = 0;
+            cycle j < klen {
+                when pe_get_byte(body, i + j) != pe_get_byte(kp, j) { m = 0; break; }
+                j = j + 1;
+            }
+            when m == 1 {
+                int64 vs = i + klen + 1;
+                int64 ve = vs;
+                cycle ve < blen && pe_get_byte(body, ve) != 38 { ve = ve + 1; }
+                yield store_url_decode(body + vs, ve - vs, out_buf, max_len);
+            }
+        }
+        i = i + 1;
+    }
+    yield 0 - 1;
+}
+
+// Returns 0 on valid submission, -1 on invalid project, -2 on invalid owner, -3 on invalid priority
+process store_submit(int64 st, int64 body, int64 blen) -> int64 {
+    int64 proj = VirtualAlloc(0, 128, 12288, 4);
+    int64 own  = VirtualAlloc(0, 128, 12288, 4);
+    int64 prio = VirtualAlloc(0, 64, 12288, 4);
+    int64 plen = store_extract_form_field(body, blen, "project", proj, 60);
+    int64 olen = store_extract_form_field(body, blen, "owner", own, 44);
+    int64 rlen = store_extract_form_field(body, blen, "priority", prio, 14);
+
+    when plen < 0 || sc_validate_nonempty_alnum(proj, plen, 2, 48) == 0 {
+        pe_set_u64(st, 16, pe_get_u64(st, 16) + 1);
+        yield 0 - 1;
+    }
+    when olen < 0 || sc_validate_nonempty_alnum(own, olen, 2, 32) == 0 {
+        pe_set_u64(st, 16, pe_get_u64(st, 16) + 1);
+        yield 0 - 2;
+    }
+    when rlen < 0 || sc_validate_nonempty_alnum(prio, rlen, 1, 12) == 0 {
+        pe_set_u64(st, 16, pe_get_u64(st, 16) + 1);
+        yield 0 - 3;
+    }
+
+    int64 cnt = pe_get_u64(st, 24);
+    int64 slot = cnt;
+    when slot >= 16 { slot = cnt - ((cnt / 16) * 16); }
+    int64 base = st + 64 + (slot * 128);
+    sc_append_mem(base, 0, proj, plen);
+    sc_append_mem(base + 64, 0, own, olen);
+    sc_append_mem(base + 112, 0, prio, rlen);
+    pe_set_u64(st, 8, pe_get_u64(st, 8) + 1);
+    when cnt < 16 { pe_set_u64(st, 24, cnt + 1); }
+    yield 0;
+}
+
+process store_write_json_status(int64 st, int64 buf, int64 pos) -> int64 {
+    int64 p = pos;
+    p = sc_append_cstr(buf, p, "{\"app\":\"QADAV ECOSYSTEM SHOWCASE\",\"version\":\"3.0.0\",\"packages\":[\"showcase_core@1.0.0\",\"showcase_store@1.1.0\",\"showcase_web@1.2.0\"],\"total_requests\":");
+    p = sc_append_i64(buf, p, pe_get_u64(st, 0));
+    p = sc_append_cstr(buf, p, ",\"valid_submissions\":");
+    p = sc_append_i64(buf, p, pe_get_u64(st, 8));
+    p = sc_append_cstr(buf, p, ",\"rejected_submissions\":");
+    p = sc_append_i64(buf, p, pe_get_u64(st, 16));
+    p = sc_append_cstr(buf, p, ",\"stored_entries\":");
+    p = sc_append_i64(buf, p, pe_get_u64(st, 24));
+    p = sc_append_cstr(buf, p, ",\"entries\":[");
+    int64 cnt = pe_get_u64(st, 24);
+    int64 i = 0;
+    cycle i < cnt {
+        when i > 0 { p = sc_append_cstr(buf, p, ","); }
+        int64 base = st + 64 + (i * 128);
+        p = sc_append_cstr(buf, p, "{\"project\":\"");
+        p = sc_append_mem(buf, p, base, sc_cstr_len(base));
+        p = sc_append_cstr(buf, p, "\",\"owner\":\"");
+        p = sc_append_mem(buf, p, base + 64, sc_cstr_len(base + 64));
+        p = sc_append_cstr(buf, p, "\",\"priority\":\"");
+        p = sc_append_mem(buf, p, base + 112, sc_cstr_len(base + 112));
+        p = sc_append_cstr(buf, p, "\"}");
+        i = i + 1;
+    }
+    p = sc_append_cstr(buf, p, "]}");
+    yield p;
+}

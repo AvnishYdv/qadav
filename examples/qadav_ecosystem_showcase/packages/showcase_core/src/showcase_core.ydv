@@ -1,0 +1,120 @@
+// showcase_core.ydv — Core HTML/CSS buffer & validation primitives for Qadav Ecosystem Showcase
+
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+
+process sc_cstr_len(int64 p) -> int64 {
+    int64 n = 0;
+    cycle pe_get_byte(p, n) != 0 { n = n + 1; }
+    yield n;
+}
+
+process sc_append_cstr(int64 buf, int64 pos, text s) -> int64 {
+    int64 p = to_i64(s);
+    int64 i = 0;
+    cycle pe_get_byte(p, i) != 0 {
+        pe_set_byte(buf, pos + i, pe_get_byte(p, i));
+        i = i + 1;
+    }
+    pe_set_byte(buf, pos + i, 0);
+    yield pos + i;
+}
+
+process sc_append_mem(int64 buf, int64 pos, int64 src, int64 len) -> int64 {
+    int64 i = 0;
+    cycle i < len {
+        pe_set_byte(buf, pos + i, pe_get_byte(src, i));
+        i = i + 1;
+    }
+    pe_set_byte(buf, pos + len, 0);
+    yield pos + len;
+}
+
+process sc_append_i64(int64 buf, int64 pos, int64 v) -> int64 {
+    when v == 0 {
+        pe_set_byte(buf, pos, 48);
+        pe_set_byte(buf, pos + 1, 0);
+        yield pos + 1;
+    }
+    int64 n = v;
+    int64 p = pos;
+    when n < 0 {
+        pe_set_byte(buf, p, 45);
+        p = p + 1;
+        n = 0 - n;
+    }
+    int64 start = p;
+    cycle n > 0 {
+        int64 q = n / 10;
+        int64 d = n - (q * 10);
+        pe_set_byte(buf, p, 48 + d);
+        p = p + 1;
+        n = q;
+    }
+    // Reverse digits
+    int64 l = start;
+    int64 r = p - 1;
+    cycle l < r {
+        int64 tl = pe_get_byte(buf, l);
+        pe_set_byte(buf, l, pe_get_byte(buf, r));
+        pe_set_byte(buf, r, tl);
+        l = l + 1;
+        r = r - 1;
+    }
+    pe_set_byte(buf, p, 0);
+    yield p;
+}
+
+process sc_starts_with(int64 buf, int64 len, text prefix) -> int64 {
+    int64 pp = to_i64(prefix);
+    int64 plen = sc_cstr_len(pp);
+    when len < plen { yield 0; }
+    int64 i = 0;
+    cycle i < plen {
+        when pe_get_byte(buf, i) != pe_get_byte(pp, i) { yield 0; }
+        i = i + 1;
+    }
+    yield 1;
+}
+
+process sc_validate_nonempty_alnum(int64 s, int64 slen, int64 min_len, int64 max_len) -> int64 {
+    when slen < min_len || slen > max_len { yield 0; }
+    int64 i = 0;
+    cycle i < slen {
+        int64 c = pe_get_byte(s, i);
+        int64 ok = 0;
+        when (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) { ok = 1; }
+        when c == 32 || c == 95 || c == 45 || c == 46 { ok = 1; }
+        when ok == 0 { yield 0; }
+        i = i + 1;
+    }
+    yield 1;
+}
+
+process sc_append_html_head(int64 buf, int64 pos, text title) -> int64 {
+    int64 p = pos;
+    p = sc_append_cstr(buf, p, "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\">");
+    p = sc_append_cstr(buf, p, "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">");
+    p = sc_append_cstr(buf, p, "<title>");
+    p = sc_append_cstr(buf, p, title);
+    p = sc_append_cstr(buf, p, "</title><style>");
+    p = sc_append_cstr(buf, p, "body{font-family:system-ui,-apple-system,sans-serif;background:#0b1020;color:#e6edf7;margin:0;padding:0}");
+    p = sc_append_cstr(buf, p, "nav{background:#131b33;padding:14px 28px;display:flex;gap:20px;align-items:center;border-bottom:1px solid #263459}");
+    p = sc_append_cstr(buf, p, "nav a{color:#7dd3fc;text-decoration:none;font-weight:600} nav a:hover{color:#fff}");
+    p = sc_append_cstr(buf, p, ".brand{color:#38bdf8;font-weight:800;font-size:1.1rem;margin-right:auto}");
+    p = sc_append_cstr(buf, p, ".wrap{max-width:920px;margin:28px auto;padding:0 20px}");
+    p = sc_append_cstr(buf, p, ".card{background:#131b33;border:1px solid #263459;border-radius:12px;padding:20px;margin-bottom:18px}");
+    p = sc_append_cstr(buf, p, ".grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}");
+    p = sc_append_cstr(buf, p, ".metric{font-size:1.8rem;font-weight:800;color:#38bdf8}");
+    p = sc_append_cstr(buf, p, "input,select,button{padding:10px 12px;border-radius:8px;border:1px solid #334575;background:#0b1020;color:#e6edf7;font-size:0.95rem}");
+    p = sc_append_cstr(buf, p, "button{background:#0284c7;border:none;color:#fff;font-weight:700;cursor:pointer} button:hover{background:#0369a1}");
+    p = sc_append_cstr(buf, p, ".ok{color:#4ade80;font-weight:700} .err{color:#f87171;font-weight:700}");
+    p = sc_append_cstr(buf, p, "table{width:100%;border-collapse:collapse} th,td{padding:10px;border-bottom:1px solid #263459;text-align:left}");
+    p = sc_append_cstr(buf, p, "</style></head><body><nav><span class=\"brand\">QADAV 3.0.0 ECOSYSTEM SHOWCASE</span>");
+    p = sc_append_cstr(buf, p, "<a href=\"/\">Home</a><a href=\"/dashboard\">Dashboard</a><a href=\"/about\">About</a><a href=\"/api/status\">API Status</a></nav><div class=\"wrap\">");
+    yield p;
+}
+
+process sc_append_html_foot(int64 buf, int64 pos) -> int64 {
+    yield sc_append_cstr(buf, pos, "</div></body></html>");
+}

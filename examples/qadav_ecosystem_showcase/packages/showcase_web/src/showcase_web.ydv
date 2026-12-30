@@ -1,0 +1,186 @@
+// showcase_web.ydv — HTTP router, HTML pages, form handling & JSON API (depends on showcase_store -> showcase_core)
+
+import http;
+import showcase_core;
+import showcase_store;
+
+process web_match_route(int64 req_buf, int64 req_len, text method, text path) -> int64 {
+    int64 mp = to_i64(method);
+    int64 mlen = sc_cstr_len(mp);
+    when req_len < (mlen + 2) { yield 0; }
+    int64 i = 0;
+    cycle i < mlen {
+        when pe_get_byte(req_buf, i) != pe_get_byte(mp, i) { yield 0; }
+        i = i + 1;
+    }
+    when pe_get_byte(req_buf, mlen) != 32 { yield 0; }
+    int64 pstart = mlen + 1;
+    int64 pp = to_i64(path);
+    int64 plen = sc_cstr_len(pp);
+    when (pstart + plen) >= req_len { yield 0; }
+    int64 j = 0;
+    cycle j < plen {
+        when pe_get_byte(req_buf, pstart + j) != pe_get_byte(pp, j) { yield 0; }
+        j = j + 1;
+    }
+    int64 after = pe_get_byte(req_buf, pstart + plen);
+    when after == 32 || after == 63 { yield 1; }
+    yield 0;
+}
+
+process _web_render_form(int64 buf, int64 pos) -> int64 {
+    int64 p = pos;
+    p = sc_append_cstr(buf, p, "<div class=\"card\"><h2>Submit Project Milestone</h2>");
+    p = sc_append_cstr(buf, p, "<form method=\"POST\" action=\"/submit\" style=\"display:grid;gap:10px;max-width:480px\">");
+    p = sc_append_cstr(buf, p, "<label>Project Name (alphanumeric, 2-48 chars)<br><input name=\"project\" id=\"project\" placeholder=\"e.g. QadavWebApp\" required style=\"width:100%\"></label>");
+    p = sc_append_cstr(buf, p, "<label>Owner (alphanumeric, 2-32 chars)<br><input name=\"owner\" id=\"owner\" placeholder=\"e.g. Avnish\" required style=\"width:100%\"></label>");
+    p = sc_append_cstr(buf, p, "<label>Priority<br><select name=\"priority\" id=\"priority\" style=\"width:100%\"><option value=\"HIGH\">HIGH</option><option value=\"MEDIUM\">MEDIUM</option><option value=\"LOW\">LOW</option></select></label>");
+    p = sc_append_cstr(buf, p, "<button type=\"submit\" id=\"submit-btn\">Submit to Qadav Backend</button></form></div>");
+    yield p;
+}
+
+process _web_render_dashboard_body(int64 st, int64 buf, int64 pos, int64 flash_code) -> int64 {
+    int64 p = pos;
+    when flash_code == 1 {
+        p = sc_append_cstr(buf, p, "<div class=\"card\"><span class=\"ok\">Submission accepted and stored in Qadav backend!</span></div>");
+    }
+    when flash_code < 0 {
+        p = sc_append_cstr(buf, p, "<div class=\"card\"><span class=\"err\">Validation Error (code ");
+        p = sc_append_i64(buf, p, flash_code);
+        p = sc_append_cstr(buf, p, "): Project (2-48 chars), Owner (2-32 chars), and Priority must be valid alphanumeric values.</span></div>");
+    }
+    p = sc_append_cstr(buf, p, "<div class=\"grid\">");
+    p = sc_append_cstr(buf, p, "<div class=\"card\"><div>Total HTTP Requests</div><div class=\"metric\" id=\"m-req\">");
+    p = sc_append_i64(buf, p, pe_get_u64(st, 0));
+    p = sc_append_cstr(buf, p, "</div></div>");
+    p = sc_append_cstr(buf, p, "<div class=\"card\"><div>Valid Submissions</div><div class=\"metric\" id=\"m-ok\">");
+    p = sc_append_i64(buf, p, pe_get_u64(st, 8));
+    p = sc_append_cstr(buf, p, "</div></div>");
+    p = sc_append_cstr(buf, p, "<div class=\"card\"><div>Rejected (Validation)</div><div class=\"metric\" id=\"m-err\">");
+    p = sc_append_i64(buf, p, pe_get_u64(st, 16));
+    p = sc_append_cstr(buf, p, "</div></div></div>");
+
+    p = _web_render_form(buf, p);
+
+    p = sc_append_cstr(buf, p, "<div class=\"card\"><h2>Stored Submissions</h2><table><thead><tr><th>#</th><th>Project</th><th>Owner</th><th>Priority</th></tr></thead><tbody>");
+    int64 cnt = pe_get_u64(st, 24);
+    int64 i = 0;
+    cycle i < cnt {
+        int64 base = st + 64 + (i * 128);
+        p = sc_append_cstr(buf, p, "<tr><td>");
+        p = sc_append_i64(buf, p, i + 1);
+        p = sc_append_cstr(buf, p, "</td><td>");
+        p = sc_append_mem(buf, p, base, sc_cstr_len(base));
+        p = sc_append_cstr(buf, p, "</td><td>");
+        p = sc_append_mem(buf, p, base + 64, sc_cstr_len(base + 64));
+        p = sc_append_cstr(buf, p, "</td><td>");
+        p = sc_append_mem(buf, p, base + 112, sc_cstr_len(base + 112));
+        p = sc_append_cstr(buf, p, "</td></tr>");
+        i = i + 1;
+    }
+    p = sc_append_cstr(buf, p, "</tbody></table></div>");
+    yield p;
+}
+
+process web_handle_http(int64 st, int64 req_buf, int64 req_len, int64 resp_buf) -> int64 {
+    store_inc_requests(st);
+    int64 body_buf = VirtualAlloc(0, 65536, 12288, 4);
+    int64 bp = 0;
+    int64 status = 200;
+    text ctype = "text/html; charset=utf-8";
+    int64 handled = 0;
+
+    // 1. GET /
+    when handled == 0 && web_match_route(req_buf, req_len, "GET", "/") == 1 {
+        handled = 1;
+        bp = sc_append_html_head(body_buf, 0, "Qadav 3.0.0 Ecosystem Showcase — Home");
+        bp = sc_append_cstr(body_buf, bp, "<div class=\"card\"><h1>QADAV ECOSYSTEM SHOWCASE</h1><p>A live, native Win64/POSIX web application compiled and served entirely in <strong>Qadav (.ydv)</strong> using a 3-package dependency graph:</p>");
+        bp = sc_append_cstr(body_buf, bp, "<ul><li><code>showcase_core@1.0.0</code> — HTML/CSS renderer &amp; input validators</li>");
+        bp = sc_append_cstr(body_buf, bp, "<li><code>showcase_store@1.1.0</code> — Submission store &amp; JSON serializer (depends on <code>showcase_core</code>)</li>");
+        bp = sc_append_cstr(body_buf, bp, "<li><code>showcase_web@1.2.0</code> — HTTP router &amp; dashboard UI (depends on <code>showcase_store</code>)</li></ul>");
+        bp = sc_append_cstr(body_buf, bp, "<p><a href=\"/dashboard\" style=\"color:#38bdf8;font-weight:700\">Open Interactive Dashboard &rarr;</a></p></div>");
+        bp = _web_render_form(body_buf, bp);
+        bp = sc_append_html_foot(body_buf, bp);
+    }
+
+    // 2. GET /about
+    when handled == 0 && web_match_route(req_buf, req_len, "GET", "/about") == 1 {
+        handled = 1;
+        bp = sc_append_html_head(body_buf, 0, "About — Qadav 3.0.0");
+        bp = sc_append_cstr(body_buf, bp, "<div class=\"card\"><h1>About Qadav 3.0.0</h1>");
+        bp = sc_append_cstr(body_buf, bp, "<p>Qadav (.ydv) is a self-hosted, memory-safe native systems and AI programming language with its own Unified IR + AVX2 backend, Win64/ELF64/Mach-O64 linkers, QPK SemVer/Ed25519 package manager, incremental build system, LSP, and debugger.</p>");
+        bp = sc_append_cstr(body_buf, bp, "<p>Zero external C/Python/Node.js runtime dependencies are used by this server.</p></div>");
+        bp = sc_append_html_foot(body_buf, bp);
+    }
+
+    // 3. GET /dashboard
+    when handled == 0 && web_match_route(req_buf, req_len, "GET", "/dashboard") == 1 {
+        handled = 1;
+        bp = sc_append_html_head(body_buf, 0, "Dashboard — Qadav Ecosystem Showcase");
+        bp = sc_append_cstr(body_buf, bp, "<div class=\"card\"><h1>Interactive Ecosystem Dashboard</h1><p>Live backend metrics and validated submissions.</p></div>");
+        bp = _web_render_dashboard_body(st, body_buf, bp, 0);
+        bp = sc_append_html_foot(body_buf, bp);
+    }
+
+    // 4. GET /api/status
+    when handled == 0 && web_match_route(req_buf, req_len, "GET", "/api/status") == 1 {
+        handled = 1;
+        ctype = "application/json";
+        bp = store_write_json_status(st, body_buf, 0);
+    }
+
+    // 5. POST /submit (HTML form submission)
+    when handled == 0 && web_match_route(req_buf, req_len, "POST", "/submit") == 1 {
+        handled = 1;
+        int64 hend = http_find_header_end(req_buf, req_len);
+        int64 bptr = req_buf;
+        int64 blen = 0;
+        when hend > 0 && hend <= req_len {
+            bptr = req_buf + hend;
+            blen = req_len - hend;
+        }
+        int64 sres = store_submit(st, bptr, blen);
+        int64 fc = 1;
+        when sres < 0 { fc = sres; status = 400; }
+        bp = sc_append_html_head(body_buf, 0, "Dashboard — Submission Result");
+        bp = sc_append_cstr(body_buf, bp, "<div class=\"card\"><h1>Interactive Ecosystem Dashboard</h1></div>");
+        bp = _web_render_dashboard_body(st, body_buf, bp, fc);
+        bp = sc_append_html_foot(body_buf, bp);
+    }
+
+    // 6. POST /api/submit (JSON API submission)
+    when handled == 0 && web_match_route(req_buf, req_len, "POST", "/api/submit") == 1 {
+        handled = 1;
+        ctype = "application/json";
+        int64 hend2 = http_find_header_end(req_buf, req_len);
+        int64 bptr2 = req_buf;
+        int64 blen2 = 0;
+        when hend2 > 0 && hend2 <= req_len {
+            bptr2 = req_buf + hend2;
+            blen2 = req_len - hend2;
+        }
+        int64 sres2 = store_submit(st, bptr2, blen2);
+        when sres2 == 0 {
+            bp = sc_append_cstr(body_buf, 0, "{\"ok\":true,\"message\":\"Submission stored\",\"valid_submissions\":");
+            bp = sc_append_i64(body_buf, bp, pe_get_u64(st, 8));
+            bp = sc_append_cstr(body_buf, bp, "}");
+        } otherwise {
+            status = 400;
+            bp = sc_append_cstr(body_buf, 0, "{\"ok\":false,\"error\":\"Validation failed\",\"code\":");
+            bp = sc_append_i64(body_buf, bp, sres2);
+            bp = sc_append_cstr(body_buf, bp, "}");
+        }
+    }
+
+    // 7. 404 Not Found
+    when handled == 0 {
+        status = 404;
+        bp = sc_append_html_head(body_buf, 0, "404 Not Found — Qadav Showcase");
+        bp = sc_append_cstr(body_buf, bp, "<div class=\"card\"><h1 class=\"err\">404 — Route Not Found</h1><p>Return to <a href=\"/\">Home</a> or <a href=\"/dashboard\">Dashboard</a>.</p></div>");
+        bp = sc_append_html_foot(body_buf, bp);
+    }
+
+    int64 resp_len = http_build_response_into(resp_buf, status, ctype, body_buf, bp, 0);
+    VirtualFree(body_buf, 0, 32768);
+    yield resp_len;
+}

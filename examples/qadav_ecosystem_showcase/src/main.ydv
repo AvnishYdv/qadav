@@ -1,0 +1,79 @@
+// src/main.ydv — QADAV ECOSYSTEM SHOWCASE (Pure .ydv Native HTTP Web Application)
+// Uses 3-package dependency graph: qadav_ecosystem_showcase -> showcase_web -> showcase_store -> showcase_core
+
+import http;
+import showcase_core;
+import showcase_store;
+import showcase_web;
+
+declare i64 @bind(i64, i64, i64)
+declare i64 @listen(i64, i64)
+declare i64 @accept(i64, i64, i64)
+declare void @VirtualFree(i64, i64, i64)
+
+process main() -> int64 {
+    when net_init() != 0 {
+        emit "[SHOWCASE] ERROR: net_init failed\n";
+        yield 1;
+    }
+    int64 lsock = net_tcp_socket();
+    when lsock < 0 {
+        emit "[SHOWCASE] ERROR: socket creation failed\n";
+        net_cleanup();
+        yield 2;
+    }
+
+    int64 sa = VirtualAlloc(0, 64, 12288, 4);
+    int64 port = 18080;
+    http_fill_sockaddr_ipv4(sa, port, 127, 0, 0, 1);
+
+    when bind(lsock, sa, 16) != 0 {
+        emit "[SHOWCASE] ERROR: bind failed on 127.0.0.1:18080\n";
+        net_close(lsock);
+        VirtualFree(sa, 0, 32768);
+        net_cleanup();
+        yield 3;
+    }
+    when listen(lsock, 32) != 0 {
+        emit "[SHOWCASE] ERROR: listen failed\n";
+        net_close(lsock);
+        VirtualFree(sa, 0, 32768);
+        net_cleanup();
+        yield 4;
+    }
+
+    int64 st = store_new();
+    int64 req_buf = VirtualAlloc(0, 65536, 12288, 4);
+    int64 resp_buf = VirtualAlloc(0, 131072, 12288, 4);
+
+    emit "QADAV ECOSYSTEM SHOWCASE running at http://127.0.0.1:18080/\n";
+    emit "Routes: GET /, GET /about, GET /dashboard, GET /api/status, POST /submit, POST /api/submit\n";
+
+    cycle 1 == 1 {
+        emit "[WAIT]\n";
+        int64 csock = accept(lsock, 0, 0);
+        emit "[ACC] "; emit csock; emit "\n";
+        when csock >= 0 {
+            net_set_timeout_ms(csock, 3000);
+            int64 rlen = http_recv_message(csock, req_buf, 65535);
+            emit "[REQ] rlen="; emit rlen; emit "\n";
+            when rlen > 0 {
+                int64 wlen = web_handle_http(st, req_buf, rlen, resp_buf);
+                emit "[RESP] wlen="; emit wlen; emit "\n";
+                when wlen > 0 {
+                    http_send_all(csock, resp_buf, wlen);
+                    emit "[SENT]\n";
+                }
+            }
+            net_close(csock);
+            emit "[CLOSED]\n";
+        }
+    }
+
+    net_close(lsock);
+    VirtualFree(sa, 0, 32768);
+    VirtualFree(req_buf, 0, 32768);
+    VirtualFree(resp_buf, 0, 32768);
+    net_cleanup();
+    yield 0;
+}

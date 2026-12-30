@@ -1,0 +1,101 @@
+// tests/app_test.ydv — Automated Unit & Integration Tests for QADAV ECOSYSTEM SHOWCASE
+// Verifies all 3 packages (showcase_core, showcase_store, showcase_web), HTTP routes,
+// form validation, JSON API, and 404 error handling.
+
+import http;
+import showcase_core;
+import showcase_store;
+import showcase_web;
+
+declare void @VirtualFree(i64, i64, i64)
+
+process _contains(int64 buf, int64 len, text needle) -> int64 {
+    int64 np = to_i64(needle);
+    int64 nlen = sc_cstr_len(np);
+    when nlen == 0 { yield 1; }
+    when len < nlen { yield 0; }
+    int64 i = 0;
+    cycle i <= (len - nlen) {
+        int64 ok = 1;
+        int64 j = 0;
+        cycle j < nlen {
+            when pe_get_byte(buf, i + j) != pe_get_byte(np, j) { ok = 0; break; }
+            j = j + 1;
+        }
+        when ok == 1 { yield 1; }
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process _send_req(int64 st, text raw_req, int64 resp_buf) -> int64 {
+    int64 rp = to_i64(raw_req);
+    int64 rlen = sc_cstr_len(rp);
+    int64 req_buf = VirtualAlloc(0, 8192, 12288, 4);
+    sc_append_mem(req_buf, 0, rp, rlen);
+    int64 wlen = web_handle_http(st, req_buf, rlen, resp_buf);
+    VirtualFree(req_buf, 0, 32768);
+    yield wlen;
+}
+
+process main() -> int64 {
+    int64 pass = 0;
+    int64 st = store_new();
+    int64 resp = VirtualAlloc(0, 131072, 12288, 4);
+
+    // 1. Unit test: showcase_core validation
+    int64 v_ok = sc_validate_nonempty_alnum(to_i64("QadavApp"), 8, 2, 48);
+    int64 v_bad1 = sc_validate_nonempty_alnum(to_i64("X"), 1, 2, 48);
+    int64 v_bad2 = sc_validate_nonempty_alnum(to_i64("bad<script>"), 11, 2, 48);
+    when v_ok == 1 && v_bad1 == 0 && v_bad2 == 0 {
+        pass = pass + 1;
+        emit "[TEST 1/7] showcase_core input validation PASS\n";
+    } otherwise { emit "[TEST 1/7] FAIL\n"; yield 1; }
+
+    // 2. Integration test: GET / (Home page)
+    int64 l2 = _send_req(st, "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n", resp);
+    when l2 > 0 && _contains(resp, l2, "200 OK") == 1 && _contains(resp, l2, "QADAV ECOSYSTEM SHOWCASE") == 1 {
+        pass = pass + 1;
+        emit "[TEST 2/7] GET / Home page PASS\n";
+    } otherwise { emit "[TEST 2/7] FAIL\n"; yield 2; }
+
+    // 3. Integration test: GET /about
+    int64 l3 = _send_req(st, "GET /about HTTP/1.1\r\nHost: localhost\r\n\r\n", resp);
+    when l3 > 0 && _contains(resp, l3, "200 OK") == 1 && _contains(resp, l3, "About Qadav 3.0.0") == 1 {
+        pass = pass + 1;
+        emit "[TEST 3/7] GET /about page PASS\n";
+    } otherwise { emit "[TEST 3/7] FAIL\n"; yield 3; }
+
+    // 4. Integration test: POST /submit valid form data
+    int64 l4 = _send_req(st, "POST /submit HTTP/1.1\r\nHost: localhost\r\nContent-Length: 42\r\n\r\nproject=QadavOS&owner=Avnish&priority=HIGH", resp);
+    when l4 > 0 && _contains(resp, l4, "200 OK") == 1 && _contains(resp, l4, "QadavOS") == 1 && pe_get_u64(st, 8) == 1 {
+        pass = pass + 1;
+        emit "[TEST 4/7] POST /submit valid form PASS\n";
+    } otherwise { emit "[TEST 4/7] FAIL\n"; yield 4; }
+
+    // 5. Integration test: POST /submit invalid form data -> 400 + rejected count=1
+    int64 l5 = _send_req(st, "POST /submit HTTP/1.1\r\nHost: localhost\r\nContent-Length: 35\r\n\r\nproject=A&owner=Avnish&priority=LOW", resp);
+    when l5 > 0 && _contains(resp, l5, "HTTP/1.1 400") == 1 && _contains(resp, l5, "Validation Error") == 1 && pe_get_u64(st, 16) == 1 {
+        pass = pass + 1;
+        emit "[TEST 5/7] POST /submit invalid form validation (400) PASS\n";
+    } otherwise { emit "[TEST 5/7] FAIL\n"; yield 5; }
+
+    // 6. Integration test: GET /api/status + POST /api/submit JSON responses
+    int64 l6a = _send_req(st, "GET /api/status HTTP/1.1\r\nHost: localhost\r\n\r\n", resp);
+    int64 l6b = _send_req(st, "POST /api/submit HTTP/1.1\r\nHost: localhost\r\nContent-Length: 45\r\n\r\nproject=QPKGraph&owner=Core&priority=MEDIUM", resp);
+    when l6a > 0 && _contains(resp, l6b, "application/json") == 1 && _contains(resp, l6b, "\"ok\":true") == 1 && pe_get_u64(st, 8) == 2 {
+        pass = pass + 1;
+        emit "[TEST 6/7] JSON API /api/status & /api/submit PASS\n";
+    } otherwise { emit "[TEST 6/7] FAIL\n"; yield 6; }
+
+    // 7. Integration test: Unknown route -> 404 Not Found
+    int64 l7 = _send_req(st, "GET /nonexistent HTTP/1.1\r\nHost: localhost\r\n\r\n", resp);
+    when l7 > 0 && _contains(resp, l7, "HTTP/1.1 404") == 1 {
+        pass = pass + 1;
+        emit "[TEST 7/7] GET /nonexistent 404 error handling PASS\n";
+    } otherwise { emit "[TEST 7/7] FAIL\n"; yield 7; }
+
+    VirtualFree(resp, 0, 32768);
+    emit "SHOWCASE_APP_TESTS_PASS="; emit pass; emit "/7\n";
+    yield 0;
+}
