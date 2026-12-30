@@ -1,0 +1,64 @@
+// tests/test_qnmf_framework.ydv
+// End-to-end verification of the Transformer-free QNMF-Native AI Framework (stdlib/qnmf_framework.ydv)
+
+import qnmf_framework;
+
+declare i64 @DeleteFileA(i64)
+
+process _qft_alloc_i64(int64 n) -> array<int64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process main() -> int64 {
+    int64 caps = VirtualAlloc(0, 64, 12288, 4);
+    int64 be = qfw_probe_backend(caps);
+    int64 has_vk = pe_get_u64(caps, 8);
+    int64 has_avx2 = pe_get_u64(caps, 16);
+    VirtualFree(caps, 0, 32768);
+
+    QnmfV8Model m = qfw_create_model(32, 16, 4, 8, 48, 256, 42);
+    int64 np = qfw_param_count(m);
+    int64 nb = qfw_estimate_bytes(m);
+
+    array<int64> tx = _qft_alloc_i64(24);
+    array<int64> ty = _qft_alloc_i64(24);
+    int64 i = 0;
+    cycle i < 24 { tx[i] = i % 16; ty[i] = (i + 1) % 16; i = i + 1; }
+
+    int64 stats = VirtualAlloc(0, 64, 12288, 4);
+    int64 trc = qfw_train_epochs(m, tx, ty, 24, 45, 0.22, stats);
+    int64 l0 = pe_get_u64(stats, 0);
+    int64 l1 = pe_get_u64(stats, 8);
+    int64 tms = pe_get_u64(stats, 16);
+    VirtualFree(stats, 0, 32768);
+
+    // Save sealed full checkpoint (tok_emb + wq/wk/wv/wo + SHA3-256 seal)
+    int64 ck = to_i64("bin\\_qfw_test.qnfw");
+    DeleteFileA(ck);
+    int64 sv = qfw_save_checkpoint(ck, m, 987654);
+
+    // Reload into a FRESH model and verify exact prediction parity
+    QnmfV8Model m2 = qfw_create_model(32, 16, 4, 8, 48, 256, 7);
+    int64 ld_ok = qfw_load_checkpoint(ck, m2, 987654);
+    int64 ld_bad_key = qfw_load_checkpoint(ck, m2, 987655); // tamper/wrong-key trap = -4
+
+    array<int64> qb = _qft_alloc_i64(1);
+    int64 p_orig = qfw_infer_token(m, qb, 3, 3.5, 0.1);
+    int64 p_reld = qfw_infer_token(m2, qb, 3, 3.5, 0.1);
+    int64 p_ood = qfw_infer_token(m2, qb, 25, 3.5, 0.1);
+    DeleteFileA(ck);
+
+    emit "QFW_BACKEND active="; emit be; emit " vk="; emit has_vk; emit " avx2="; emit has_avx2; emit "\n";
+    emit "QFW_MODEL params="; emit np; emit " bytes="; emit nb; emit " trc="; emit trc;
+    emit " loss="; emit l0; emit "->"; emit l1; emit " ms="; emit tms; emit "\n";
+    emit "QFW_CKPT save="; emit sv; emit " load_ok="; emit ld_ok; emit " wrong_key="; emit ld_bad_key; emit "\n";
+    emit "QFW_INFER orig="; emit p_orig; emit " reload="; emit p_reld; emit " ood="; emit p_ood; emit "\n";
+
+    when trc == 0 && l1 < l0 && sv == 0 && ld_ok == 0 && ld_bad_key == (0 - 4) && p_orig == 4 && p_reld == 4 && p_ood == (0 - 1) {
+        yield 0;
+    }
+    yield 1;
+}

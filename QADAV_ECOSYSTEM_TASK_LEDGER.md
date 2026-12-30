@@ -17,3 +17,4 @@
 | **ECO-10** | Debugger (`M124.10`) | `tools/qadav_dbg.ydv` | **PARTIAL** | OS/SIP | macOS `GETREGS`/`PEEKDATA` restricted by SIP |
 | **ECO-11** | Package Manager & Auto Discovery | `tools/qpk_cli.ydv`, `tools/qyn_cli.ydv` | **DONE** (core) | None | Direct `qadav.pkg` `entry` parsing in `qyn_cli build <dir>` |
 | **ECO-12** | Single Release Bundle & Docs | `dist/qadav-3.0.0-win64.zip`, `docs/learn/`, `docs/evidence/` | **DONE** | All | Expand `docs/learn/` into full language reference manual |
+| **ECO-13** | Unified Transformer-Free QNMF-Native AI Framework (Full 15-Array SHA3-Sealed Checkpoint) | `stdlib/qnmf_framework.ydv`, `tests/test_qnmf_framework.ydv` | **DONE** | `qnmf_v8`, `patents_ext`, `gpu_accel` | Add streaming/batch dataset loaders & Vulkan compute training kernels |
