@@ -425,3 +425,213 @@ process pcc_verify_codegen⦅int64 ir_digest ⸴ int64 machine_digest ⸴ int64 
     when exp ≻ 0 ∧ exp ≡ cert ⟦ yield 1 · ⟧
     yield 0 ·
 ⟧
+
+// =====================================================================
+// DISTINCT ALGORITHMIC IMPLEMENTATIONS FOR THE 11 PREVIOUSLY-PROTOTYPE
+// INNOVATIONS (#11, #13, #14, #15, #16, #18, #20, #22, #23, #24, #25)
+// SHA3-256 is used ONLY where a final cryptographic commitment is needed.
+// =====================================================================
+
+// #11 QERA: Causal-order & replay-free reasoning trace verification
+process qera_verify_causal_trace⦅array<int64> timestamps ⸴ array<int64> step_ids ⸴ int64 n_steps⦆ → int64 ⟦
+    when n_steps ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 i ↦ 0 ·
+    cycle i ≺ n_steps ⟦
+        when step_ids[i] ≼ 0 ⟦ yield 0 ⊖ 2 · ⟧
+        when i ≻ 0 ⟦
+            // Strict causal monotonicity: no backward clock or duplicate step replay
+            when timestamps[i] ≼ timestamps[i ⊖ 1] ⟦ yield 0 ⊖ 3 · ⟧
+            int64 j ↦ 0 ·
+            cycle j ≺ i ⟦
+                when step_ids[j] ≡ step_ids[i] ⟦ yield 0 ⊖ 4 · ⟧
+                j ← j ⊕ 1 ·
+            ⟧
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 1 ·
+⟧
+
+// #13 QEC-QEMP: Hamming(7,4) encode & single-bit error-correcting decode
+process qec_qemp_hamming_encode7⦅int64 nib⦆ → int64 ⟦
+    int64 d1 ↦ nib & 1 ·
+    int64 d2 ↦ (nib >> 1) & 1 ·
+    int64 d3 ↦ (nib >> 2) & 1 ·
+    int64 d4 ↦ (nib >> 3) & 1 ·
+    int64 p1 ↦ d1 ^ d2 ^ d4 ·
+    int64 p2 ↦ d1 ^ d3 ^ d4 ·
+    int64 p3 ↦ d2 ^ d3 ^ d4 ·
+    // Bit positions 1..7: p1, p2, d1, p3, d2, d3, d4 (stored in bits 0..6)
+    yield p1 | (p2 << 1) | (d1 << 2) | (p3 << 3) | (d2 << 4) | (d3 << 5) | (d4 << 6) ·
+⟧
+
+process qec_qemp_hamming_decode7⦅int64 code7⦆ → int64 ⟦
+    int64 b1 ↦ code7 & 1 ·
+    int64 b2 ↦ (code7 >> 1) & 1 ·
+    int64 b3 ↦ (code7 >> 2) & 1 ·
+    int64 b4 ↦ (code7 >> 3) & 1 ·
+    int64 b5 ↦ (code7 >> 4) & 1 ·
+    int64 b6 ↦ (code7 >> 5) & 1 ·
+    int64 b7 ↦ (code7 >> 6) & 1 ·
+    int64 s1 ↦ b1 ^ b3 ^ b5 ^ b7 ·
+    int64 s2 ↦ b2 ^ b3 ^ b6 ^ b7 ·
+    int64 s3 ↦ b4 ^ b5 ^ b6 ^ b7 ·
+    int64 syn ↦ s1 | (s2 << 1) | (s3 << 2) ·
+    int64 fixed ↦ code7 ·
+    when syn ≻ 0 ⟦
+        fixed ← code7 ^ (1 << (syn ⊖ 1)) ·
+    ⟧
+    int64 d1 ↦ (fixed >> 2) & 1 ·
+    int64 d2 ↦ (fixed >> 4) & 1 ·
+    int64 d3 ↦ (fixed >> 5) & 1 ·
+    int64 d4 ↦ (fixed >> 6) & 1 ·
+    yield d1 | (d2 << 1) | (d3 << 2) | (d4 << 3) ·
+⟧
+
+// #14 CB-SRCPP: k-anonymity cohort threshold + domain-isolated lookup
+process cbsrcpp_k_anon_recall⦅array<int64> domains ⸴ array<int64> buckets ⸴ array<int64> vals ⸴ int64 n ⸴ int64 req_domain ⸴ int64 req_bucket ⸴ int64 min_k⦆ → int64 ⟦
+    when n ≼ 0 ∨ min_k ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    int64 count ↦ 0 ·
+    int64 sum ↦ 0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ n ⟦
+        when domains[i] ≡ req_domain ∧ buckets[i] ≡ req_bucket ⟦
+            count ← count ⊕ 1 ·
+            sum ← sum ⊕ vals[i] ·
+        ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    // Suppress small cohorts to block membership inference
+    when count ≺ min_k ⟦ yield 0 ⊖ 3 · ⟧
+    yield sum ⊘ count ·
+⟧
+
+// #15 TTPCR: Type-lattice compatibility checker (1=int64, 2=float64, 3=raw_ptr, 4=text)
+process ttpcr_check_type_lattice⦅int64 src_ty ⸴ int64 dst_ty⦆ → int64 ⟦
+    when src_ty ≺ 1 ∨ src_ty ≻ 4 ∨ dst_ty ≺ 1 ∨ dst_ty ≻ 4 ⟦ yield 0 · ⟧
+    when src_ty ≡ dst_ty ⟦ yield 1 · ⟧
+    // Only int64 -> float64 widening permitted; raw_ptr <-> text/int/float rejected
+    when src_ty ≡ 1 ∧ dst_ty ≡ 2 ⟦ yield 1 · ⟧
+    yield 0 ·
+⟧
+
+// #16 QESI: Monotonic capability attenuation & delegation depth bound
+process qesi_attenuate_perms⦅int64 parent_perms ⸴ int64 req_child_perms ⸴ int64 cur_depth ⸴ int64 max_depth⦆ → int64 ⟦
+    when cur_depth ≺ 0 ∨ max_depth ≼ 0 ∨ cur_depth ≽ max_depth ⟦ yield 0 ⊖ 1 · ⟧
+    // Child may never gain any bit not present in parent_perms
+    when (req_child_perms & parent_perms) ≠ req_child_perms ⟦ yield 0 ⊖ 2 · ⟧
+    yield req_child_perms ·
+⟧
+
+// #18 CDAGA: Norm-bounded & cosine-aligned gradient aggregation
+process cdaga_cosine_guarded_agg⦅array<float64> g_ref ⸴ array<float64> g_peer ⸴ array<float64> out_g ⸴ int64 d ⸴ float64 max_norm_sq ⸴ float64 min_cos⦆ → int64 ⟦
+    when d ≼ 0 ∨ max_norm_sq ≼ 0.0 ⟦ yield 0 ⊖ 1 · ⟧
+    float64 nr ↦ 0.0 · float64 np ↦ 0.0 · float64 dot ↦ 0.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ d ⟦
+        float64 a ↦ g_ref[i] · float64 b ↦ g_peer[i] ·
+        when a ≠ a ∨ b ≠ b ⟦ yield 0 ⊖ 2 · ⟧
+        nr ← nr ⊕ (a ⊗ a) · np ← np ⊕ (b ⊗ b) · dot ← dot ⊕ (a ⊗ b) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    when np ≻ max_norm_sq ∨ nr ≼ 0.0 ∨ np ≼ 0.0 ⟦ yield 0 ⊖ 3 · ⟧
+    when dot ≺ 0.0 ∧ min_cos ≻ 0.0 ⟦ yield 0 ⊖ 4 · ⟧
+    when (dot ⊗ dot) ≺ (min_cos ⊗ min_cos ⊗ nr ⊗ np) ⟦ yield 0 ⊖ 4 · ⟧
+    i ← 0 ·
+    cycle i ≺ d ⟦
+        out_g[i] ← 0.5 ⊗ (g_ref[i] ⊕ g_peer[i]) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// #20 SEA: Trust-region L2 bound + directional descent verification
+process sea_verify_trust_region⦅array<float64> delta ⸴ array<float64> grad ⸴ int64 d ⸴ float64 max_l2_sq⦆ → int64 ⟦
+    when d ≼ 0 ∨ max_l2_sq ≼ 0.0 ⟦ yield 0 ⊖ 1 · ⟧
+    float64 l2 ↦ 0.0 · float64 dir ↦ 0.0 ·
+    int64 i ↦ 0 ·
+    cycle i ≺ d ⟦
+        float64 dv ↦ delta[i] · float64 gv ↦ grad[i] ·
+        when dv ≠ dv ∨ gv ≠ gv ⟦ yield 0 ⊖ 2 · ⟧
+        l2 ← l2 ⊕ (dv ⊗ dv) ·
+        dir ← dir ⊕ (dv ⊗ gv) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    when l2 ≻ max_l2_sq ⟦ yield 0 ⊖ 3 · ⟧
+    // Must be a non-ascent step (dot(delta, grad) <= 0)
+    when dir ≻ 0.0 ⟦ yield 0 ⊖ 4 · ⟧
+    yield 1 ·
+⟧
+
+// #22 AAD: Variance + margin calibrated abstention decoder
+process aad_variance_margin_decode⦅array<float64> logits ⸴ int64 vocab ⸴ float64 min_margin ⸴ float64 min_var⦆ → int64 ⟦
+    when vocab ≺ 2 ⟦ yield 0 ⊖ 1 · ⟧
+    float64 sum ↦ 0.0 · int64 i ↦ 0 ·
+    int64 best_i ↦ 0 · float64 top1 ↦ 0.0 ⊖ 1000000000.0 · float64 top2 ↦ 0.0 ⊖ 1000000000.0 ·
+    cycle i ≺ vocab ⟦
+        float64 v ↦ logits[i] ·
+        when v ≠ v ⟦ yield 0 ⊖ 1 · ⟧
+        sum ← sum ⊕ v ·
+        when v ≻ top1 ⟦ top2 ← top1 · top1 ← v · best_i ← i · ⟧
+        otherwise ⟦ when v ≻ top2 ⟦ top2 ← v · ⟧ ⟧
+        i ← i ⊕ 1 ·
+    ⟧
+    float64 mean ↦ sum ⊘ (vocab ⊗ 1.0) ·
+    float64 vsum ↦ 0.0 · i ← 0 ·
+    cycle i ≺ vocab ⟦
+        float64 diff ↦ logits[i] ⊖ mean ·
+        vsum ← vsum ⊕ (diff ⊗ diff) ·
+        i ← i ⊕ 1 ·
+    ⟧
+    float64 var ↦ vsum ⊘ (vocab ⊗ 1.0) ·
+    when var ≺ min_var ∨ (top1 ⊖ top2) ≺ min_margin ⟦ yield 0 ⊖ 1 · ⟧
+    yield best_i ·
+⟧
+
+// #23 RSCA: Bootstrap byte-size + non-trivial entropy + fixpoint quorum
+process rsca_verify_quorum⦅int64 s1_bytes ⸴ int64 s2_bytes ⸴ int64 s3_bytes ⸴ int64 s2_hash ⸴ int64 s3_hash⦆ → int64 ⟦
+    when s1_bytes ≼ 0 ∨ s2_bytes ≼ 0 ∨ s3_bytes ≼ 0 ⟦ yield 0 ⊖ 1 · ⟧
+    when s2_bytes ≠ s3_bytes ⟦ yield 0 ⊖ 2 · ⟧
+    when s2_hash ≡ 0 ∨ s2_hash ≡ (0 ⊖ 1) ⟦ yield 0 ⊖ 3 · ⟧
+    when s2_hash ≠ s3_hash ⟦ yield 0 ⊖ 4 · ⟧
+    yield 1 ·
+⟧
+
+// #24 CTSA: IR opcode-type transition matrix (op: 1=arith, 2=ptr_deref, 3=str_cat)
+process ctsa_verify_op_type⦅int64 op_kind ⸴ int64 lhs_ty ⸴ int64 rhs_ty⦆ → int64 ⟦
+    when lhs_ty ≺ 1 ∨ lhs_ty ≻ 4 ∨ rhs_ty ≺ 1 ∨ rhs_ty ≻ 4 ⟦ yield 0 · ⟧
+    when op_kind ≡ 1 ⟦
+        // Arithmetic allowed only on int64(1)/float64(2), never text(4) or raw_ptr(3)
+        when (lhs_ty ≡ 1 ∨ lhs_ty ≡ 2) ∧ (rhs_ty ≡ 1 ∨ rhs_ty ≡ 2) ⟦ yield 1 · ⟧
+        yield 0 ·
+    ⟧
+    when op_kind ≡ 2 ⟦
+        // Pointer deref requires raw_ptr(3) and int64(1) offset
+        when lhs_ty ≡ 3 ∧ rhs_ty ≡ 1 ⟦ yield 1 · ⟧
+        yield 0 ·
+    ⟧
+    when op_kind ≡ 3 ⟦
+        // String concat requires text(4) + text(4)
+        when lhs_ty ≡ 4 ∧ rhs_ty ≡ 4 ⟦ yield 1 · ⟧
+        yield 0 ·
+    ⟧
+    yield 0 ·
+⟧
+
+// #25 PCC: Target ABI stack-alignment, shadow-space & callee-saved contract checker
+process pcc_check_abi_contract⦅int64 abi_id ⸴ int64 stack_align ⸴ int64 shadow_bytes ⸴ int64 saved_mask⦆ → int64 ⟦
+    // Must always be 16-byte stack aligned
+    when stack_align ≠ 16 ⟦ yield 0 ⊖ 1 · ⟧
+    // abi_id 1 = Win64 (requires >=32B shadow space, RBX/RBP/RDI/RSI/R12..R15 mask 0x00F0)
+    when abi_id ≡ 1 ⟦
+        when shadow_bytes ≺ 32 ⟦ yield 0 ⊖ 2 · ⟧
+        when (saved_mask & 240) ≠ 240 ⟦ yield 0 ⊖ 3 · ⟧
+        yield 1 ·
+    ⟧
+    // abi_id 2 = System V AMD64 (0B shadow OK, RBX/RBP/R12..R15 mask 0x00F0)
+    when abi_id ≡ 2 ⟦
+        when (saved_mask & 240) ≠ 240 ⟦ yield 0 ⊖ 3 · ⟧
+        yield 1 ·
+    ⟧
+    yield 0 ⊖ 4 ·
+⟧

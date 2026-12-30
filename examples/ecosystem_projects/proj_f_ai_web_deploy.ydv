@@ -116,9 +116,20 @@ process main() -> int64 {
                             status = 401;
                             bp = _f_append_cstr(body_buf, 0, "{\"error\":\"unauthorized\",\"hint\":\"Authorization: Bearer qadav_sec_300 required\"}");
                         } otherwise {
-                        int64 ch = pe_get_byte(req_buf, 19);
-                        int64 tok = ch - 48;
-                        when tok < 0 || tok > 9 {
+                        int64 tidx = 19;
+                        int64 tok = 0;
+                        int64 tbad = 0;
+                        int64 tlen = 0;
+                        cycle tidx < rlen {
+                            int64 ch = pe_get_byte(req_buf, tidx);
+                            when ch == 32 || ch == 38 || ch == 13 || ch == 10 { break; }
+                            when ch < 48 || ch > 57 { tbad = 1; break; }
+                            tok = (tok * 10) + (ch - 48);
+                            tlen = tlen + 1;
+                            when tlen > 6 { tbad = 1; break; }
+                            tidx = tidx + 1;
+                        }
+                        when tlen == 0 || tbad == 1 || tok < 0 || tok > 9 {
                             status = 400;
                             bp = _f_append_cstr(body_buf, 0, "{\"error\":\"token out of range 0..9\"}");
                         } otherwise {
