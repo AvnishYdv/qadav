@@ -1,0 +1,125 @@
+// examples/gui_showcase_full/gui_showcase.ydv
+// Full Pure-.ydv Native Win32 Desktop Showcase:
+//   - Multiple simultaneous windows
+//   - Controls: Label, TextBox, Button, CheckBox, RadioButton, ListBox, ComboBox
+//   - Native Win32 Menu (USER32.dll)
+//   - Events: WM_KEYDOWN, WM_CHAR, WM_MOUSEMOVE, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_SIZE
+//   - Native GDI32.dll Loss Chart rendering
+//   - COMDLG32.dll Open/Save File Dialog API probe
+
+import gui_win32;
+
+process _s_alloc_i64(int64 n) -> array<int64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process _sc_dlg_proc(int64 hwnd, int64 msg, int64 wparam, int64 lparam) -> int64 {
+    int64 ctx = gui_ctx_from_hwnd(hwnd);
+    when ctx == 0 { yield 0; }
+    yield gui_dispatch_msg(ctx, hwnd, msg, wparam, lparam);
+}
+
+process main() -> int64 {
+    int64 gui = gui_init();
+
+    // 1. Primary Window with ALL 7 native controls
+    int64 f1 = gui_form_new("Qadav Full Desktop Showcase — Primary", 60, 40, 420, 260);
+    gui_add_label(f1, 101, 12, 10, 380, 14, "Qadav Native Win32 GUI Framework (Pure .ydv)");
+    gui_add_textbox(f1, 102, 12, 30, 120, 16, "hello");
+    gui_add_button(f1, 103, 140, 29, 80, 18, "Apply");
+    gui_add_checkbox(f1, 104, 12, 54, 140, 14, "Enable Vulkan");
+    gui_add_radio(f1, 105, 160, 54, 90, 14, "QNMF-v8");
+    gui_add_radio(f1, 106, 255, 54, 100, 14, "Transformer");
+    gui_add_listbox(f1, 107, 12, 76, 170, 60);
+    gui_add_combobox(f1, 108, 195, 76, 160, 80);
+
+    int64 h1 = gui_create_form_cb(gui, f1, fn_addr(_sc_dlg_proc));
+    gui_show(gui, h1);
+
+    // 2. Native Win32 Menu attached to primary window
+    int64 menu = gui_menu_new(gui);
+    gui_menu_add_item(gui, menu, 501, "File");
+    gui_menu_add_item(gui, menu, 502, "Model");
+    gui_menu_add_item(gui, menu, 503, "Help");
+    int64 menu_ok = gui_menu_attach(gui, h1, menu);
+
+    // 3. Secondary simultaneous tool window
+    int64 f2 = gui_form_new("Qadav Inspector — Window 2", 520, 80, 220, 120);
+    gui_add_label(f2, 201, 12, 16, 180, 16, "Secondary Tool Window Active");
+    int64 h2 = gui_create_form_cb(gui, f2, fn_addr(_sc_dlg_proc));
+    gui_show(gui, h2);
+
+    // 4. Exercise CheckBox, Radio, ListBox, ComboBox
+    gui_set_checked(gui, h1, 104, 1);
+    int64 chk = gui_is_checked(gui, h1, 104);
+    gui_set_checked(gui, h1, 105, 1);
+    int64 rad = gui_is_checked(gui, h1, 105);
+
+    gui_list_add(gui, h1, 107, "Layer 1: QNMF-v8");
+    gui_list_add(gui, h1, 107, "Layer 2: AAD Gate");
+    gui_list_add(gui, h1, 107, "Layer 3: SHA3 Vault");
+    gui_list_set_sel(gui, h1, 107, 1);
+    int64 lb_cnt = gui_list_count(gui, h1, 107);
+    int64 lb_sel = gui_list_get_sel(gui, h1, 107);
+
+    gui_combo_add(gui, h1, 108, "CPU Scalar");
+    gui_combo_add(gui, h1, 108, "CPU AVX2");
+    gui_combo_add(gui, h1, 108, "Vulkan 1.3");
+    gui_combo_set_sel(gui, h1, 108, 2);
+    int64 cb_cnt = gui_combo_count(gui, h1, 108);
+    int64 cb_sel = gui_combo_get_sel(gui, h1, 108);
+
+    // 5. Real OS Keyboard, Mouse & Resize messages routed through USER32.dll -> _sc_dlg_proc
+    gui_send_msg(gui, h1, 256, 65, 0);          // WM_KEYDOWN 'A'
+    gui_send_msg(gui, h1, 258, 97, 0);          // WM_CHAR 'a'
+    gui_send_msg(gui, h1, 512, 0, (40 << 16) | 20); // WM_MOUSEMOVE (20,40)
+    gui_send_msg(gui, h1, 513, 1, (40 << 16) | 20); // WM_LBUTTONDOWN
+    gui_send_msg(gui, h1, 514, 0, (40 << 16) | 20); // WM_LBUTTONUP
+    gui_send_msg(gui, h1, 5, 0, (260 << 16) | 420); // WM_SIZE
+
+    // 6. Native GDI32 Loss Chart rendering onto primary window
+    int64 gdi = gui_gdi_init(gui);
+    array<int64> losses = _s_alloc_i64(6);
+    losses[0] = 3523; losses[1] = 2100; losses[2] = 1150; losses[3] = 480; losses[4] = 120; losses[5] = 6;
+    int64 chart_ok = gui_draw_loss_chart(gdi, h1, 12, 260, 360, 120, losses, 6);
+    gui_gdi_close(gdi);
+
+    // 7. COMDLG32 File Open/Save API probe
+    int64 dlg_ok = gui_comdlg_probe();
+
+    gui_pump_ms(gui, h1, 300);
+
+    // Capture event counters & destroy both windows cleanly via WM_CLOSE
+    int64 kd = gui_keydown_count(gui);
+    int64 ch = gui_char_count(gui);
+    int64 mm = gui_mousemove_count(gui);
+    int64 md = gui_mousedown_count(gui);
+    int64 mu = gui_mouseup_count(gui);
+    int64 rz = gui_resize_count(gui);
+
+    int64 both_alive = (gui_is_window(gui, h1) != 0 && gui_is_window(gui, h2) != 0);
+    gui_send_msg(gui, h2, 16, 0, 0); // WM_CLOSE window 2
+    gui_send_msg(gui, h1, 16, 0, 0); // WM_CLOSE window 1
+    int64 both_closed = (gui_is_window(gui, h1) == 0 && gui_is_window(gui, h2) == 0);
+
+    gui_form_free(f2);
+    gui_form_free(f1);
+    gui_close(gui);
+
+    emit "MULTI_WIN: h1="; emit h1; emit " h2="; emit h2; emit " both_alive="; emit both_alive; emit " both_closed="; emit both_closed; emit "\n";
+    emit "MENU_ATTACHED="; emit menu_ok; emit " COMDLG32_PROBE="; emit dlg_ok; emit " GDI_CHART="; emit chart_ok; emit "\n";
+    emit "CONTROLS: chk="; emit chk; emit " rad="; emit rad;
+    emit " list="; emit lb_cnt; emit "/sel="; emit lb_sel;
+    emit " combo="; emit cb_cnt; emit "/sel="; emit cb_sel; emit "\n";
+    emit "EVENTS: keydown="; emit kd; emit " char="; emit ch;
+    emit " mousemove="; emit mm; emit " mousedown="; emit md;
+    emit " mouseup="; emit mu; emit " resize="; emit rz; emit "\n";
+
+    when both_alive == 1 && both_closed == 1 && menu_ok != 0 && dlg_ok == 1 && chart_ok == 1 && chk == 1 && rad == 1 && lb_cnt == 3 && lb_sel == 1 && cb_cnt == 3 && cb_sel == 2 && kd >= 1 && ch >= 1 && mm >= 1 && md >= 1 && mu >= 1 && rz >= 1 {
+        yield 0;
+    }
+    yield 1;
+}

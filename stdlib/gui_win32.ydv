@@ -57,7 +57,7 @@ declare void @pe_set_u64(i64, i64, i64)
 //   +464 active_hwnd
 process gui_init() -> int64 {
     int64 hu = LoadLibraryA(to_i64("user32.dll"));
-    int64 ctx = VirtualAlloc(0, 512, 12288, 4);
+    int64 ctx = VirtualAlloc(0, 1024, 12288, 4);
     pe_set_u64(ctx, 0, hu);
     pe_set_u64(ctx, 8, GetProcAddress(hu, to_i64("CreateDialogIndirectParamA")));
     pe_set_u64(ctx, 16, GetProcAddress(hu, to_i64("ShowWindow")));
@@ -196,6 +196,8 @@ process gui_dispatch_msg(int64 ctx, int64 hwnd, int64 msg, int64 wparam, int64 l
     }
     // WM_KEYDOWN = 0x0100 = 256
     when msg == 256 {
+        pe_set_u64(ctx, 480, pe_get_u64(ctx, 480) + 1); // keydown_count
+        pe_set_u64(ctx, 488, wparam);                  // last_vk
         int64 kfn = pe_get_u64(ctx, 184);
         when kfn != 0 {
             call_ptr(kfn, hwnd, wparam, udata, 0, 0, 0, 0, 0);
@@ -203,11 +205,57 @@ process gui_dispatch_msg(int64 ctx, int64 hwnd, int64 msg, int64 wparam, int64 l
         }
         yield 0;
     }
+    // WM_CHAR = 0x0102 = 258
+    when msg == 258 {
+        pe_set_u64(ctx, 496, pe_get_u64(ctx, 496) + 1); // char_count
+        pe_set_u64(ctx, 504, wparam);                  // last_char
+        int64 cfn = pe_get_u64(ctx, 560);
+        when cfn != 0 {
+            call_ptr(cfn, hwnd, wparam, udata, 0, 0, 0, 0, 0);
+            yield 1;
+        }
+        yield 0;
+    }
+    // WM_MOUSEMOVE = 0x0200 = 512
+    when msg == 512 {
+        pe_set_u64(ctx, 512, pe_get_u64(ctx, 512) + 1); // mousemove_count
+        pe_set_u64(ctx, 520, lparam);
+        int64 mmfn = pe_get_u64(ctx, 568);
+        when mmfn != 0 {
+            call_ptr(mmfn, hwnd, lparam, udata, 0, 0, 0, 0, 0);
+            yield 1;
+        }
+        yield 0;
+    }
     // WM_LBUTTONDOWN = 0x0201 = 513
     when msg == 513 {
+        pe_set_u64(ctx, 528, pe_get_u64(ctx, 528) + 1); // mousedown_count
+        pe_set_u64(ctx, 536, lparam);
         int64 mfn = pe_get_u64(ctx, 192);
         when mfn != 0 {
             call_ptr(mfn, hwnd, lparam, udata, 0, 0, 0, 0, 0);
+            yield 1;
+        }
+        yield 0;
+    }
+    // WM_LBUTTONUP = 0x0202 = 514
+    when msg == 514 {
+        pe_set_u64(ctx, 544, pe_get_u64(ctx, 544) + 1); // mouseup_count
+        pe_set_u64(ctx, 552, lparam);
+        int64 mufn = pe_get_u64(ctx, 576);
+        when mufn != 0 {
+            call_ptr(mufn, hwnd, lparam, udata, 0, 0, 0, 0, 0);
+            yield 1;
+        }
+        yield 0;
+    }
+    // WM_SIZE = 0x0005 = 5
+    when msg == 5 {
+        pe_set_u64(ctx, 584, pe_get_u64(ctx, 584) + 1); // resize_count
+        pe_set_u64(ctx, 592, lparam);
+        int64 rfn = pe_get_u64(ctx, 600);
+        when rfn != 0 {
+            call_ptr(rfn, hwnd, lparam, udata, 0, 0, 0, 0, 0);
             yield 1;
         }
         yield 0;
@@ -435,4 +483,246 @@ process gui_close(int64 ctx) -> int64 {
         VirtualFree(ctx, 0, 32768);
     }
     yield 0;
+}
+
+// =========================================================================
+// EXTENDED DESKTOP FRAMEWORK APIs (M124 Scope — Zero External Runtimes)
+//   - Persistent interactive loop (gui_run_until_close)
+//   - Keyboard/Mouse/Resize callbacks & counters
+//   - CheckBox, RadioButton, ListBox, ComboBox controls
+//   - Native Win32 Menu (CreateMenu / AppendMenuA / SetMenu / DestroyMenu)
+//   - Native GDI32 drawing & loss chart (MoveToEx, LineTo, Rectangle, TextOutA)
+//   - Native COMDLG32 File Open/Save APIs (GetOpenFileNameA / GetSaveFileNameA)
+// =========================================================================
+
+// Persistent Windows message loop — stays alive until the user closes the window
+process gui_run_until_close(int64 ctx, int64 hwnd) -> int64 {
+    int64 msg = VirtualAlloc(0, 64, 12288, 4);
+    int64 handled = 0;
+    int64 fn_iw = pe_get_u64(ctx, 88);
+    int64 fn_pm = pe_get_u64(ctx, 48);
+    int64 fn_tm = pe_get_u64(ctx, 56);
+    int64 fn_dm = pe_get_u64(ctx, 64);
+    cycle call_ptr(fn_iw, hwnd, 0, 0, 0, 0, 0, 0, 0) != 0 {
+        when call_ptr(fn_pm, msg, 0, 0, 0, 1, 0, 0, 0) != 0 {
+            call_ptr(fn_tm, msg, 0, 0, 0, 0, 0, 0, 0);
+            call_ptr(fn_dm, msg, 0, 0, 0, 0, 0, 0, 0);
+            handled = handled + 1;
+        } otherwise {
+            Sleep(10);
+        }
+    }
+    VirtualFree(msg, 0, 32768);
+    yield handled;
+}
+
+// Event callback registration & counters
+process gui_on_char(int64 ctx, int64 fn_cb) -> int64 { pe_set_u64(ctx, 560, fn_cb); yield 0; }
+process gui_on_mouse_move(int64 ctx, int64 fn_cb) -> int64 { pe_set_u64(ctx, 568, fn_cb); yield 0; }
+process gui_on_mouse_up(int64 ctx, int64 fn_cb) -> int64 { pe_set_u64(ctx, 576, fn_cb); yield 0; }
+process gui_on_resize(int64 ctx, int64 fn_cb) -> int64 { pe_set_u64(ctx, 600, fn_cb); yield 0; }
+
+process gui_keydown_count(int64 ctx) -> int64 { yield pe_get_u64(ctx, 480); }
+process gui_last_vk(int64 ctx) -> int64 { yield pe_get_u64(ctx, 488); }
+process gui_char_count(int64 ctx) -> int64 { yield pe_get_u64(ctx, 496); }
+process gui_last_char(int64 ctx) -> int64 { yield pe_get_u64(ctx, 504); }
+process gui_mousemove_count(int64 ctx) -> int64 { yield pe_get_u64(ctx, 512); }
+process gui_mousedown_count(int64 ctx) -> int64 { yield pe_get_u64(ctx, 528); }
+process gui_mouseup_count(int64 ctx) -> int64 { yield pe_get_u64(ctx, 544); }
+process gui_resize_count(int64 ctx) -> int64 { yield pe_get_u64(ctx, 584); }
+
+process gui_send_msg(int64 ctx, int64 hwnd, int64 msg, int64 wp, int64 lp) -> int64 {
+    when hwnd == 0 { yield 0; }
+    yield call_ptr(pe_get_u64(ctx, 144), hwnd, msg, wp, lp, 0, 0, 0, 0);
+}
+
+// Extended native controls
+process gui_add_checkbox(int64 b, int64 id, int64 x, int64 y, int64 w, int64 h, text txt) -> int64 {
+    yield _gui_add_ctrl(b, 128, 65539, id, x, y, w, h, txt);       // BUTTON | WS_TABSTOP | BS_AUTOCHECKBOX (3)
+}
+
+process gui_add_radio(int64 b, int64 id, int64 x, int64 y, int64 w, int64 h, text txt) -> int64 {
+    yield _gui_add_ctrl(b, 128, 65545, id, x, y, w, h, txt);       // BUTTON | WS_TABSTOP | BS_AUTORADIOBUTTON (9)
+}
+
+process gui_add_listbox(int64 b, int64 id, int64 x, int64 y, int64 w, int64 h) -> int64 {
+    yield _gui_add_ctrl(b, 131, 10551297, id, x, y, w, h, "");     // LISTBOX | WS_BORDER|WS_VSCROLL|WS_TABSTOP|LBS_NOTIFY
+}
+
+process gui_add_combobox(int64 b, int64 id, int64 x, int64 y, int64 w, int64 h) -> int64 {
+    yield _gui_add_ctrl(b, 133, 2162691, id, x, y, w, h, "");      // COMBOBOX | WS_VSCROLL|WS_TABSTOP|CBS_DROPDOWNLIST
+}
+
+// CheckBox / Radio helpers (BM_GETCHECK=240, BM_SETCHECK=241)
+process gui_set_checked(int64 ctx, int64 hwnd, int64 id, int64 checked) -> int64 {
+    int64 hc = gui_get_item(ctx, hwnd, id);
+    when hc == 0 { yield 0; }
+    yield call_ptr(pe_get_u64(ctx, 144), hc, 241, checked, 0, 0, 0, 0, 0);
+}
+
+process gui_is_checked(int64 ctx, int64 hwnd, int64 id) -> int64 {
+    int64 hc = gui_get_item(ctx, hwnd, id);
+    when hc == 0 { yield 0; }
+    yield call_ptr(pe_get_u64(ctx, 144), hc, 240, 0, 0, 0, 0, 0, 0);
+}
+
+// ListBox helpers (LB_ADDSTRING=384, LB_SETCURSEL=390, LB_GETCURSEL=392, LB_GETCOUNT=395)
+process gui_list_add(int64 ctx, int64 hwnd, int64 id, text item) -> int64 {
+    int64 hl = gui_get_item(ctx, hwnd, id);
+    when hl == 0 { yield 0 - 1; }
+    yield call_ptr(pe_get_u64(ctx, 144), hl, 384, 0, to_i64(item), 0, 0, 0, 0);
+}
+
+process gui_list_count(int64 ctx, int64 hwnd, int64 id) -> int64 {
+    int64 hl = gui_get_item(ctx, hwnd, id);
+    when hl == 0 { yield 0; }
+    yield call_ptr(pe_get_u64(ctx, 144), hl, 395, 0, 0, 0, 0, 0, 0);
+}
+
+process gui_list_set_sel(int64 ctx, int64 hwnd, int64 id, int64 idx) -> int64 {
+    int64 hl = gui_get_item(ctx, hwnd, id);
+    when hl == 0 { yield 0 - 1; }
+    yield call_ptr(pe_get_u64(ctx, 144), hl, 390, idx, 0, 0, 0, 0, 0);
+}
+
+process gui_list_get_sel(int64 ctx, int64 hwnd, int64 id) -> int64 {
+    int64 hl = gui_get_item(ctx, hwnd, id);
+    when hl == 0 { yield 0 - 1; }
+    yield call_ptr(pe_get_u64(ctx, 144), hl, 392, 0, 0, 0, 0, 0, 0);
+}
+
+// ComboBox helpers (CB_ADDSTRING=323, CB_GETCOUNT=326, CB_GETCURSEL=327, CB_SETCURSEL=334)
+process gui_combo_add(int64 ctx, int64 hwnd, int64 id, text item) -> int64 {
+    int64 hc = gui_get_item(ctx, hwnd, id);
+    when hc == 0 { yield 0 - 1; }
+    yield call_ptr(pe_get_u64(ctx, 144), hc, 323, 0, to_i64(item), 0, 0, 0, 0);
+}
+
+process gui_combo_count(int64 ctx, int64 hwnd, int64 id) -> int64 {
+    int64 hc = gui_get_item(ctx, hwnd, id);
+    when hc == 0 { yield 0; }
+    yield call_ptr(pe_get_u64(ctx, 144), hc, 326, 0, 0, 0, 0, 0, 0);
+}
+
+process gui_combo_set_sel(int64 ctx, int64 hwnd, int64 id, int64 idx) -> int64 {
+    int64 hc = gui_get_item(ctx, hwnd, id);
+    when hc == 0 { yield 0 - 1; }
+    yield call_ptr(pe_get_u64(ctx, 144), hc, 334, idx, 0, 0, 0, 0, 0);
+}
+
+process gui_combo_get_sel(int64 ctx, int64 hwnd, int64 id) -> int64 {
+    int64 hc = gui_get_item(ctx, hwnd, id);
+    when hc == 0 { yield 0 - 1; }
+    yield call_ptr(pe_get_u64(ctx, 144), hc, 327, 0, 0, 0, 0, 0, 0);
+}
+
+// Native Win32 Menu API (CreateMenu / AppendMenuA / SetMenu / DestroyMenu)
+process gui_menu_new(int64 ctx) -> int64 {
+    int64 hu = pe_get_u64(ctx, 0);
+    int64 fn_cm = GetProcAddress(hu, to_i64("CreateMenu"));
+    when fn_cm == 0 { yield 0; }
+    yield call_ptr(fn_cm, 0, 0, 0, 0, 0, 0, 0, 0);
+}
+
+process gui_menu_add_item(int64 ctx, int64 hmenu, int64 item_id, text label) -> int64 {
+    int64 hu = pe_get_u64(ctx, 0);
+    int64 fn_am = GetProcAddress(hu, to_i64("AppendMenuA"));
+    when hmenu == 0 || fn_am == 0 { yield 0; }
+    // MF_STRING = 0
+    yield call_ptr(fn_am, hmenu, 0, item_id, to_i64(label), 0, 0, 0, 0);
+}
+
+process gui_menu_attach(int64 ctx, int64 hwnd, int64 hmenu) -> int64 {
+    int64 hu = pe_get_u64(ctx, 0);
+    int64 fn_sm = GetProcAddress(hu, to_i64("SetMenu"));
+    when hwnd == 0 || hmenu == 0 || fn_sm == 0 { yield 0; }
+    yield call_ptr(fn_sm, hwnd, hmenu, 0, 0, 0, 0, 0, 0);
+}
+
+// Native GDI32 Drawing & Loss Chart (zero HTML/SVG)
+// GDI ctx (64 bytes): +0 h_gdi32, +8 GetDC, +16 ReleaseDC, +24 MoveToEx, +32 LineTo, +40 Rectangle, +48 TextOutA
+process gui_gdi_init(int64 ctx) -> int64 {
+    int64 hu = pe_get_u64(ctx, 0);
+    int64 hg = LoadLibraryA(to_i64("gdi32.dll"));
+    int64 g = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u64(g, 0, hg);
+    pe_set_u64(g, 8, GetProcAddress(hu, to_i64("GetDC")));
+    pe_set_u64(g, 16, GetProcAddress(hu, to_i64("ReleaseDC")));
+    pe_set_u64(g, 24, GetProcAddress(hg, to_i64("MoveToEx")));
+    pe_set_u64(g, 32, GetProcAddress(hg, to_i64("LineTo")));
+    pe_set_u64(g, 40, GetProcAddress(hg, to_i64("Rectangle")));
+    pe_set_u64(g, 48, GetProcAddress(hg, to_i64("TextOutA")));
+    yield g;
+}
+
+process gui_draw_loss_chart(int64 gdi, int64 hwnd, int64 x, int64 y, int64 w, int64 h, array<int64> vals_m, int64 n) -> int64 {
+    when gdi == 0 || hwnd == 0 || n < 2 { yield 0; }
+    int64 hdc = call_ptr(pe_get_u64(gdi, 8), hwnd, 0, 0, 0, 0, 0, 0, 0);
+    when hdc == 0 { yield 0; }
+    call_ptr(pe_get_u64(gdi, 40), hdc, x, y, x + w, y + h, 0, 0, 0);
+    int64 vmax = 1;
+    int64 i = 0;
+    cycle i < n { when vals_m[i] > vmax { vmax = vals_m[i]; } i = i + 1; }
+    int64 px0 = x + 6;
+    int64 py0 = (y + h - 6) - ((vals_m[0] * (h - 12)) / vmax);
+    call_ptr(pe_get_u64(gdi, 24), hdc, px0, py0, 0, 0, 0, 0, 0);
+    i = 1;
+    cycle i < n {
+        int64 px = x + 6 + ((i * (w - 12)) / (n - 1));
+        int64 py = (y + h - 6) - ((vals_m[i] * (h - 12)) / vmax);
+        call_ptr(pe_get_u64(gdi, 32), hdc, px, py, 0, 0, 0, 0, 0);
+        i = i + 1;
+    }
+    int64 lbl = to_i64("QNMF Loss Curve");
+    call_ptr(pe_get_u64(gdi, 48), hdc, x + 8, y + 6, lbl, 15, 0, 0, 0);
+    call_ptr(pe_get_u64(gdi, 16), hwnd, hdc, 0, 0, 0, 0, 0, 0);
+    yield 1;
+}
+
+process gui_gdi_close(int64 gdi) -> int64 {
+    when gdi != 0 { VirtualFree(gdi, 0, 32768); }
+    yield 0;
+}
+
+// Native COMDLG32 File Dialog Binding (GetOpenFileNameA / GetSaveFileNameA)
+process gui_comdlg_probe() -> int64 {
+    int64 hc = LoadLibraryA(to_i64("comdlg32.dll"));
+    when hc == 0 { yield 0; }
+    int64 fn_o = GetProcAddress(hc, to_i64("GetOpenFileNameA"));
+    int64 fn_s = GetProcAddress(hc, to_i64("GetSaveFileNameA"));
+    when fn_o != 0 && fn_s != 0 { yield 1; }
+    yield 0;
+}
+
+process gui_open_file_dialog(int64 hwnd, text title, int64 out_path, int64 max_len) -> int64 {
+    int64 hc = LoadLibraryA(to_i64("comdlg32.dll"));
+    int64 fn_o = GetProcAddress(hc, to_i64("GetOpenFileNameA"));
+    when fn_o == 0 || out_path == 0 { yield 0; }
+    // OPENFILENAMEA (152 bytes on x64)
+    int64 ofn = VirtualAlloc(0, 160, 12288, 4);
+    pe_set_u64(ofn, 0, 152);           // lStructSize
+    pe_set_u64(ofn, 8, hwnd);          // hwndOwner
+    pe_set_u64(ofn, 48, out_path);     // lpstrFile
+    pe_set_u64(ofn, 56, max_len);      // nMaxFile
+    pe_set_u64(ofn, 88, to_i64(title));// lpstrTitle
+    pe_set_u64(ofn, 96, 524288 | 4096);// OFN_EXPLORER | OFN_FILEMUSTEXIST
+    int64 ok = call_ptr(fn_o, ofn, 0, 0, 0, 0, 0, 0, 0);
+    VirtualFree(ofn, 0, 32768);
+    yield ok;
+}
+
+process gui_save_file_dialog(int64 hwnd, text title, int64 out_path, int64 max_len) -> int64 {
+    int64 hc = LoadLibraryA(to_i64("comdlg32.dll"));
+    int64 fn_s = GetProcAddress(hc, to_i64("GetSaveFileNameA"));
+    when fn_s == 0 || out_path == 0 { yield 0; }
+    int64 ofn = VirtualAlloc(0, 160, 12288, 4);
+    pe_set_u64(ofn, 0, 152);
+    pe_set_u64(ofn, 8, hwnd);
+    pe_set_u64(ofn, 48, out_path);
+    pe_set_u64(ofn, 56, max_len);
+    pe_set_u64(ofn, 88, to_i64(title));
+    pe_set_u64(ofn, 96, 524288 | 2);   // OFN_EXPLORER | OFN_OVERWRITEPROMPT
+    int64 ok = call_ptr(fn_s, ofn, 0, 0, 0, 0, 0, 0, 0);
+    VirtualFree(ofn, 0, 32768);
+    yield ok;
 }
