@@ -354,7 +354,7 @@ try {
         Assert-True (Test-Path $qdbgTmp) "Missing .qdbg after Debug(415) compile-first!"
         Assert-True ([IdeQpkHarness]::Ping($ide9a.Hwnd, 250)) "UI hung during Debug(415)"
         [void][IdeQpkHarness]::Click($ide9a.Hwnd, 407) # Stop
-        Wait-DbgStatus $ide9a.Hwnd "cancelled" 5000 | Out-Null
+        Wait-DbgStatus $ide9a.Hwnd "stopped" 5000 | Out-Null
         Stop-Ide $ide9a
         $kv9a = Parse-LastKv $so9a "IDE_DBG_RESULT"
         Assert-True ($kv9a["cancelled"] -eq "1" -and $kv9a["h_open"] -eq $kv9a["h_close"]) "Q9a failed"

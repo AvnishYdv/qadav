@@ -1,0 +1,64 @@
+// tests/ide_dbg_pause_target.ydv — Deterministic target for ECO-03 async Pause tests (P1-P12)
+// Note: line numbers are referenced by tests/run_ide_dbg_pause_tests.ps1.
+process hit_me(int64 v) -> int64 {
+    int64 r = v + 0;
+    yield r;
+}
+
+process slow_work(int64 v) -> int64 {
+    emit "SLOW_WORK_IN\n";
+    Sleep(700);
+    emit "SLOW_WORK_OUT\n";
+    yield v;
+}
+
+declare i64 @GetCommandLineA()
+declare i64 @Sleep(i64)
+declare i64 @pe_get_byte(i64, i64)
+
+process _pt_has(int64 cmd, text needle) -> int64 {
+    int64 np = to_i64(needle);
+    int64 nl = 0; cycle pe_get_byte(np, nl) != 0 { nl = nl + 1; }
+    int64 cl = 0; cycle pe_get_byte(cmd, cl) != 0 { cl = cl + 1; }
+    when cl < nl { yield 0; }
+    int64 i = 0;
+    cycle i <= (cl - nl) {
+        int64 ok = 1; int64 j = 0;
+        cycle j < nl {
+            when pe_get_byte(cmd, i + j) != pe_get_byte(np, j) { ok = 0; break; }
+            j = j + 1;
+        }
+        when ok == 1 { yield 1; }
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process main() -> int64 {
+    int64 cmd = GetCommandLineA();
+    when _pt_has(cmd, "instant") != 0 {
+        emit "INSTANT_OK\n";
+        yield 7;
+    }
+    when _pt_has(cmd, "step_sleep") != 0 {
+        int64 w = slow_work(42);
+        emit "STEP_SLEEP_DONE="; emit w; emit "\n";
+        yield w;
+    }
+    when _pt_has(cmd, "bp_after") != 0 {
+        emit "BEFORE_SLEEP\n";
+        Sleep(700);
+        int64 h = hit_me(42);
+        emit "AFTER_BP="; emit h; emit "\n";
+        yield h;
+    }
+    emit "START_LONG\n";
+    int64 i = 0;
+    cycle i < 20 {
+        emit "TICK_"; emit i; emit "\n";
+        Sleep(100);
+        i = i + 1;
+    }
+    emit "DONE_LONG\n";
+    yield 42;
+}

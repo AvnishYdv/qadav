@@ -1028,15 +1028,22 @@ process _ide_dbg_update_status(int64 gui, int64 hwnd, int64 dbg) -> int64 {
     sp = _ide_copy_cstr(sb, sp, "Dbg: ", 256);
     when active != 0 {
         when pe_get_u64(dbg, 64) != 0 { sp = _ide_copy_cstr(sb, sp, "paused", 256); }
-        otherwise { sp = _ide_copy_cstr(sb, sp, "running", 256); }
-    } otherwise {
-        when pe_get_u64(dbg, 88) != 0 { sp = _ide_copy_cstr(sb, sp, "cancelled", 256); }
         otherwise {
-            when pe_get_u64(dbg, 928) >= 0 {
-                sp = _ide_copy_cstr(sb, sp, "exited rc=", 256);
-                sp = _ide_cat_i64(sb, sp, pe_get_u64(dbg, 928), 256);
+            when pe_get_u64(dbg, 952) != 0 { sp = _ide_copy_cstr(sb, sp, "pausing", 256); }
+            otherwise { sp = _ide_copy_cstr(sb, sp, "running", 256); }
+        }
+    } otherwise {
+        when pe_get_u64(dbg, 88) != 0 { sp = _ide_copy_cstr(sb, sp, "stopped", 256); }
+        otherwise {
+            when pe_get_u64(dbg, 96) != 0 || pe_get_u64(dbg, 976) != 0 {
+                sp = _ide_copy_cstr(sb, sp, "failed", 256);
             } otherwise {
-                sp = _ide_copy_cstr(sb, sp, "idle", 256);
+                when pe_get_u64(dbg, 928) >= 0 {
+                    sp = _ide_copy_cstr(sb, sp, "exited rc=", 256);
+                    sp = _ide_cat_i64(sb, sp, pe_get_u64(dbg, 928), 256);
+                } otherwise {
+                    sp = _ide_copy_cstr(sb, sp, "idle", 256);
+                }
             }
         }
     }
@@ -1137,6 +1144,35 @@ process _ide_dbg_parse_line(int64 dbg, int64 buf, int64 ls, int64 le) -> int64 {
         int64 ev = _ide_dbg_parse_i64_at(buf, ex_pos + 32, le);
         when ev >= 0 { pe_set_u64(dbg, 928, ev); }
         pe_set_u64(dbg, 64, 0);
+        pe_set_u64(dbg, 952, 0);
+    }
+    // Track asynchronous pause delivery & early exit before pause
+    when _ide_dbg_find_sub(buf, ls, le, "[QDBG] Paused by user request") >= 0 {
+        pe_set_u64(dbg, 952, 0);
+        pe_set_u64(dbg, 64, 1);
+        pe_set_u64(dbg, 968, pe_get_u64(dbg, 968) + 1);
+        int64 pfn_pos = _ide_dbg_find_sub(buf, ls, le, " in ");
+        when pfn_pos >= 0 {
+            int64 pfp = pfn_pos + 4;
+            int64 pfl = 0;
+            cycle (pfp + pfl) < le && pe_get_byte(buf, pfp + pfl) > 32 && pfl < 60 {
+                pe_set_byte(dbg, 240 + pfl, pe_get_byte(buf, pfp + pfl));
+                pfl = pfl + 1;
+            }
+            pe_set_byte(dbg, 240 + pfl, 0);
+            int64 plt = _ide_dbg_find_sub(buf, pfn_pos, le, " line ");
+            when plt >= 0 {
+                int64 plv = _ide_dbg_parse_i64_at(buf, plt + 6, le);
+                when plv > 0 { pe_set_u64(dbg, 232, plv); }
+            }
+        }
+    }
+    when _ide_dbg_find_sub(buf, ls, le, "[QDBG] Target exited before pause was delivered") >= 0 {
+        pe_set_u64(dbg, 952, 0);
+        pe_set_u64(dbg, 984, 1);
+    }
+    when _ide_dbg_find_sub(buf, ls, le, "[QDBG] ERROR: DebugBreakProcess failed") >= 0 {
+        pe_set_u64(dbg, 952, 0);
     }
     // Initial pause before entry triggers automatic BP sync (deferred until AFTER unlock!)
     when _ide_dbg_find_sub(buf, ls, le, "[QDBG] Paused before entry") >= 0 {
@@ -1505,6 +1541,11 @@ process _ide_dbg_start(int64 bg, int64 dbg, int64 target_exe, int64 compile_firs
     pe_set_u64(dbg, 912, 0);
     pe_set_u64(dbg, 928, 0 - 1);
     pe_set_u64(dbg, 936, 0);
+    pe_set_u64(dbg, 952, 0);
+    pe_set_u64(dbg, 960, 0);
+    pe_set_u64(dbg, 968, 0);
+    pe_set_u64(dbg, 976, 0);
+    pe_set_u64(dbg, 984, 0);
     int64 bi = 0;
     cycle bi < 32 { pe_set_u64(dbg, 568 + (bi * 8), 0); bi = bi + 1; }
 
@@ -1544,6 +1585,7 @@ process _ide_dbg_join_done(int64 dbg) -> int64 {
     }
     pe_set_u64(dbg, 64, 0);
     pe_set_u64(dbg, 72, 0);
+    pe_set_u64(dbg, 952, 0);
     pe_set_u64(dbg, 232, 0);
     pe_set_byte(dbg, 240, 0);
     pe_set_byte(pe_get_u64(dbg, 920), 0, 0);
@@ -1590,6 +1632,10 @@ process _ide_emit_dbg_summary(int64 dbg) -> int64 {
     emit " sessions_done="; emit pe_get_u64(dbg, 224);
     emit " ui_msgs="; emit pe_get_u64(dbg, 912);
     emit " out_bytes="; emit pe_get_u64(dbg, 120);
+    emit " user_pauses="; emit pe_get_u64(dbg, 968);
+    emit " pause_dups="; emit pe_get_u64(dbg, 960);
+    emit " pause_werr="; emit pe_get_u64(dbg, 976);
+    emit " exit_b4_pause="; emit pe_get_u64(dbg, 984);
     emit "\n";
     yield 0;
 }
@@ -1802,15 +1848,16 @@ process main() -> int64 {
     gui_add_button(form, 404, 264, 128, 56, 20, "Run");
     gui_add_button(form, 407, 326, 128, 56, 20, "Stop");
     gui_add_button(form, 406, 388, 128, 58, 20, "Close");
-    gui_add_button(form, 415, 12, 152, 48, 18, "Debug");
-    gui_add_button(form, 416, 64, 152, 44, 18, "Step");
-    gui_add_button(form, 417, 112, 152, 44, 18, "Over");
-    gui_add_button(form, 418, 160, 152, 42, 18, "Out");
-    gui_add_button(form, 419, 206, 152, 44, 18, "Cont");
-    gui_add_button(form, 420, 254, 152, 44, 18, "Regs");
-    gui_add_textbox(form, 413, 306, 152, 42, 18, "1");
-    gui_add_button(form, 414, 352, 152, 42, 18, "+BP");
-    gui_add_button(form, 421, 398, 152, 48, 18, "ClrBP");
+    gui_add_button(form, 415, 12, 152, 42, 18, "Debug");
+    gui_add_button(form, 422, 56, 152, 42, 18, "Pause");
+    gui_add_button(form, 416, 100, 152, 38, 18, "Step");
+    gui_add_button(form, 417, 140, 152, 38, 18, "Over");
+    gui_add_button(form, 418, 180, 152, 36, 18, "Out");
+    gui_add_button(form, 419, 218, 152, 38, 18, "Cont");
+    gui_add_button(form, 420, 258, 152, 38, 18, "Regs");
+    gui_add_textbox(form, 413, 300, 152, 36, 18, "1");
+    gui_add_button(form, 414, 340, 152, 38, 18, "+BP");
+    gui_add_button(form, 421, 382, 152, 64, 18, "ClrBP");
     gui_add_label(form, 412, 12, 174, 434, 14, "Dbg: idle | loc=- | bps=0");
     gui_add_textbox(form, 430, 12, 192, 144, 18, ".");
     gui_add_textbox(form, 431, 160, 192, 88, 18, "");
@@ -1846,6 +1893,7 @@ process main() -> int64 {
     gui_menu_add_item(gui, menu, 403, "Build");
     gui_menu_add_item(gui, menu, 404, "Run");
     gui_menu_add_item(gui, menu, 415, "Debug");
+    gui_menu_add_item(gui, menu, 422, "Pause");
     gui_menu_add_item(gui, menu, 416, "Step Into");
     gui_menu_add_item(gui, menu, 417, "Step Over");
     gui_menu_add_item(gui, menu, 418, "Step Out");
@@ -2043,6 +2091,28 @@ process main() -> int64 {
                                     gui_set_item_text(gui, hwnd, 405, "Debugger: compiling & launching...");
                                     _ide_dbg_start(bg, dbg, to_i64("bin\\_ide_tmp.exe"), 1);
                                     _ide_dbg_update_status(gui, hwnd, dbg);
+                                }
+                            }
+                            when cmd == 422 {
+                                when atomic_add64(dbg + 8, 0) == 0 {
+                                    gui_set_item_text(gui, hwnd, 405, "Debugger: no active target to pause");
+                                } otherwise {
+                                    when pe_get_u64(dbg, 64) != 0 {
+                                        gui_set_item_text(gui, hwnd, 405, "Debugger: already paused");
+                                    } otherwise {
+                                        when pe_get_u64(dbg, 952) != 0 {
+                                            pe_set_u64(dbg, 960, pe_get_u64(dbg, 960) + 1);
+                                        } otherwise {
+                                            pe_set_u64(dbg, 952, 1);
+                                            int64 pwok = _ide_dbg_send_text(dbg, "pause\n");
+                                            when pwok == 0 {
+                                                pe_set_u64(dbg, 952, 0);
+                                                pe_set_u64(dbg, 976, pe_get_u64(dbg, 976) + 1);
+                                                gui_set_item_text(gui, hwnd, 405, "Debugger: ERROR failed writing pause to stdin pipe");
+                                            }
+                                            _ide_dbg_update_status(gui, hwnd, dbg);
+                                        }
+                                    }
                                 }
                             }
                             when cmd == 416 {
