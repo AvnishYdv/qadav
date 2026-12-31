@@ -295,12 +295,12 @@ try {
             [void][IdeDbgHarness]::ClickButton($h, 419) # Cont -> exit session $i
             if ($i -lt 5) {
                 $sw = [Diagnostics.Stopwatch]::StartNew()
-                while ($sw.ElapsedMilliseconds -lt 4000) {
+                while ($sw.ElapsedMilliseconds -lt 5000) {
                     $st = [IdeDbgHarness]::ReadCtrlText($h, 412, 200)
-                    if ($st.Contains("loc=-") -or $st.Contains("running")) { break }
+                    $out = [IdeDbgHarness]::ReadCtrlText($h, 405, 200)
+                    if ($st.Contains("loc=-") -and -not $out.Contains("Hit breakpoint #1")) { break }
                     Start-Sleep -Milliseconds 30
                 }
-                Start-Sleep -Milliseconds 120
             }
         }
     }

@@ -799,6 +799,8 @@ process _dbg_cmd_regs⦅int64 st⦆ → int64 ⟦
 // --- Interactive REPL ---
 // Returns action: 1=continue, 2=step_into, 3=next, 4=finish, 5=quit
 process _dbg_repl⦅int64 st ⸴ int64 cur_fn ⸴ int64 cur_line⦆ → int64 ⟦
+    // Restore original cooked console mode while stopped in REPL
+    _dbg_con_set_raw_running⦅st ⸴ 0⦆ ·
     int64 hIn ↦ pe_get_u64⦅st ⸴ 296⦆ ·
     int64 lbuf ↦ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆ ·
     int64 chb ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
@@ -910,6 +912,8 @@ process _dbg_apply_action⦅int64 st ⸴ int64 act ⸴ int64 cur_fn ⸴ int64 cu
         TerminateProcess⦅pe_get_u64⦅st ⸴ 0⦆ ⸴ 0⦆ ·
         yield 5 ·
     ⟧
+    // Re-enable raw non-processed console mode when resuming execution so Ctrl-C triggers async pause
+    _dbg_con_set_raw_running⦅st ⸴ 1⦆ ·
     // If continuing from paused user breakpoint, re-arm via TF single-step
     when paused_bp ≽ 0 ⟦
         pe_set_u64⦅st ⸴ 72 ⸴ paused_bp⦆ ·
@@ -982,6 +986,128 @@ process _dbg_apply_action⦅int64 st ⸴ int64 act ⸴ int64 cur_fn ⸴ int64 cu
 // +408: pause_pending (1 after DebugBreakProcess succeeds until break delivered or exit)
 // +416: pause_addr (VA of injected break)
 // +424: pause_count
+// +432: fn_GetConsoleMode
+// +440: fn_SetConsoleMode
+// +448: fn_GetNumberOfConsoleInputEvents
+// +456: fn_ReadConsoleInputA
+// +464: is_real_console (1 iff GetFileType(hIn)==2 && GetConsoleMode(hIn)!=0)
+// +472: orig_console_mode (DWORD saved before clearing ENABLE_PROCESSED_INPUT while running)
+// +480: last_was_cr (1 if previous console char was CR, for CRLF dedup)
+// +488: con_rec_buf (64B INPUT_RECORD scratch)
+// +496: con_cnt_buf (16B DWORD count scratch)
+
+process _dbg_con_set_raw_running⦅int64 st ⸴ int64 enable_raw⦆ → int64 ⟦
+    when pe_get_u64⦅st ⸴ 464⦆ ≠ 1 ⟦ yield 0 · ⟧
+    int64 fn_scm ↦ pe_get_u64⦅st ⸴ 440⦆ ·
+    when fn_scm ≡ 0 ⟦ yield 0 · ⟧
+    int64 hIn ↦ pe_get_u64⦅st ⸴ 296⦆ ·
+    int64 orig ↦ pe_get_u64⦅st ⸴ 472⦆ ·
+    when enable_raw ≠ 0 ⟦
+        // Clear ENABLE_PROCESSED_INPUT (0x1) so Ctrl-C arrives as KEY_EVENT rather than killing debugger
+        call_ptr⦅fn_scm ⸴ hIn ⸴ (orig & (0 ⊖ 2)) ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ ·
+    ⟧ otherwise ⟦
+        call_ptr⦅fn_scm ⸴ hIn ⸴ orig ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ ·
+    ⟧
+    yield 1 ·
+⟧
+
+process _dbg_poll_console_input⦅int64 st⦆ → int64 ⟦
+    when pe_get_u64⦅st ⸴ 464⦆ ≠ 1 ⟦ yield 0 · ⟧
+    when pe_get_u64⦅st ⸴ 392⦆ ≠ 0 ⟦ yield 0 · ⟧
+    int64 fn_gnc ↦ pe_get_u64⦅st ⸴ 448⦆ ·
+    int64 fn_rci ↦ pe_get_u64⦅st ⸴ 456⦆ ·
+    when fn_gnc ≡ 0 ∨ fn_rci ≡ 0 ⟦ yield 0 · ⟧
+    int64 hIn ↦ pe_get_u64⦅st ⸴ 296⦆ ·
+    int64 cnt_b ↦ pe_get_u64⦅st ⸴ 496⦆ ·
+    pe_set_u32⦅cnt_b ⸴ 0 ⸴ 0⦆ ·
+    when call_ptr⦅fn_gnc ⸴ hIn ⸴ cnt_b ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ ≡ 0 ⟦ yield 0 · ⟧
+    int64 nev ↦ _d_u32⦅cnt_b ⸴ 0⦆ ·
+    when nev ≡ 0 ⟦ yield 0 · ⟧
+    when nev ≻ 256 ⟦ nev ← 256 · ⟧
+    int64 rec ↦ pe_get_u64⦅st ⸴ 488⦆ ·
+    int64 lbuf ↦ pe_get_u64⦅st ⸴ 376⦆ ·
+    int64 llen ↦ pe_get_u64⦅st ⸴ 384⦆ ·
+    int64 ovf ↦ pe_get_u64⦅st ⸴ 400⦆ ·
+    int64 last_cr ↦ pe_get_u64⦅st ⸴ 480⦆ ·
+    int64 act_out ↦ 0 ·
+    int64 ri ↦ 0 ·
+    cycle ri ≺ nev ⟦
+        pe_set_u32⦅cnt_b ⸴ 0 ⸴ 0⦆ ·
+        int64 rok ↦ call_ptr⦅fn_rci ⸴ hIn ⸴ rec ⸴ 1 ⸴ cnt_b ⸴ 0 ⸴ 0⦆ ·
+        when rok ≡ 0 ∨ _d_u32⦅cnt_b ⸴ 0⦆ ≡ 0 ⟦ break · ⟧
+        int64 ev_type ↦ pe_get_byte⦅rec ⸴ 0⦆ ⊕ (pe_get_byte⦅rec ⸴ 1⦆ ⊗ 256) ·
+        // Only handle KEY_EVENT (1) key-down (bKeyDown != 0); ignore mouse/resize/focus/menu/key-up
+        when ev_type ≡ 1 ∧ _d_u32⦅rec ⸴ 4⦆ ≠ 0 ⟦
+            int64 rep ↦ pe_get_byte⦅rec ⸴ 8⦆ ⊕ (pe_get_byte⦅rec ⸴ 9⦆ ⊗ 256) ·
+            when rep ≼ 0 ⟦ rep ← 1 · ⟧
+            when rep ≻ 16 ⟦ rep ← 16 · ⟧
+            int64 vk ↦ pe_get_byte⦅rec ⸴ 10⦆ ⊕ (pe_get_byte⦅rec ⸴ 11⦆ ⊗ 256) ·
+            int64 ch ↦ pe_get_byte⦅rec ⸴ 14⦆ ·
+            int64 rj ↦ 0 ·
+            cycle rj ≺ rep ⟦
+                // Ctrl-C (AsciiChar=3) or Ctrl-Break (VK_CANCEL=3) -> async pause
+                when ch ≡ 3 ∨ vk ≡ 3 ⟦
+                    last_cr ← 0 ·
+                    llen ← 0 ·
+                    ovf ← 0 ·
+                    pe_set_byte⦅lbuf ⸴ 0 ⸴ 0⦆ ·
+                    int64 prc_c ↦ _dbg_dispatch_async_cmd⦅st ⸴ to_i64⦅"pause"⦆ ⸴ 5⦆ ·
+                    when prc_c ≡ 6 ⟦ act_out ← 6 · ⟧
+                    break ·
+                ⟧
+                // Ctrl-Z (0x1A = 26) -> EOF (stop polling without killing target)
+                when ch ≡ 26 ⟦
+                    pe_set_u64⦅st ⸴ 392 ⸴ 1⦆ ·
+                    last_cr ← 0 ·
+                    break ·
+                ⟧
+                // Backspace (ch=8 or VK_BACK=8)
+                when ch ≡ 8 ∨ vk ≡ 8 ⟦
+                    last_cr ← 0 ·
+                    when ovf ≡ 0 ∧ llen ≻ 0 ⟦ llen ← llen ⊖ 1 · ⟧
+                ⟧ otherwise ⟦
+                    // Enter (CR=13, LF=10) with CRLF deduplication
+                    when ch ≡ 13 ∨ ch ≡ 10 ⟦
+                        when ch ≡ 10 ∧ last_cr ≡ 1 ⟦
+                            last_cr ← 0 ·
+                        ⟧ otherwise ⟦
+                            when ch ≡ 13 ⟦ last_cr ← 1 · ⟧ otherwise ⟦ last_cr ← 0 · ⟧
+                            when ovf ≡ 1 ⟦
+                                emit "[QDBG] ERROR: overlong async command ignored\n" ·
+                                ovf ← 0 ·
+                                llen ← 0 ·
+                            ⟧ otherwise ⟦
+                                pe_set_byte⦅lbuf ⸴ llen ⸴ 0⦆ ·
+                                int64 drc_c ↦ _dbg_dispatch_async_cmd⦅st ⸴ lbuf ⸴ llen⦆ ·
+                                llen ← 0 ·
+                                when drc_c ≡ 5 ⟦ act_out ← 5 · rj ← rep · ri ← nev · ⟧
+                                when drc_c ≡ 6 ⟦ act_out ← 6 · ⟧
+                            ⟧
+                        ⟧
+                    ⟧ otherwise ⟦
+                        when ch ≽ 32 ∧ ch ≼ 126 ⟦
+                            last_cr ← 0 ·
+                            when ovf ≡ 0 ⟦
+                                when llen ≺ 500 ⟦
+                                    pe_set_byte⦅lbuf ⸴ llen ⸴ ch⦆ ·
+                                    llen ← llen ⊕ 1 ·
+                                ⟧ otherwise ⟦
+                                    ovf ← 1 ·
+                                ⟧
+                            ⟧
+                        ⟧
+                    ⟧
+                ⟧
+                rj ← rj ⊕ 1 ·
+            ⟧
+        ⟧
+        ri ← ri ⊕ 1 ·
+    ⟧
+    pe_set_u64⦅st ⸴ 384 ⸴ llen⦆ ·
+    pe_set_u64⦅st ⸴ 400 ⸴ ovf⦆ ·
+    pe_set_u64⦅st ⸴ 480 ⸴ last_cr⦆ ·
+    yield act_out ·
+⟧
 
 process _dbg_dispatch_async_cmd⦅int64 st ⸴ int64 lbuf ⸴ int64 raw_len⦆ → int64 ⟦
     int64 s ↦ 0 ·
@@ -1029,8 +1155,11 @@ process _dbg_dispatch_async_cmd⦅int64 st ⸴ int64 lbuf ⸴ int64 raw_len⦆ �
 ⟧
 
 process _dbg_poll_async_input⦅int64 st⦆ → int64 ⟦
+    // Real Windows console input (FILE_TYPE_CHAR == 2 && GetConsoleMode != 0) uses ReadConsoleInputA.
+    // Never calls PeekNamedPipe on console handles!
+    when pe_get_u64⦅st ⸴ 464⦆ ≡ 1 ⟦ yield _dbg_poll_console_input⦅st⦆ · ⟧
     // Only poll anonymous/named pipes (FILE_TYPE_PIPE == 3) via PeekNamedPipe.
-    // Console (FILE_TYPE_CHAR == 2) and redirected disk files (1) skip PeekNamedPipe safely.
+    // Non-console char devices (e.g. NUL) and redirected disk files (1) skip polling safely.
     when pe_get_u64⦅st ⸴ 368⦆ ≠ 3 ⟦ yield 0 · ⟧
     when pe_get_u64⦅st ⸴ 392⦆ ≠ 0 ⟦ yield 0 · ⟧
     int64 fn_pk ↦ pe_get_u64⦅st ⸴ 344⦆ ·
@@ -1325,9 +1454,26 @@ process main⦅⦆ → int64 ⟦
     pe_set_u64⦅st ⸴ 344 ⸴ GetProcAddress⦅k32 ⸴ "PeekNamedPipe"⦆⦆ ·
     pe_set_u64⦅st ⸴ 352 ⸴ GetProcAddress⦅k32 ⸴ "GetFileType"⦆⦆ ·
     pe_set_u64⦅st ⸴ 360 ⸴ GetProcAddress⦅k32 ⸴ "GetLastError"⦆⦆ ·
+    pe_set_u64⦅st ⸴ 432 ⸴ GetProcAddress⦅k32 ⸴ "GetConsoleMode"⦆⦆ ·
+    pe_set_u64⦅st ⸴ 440 ⸴ GetProcAddress⦅k32 ⸴ "SetConsoleMode"⦆⦆ ·
+    pe_set_u64⦅st ⸴ 448 ⸴ GetProcAddress⦅k32 ⸴ "GetNumberOfConsoleInputEvents"⦆⦆ ·
+    pe_set_u64⦅st ⸴ 456 ⸴ GetProcAddress⦅k32 ⸴ "ReadConsoleInputA"⦆⦆ ·
+    pe_set_u64⦅st ⸴ 488 ⸴ VirtualAlloc⦅0 ⸴ 64 ⸴ 12288 ⸴ 4⦆⦆ ·
+    pe_set_u64⦅st ⸴ 496 ⸴ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆⦆ ·
     int64 fn_gft ↦ pe_get_u64⦅st ⸴ 352⦆ ·
     when fn_gft ≠ 0 ⟦
-        pe_set_u64⦅st ⸴ 368 ⸴ call_ptr⦅fn_gft ⸴ pe_get_u64⦅st ⸴ 296⦆ ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ & 4294967295⦆ ·
+        int64 ft ↦ call_ptr⦅fn_gft ⸴ pe_get_u64⦅st ⸴ 296⦆ ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ & 4294967295 ·
+        pe_set_u64⦅st ⸴ 368 ⸴ ft⦆ ·
+        // Confirm real console handle via GetConsoleMode (NUL is also FILE_TYPE_CHAR but fails GetConsoleMode)
+        when ft ≡ 2 ⟦
+            int64 fn_gcm ↦ pe_get_u64⦅st ⸴ 432⦆ ·
+            int64 cm_b ↦ pe_get_u64⦅st ⸴ 496⦆ ·
+            pe_set_u32⦅cm_b ⸴ 0 ⸴ 0⦆ ·
+            when fn_gcm ≠ 0 ∧ call_ptr⦅fn_gcm ⸴ pe_get_u64⦅st ⸴ 296⦆ ⸴ cm_b ⸴ 0 ⸴ 0 ⸴ 0 ⸴ 0⦆ ≠ 0 ⟦
+                pe_set_u64⦅st ⸴ 464 ⸴ 1⦆ ·
+                pe_set_u64⦅st ⸴ 472 ⸴ _d_u32⦅cm_b ⸴ 0⦆⦆ ·
+            ⟧
+        ⟧
     ⟧
     pe_set_u64⦅st ⸴ 376 ⸴ VirtualAlloc⦅0 ⸴ 512 ⸴ 12288 ⸴ 4⦆⦆ ·
 
@@ -1359,6 +1505,9 @@ process main⦅⦆ → int64 ⟦
     emit "[QDBG] Loaded symbols: fns=" · _d_emit_i64⦅pe_get_u64⦅st ⸴ 144⦆⦆ ·
     emit " lines=" · _d_emit_i64⦅pe_get_u64⦅st ⸴ 160⦆⦆ ·
     emit " vars=" · _d_emit_i64⦅pe_get_u64⦅st ⸴ 176⦆⦆ · emit "\n" ·
+    when pe_get_u64⦅st ⸴ 464⦆ ≡ 1 ⟦
+        emit "[QDBG] Console async pause enabled (FILE_TYPE_CHAR)\n" ·
+    ⟧
 
     int64 de ↦ VirtualAlloc⦅0 ⸴ 256 ⸴ 12288 ⸴ 4⦆ ·
     int64 fn_wde ↦ pe_get_u64⦅st ⸴ 248⦆ ·
@@ -1366,6 +1515,8 @@ process main⦅⦆ → int64 ⟦
     int64 fn_gle ↦ pe_get_u64⦅st ⸴ 360⦆ ·
     int64 running ↦ 1 ·
     int64 exit_code ↦ 0 ·
+    // Enable non-processed console input while target runs so Ctrl-C arrives as KEY_EVENT -> pause
+    _dbg_con_set_raw_running⦅st ⸴ 1⦆ ·
 
     cycle running ≡ 1 ⟦
         // Bounded 50ms wait allows non-blocking async pipe polling (pause/break/quit) while target runs.
@@ -1656,6 +1807,9 @@ process main⦅⦆ → int64 ⟦
 
     CloseHandle⦅pe_get_u64⦅pi ⸴ 8⦆⦆ ·
     CloseHandle⦅pe_get_u64⦅pi ⸴ 0⦆⦆ ·
+    _dbg_con_set_raw_running⦅st ⸴ 0⦆ ·
+    VirtualFree⦅pe_get_u64⦅st ⸴ 488⦆ ⸴ 0 ⸴ 32768⦆ ·
+    VirtualFree⦅pe_get_u64⦅st ⸴ 496⦆ ⸴ 0 ⸴ 32768⦆ ·
     VirtualFree⦅pe_get_u64⦅st ⸴ 376⦆ ⸴ 0 ⸴ 32768⦆ ·
     VirtualFree⦅pe_get_u64⦅st ⸴ 136⦆ ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅pe_get_u64⦅st ⸴ 152⦆ ⸴ 0 ⸴ 32768⦆ ·
     VirtualFree⦅pe_get_u64⦅st ⸴ 168⦆ ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅pe_get_u64⦅st ⸴ 184⦆ ⸴ 0 ⸴ 32768⦆ ·
