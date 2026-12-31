@@ -444,11 +444,22 @@ process qt_keygen_publisher(int64 pub, int64 is_rotate) -> int64 {
     when qt_safe_id(pub) == 0 { yield -4; }
     CreateDirectoryA(".qpk", 0);
     CreateDirectoryA(".qpk\\keys", 0);
+    int64 kpath = VirtualAlloc(0, 512, 12288, 4);
+    int64 p = _qt_cat(kpath, 0, to_i64(".qpk\\keys\\"));
+    p = _qt_cat(kpath, p, pub); _qt_cat(kpath, p, to_i64(".key"));
+    when is_rotate == 0 {
+        // Refuse silent overwrite of an existing key file even if keyring.db was removed/missing.
+        int64 hexist = CreateFileA(kpath, 0 - 2147483648, 1, 0, 3, 128, 0);
+        when hexist != (0 - 1) && hexist != 0 {
+            CloseHandle(hexist);
+            VirtualFree(kpath, 0, 32768);
+            yield -9;
+        }
+    }
     int64 pk32 = VirtualAlloc(0, 64, 12288, 4);
     int64 sk64 = VirtualAlloc(0, 128, 12288, 4);
     int64 pk_hex = VirtualAlloc(0, 128, 12288, 4);
     int64 sk_hex = VirtualAlloc(0, 256, 12288, 4);
-    int64 kpath = VirtualAlloc(0, 512, 12288, 4);
     int64 wr = VirtualAlloc(0, 16, 12288, 4);
 
     when ed25519_keygen_csprng(pk32, sk64) != 0 {
@@ -468,8 +479,6 @@ process qt_keygen_publisher(int64 pub, int64 is_rotate) -> int64 {
         yield trc;
     }
 
-    int64 p = _qt_cat(kpath, 0, to_i64(".qpk\\keys\\"));
-    p = _qt_cat(kpath, p, pub); _qt_cat(kpath, p, to_i64(".key"));
     int64 fbuf = VirtualAlloc(0, 512, 12288, 4);
     int64 fp = _qt_cat(fbuf, 0, to_i64("publisher="));
     fp = _qt_cat(fbuf, fp, pub);

@@ -279,7 +279,7 @@ process _ide_buf_reset_locked(int64 bg, int64 base_off) -> int64 {
 }
 
 process _ide_bg_init(int64 gui, int64 hwnd) -> int64 {
-    int64 bg = VirtualAlloc(0, 512, 12288, 4);
+    int64 bg = VirtualAlloc(0, 1024, 12288, 4);
     int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
     int64 hu = pe_get_u64(gui, 0);
     pe_set_u64(bg, 48, hwnd);
@@ -311,7 +311,16 @@ process _ide_bg_init(int64 gui, int64 hwnd) -> int64 {
     when fp_len <= 0 { _ide_copy_cstr(qabs, 0, "bin\\qpk.exe", 512); }
     pe_set_u64(bg, 392, qabs);                             // qpk_exe_abs
     pe_set_u64(bg, 400, VirtualAlloc(0, 256, 12288, 4));   // qpk_status_buf
+    pe_set_u64(bg, 424, VirtualAlloc(0, 256, 12288, 4));   // redact_secret
+    pe_set_u64(bg, 432, 0);                                // srv_ptr
     yield bg;
+}
+
+process _ide_zeroize(int64 ptr, int64 len) -> int64 {
+    when ptr == 0 || len <= 0 { yield 0; }
+    int64 i = 0;
+    cycle i < len { pe_set_byte(ptr, i, 0); i = i + 1; }
+    yield 0;
 }
 
 process _ide_bg_free(int64 bg) -> int64 {
@@ -319,11 +328,12 @@ process _ide_bg_free(int64 bg) -> int64 {
     int64 p = pe_get_u64(bg, 112); when p != 0 { VirtualFree(p, 0, 32768); }
     p = pe_get_u64(bg, 136); when p != 0 { VirtualFree(p, 0, 32768); }
     p = pe_get_u64(bg, 160); when p != 0 { VirtualFree(p, 0, 32768); }
-    p = pe_get_u64(bg, 192); when p != 0 { VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(bg, 192); when p != 0 { _ide_zeroize(p, 1024); VirtualFree(p, 0, 32768); }
     p = pe_get_u64(bg, 368); when p != 0 { VirtualFree(p, 0, 32768); }
     p = pe_get_u64(bg, 384); when p != 0 { VirtualFree(p, 0, 32768); }
     p = pe_get_u64(bg, 392); when p != 0 { VirtualFree(p, 0, 32768); }
     p = pe_get_u64(bg, 400); when p != 0 { VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(bg, 424); when p != 0 { _ide_zeroize(p, 256); VirtualFree(p, 0, 32768); }
     VirtualFree(bg, 0, 32768);
     yield 0;
 }
@@ -462,6 +472,7 @@ process _ide_bg_worker(int64 bg) -> int64 {
         int64 cwd_arg = pe_get_u64(bg, 384);
         when cwd_arg != 0 && pe_get_byte(cwd_arg, 0) == 0 { cwd_arg = 0; }
         proc_ok = CreateProcessA(0, cmd_buf, 0, 0, 1, 0, 0, cwd_arg, si, pi);
+        _ide_zeroize(cmd_buf, 1024); // wipe CLI args (incl. any --token) immediately after launch
         when proc_ok != 0 {
             hp = pe_get_u64(pi, 0);
             ht = pe_get_u64(pi, 8);
@@ -663,6 +674,137 @@ process _ide_qpk_is_safe_token(int64 p) -> int64 {
     yield 1;
 }
 
+process _ide_is_hex64(int64 p) -> int64 {
+    int64 i = 0;
+    cycle pe_get_byte(p, i) != 0 {
+        int64 c = pe_get_byte(p, i);
+        int64 ok = 0;
+        when (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70) { ok = 1; }
+        when ok == 0 { yield 0; }
+        i = i + 1;
+        when i > 64 { yield 0; }
+    }
+    when i != 64 { yield 0; }
+    yield 1;
+}
+
+process _ide_is_safe_url(int64 p) -> int64 {
+    when p == 0 { yield 0; }
+    int64 is_http = 0;
+    when pe_get_byte(p, 0) == 104 && pe_get_byte(p, 1) == 116 && pe_get_byte(p, 2) == 116 && pe_get_byte(p, 3) == 112 {
+        when pe_get_byte(p, 4) == 58 && pe_get_byte(p, 5) == 47 && pe_get_byte(p, 6) == 47 { is_http = 1; }
+        when pe_get_byte(p, 4) == 115 && pe_get_byte(p, 5) == 58 && pe_get_byte(p, 6) == 47 && pe_get_byte(p, 7) == 47 { is_http = 1; }
+    }
+    when is_http == 0 { yield 0; }
+    int64 i = 0;
+    cycle pe_get_byte(p, i) != 0 {
+        int64 c = pe_get_byte(p, i);
+        when c <= 32 || c == 34 || c == 92 || c >= 127 { yield 0; }
+        i = i + 1;
+        when i > 240 { yield 0; }
+    }
+    when i < 8 { yield 0; }
+    yield 1;
+}
+
+process _ide_is_safe_secret(int64 p) -> int64 {
+    int64 i = 0;
+    cycle pe_get_byte(p, i) != 0 {
+        int64 c = pe_get_byte(p, i);
+        when c < 32 || c == 34 || c >= 127 { yield 0; }
+        i = i + 1;
+        when i > 200 { yield 0; }
+    }
+    yield 1;
+}
+
+process _ide_parse_port_strict(int64 p) -> int64 {
+    when p == 0 || pe_get_byte(p, 0) == 0 { yield 18900; }
+    int64 v = 0;
+    int64 i = 0;
+    cycle pe_get_byte(p, i) != 0 {
+        int64 c = pe_get_byte(p, i);
+        when c < 48 || c > 57 { yield 0 - 1; }
+        v = (v * 10) + (c - 48);
+        when v > 65535 { yield 0 - 1; }
+        i = i + 1;
+        when i > 5 { yield 0 - 1; }
+    }
+    yield v;
+}
+
+process _ide_match_at(int64 buf, int64 pos, int64 len, int64 needle, int64 nlen) -> int64 {
+    when nlen <= 0 || (pos + nlen) > len { yield 0; }
+    int64 j = 0;
+    cycle j < nlen {
+        when pe_get_byte(buf, pos + j) != pe_get_byte(needle, j) { yield 0; }
+        j = j + 1;
+    }
+    yield 1;
+}
+
+// Copy src[start..end) into snap[sp..] with LF->CRLF normalization AND secret redaction:
+// redacts exact user token (if non-empty), "--token <val>", and "seckey=<val>".
+process _ide_redact_append(int64 src, int64 start, int64 end, int64 snap, int64 sp_in, int64 snap_cap, int64 secret_opt) -> int64 {
+    int64 sp = sp_in;
+    int64 sec_len = _ide_cstr_len(secret_opt);
+    int64 tok_flag = to_i64("--token ");
+    int64 sk_key = to_i64("seckey=");
+    int64 i = start;
+    cycle i < end && sp < (snap_cap - 512) {
+        int64 handled = 0;
+        when sec_len > 0 && _ide_match_at(src, i, end, secret_opt, sec_len) == 1 {
+            sp = _ide_copy_cstr(snap, sp, "[REDACTED]", snap_cap);
+            i = i + sec_len;
+            handled = 1;
+        }
+        when handled == 0 && _ide_match_at(src, i, end, tok_flag, 8) == 1 {
+            sp = _ide_copy_cstr(snap, sp, "--token [REDACTED]", snap_cap);
+            i = i + 8;
+            when i < end && pe_get_byte(src, i) == 34 {
+                i = i + 1;
+                cycle i < end && pe_get_byte(src, i) != 34 { i = i + 1; }
+                when i < end { i = i + 1; }
+            } otherwise {
+                cycle i < end && pe_get_byte(src, i) > 32 { i = i + 1; }
+            }
+            handled = 1;
+        }
+        when handled == 0 && _ide_match_at(src, i, end, sk_key, 7) == 1 {
+            sp = _ide_copy_cstr(snap, sp, "seckey=[REDACTED]", snap_cap);
+            i = i + 7;
+            cycle i < end && pe_get_byte(src, i) > 32 && pe_get_byte(src, i) != 41 && pe_get_byte(src, i) != 34 && pe_get_byte(src, i) != 39 {
+                i = i + 1;
+            }
+            handled = 1;
+        }
+        when handled == 0 {
+            int64 b = pe_get_byte(src, i);
+            when b == 10 {
+                when i == start || pe_get_byte(src, i - 1) != 13 {
+                    pe_set_byte(snap, sp, 13);
+                    sp = sp + 1;
+                }
+            }
+            when b == 0 { b = 32; }
+            pe_set_byte(snap, sp, b);
+            sp = sp + 1;
+            i = i + 1;
+        }
+    }
+    pe_set_byte(snap, sp, 0);
+    yield sp;
+}
+
+process _ide_qpk_confirm(int64 gui, int64 hwnd, text title, text body) -> int64 {
+    int64 fn_mb = pe_get_u64(gui, 112);
+    when fn_mb == 0 { yield 0; }
+    // MB_YESNO (4) | MB_ICONWARNING (48) | MB_DEFBUTTON2 (256) = 308 -> default is NO!
+    int64 ans = call_ptr(fn_mb, hwnd, to_i64(body), to_i64(title), 308, 0, 0, 0, 0);
+    when ans == 6 { yield 1; } // IDYES
+    yield 0;
+}
+
 process _ide_qpk_set_status(int64 gui, int64 hwnd, int64 bg, text state_txt, int64 rc_opt, int64 has_rc) -> int64 {
     int64 sb = pe_get_u64(bg, 400);
     int64 p = _ide_copy_cstr(sb, 0, "QPK: ", 256);
@@ -674,6 +816,32 @@ process _ide_qpk_set_status(int64 gui, int64 hwnd, int64 bg, text state_txt, int
     }
     gui_set_item_cstr(gui, hwnd, 444, sb);
     yield p;
+}
+
+process _ide_qpk_run_cmd(int64 gui, int64 hwnd, int64 bg, int64 cmd_id, int64 cmd_b, int64 secret_opt) -> int64 {
+    int64 cwd_b = VirtualAlloc(0, 512, 12288, 4);
+    gui_get_item_text(gui, hwnd, 430, cwd_b, 500);
+    int64 sdst = pe_get_u64(bg, 424);
+    _ide_zeroize(sdst, 256);
+    when secret_opt != 0 && pe_get_byte(secret_opt, 0) != 0 {
+        int64 sl = _ide_cstr_len(secret_opt);
+        when sl > 250 { sl = 250; }
+        _ide_copy_bytes(sdst, 0, secret_opt, sl);
+        pe_set_byte(sdst, sl, 0);
+    }
+    pe_set_u64(bg, 408, cmd_id);
+    int64 jid = _ide_bg_start_cwd(bg, 4, cmd_b, cwd_b);
+    _ide_zeroize(cmd_b, 1024);
+    VirtualFree(cwd_b, 0, 32768);
+    when jid == 0 {
+        _ide_zeroize(sdst, 256);
+        gui_set_item_text(gui, hwnd, 405, "QPK: busy (job/debug running; click Stop first)");
+        _ide_qpk_set_status(gui, hwnd, bg, "busy", 0, 0);
+        yield 0;
+    }
+    gui_progress_set(gui, hwnd, 411, 30);
+    _ide_qpk_set_status(gui, hwnd, bg, "running...", 0, 0);
+    yield jid;
 }
 
 process _ide_qpk_run(int64 gui, int64 hwnd, int64 bg, int64 cmd_id, text sub_args, int64 arg1_opt, int64 arg2_opt, int64 need_name1, int64 need_tok2) -> int64 {
@@ -691,8 +859,6 @@ process _ide_qpk_run(int64 gui, int64 hwnd, int64 bg, int64 cmd_id, text sub_arg
             yield 0;
         }
     }
-    int64 cwd_b = VirtualAlloc(0, 512, 12288, 4);
-    gui_get_item_text(gui, hwnd, 430, cwd_b, 500);
     int64 cmd_b = VirtualAlloc(0, 1024, 12288, 4);
     int64 qexe = pe_get_u64(bg, 392);
     int64 cp = _ide_copy_cstr(cmd_b, 0, "\"", 1024);
@@ -708,19 +874,478 @@ process _ide_qpk_run(int64 gui, int64 hwnd, int64 bg, int64 cmd_id, text sub_arg
         cp = _ide_copy_bytes(cmd_b, cp, arg2_opt, _ide_cstr_len(arg2_opt));
     }
     pe_set_byte(cmd_b, cp, 0);
-
-    pe_set_u64(bg, 408, cmd_id);
-    int64 jid = _ide_bg_start_cwd(bg, 4, cmd_b, cwd_b);
+    int64 jid = _ide_qpk_run_cmd(gui, hwnd, bg, cmd_id, cmd_b, 0);
     VirtualFree(cmd_b, 0, 32768);
-    VirtualFree(cwd_b, 0, 32768);
-    when jid == 0 {
-        gui_set_item_text(gui, hwnd, 405, "QPK: busy (job/debug running; click Stop first)");
-        _ide_qpk_set_status(gui, hwnd, bg, "busy", 0, 0);
+    yield jid;
+}
+
+// ============================================================================
+// ECO-03 Dedicated Non-Blocking Registry Server Worker (IdeSrvState)
+//   WM_SRV_OUTPUT = 32773 (WM_APP + 5)
+//   WM_SRV_DONE   = 32774 (WM_APP + 6)
+// Polls --ready-file written by tools/qpk_remote.ydv ONLY after bind()+listen().
+// Prevents duplicate server instances; cleanly terminates child & frees handles.
+// ============================================================================
+
+process _ide_srv_init(int64 gui, int64 hwnd, int64 bg) -> int64 {
+    int64 srv = VirtualAlloc(0, 512, 12288, 4);
+    int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+    int64 hu = pe_get_u64(gui, 0);
+    pe_set_u64(srv, 40, hwnd);
+    pe_set_u64(srv, 56, 0 - 1);
+    pe_set_u64(srv, 136, VirtualAlloc(0, 1024, 12288, 4));
+    pe_set_u64(srv, 144, VirtualAlloc(0, 512, 12288, 4));
+    pe_set_u64(srv, 152, VirtualAlloc(0, 512, 12288, 4));
+    pe_set_u64(srv, 160, VirtualAlloc(0, 65536, 12288, 4));
+    pe_set_u64(srv, 176, GetProcAddress(hk, to_i64("CreatePipe")));
+    pe_set_u64(srv, 184, GetProcAddress(hk, to_i64("SetHandleInformation")));
+    pe_set_u64(srv, 192, GetProcAddress(hk, to_i64("PeekNamedPipe")));
+    pe_set_u64(srv, 200, GetProcAddress(hk, to_i64("GetLastError")));
+    pe_set_u64(srv, 208, GetProcAddress(hu, to_i64("PostMessageA")));
+    pe_set_u64(srv, 216, VirtualAlloc(0, 256, 12288, 4));
+    pe_set_u64(srv, 224, VirtualAlloc(0, 256, 12288, 4));
+    pe_set_u64(srv, 248, pe_get_u64(bg, 392)); // shared qpk_exe_abs
+    pe_set_u64(srv, 264, VirtualAlloc(0, 65536, 12288, 4));
+    pe_set_u64(bg, 432, srv);
+    yield srv;
+}
+
+process _ide_srv_free(int64 srv) -> int64 {
+    when srv == 0 { yield 0; }
+    int64 p = pe_get_u64(srv, 136); when p != 0 { _ide_zeroize(p, 1024); VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(srv, 144); when p != 0 { VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(srv, 152); when p != 0 { VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(srv, 160); when p != 0 { VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(srv, 216); when p != 0 { VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(srv, 224); when p != 0 { _ide_zeroize(p, 256); VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(srv, 264); when p != 0 { VirtualFree(p, 0, 32768); }
+    VirtualFree(srv, 0, 32768);
+    yield 0;
+}
+
+process _ide_srv_close_handle(int64 srv, int64 h) -> int64 {
+    when h != 0 && h != (0 - 1) {
+        CloseHandle(h);
+        atomic_add64(srv + 120, 1);
+    }
+    yield 0;
+}
+
+process _ide_srv_log_append(int64 srv, int64 src, int64 n) -> int64 {
+    when n <= 0 { yield 0; }
+    _ide_lock(srv);
+    int64 lp = pe_get_u64(srv, 160);
+    int64 ll = pe_get_u64(srv, 168);
+    int64 take = n;
+    when ll + take >= 65000 { take = 65000 - ll; }
+    when take > 0 {
+        _ide_copy_bytes(lp, ll, src, take);
+        ll = ll + take;
+        pe_set_byte(lp, ll, 0);
+        pe_set_u64(srv, 168, ll);
+    }
+    _ide_unlock(srv);
+    yield take;
+}
+
+process _ide_srv_drain_pipe(int64 srv, int64 hpipe, int64 tmp, int64 avail_box, int64 rd_box) -> int64 {
+    int64 fn_pk = pe_get_u64(srv, 192);
+    pe_set_u64(avail_box, 0, 0);
+    when call_ptr(fn_pk, hpipe, 0, 0, 0, avail_box, 0, 0, 0) == 0 { yield 0 - 1; }
+    int64 avail = pe_get_u64(avail_box, 0) & 4294967295;
+    when avail == 0 { yield 0; }
+    int64 want = avail;
+    when want > 4096 { want = 4096; }
+    pe_set_u64(rd_box, 0, 0);
+    int64 rok = ReadFile(hpipe, tmp, want, rd_box, 0);
+    int64 got = pe_get_u64(rd_box, 0) & 4294967295;
+    when rok == 0 || got == 0 { yield 0 - 1; }
+    _ide_srv_log_append(srv, tmp, got);
+    yield got;
+}
+
+process _ide_srv_post_out(int64 srv, int64 sid) -> int64 {
+    when atomic_cas64(srv + 256, 0, 1) == 0 {
+        int64 fn_pm = pe_get_u64(srv, 208);
+        int64 hwnd = pe_get_u64(srv, 40);
+        when fn_pm != 0 && hwnd != 0 {
+            when call_ptr(fn_pm, hwnd, 32773, sid, 0, 0, 0, 0, 0) == 0 {
+                atomic_cas64(srv + 256, 1, 0);
+            }
+        }
+    }
+    yield 0;
+}
+
+process _ide_srv_delete_file(int64 path) -> int64 {
+    when path == 0 || pe_get_byte(path, 0) == 0 { yield 0; }
+    int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+    int64 fn_df = GetProcAddress(hk, to_i64("DeleteFileA"));
+    when fn_df != 0 { call_ptr(fn_df, path, 0, 0, 0, 0, 0, 0, 0); }
+    yield 0;
+}
+
+process _ide_srv_update_status(int64 gui, int64 hwnd, int64 srv) -> int64 {
+    int64 sb = pe_get_u64(srv, 216);
+    int64 sp = 0;
+    int64 running = atomic_add64(srv + 8, 0);
+    when running != 0 {
+        when pe_get_u64(srv, 24) != 0 {
+            sp = _ide_copy_cstr(sb, sp, "QPK Server: running http://127.0.0.1:", 256);
+            sp = _ide_cat_i64(sb, sp, pe_get_u64(srv, 80), 256);
+        } otherwise {
+            sp = _ide_copy_cstr(sb, sp, "QPK Server: starting...", 256);
+        }
+    } otherwise {
+        when pe_get_u64(srv, 64) != 0 {
+            sp = _ide_copy_cstr(sb, sp, "QPK Server: stopped", 256);
+        } otherwise {
+            when pe_get_u64(srv, 128) != 0 {
+                sp = _ide_copy_cstr(sb, sp, "QPK Server: exited unexpectedly (rc=", 256);
+                sp = _ide_cat_i64(sb, sp, pe_get_u64(srv, 56), 256);
+                sp = _ide_copy_cstr(sb, sp, ")", 256);
+            } otherwise {
+                when pe_get_u64(srv, 72) != 0 {
+                    sp = _ide_copy_cstr(sb, sp, "QPK Server: failed (err=", 256);
+                    sp = _ide_cat_i64(sb, sp, pe_get_u64(srv, 72), 256);
+                    sp = _ide_copy_cstr(sb, sp, ")", 256);
+                } otherwise {
+                    when pe_get_u64(srv, 240) > 0 && pe_get_u64(srv, 56) != 0 {
+                        sp = _ide_copy_cstr(sb, sp, "QPK Server: failed (rc=", 256);
+                        sp = _ide_cat_i64(sb, sp, pe_get_u64(srv, 56), 256);
+                        sp = _ide_copy_cstr(sb, sp, ")", 256);
+                    } otherwise {
+                        sp = _ide_copy_cstr(sb, sp, "QPK Server: stopped", 256);
+                    }
+                }
+            }
+        }
+    }
+    pe_set_byte(sb, sp, 0);
+    gui_set_item_cstr(gui, hwnd, 465, sb);
+    yield sp;
+}
+
+process _ide_srv_render_output(int64 gui, int64 hwnd, int64 srv) -> int64 {
+    int64 snap = pe_get_u64(srv, 264);
+    int64 sp = 0;
+    _ide_lock(srv);
+    atomic_cas64(srv + 256, 1, 0);
+    int64 lp = pe_get_u64(srv, 160);
+    int64 ll = pe_get_u64(srv, 168);
+    sp = _ide_copy_cstr(snap, sp, "[QPK Server] ", 65536);
+    int64 sb = pe_get_u64(srv, 216);
+    sp = _ide_copy_bytes(snap, sp, sb, _ide_cstr_len(sb));
+    when ll > 0 {
+        sp = _ide_copy_cstr(snap, sp, "\r\n", 65536);
+        sp = _ide_redact_append(lp, 0, ll, snap, sp, 65536, pe_get_u64(srv, 224));
+    }
+    _ide_unlock(srv);
+    pe_set_byte(snap, sp, 0);
+    gui_set_item_cstr(gui, hwnd, 405, snap);
+    yield sp;
+}
+
+process _ide_srv_worker(int64 srv) -> int64 {
+    int64 sid = pe_get_u64(srv, 32);
+    int64 hwnd = pe_get_u64(srv, 40);
+    int64 cmd_buf = pe_get_u64(srv, 136);
+    int64 cwd_arg = pe_get_u64(srv, 144);
+    int64 rf_path = pe_get_u64(srv, 152);
+    int64 fn_cp = pe_get_u64(srv, 176);
+    int64 fn_shi = pe_get_u64(srv, 184);
+    int64 fn_gle = pe_get_u64(srv, 200);
+    int64 fn_pm = pe_get_u64(srv, 208);
+
+    _ide_srv_delete_file(rf_path);
+
+    int64 sa = VirtualAlloc(0, 32, 12288, 4);
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 64, 12288, 4);
+    int64 hp_out = VirtualAlloc(0, 32, 12288, 4);
+    int64 hp_err = VirtualAlloc(0, 32, 12288, 4);
+    int64 tmp = VirtualAlloc(0, 4096, 12288, 4);
+    int64 avail_box = VirtualAlloc(0, 16, 12288, 4);
+    int64 rd_box = VirtualAlloc(0, 16, 12288, 4);
+    int64 ec_box = VirtualAlloc(0, 16, 12288, 4);
+    int64 rb = VirtualAlloc(0, 64, 12288, 4);
+
+    pe_set_u32(sa, 0, 24);
+    pe_set_u64(sa, 8, 0);
+    pe_set_u32(sa, 16, 1);
+
+    int64 h_out_r = 0; int64 h_out_w = 0;
+    int64 h_err_r = 0; int64 h_err_w = 0;
+    int64 hp = 0; int64 ht = 0;
+    int64 final_rc = 0 - 1;
+    int64 launch_err = 0;
+
+    int64 ok1 = call_ptr(fn_cp, hp_out, hp_out + 8, sa, 0, 0, 0, 0, 0);
+    when ok1 != 0 {
+        h_out_r = pe_get_u64(hp_out, 0); h_out_w = pe_get_u64(hp_out, 8);
+        atomic_add64(srv + 112, 2);
+        call_ptr(fn_shi, h_out_r, 1, 0, 0, 0, 0, 0, 0);
+    } otherwise { launch_err = call_ptr(fn_gle, 0, 0, 0, 0, 0, 0, 0, 0) & 4294967295; }
+
+    int64 ok2 = 0;
+    when ok1 != 0 {
+        ok2 = call_ptr(fn_cp, hp_err, hp_err + 8, sa, 0, 0, 0, 0, 0);
+        when ok2 != 0 {
+            h_err_r = pe_get_u64(hp_err, 0); h_err_w = pe_get_u64(hp_err, 8);
+            atomic_add64(srv + 112, 2);
+            call_ptr(fn_shi, h_err_r, 1, 0, 0, 0, 0, 0, 0);
+        } otherwise { launch_err = call_ptr(fn_gle, 0, 0, 0, 0, 0, 0, 0, 0) & 4294967295; }
+    }
+
+    int64 proc_ok = 0;
+    when ok1 != 0 && ok2 != 0 {
+        pe_set_u32(si, 0, 104);
+        pe_set_u32(si, 60, 256);
+        pe_set_u64(si, 80, 0);
+        pe_set_u64(si, 88, h_out_w);
+        pe_set_u64(si, 96, h_err_w);
+        int64 cwd_p = cwd_arg;
+        when cwd_p != 0 && pe_get_byte(cwd_p, 0) == 0 { cwd_p = 0; }
+        proc_ok = CreateProcessA(0, cmd_buf, 0, 0, 1, 0, 0, cwd_p, si, pi);
+        _ide_zeroize(cmd_buf, 1024); // wipe any --token immediately after launch
+        when proc_ok != 0 {
+            hp = pe_get_u64(pi, 0);
+            ht = pe_get_u64(pi, 8);
+            pe_set_u64(srv, 104, pe_get_u64(pi, 16) & 4294967295);
+            atomic_add64(srv + 112, 2);
+        } otherwise {
+            launch_err = call_ptr(fn_gle, 0, 0, 0, 0, 0, 0, 0, 0) & 4294967295;
+        }
+    }
+
+    _ide_srv_close_handle(srv, h_out_w); h_out_w = 0;
+    _ide_srv_close_handle(srv, h_err_w); h_err_w = 0;
+
+    when proc_ok != 0 {
+        int64 out_open = 1; int64 err_open = 1;
+        int64 proc_done = 0; int64 terminated = 0;
+        int64 post_exit_tick = 0;
+        cycle (out_open != 0) || (err_open != 0) || (proc_done == 0) {
+            int64 got_any = 0;
+            when out_open != 0 {
+                int64 n1 = _ide_srv_drain_pipe(srv, h_out_r, tmp, avail_box, rd_box);
+                when n1 < 0 { _ide_srv_close_handle(srv, h_out_r); h_out_r = 0; out_open = 0; }
+                otherwise { when n1 > 0 { got_any = 1; } }
+            }
+            when err_open != 0 {
+                int64 n2 = _ide_srv_drain_pipe(srv, h_err_r, tmp, avail_box, rd_box);
+                when n2 < 0 { _ide_srv_close_handle(srv, h_err_r); h_err_r = 0; err_open = 0; }
+                otherwise { when n2 > 0 { got_any = 1; } }
+            }
+            when pe_get_u64(srv, 24) == 0 && proc_done == 0 {
+                int64 hr = CreateFileA(rf_path, 0 - 2147483648, 1, 0, 3, 128, 0);
+                when hr != (0 - 1) && hr != 0 {
+                    pe_set_u64(rd_box, 0, 0);
+                    ReadFile(hr, rb, 32, rd_box, 0);
+                    CloseHandle(hr);
+                    int64 rg = pe_get_u64(rd_box, 0) & 4294967295;
+                    when rg > 0 {
+                        pe_set_byte(rb, rg, 0);
+                        int64 bp = _ide_parse_i64(rb);
+                        when bp > 0 && bp <= 65535 {
+                            pe_set_u64(srv, 80, bp);
+                            pe_set_u64(srv, 24, 1);
+                            pe_set_u64(srv, 232, 1);
+                            _ide_srv_post_out(srv, sid);
+                        }
+                    }
+                }
+            }
+            when proc_done == 0 {
+                when atomic_add64(srv + 16, 0) != 0 && terminated == 0 {
+                    pe_set_u64(srv, 64, 1);
+                    TerminateProcess(hp, 0);
+                    terminated = 1;
+                }
+                when WaitForSingleObject(hp, 0) == 0 {
+                    proc_done = 1;
+                    post_exit_tick = GetTickCount64();
+                }
+            }
+            when got_any > 0 { _ide_srv_post_out(srv, sid); }
+            otherwise {
+                when proc_done == 0 { WaitForSingleObject(hp, 25); }
+                otherwise {
+                    when (GetTickCount64() - post_exit_tick) > 250 {
+                        when out_open != 0 { _ide_srv_close_handle(srv, h_out_r); h_out_r = 0; out_open = 0; }
+                        when err_open != 0 { _ide_srv_close_handle(srv, h_err_r); h_err_r = 0; err_open = 0; }
+                    } otherwise { Sleep(2); }
+                }
+            }
+        }
+        pe_set_u64(ec_box, 0, 0);
+        GetExitCodeProcess(hp, ec_box);
+        final_rc = pe_get_u64(ec_box, 0) & 4294967295;
+        _ide_srv_close_handle(srv, ht); ht = 0;
+        _ide_srv_close_handle(srv, hp); hp = 0;
+        when pe_get_u64(srv, 64) == 0 && pe_get_u64(srv, 232) != 0 {
+            pe_set_u64(srv, 128, 1); // exited unexpectedly after reaching ready state!
+        }
+    }
+
+    _ide_srv_close_handle(srv, h_out_r);
+    _ide_srv_close_handle(srv, h_err_r);
+    _ide_srv_delete_file(rf_path);
+    pe_set_u64(srv, 24, 0);
+    pe_set_u64(srv, 56, final_rc);
+    pe_set_u64(srv, 72, launch_err);
+    pe_set_u64(srv, 104, 0);
+
+    VirtualFree(rb, 0, 32768);
+    VirtualFree(ec_box, 0, 32768); VirtualFree(rd_box, 0, 32768);
+    VirtualFree(avail_box, 0, 32768); VirtualFree(tmp, 0, 32768);
+    VirtualFree(hp_err, 0, 32768); VirtualFree(hp_out, 0, 32768);
+    VirtualFree(pi, 0, 32768); VirtualFree(si, 0, 32768); VirtualFree(sa, 0, 32768);
+
+    when fn_pm != 0 && hwnd != 0 {
+        call_ptr(fn_pm, hwnd, 32774, sid, final_rc, 0, 0, 0, 0);
+    }
+    yield 0;
+}
+
+process _ide_srv_start(int64 gui, int64 hwnd, int64 srv, int64 port, int64 tok_opt, int64 cwd_opt) -> int64 {
+    when atomic_cas64(srv + 8, 0, 1) != 0 {
+        atomic_add64(srv + 96, 1); // dup_rejects
+        gui_set_item_text(gui, hwnd, 405, "[QPK Server] ERROR: server already running (click StSrv first)");
         yield 0;
     }
-    gui_progress_set(gui, hwnd, 411, 30);
-    _ide_qpk_set_status(gui, hwnd, bg, "running...", 0, 0);
-    yield jid;
+    int64 sid = pe_get_u64(srv, 32) + 1;
+    pe_set_u64(srv, 32, sid);
+    pe_set_u64(srv, 16, 0);
+    pe_set_u64(srv, 24, 0);
+    pe_set_u64(srv, 56, 0 - 1);
+    pe_set_u64(srv, 64, 0);
+    pe_set_u64(srv, 72, 0);
+    pe_set_u64(srv, 80, 0);
+    pe_set_u64(srv, 88, port);
+    pe_set_u64(srv, 104, 0);
+    pe_set_u64(srv, 128, 0);
+    pe_set_u64(srv, 232, 0);
+    pe_set_u64(srv, 256, 0);
+    _ide_lock(srv);
+    pe_set_u64(srv, 168, 0);
+    pe_set_byte(pe_get_u64(srv, 160), 0, 0);
+    _ide_unlock(srv);
+
+    int64 sdst = pe_get_u64(srv, 224);
+    _ide_zeroize(sdst, 256);
+    int64 has_tok = 0;
+    when tok_opt != 0 && pe_get_byte(tok_opt, 0) != 0 {
+        int64 tl = _ide_cstr_len(tok_opt);
+        when tl > 250 { tl = 250; }
+        _ide_copy_bytes(sdst, 0, tok_opt, tl);
+        pe_set_byte(sdst, tl, 0);
+        has_tok = 1;
+    }
+
+    int64 cwd_dst = pe_get_u64(srv, 144);
+    pe_set_byte(cwd_dst, 0, 0);
+    when cwd_opt != 0 && pe_get_byte(cwd_opt, 0) != 0 {
+        int64 cl = _ide_cstr_len(cwd_opt);
+        when cl > 508 { cl = 508; }
+        _ide_copy_bytes(cwd_dst, 0, cwd_opt, cl);
+        pe_set_byte(cwd_dst, cl, 0);
+    }
+
+    int64 rf_rel = VirtualAlloc(0, 128, 12288, 4);
+    int64 rp = _ide_copy_cstr(rf_rel, 0, "bin\\_qpk_srv_", 128);
+    rp = _ide_cat_i64(rf_rel, rp, GetTickCount64(), 128);
+    rp = _ide_copy_cstr(rf_rel, rp, "_", 128);
+    rp = _ide_cat_i64(rf_rel, rp, sid, 128);
+    _ide_copy_cstr(rf_rel, rp, ".ready", 128);
+    int64 rf = pe_get_u64(srv, 152);
+    int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+    int64 fn_gfp = GetProcAddress(hk, to_i64("GetFullPathNameA"));
+    int64 fl = 0;
+    when fn_gfp != 0 { fl = call_ptr(fn_gfp, rf_rel, 500, rf, 0, 0, 0, 0, 0); }
+    when fl <= 0 { _ide_copy_bytes(rf, 0, rf_rel, _ide_cstr_len(rf_rel) + 1); }
+    VirtualFree(rf_rel, 0, 32768);
+
+    int64 cmd = pe_get_u64(srv, 136);
+    int64 qexe = pe_get_u64(srv, 248);
+    int64 cp = _ide_copy_cstr(cmd, 0, "\"", 1024);
+    cp = _ide_copy_bytes(cmd, cp, qexe, _ide_cstr_len(qexe));
+    cp = _ide_copy_cstr(cmd, cp, "\" serve --port ", 1024);
+    cp = _ide_cat_i64(cmd, cp, port, 1024);
+    cp = _ide_copy_cstr(cmd, cp, " --ready-file \"", 1024);
+    cp = _ide_copy_bytes(cmd, cp, rf, _ide_cstr_len(rf));
+    cp = _ide_copy_cstr(cmd, cp, "\"", 1024);
+    when has_tok != 0 {
+        cp = _ide_copy_cstr(cmd, cp, " --token \"", 1024);
+        cp = _ide_copy_bytes(cmd, cp, sdst, _ide_cstr_len(sdst));
+        cp = _ide_copy_cstr(cmd, cp, "\"", 1024);
+    }
+    pe_set_byte(cmd, cp, 0);
+
+    int64 ht = CreateThread(0, 0, fn_addr(_ide_srv_worker), srv, 0, 0);
+    when ht == 0 {
+        _ide_zeroize(cmd, 1024);
+        _ide_zeroize(sdst, 256);
+        pe_set_u64(srv, 72, 8);
+        atomic_cas64(srv + 8, 1, 0);
+        yield 0;
+    }
+    atomic_add64(srv + 112, 1);
+    pe_set_u64(srv, 48, ht);
+    _ide_srv_update_status(gui, hwnd, srv);
+    gui_set_item_text(gui, hwnd, 405, "[QPK Server] starting...");
+    yield sid;
+}
+
+process _ide_srv_stop(int64 srv) -> int64 {
+    when atomic_add64(srv + 8, 0) == 0 { yield 0; }
+    atomic_cas64(srv + 16, 0, 1);
+    yield 1;
+}
+
+process _ide_srv_join_done(int64 srv) -> int64 {
+    int64 ht = pe_get_u64(srv, 48);
+    when ht != 0 {
+        WaitForSingleObject(ht, 5000);
+        _ide_srv_close_handle(srv, ht);
+        pe_set_u64(srv, 48, 0);
+    }
+    pe_set_u64(srv, 240, pe_get_u64(srv, 240) + 1);
+    atomic_cas64(srv + 8, 1, 0);
+    yield 0;
+}
+
+process _ide_srv_shutdown(int64 srv) -> int64 {
+    when srv == 0 { yield 0; }
+    when atomic_add64(srv + 8, 0) != 0 {
+        atomic_cas64(srv + 16, 0, 1);
+        int64 ht = pe_get_u64(srv, 48);
+        when ht != 0 {
+            WaitForSingleObject(ht, 5000);
+            _ide_srv_close_handle(srv, ht);
+            pe_set_u64(srv, 48, 0);
+        }
+        atomic_cas64(srv + 8, 1, 0);
+    }
+    _ide_srv_delete_file(pe_get_u64(srv, 152));
+    _ide_zeroize(pe_get_u64(srv, 224), 256);
+    yield 0;
+}
+
+process _ide_emit_srv_summary(int64 srv) -> int64 {
+    emit "IDE_SRV_RESULT id="; emit pe_get_u64(srv, 32);
+    emit " port="; emit pe_get_u64(srv, 80);
+    emit " was_ready="; emit pe_get_u64(srv, 232);
+    emit " rc="; emit pe_get_u64(srv, 56);
+    emit " cancelled="; emit pe_get_u64(srv, 64);
+    emit " unexpected="; emit pe_get_u64(srv, 128);
+    emit " launch_err="; emit pe_get_u64(srv, 72);
+    emit " dup_rejects="; emit pe_get_u64(srv, 96);
+    emit " h_open="; emit pe_get_u64(srv, 112);
+    emit " h_close="; emit pe_get_u64(srv, 120);
+    emit " runs_done="; emit pe_get_u64(srv, 240);
+    emit "\n";
+    yield 0;
 }
 
 process _ide_emit_qpk_summary(int64 bg) -> int64 {
@@ -752,6 +1377,7 @@ process _ide_bg_join_done(int64 bg) -> int64 {
         _ide_bg_close_handle(bg, ht);
         pe_set_u64(bg, 56, 0);
     }
+    _ide_zeroize(pe_get_u64(bg, 424), 256);
     pe_set_u64(bg, 344, pe_get_u64(bg, 344) + 1);
     atomic_cas64(bg + 8, 1, 0);
     yield 0;
@@ -768,6 +1394,7 @@ process _ide_bg_shutdown(int64 bg) -> int64 {
         }
         atomic_cas64(bg + 8, 1, 0);
     }
+    _ide_zeroize(pe_get_u64(bg, 424), 256);
     yield 0;
 }
 
@@ -1660,19 +2287,7 @@ process _ide_render_output(int64 gui, int64 hwnd, int64 bg, int64 footer_opt) ->
         sp = _ide_copy_cstr(snap, sp, " earlier bytes in full capture ...]\r\n", snap_cap);
     }
     int64 i = start;
-    cycle i < ll && sp < (snap_cap - 512) {
-        int64 b = pe_get_byte(lp, i);
-        when b == 10 {
-            when i == start || pe_get_byte(lp, i - 1) != 13 {
-                pe_set_byte(snap, sp, 13);
-                sp = sp + 1;
-            }
-        }
-        when b == 0 { b = 32; } // avoid early NUL termination in EDIT control
-        pe_set_byte(snap, sp, b);
-        sp = sp + 1;
-        i = i + 1;
-    }
+    sp = _ide_redact_append(lp, i, ll, snap, sp, snap_cap, pe_get_u64(bg, 424));
     _ide_unlock(bg);
 
     when footer_opt != 0 {
@@ -1839,7 +2454,7 @@ process main() -> int64 {
     gui_set_user_data(gui, gui);
     gui_on_click(gui, 406, fn_addr(_ide_on_close));
 
-    int64 form = gui_form_new("Qadav Desktop IDE v1.2 (Pure .ydv)", 60, 40, 460, 344);
+    int64 form = gui_form_new("Qadav Desktop IDE v1.2 (Pure .ydv)", 60, 40, 460, 406);
     gui_add_label(form, 401, 12, 8, 430, 14, "Qadav IDE - Explorer | Editor | Build, Run, Debug & QPK");
     gui_add_listbox(form, 410, 12, 26, 118, 120);
     gui_add_multiline_edit(form, 402, 136, 26, 310, 96, "process main() -> int64 { emit \"IDE_OK\"; yield 42; }");
@@ -1874,8 +2489,24 @@ process main() -> int64 {
     gui_add_button(form, 442, 322, 213, 38, 18, "Init");
     gui_add_button(form, 443, 364, 213, 40, 18, "Refr");
     gui_add_label(form, 444, 12, 234, 434, 14, "QPK: idle | last=-");
-    gui_add_progressbar(form, 411, 12, 252, 434, 10);
-    gui_add_multiline_edit(form, 405, 12, 266, 434, 70, "Output: ready");
+    gui_add_textbox(form, 450, 12, 252, 82, 18, "");
+    gui_add_textbox(form, 451, 98, 252, 152, 18, "");
+    _gui_add_ctrl(form, 129, 8454304, 452, 254, 252, 102, 18, "");
+    gui_add_combobox(form, 453, 360, 252, 86, 80);
+    gui_add_button(form, 454, 12, 273, 46, 18, "Keygen");
+    gui_add_button(form, 455, 60, 273, 32, 18, "Key");
+    gui_add_button(form, 456, 94, 273, 34, 18, "Sign");
+    gui_add_button(form, 457, 130, 273, 32, 18, "Pub");
+    gui_add_button(form, 458, 164, 273, 36, 18, "Lock");
+    gui_add_button(form, 459, 202, 273, 42, 18, "Rollbk");
+    gui_add_button(form, 460, 246, 273, 40, 18, "Recov");
+    gui_add_button(form, 461, 288, 273, 38, 18, "Clean");
+    gui_add_button(form, 462, 328, 273, 42, 18, "CachCl");
+    gui_add_button(form, 463, 372, 273, 38, 18, "Serve");
+    gui_add_button(form, 464, 412, 273, 34, 18, "StSrv");
+    gui_add_label(form, 465, 12, 294, 434, 14, "QPK Server: stopped");
+    gui_add_progressbar(form, 411, 12, 312, 434, 10);
+    gui_add_multiline_edit(form, 405, 12, 326, 434, 72, "Output: ready");
 
     gui_init_common_controls();
     int64 hwnd = gui_create_form_cb(gui, form, fn_addr(_ide_dlg_proc));
@@ -1911,10 +2542,16 @@ process main() -> int64 {
     gui_list_add(gui, hwnd, 410, "src/ns_security.ydv");
     gui_list_add(gui, hwnd, 410, "src/ns_memory.ydv");
     gui_list_add(gui, hwnd, 410, "src/ns_engine.ydv");
+    gui_combo_add(gui, hwnd, 453, "list");
+    gui_combo_add(gui, hwnd, 453, "trust");
+    gui_combo_add(gui, hwnd, 453, "rotate");
+    gui_combo_add(gui, hwnd, 453, "revoke");
+    gui_combo_set_sel(gui, hwnd, 453, 0);
     gui_show(gui, hwnd);
 
     int64 bg = _ide_bg_init(gui, hwnd);
     int64 dbg = _ide_dbg_init(gui, hwnd);
+    int64 srv = _ide_srv_init(gui, hwnd, bg);
     pe_set_u64(bg, 416, dbg); // link bg -> dbg for mutual exclusion
     when has_qpk_dir > 0 { gui_set_item_cstr(gui, hwnd, 430, qpk_dir_buf); }
     when has_dbg_cto > 0 {
@@ -1978,13 +2615,26 @@ process main() -> int64 {
                 pe_set_u64(bg, 264, pe_get_u64(bg, 264) + 1);
                 _ide_render_output(gui, hwnd, bg, 0);
             } otherwise {
+                when mid == 32773 {
+                    // WM_SRV_OUTPUT: update server ready status & stream redacted server log
+                    _ide_srv_update_status(gui, hwnd, srv);
+                    _ide_srv_render_output(gui, hwnd, srv);
+                } otherwise {
+                when mid == 32774 {
+                    // WM_SRV_DONE: join server worker, close handles, update status & redact log
+                    _ide_srv_join_done(srv);
+                    _ide_srv_update_status(gui, hwnd, srv);
+                    _ide_srv_render_output(gui, hwnd, srv);
+                    _ide_zeroize(pe_get_u64(srv, 224), 256);
+                    when qpk_emit != 0 { _ide_emit_srv_summary(srv); }
+                } otherwise {
                 when mid == 32770 {
                     // WM_IDE_DONE: join worker, close thread handle, show final output + exit code
                     pe_set_u64(bg, 272, pe_get_u64(bg, 272) + 1);
-                    _ide_bg_join_done(bg);
-                    gui_progress_set(gui, hwnd, 411, 100);
                     _ide_format_done_footer(bg, fbuf);
                     _ide_render_output(gui, hwnd, bg, fbuf);
+                    _ide_bg_join_done(bg);
+                    gui_progress_set(gui, hwnd, 411, 100);
                     when pe_get_u64(bg, 40) == 4 {
                         when pe_get_u64(bg, 88) != 0 {
                             _ide_qpk_set_status(gui, hwnd, bg, "cancelled", pe_get_u64(bg, 72), 1);
@@ -2209,8 +2859,228 @@ process main() -> int64 {
                                 _ide_qpk_run(gui, hwnd, bg, cmd, "init", ib, 0, 1, 0);
                                 VirtualFree(ib, 0, 32768);
                             }
+                            when cmd == 454 {
+                                // qpk keygen <publisher> (refuses overwrite of existing key/keyring entry)
+                                int64 pub_b = VirtualAlloc(0, 128, 12288, 4);
+                                gui_get_item_text(gui, hwnd, 450, pub_b, 100);
+                                when _ide_qpk_is_safe_name(pub_b) == 0 {
+                                    gui_set_item_text(gui, hwnd, 405, "[QPK] ERROR: invalid or missing publisher name (allowed: A-Z a-z 0-9 _ -)");
+                                    _ide_qpk_set_status(gui, hwnd, bg, "invalid publisher", 4, 1);
+                                } otherwise {
+                                    _ide_qpk_run(gui, hwnd, bg, cmd, "keygen", pub_b, 0, 1, 0);
+                                }
+                                VirtualFree(pub_b, 0, 32768);
+                            }
+                            when cmd == 455 {
+                                // qpk key <list|trust|rotate|revoke> [publisher] [pubkey_hex]
+                                int64 kact = gui_combo_get_sel(gui, hwnd, 453);
+                                int64 kp = VirtualAlloc(0, 128, 12288, 4);
+                                int64 ka = VirtualAlloc(0, 256, 12288, 4);
+                                gui_get_item_text(gui, hwnd, 450, kp, 100);
+                                gui_get_item_text(gui, hwnd, 451, ka, 240);
+                                when kact <= 0 {
+                                    _ide_qpk_run(gui, hwnd, bg, cmd, "key list", 0, 0, 0, 0);
+                                }
+                                when kact == 1 {
+                                    when _ide_qpk_is_safe_name(kp) == 0 || _ide_is_hex64(ka) == 0 {
+                                        gui_set_item_text(gui, hwnd, 405, "[QPK] ERROR: key trust requires valid publisher and 64-hex pubkey");
+                                        _ide_qpk_set_status(gui, hwnd, bg, "invalid key args", 4, 1);
+                                    } otherwise {
+                                        _ide_qpk_run(gui, hwnd, bg, cmd, "key trust", kp, ka, 1, 0);
+                                    }
+                                }
+                                when kact == 2 {
+                                    when _ide_qpk_is_safe_name(kp) == 0 || (pe_get_byte(ka, 0) != 0 && _ide_is_hex64(ka) == 0) {
+                                        gui_set_item_text(gui, hwnd, 405, "[QPK] ERROR: key rotate requires valid publisher and optional 64-hex pubkey");
+                                        _ide_qpk_set_status(gui, hwnd, bg, "invalid key args", 4, 1);
+                                    } otherwise {
+                                        when _ide_qpk_confirm(gui, hwnd, "Confirm QPK Key Rotate", "Preview: runs 'qpk key rotate' (demotes current ACTIVE key to ROTATED). Proceed?") == 0 {
+                                            gui_set_item_text(gui, hwnd, 405, "[QPK] Cancelled by user: key rotate");
+                                            _ide_qpk_set_status(gui, hwnd, bg, "cancelled", 0, 0);
+                                        } otherwise {
+                                            _ide_qpk_run(gui, hwnd, bg, cmd, "key rotate", kp, ka, 1, 0);
+                                        }
+                                    }
+                                }
+                                when kact == 3 {
+                                    when _ide_qpk_is_safe_name(kp) == 0 || (pe_get_byte(ka, 0) != 0 && _ide_is_hex64(ka) == 0) {
+                                        gui_set_item_text(gui, hwnd, 405, "[QPK] ERROR: key revoke requires valid publisher and optional 64-hex pubkey");
+                                        _ide_qpk_set_status(gui, hwnd, bg, "invalid key args", 4, 1);
+                                    } otherwise {
+                                        when _ide_qpk_confirm(gui, hwnd, "Confirm QPK Key Revoke", "Preview: runs 'qpk key revoke' (marks matching keyring entries REVOKED). Proceed?") == 0 {
+                                            gui_set_item_text(gui, hwnd, 405, "[QPK] Cancelled by user: key revoke");
+                                            _ide_qpk_set_status(gui, hwnd, bg, "cancelled", 0, 0);
+                                        } otherwise {
+                                            _ide_qpk_run(gui, hwnd, bg, cmd, "key revoke", kp, ka, 1, 0);
+                                        }
+                                    }
+                                }
+                                VirtualFree(ka, 0, 32768); VirtualFree(kp, 0, 32768);
+                            }
+                            when cmd == 456 {
+                                // qpk sign <publisher>
+                                int64 spb = VirtualAlloc(0, 128, 12288, 4);
+                                gui_get_item_text(gui, hwnd, 450, spb, 100);
+                                when _ide_qpk_is_safe_name(spb) == 0 {
+                                    gui_set_item_text(gui, hwnd, 405, "[QPK] ERROR: sign requires valid publisher name");
+                                    _ide_qpk_set_status(gui, hwnd, bg, "invalid publisher", 4, 1);
+                                } otherwise {
+                                    _ide_qpk_run(gui, hwnd, bg, cmd, "sign", spb, 0, 1, 0);
+                                }
+                                VirtualFree(spb, 0, 32768);
+                            }
+                            when cmd == 457 {
+                                // qpk publish [--sign <pub>] [--remote <url> [--token <tok>]]
+                                int64 p_pub = VirtualAlloc(0, 128, 12288, 4);
+                                int64 p_url = VirtualAlloc(0, 256, 12288, 4);
+                                int64 p_tok = VirtualAlloc(0, 256, 12288, 4);
+                                gui_get_item_text(gui, hwnd, 450, p_pub, 100);
+                                gui_get_item_text(gui, hwnd, 451, p_url, 240);
+                                gui_get_item_text(gui, hwnd, 452, p_tok, 200);
+                                int64 ok_p = 1;
+                                when pe_get_byte(p_pub, 0) != 0 && _ide_qpk_is_safe_name(p_pub) == 0 {
+                                    gui_set_item_text(gui, hwnd, 405, "[QPK] ERROR: invalid publisher name for publish --sign");
+                                    _ide_qpk_set_status(gui, hwnd, bg, "invalid publisher", 4, 1);
+                                    ok_p = 0;
+                                }
+                                when ok_p == 1 && pe_get_byte(p_url, 0) != 0 && _ide_is_safe_url(p_url) == 0 {
+                                    gui_set_item_text(gui, hwnd, 405, "[QPK] ERROR: remote URL must start with http:// or https:// with no spaces/quotes");
+                                    _ide_qpk_set_status(gui, hwnd, bg, "invalid remote url", 4, 1);
+                                    ok_p = 0;
+                                }
+                                when ok_p == 1 && pe_get_byte(p_tok, 0) != 0 && (pe_get_byte(p_url, 0) == 0 || _ide_is_safe_secret(p_tok) == 0) {
+                                    gui_set_item_text(gui, hwnd, 405, "[QPK] ERROR: token requires valid remote URL and no quotes/control chars");
+                                    _ide_qpk_set_status(gui, hwnd, bg, "invalid token", 4, 1);
+                                    ok_p = 0;
+                                }
+                                when ok_p == 1 {
+                                    int64 pcmd = VirtualAlloc(0, 1024, 12288, 4);
+                                    int64 qxe = pe_get_u64(bg, 392);
+                                    int64 pp = _ide_copy_cstr(pcmd, 0, "\"", 1024);
+                                    pp = _ide_copy_bytes(pcmd, pp, qxe, _ide_cstr_len(qxe));
+                                    pp = _ide_copy_cstr(pcmd, pp, "\" publish", 1024);
+                                    when pe_get_byte(p_pub, 0) != 0 {
+                                        pp = _ide_copy_cstr(pcmd, pp, " --sign ", 1024);
+                                        pp = _ide_copy_bytes(pcmd, pp, p_pub, _ide_cstr_len(p_pub));
+                                    }
+                                    when pe_get_byte(p_url, 0) != 0 {
+                                        pp = _ide_copy_cstr(pcmd, pp, " --remote ", 1024);
+                                        pp = _ide_copy_bytes(pcmd, pp, p_url, _ide_cstr_len(p_url));
+                                    }
+                                    when pe_get_byte(p_tok, 0) != 0 {
+                                        pp = _ide_copy_cstr(pcmd, pp, " --token \"", 1024);
+                                        pp = _ide_copy_bytes(pcmd, pp, p_tok, _ide_cstr_len(p_tok));
+                                        pp = _ide_copy_cstr(pcmd, pp, "\"", 1024);
+                                    }
+                                    pe_set_byte(pcmd, pp, 0);
+                                    _ide_qpk_run_cmd(gui, hwnd, bg, cmd, pcmd, p_tok);
+                                    _ide_zeroize(pcmd, 1024);
+                                    VirtualFree(pcmd, 0, 32768);
+                                }
+                                _ide_zeroize(p_tok, 256);
+                                VirtualFree(p_tok, 0, 32768); VirtualFree(p_url, 0, 32768); VirtualFree(p_pub, 0, 32768);
+                            }
+                            when cmd == 458 {
+                                // qpk lock [--remote <url>] (writes qadav.lock; NO OS cross-process lock mutex in CLI)
+                                int64 l_url = VirtualAlloc(0, 256, 12288, 4);
+                                gui_get_item_text(gui, hwnd, 451, l_url, 240);
+                                int64 ok_l = 1;
+                                when pe_get_byte(l_url, 0) != 0 && _ide_is_safe_url(l_url) == 0 {
+                                    gui_set_item_text(gui, hwnd, 405, "[QPK] ERROR: remote URL must start with http:// or https://");
+                                    _ide_qpk_set_status(gui, hwnd, bg, "invalid remote url", 4, 1);
+                                    ok_l = 0;
+                                }
+                                when ok_l == 1 {
+                                    when _ide_qpk_confirm(gui, hwnd, "Confirm QPK Lock", "Preview: runs 'qpk lock' (rewrites qadav.lock; no CLI cross-process mutex). Proceed?") == 0 {
+                                        gui_set_item_text(gui, hwnd, 405, "[QPK] Cancelled by user: lock");
+                                        _ide_qpk_set_status(gui, hwnd, bg, "cancelled", 0, 0);
+                                    } otherwise {
+                                        int64 lcmd = VirtualAlloc(0, 1024, 12288, 4);
+                                        int64 qxl = pe_get_u64(bg, 392);
+                                        int64 lp2 = _ide_copy_cstr(lcmd, 0, "\"", 1024);
+                                        lp2 = _ide_copy_bytes(lcmd, lp2, qxl, _ide_cstr_len(qxl));
+                                        lp2 = _ide_copy_cstr(lcmd, lp2, "\" lock", 1024);
+                                        when pe_get_byte(l_url, 0) != 0 {
+                                            lp2 = _ide_copy_cstr(lcmd, lp2, " --remote ", 1024);
+                                            lp2 = _ide_copy_bytes(lcmd, lp2, l_url, _ide_cstr_len(l_url));
+                                        }
+                                        pe_set_byte(lcmd, lp2, 0);
+                                        _ide_qpk_run_cmd(gui, hwnd, bg, cmd, lcmd, 0);
+                                        VirtualFree(lcmd, 0, 32768);
+                                    }
+                                }
+                                VirtualFree(l_url, 0, 32768);
+                            }
+                            when cmd == 459 {
+                                // qpk rollback
+                                when _ide_qpk_confirm(gui, hwnd, "Confirm QPK Rollback", "Preview: runs 'qpk rollback' (restores .qpk/rollback/prev over .qpk/deps and qadav.lock). Proceed?") == 0 {
+                                    gui_set_item_text(gui, hwnd, 405, "[QPK] Cancelled by user: rollback");
+                                    _ide_qpk_set_status(gui, hwnd, bg, "cancelled", 0, 0);
+                                } otherwise {
+                                    _ide_qpk_run(gui, hwnd, bg, cmd, "rollback", 0, 0, 0, 0);
+                                }
+                            }
+                            when cmd == 460 {
+                                // qpk recover
+                                when _ide_qpk_confirm(gui, hwnd, "Confirm QPK Recover", "Preview: runs 'qpk recover' (cleans .qpk/staging and restores rollback or removes deps/lock if IN_PROGRESS). Proceed?") == 0 {
+                                    gui_set_item_text(gui, hwnd, 405, "[QPK] Cancelled by user: recover");
+                                    _ide_qpk_set_status(gui, hwnd, bg, "cancelled", 0, 0);
+                                } otherwise {
+                                    _ide_qpk_run(gui, hwnd, bg, cmd, "recover", 0, 0, 0, 0);
+                                }
+                            }
+                            when cmd == 461 {
+                                // qpk clean (deletes qadav.lock ONLY; no CLI --dry-run)
+                                when _ide_qpk_confirm(gui, hwnd, "Confirm QPK Clean", "Preview: runs 'qpk clean' (deletes qadav.lock only; no CLI --dry-run). Proceed?") == 0 {
+                                    gui_set_item_text(gui, hwnd, 405, "[QPK] Cancelled by user: clean");
+                                    _ide_qpk_set_status(gui, hwnd, bg, "cancelled", 0, 0);
+                                } otherwise {
+                                    _ide_qpk_run(gui, hwnd, bg, cmd, "clean", 0, 0, 0, 0);
+                                }
+                            }
+                            when cmd == 462 {
+                                // qpk cache clean (removes .qpk/cache entries; no CLI --dry-run)
+                                when _ide_qpk_confirm(gui, hwnd, "Confirm QPK Cache Clean", "Preview: runs 'qpk cache clean' (removes .qpk\\cache entries; no CLI --dry-run). Proceed?") == 0 {
+                                    gui_set_item_text(gui, hwnd, 405, "[QPK] Cancelled by user: cache clean");
+                                    _ide_qpk_set_status(gui, hwnd, bg, "cancelled", 0, 0);
+                                } otherwise {
+                                    _ide_qpk_run(gui, hwnd, bg, cmd, "cache clean", 0, 0, 0, 0);
+                                }
+                            }
+                            when cmd == 463 {
+                                // qpk serve --port <p> --ready-file <rf> [--token <tok>]
+                                int64 s_port_b = VirtualAlloc(0, 64, 12288, 4);
+                                int64 s_tok_b = VirtualAlloc(0, 256, 12288, 4);
+                                int64 s_cwd_b = VirtualAlloc(0, 512, 12288, 4);
+                                gui_get_item_text(gui, hwnd, 451, s_port_b, 40);
+                                gui_get_item_text(gui, hwnd, 452, s_tok_b, 200);
+                                gui_get_item_text(gui, hwnd, 430, s_cwd_b, 500);
+                                int64 port_v = _ide_parse_port_strict(s_port_b);
+                                when port_v < 0 {
+                                    gui_set_item_text(gui, hwnd, 405, "[QPK Server] ERROR: port must be 0..65535 (or empty for 18900)");
+                                    gui_set_item_text(gui, hwnd, 465, "QPK Server: invalid port");
+                                } otherwise {
+                                    when _ide_is_safe_secret(s_tok_b) == 0 {
+                                        gui_set_item_text(gui, hwnd, 405, "[QPK Server] ERROR: token contains invalid quotes/control chars");
+                                        gui_set_item_text(gui, hwnd, 465, "QPK Server: invalid token");
+                                    } otherwise {
+                                        _ide_srv_start(gui, hwnd, srv, port_v, s_tok_b, s_cwd_b);
+                                    }
+                                }
+                                _ide_zeroize(s_tok_b, 256);
+                                VirtualFree(s_cwd_b, 0, 32768); VirtualFree(s_tok_b, 0, 32768); VirtualFree(s_port_b, 0, 32768);
+                            }
+                            when cmd == 464 {
+                                when _ide_srv_stop(srv) != 0 {
+                                    gui_set_item_text(gui, hwnd, 405, "[QPK Server] stopping...");
+                                } otherwise {
+                                    gui_set_item_text(gui, hwnd, 405, "[QPK Server] not running");
+                                }
+                            }
                         }
                     }
+                }
+                }
                 }
             }
         }
@@ -2256,6 +3126,7 @@ process main() -> int64 {
     }
 
     // Always cancel & join any active workers before freeing state!
+    _ide_srv_shutdown(srv);
     _ide_dbg_shutdown(dbg);
     _ide_bg_shutdown(bg);
     VirtualFree(fbuf, 0, 32768);
@@ -2267,6 +3138,7 @@ process main() -> int64 {
     VirtualFree(rep_buf, 0, 32768);
     VirtualFree(to_buf, 0, 32768);
     VirtualFree(bg_cmd_buf, 0, 32768);
+    _ide_srv_free(srv);
     _ide_dbg_free(dbg);
     _ide_bg_free(bg);
     gui_form_free(form);
