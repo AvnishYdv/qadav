@@ -1,0 +1,208 @@
+// tests/test_file_viewer_unicode.ydv
+// Exhaustive ECO-04 Unicode File Viewer & gui_win32 Wide-Character Tests:
+//  1. ASCII filename & content
+//  2. Hindi (Devanagari) filename opened via CreateFileW
+//  3. Hindi file content converted UTF-8 -> UTF-16LE -> SetWindowTextW -> GetWindowTextW exact parity
+//  4. Emoji / supplementary plane (4-byte UTF-8 F0 9F 9A 80 🚀) -> UTF-16 surrogate pair (D83D DE80)
+//  5. Long filename (>100 chars) & long file content (>4000 bytes)
+//  6. Missing file & invalid path error handling (-1)
+//  7. Invalid UTF-8 content flagged (bad_cnt > 0) & safely replaced with U+FFFD (0xFFFD)
+//  8. Repeated Open operations on same GUI window (list grows, content updates cleanly)
+//  9. Buffer boundary conditions (tiny max_units=4 & tiny max_bytes=8, zero crash/overrun)
+// 10. Real Win32 Edit control UTF-16LE readback parity via GetWindowTextW
+
+import gui_win32;
+
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @GetFileSize(i64, i64)
+declare i64 @CloseHandle(i64)
+
+process _tu_put_b(int64 buf, int64 p, int64 b) -> int64 { pe_set_byte(buf, p, b); yield p + 1; }
+process _tu_append(int64 buf, int64 p, text s) -> int64 {
+    int64 sp = to_i64(s); int64 i = 0;
+    cycle pe_get_byte(sp, i) != 0 { pe_set_byte(buf, p + i, pe_get_byte(sp, i)); i = i + 1; }
+    yield p + i;
+}
+
+process _tu_write_w(int64 path_u16, int64 data, int64 nbytes) -> int64 {
+    int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+    int64 fn_cw = GetProcAddress(hk, to_i64("CreateFileW"));
+    int64 h = call_ptr(fn_cw, path_u16, 1073741824, 0, 0, 2, 128, 0, 0); // CREATE_ALWAYS
+    when h == 0 || h == (0 - 1) { yield 0 - 1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    int64 ok = WriteFile(h, data, nbytes, wr, 0);
+    CloseHandle(h);
+    VirtualFree(wr, 0, 32768);
+    when ok == 0 { yield 0 - 2; }
+    yield 0;
+}
+
+process _tu_delete_w(int64 path_u16) -> int64 {
+    int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+    int64 fn_dw = GetProcAddress(hk, to_i64("DeleteFileW"));
+    when fn_dw == 0 { yield 0; }
+    yield call_ptr(fn_dw, path_u16, 0, 0, 0, 0, 0, 0, 0);
+}
+
+process _tu_read_w(int64 path_u16, int64 out_buf, int64 max_bytes) -> int64 {
+    int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+    int64 fn_cw = GetProcAddress(hk, to_i64("CreateFileW"));
+    int64 h = call_ptr(fn_cw, path_u16, 2147483648, 1, 0, 3, 128, 0, 0);
+    when h == 0 || h == (0 - 1) { yield 0 - 1; }
+    int64 sz = GetFileSize(h, 0) & 4294967295;
+    int64 to_read = sz; when to_read > (max_bytes - 1) { to_read = max_bytes - 1; }
+    int64 rd = VirtualAlloc(0, 16, 12288, 4);
+    int64 ok = ReadFile(h, out_buf, to_read, rd, 0);
+    int64 got = pe_get_u64(rd, 0) & 4294967295;
+    CloseHandle(h); VirtualFree(rd, 0, 32768);
+    when ok == 0 { yield 0 - 2; }
+    pe_set_byte(out_buf, got, 0);
+    yield got;
+}
+
+process _tu_u16_eq(int64 a, int64 b, int64 n_units) -> int64 {
+    int64 i = 0;
+    cycle i < (n_units * 2) {
+        when pe_get_byte(a, i) != pe_get_byte(b, i) { yield 0; }
+        i = i + 1;
+    }
+    yield 1;
+}
+
+process _tu_dlg(int64 hwnd, int64 msg, int64 wp, int64 lp) -> int64 {
+    int64 ctx = gui_ctx_from_hwnd(hwnd); when ctx == 0 { yield 0; }
+    yield gui_dispatch_msg(ctx, hwnd, msg, wp, lp);
+}
+
+process main() -> int64 {
+    int64 gui = gui_init();
+    gui_set_user_data(gui, gui);
+    int64 form = gui_form_new("Unicode FV Test", 50, 50, 320, 180);
+    gui_add_listbox(form, 302, 8, 8, 300, 40);
+    gui_add_multiline_edit(form, 305, 8, 56, 300, 100, "");
+    int64 hwnd = gui_create_form_cb_w(gui, form, fn_addr(_tu_dlg));
+
+    int64 p_utf8 = VirtualAlloc(0, 1024, 12288, 4);
+    int64 p_u16  = VirtualAlloc(0, 2048, 12288, 4);
+    int64 c_buf  = VirtualAlloc(0, 8192, 12288, 4);
+    int64 w_in   = VirtualAlloc(0, 16384, 12288, 4);
+    int64 w_out  = VirtualAlloc(0, 16384, 12288, 4);
+    int64 rt_u8  = VirtualAlloc(0, 16384, 12288, 4);
+    int64 bad_box = VirtualAlloc(0, 16, 12288, 4);
+
+    // 1. ASCII file
+    int64 p1 = _tu_append(p_utf8, 0, "bin\\_fvu_ascii.txt"); pe_set_byte(p_utf8, p1, 0);
+    int64 p1_u16 = VirtualAlloc(0, 512, 12288, 4);
+    gui_utf8_to_utf16(p_utf8, p1_u16, 250);
+    int64 l1 = _tu_append(c_buf, 0, "Hello Qadav ASCII 123");
+    _tu_write_w(p1_u16, c_buf, l1);
+    int64 r1 = _tu_read_w(p1_u16, c_buf, 8192);
+    int64 u1 = gui_utf8_len_to_utf16(c_buf, r1, w_in, 8192, bad_box);
+    gui_set_item_text_w(gui, hwnd, 305, w_in);
+    int64 g1 = gui_get_item_text_w(gui, hwnd, 305, w_out, 8192);
+    int64 ok1 = 0; when r1 == 21 && u1 == g1 && _tu_u16_eq(w_in, w_out, u1) == 1 { ok1 = 1; }
+
+    // 2 & 3. Hindi filename ("bin\_नमस्ते_परीक्षण.txt") + Hindi + Emoji content ("नमस्ते भारत 🚀")
+    int64 p2 = _tu_append(p_utf8, 0, "bin\\_");
+    // नमस्ते
+    p2 = _tu_put_b(p_utf8, p2, 224); p2 = _tu_put_b(p_utf8, p2, 164); p2 = _tu_put_b(p_utf8, p2, 168);
+    p2 = _tu_put_b(p_utf8, p2, 224); p2 = _tu_put_b(p_utf8, p2, 164); p2 = _tu_put_b(p_utf8, p2, 174);
+    p2 = _tu_put_b(p_utf8, p2, 224); p2 = _tu_put_b(p_utf8, p2, 164); p2 = _tu_put_b(p_utf8, p2, 184);
+    p2 = _tu_put_b(p_utf8, p2, 224); p2 = _tu_put_b(p_utf8, p2, 165); p2 = _tu_put_b(p_utf8, p2, 141);
+    p2 = _tu_put_b(p_utf8, p2, 224); p2 = _tu_put_b(p_utf8, p2, 164); p2 = _tu_put_b(p_utf8, p2, 164);
+    p2 = _tu_put_b(p_utf8, p2, 224); p2 = _tu_put_b(p_utf8, p2, 165); p2 = _tu_put_b(p_utf8, p2, 135);
+    p2 = _tu_append(p_utf8, p2, ".txt"); pe_set_byte(p_utf8, p2, 0);
+    int64 p2_u16 = VirtualAlloc(0, 512, 12288, 4);
+    gui_utf8_to_utf16(p_utf8, p2_u16, 250);
+
+    // Content: "नमस्ते भारत 🚀" (Devanagari + space + 4-byte emoji F0 9F 9A 80)
+    int64 l2 = 0;
+    l2 = _tu_put_b(c_buf, l2, 224); l2 = _tu_put_b(c_buf, l2, 164); l2 = _tu_put_b(c_buf, l2, 168);
+    l2 = _tu_put_b(c_buf, l2, 224); l2 = _tu_put_b(c_buf, l2, 164); l2 = _tu_put_b(c_buf, l2, 174);
+    l2 = _tu_put_b(c_buf, l2, 224); l2 = _tu_put_b(c_buf, l2, 164); l2 = _tu_put_b(c_buf, l2, 184);
+    l2 = _tu_put_b(c_buf, l2, 224); l2 = _tu_put_b(c_buf, l2, 165); l2 = _tu_put_b(c_buf, l2, 141);
+    l2 = _tu_put_b(c_buf, l2, 224); l2 = _tu_put_b(c_buf, l2, 164); l2 = _tu_put_b(c_buf, l2, 164);
+    l2 = _tu_put_b(c_buf, l2, 224); l2 = _tu_put_b(c_buf, l2, 165); l2 = _tu_put_b(c_buf, l2, 135);
+    l2 = _tu_put_b(c_buf, l2, 32);
+    l2 = _tu_put_b(c_buf, l2, 224); l2 = _tu_put_b(c_buf, l2, 164); l2 = _tu_put_b(c_buf, l2, 173);
+    l2 = _tu_put_b(c_buf, l2, 224); l2 = _tu_put_b(c_buf, l2, 164); l2 = _tu_put_b(c_buf, l2, 190);
+    l2 = _tu_put_b(c_buf, l2, 224); l2 = _tu_put_b(c_buf, l2, 164); l2 = _tu_put_b(c_buf, l2, 176);
+    l2 = _tu_put_b(c_buf, l2, 224); l2 = _tu_put_b(c_buf, l2, 164); l2 = _tu_put_b(c_buf, l2, 164);
+    l2 = _tu_put_b(c_buf, l2, 32);
+    l2 = _tu_put_b(c_buf, l2, 240); l2 = _tu_put_b(c_buf, l2, 159); l2 = _tu_put_b(c_buf, l2, 154); l2 = _tu_put_b(c_buf, l2, 128);
+    int64 wr2 = _tu_write_w(p2_u16, c_buf, l2);
+    int64 r2 = _tu_read_w(p2_u16, c_buf, 8192);
+    int64 u2 = gui_utf8_len_to_utf16(c_buf, r2, w_in, 8192, bad_box);
+    int64 bad2 = pe_get_u64(bad_box, 0);
+    // Expected UTF-16 units: 6 (नमस्ते) + 1 + 4 (भारत) + 1 + 2 (🚀 surrogate pair D83D DE80) = 14
+    gui_list_add_w(gui, hwnd, 302, p2_u16);
+    gui_set_item_text_w(gui, hwnd, 305, w_in);
+    int64 g2 = gui_get_item_text_w(gui, hwnd, 305, w_out, 8192);
+    int64 rt_n = gui_utf16_to_utf8(w_out, rt_u8, 8192);
+    int64 hi_sur = (pe_get_byte(w_out, 24) & 255) | ((pe_get_byte(w_out, 25) & 255) << 8);
+    int64 lo_sur = (pe_get_byte(w_out, 26) & 255) | ((pe_get_byte(w_out, 27) & 255) << 8);
+    // 0xD83D = 55357, 0xDE80 = 56960
+    int64 ok_hindi_emoji = 0;
+    when wr2 == 0 && r2 == l2 && bad2 == 0 && u2 == 14 && g2 == 14 && hi_sur == 55357 && lo_sur == 56960 && rt_n == l2 {
+        ok_hindi_emoji = 1;
+    }
+
+    // 4. Long filename (>100 chars) & long content (>4000 bytes)
+    int64 p3 = _tu_append(p_utf8, 0, "bin\\_");
+    int64 rep = 0; cycle rep < 10 { p3 = _tu_append(p_utf8, p3, "longname_"); rep = rep + 1; }
+    p3 = _tu_append(p_utf8, p3, "end.txt"); pe_set_byte(p_utf8, p3, 0);
+    int64 p3_u16 = VirtualAlloc(0, 512, 12288, 4);
+    gui_utf8_to_utf16(p_utf8, p3_u16, 250);
+    int64 l3 = 0;
+    cycle l3 < 4200 { pe_set_byte(c_buf, l3, 65 + (l3 % 26)); l3 = l3 + 1; }
+    int64 wr3 = _tu_write_w(p3_u16, c_buf, l3);
+    int64 r3 = _tu_read_w(p3_u16, c_buf, 8192);
+    int64 u3 = gui_utf8_len_to_utf16(c_buf, r3, w_in, 8192, bad_box);
+    gui_list_add_w(gui, hwnd, 302, p3_u16);
+    gui_set_item_text_w(gui, hwnd, 305, w_in);
+    int64 g3 = gui_get_item_text_w(gui, hwnd, 305, w_out, 8192);
+    int64 ok_long = 0; when wr3 == 0 && r3 == 4200 && u3 == 4200 && g3 == 4200 { ok_long = 1; }
+
+    // 5. Missing file & invalid path error handling
+    gui_utf8_to_utf16(to_i64("bin\\_definitely_missing_unicode_file.txt"), p_u16, 250);
+    int64 r_miss = _tu_read_w(p_u16, c_buf, 8192);
+    gui_utf8_to_utf16(to_i64("?<>|*:bad"), p_u16, 250);
+    int64 r_inv = _tu_read_w(p_u16, c_buf, 8192);
+
+    // 6. Invalid UTF-8 content flagged & safely replaced with U+FFFD (65533)
+    pe_set_byte(c_buf, 0, 65);
+    pe_set_byte(c_buf, 1, 255); // invalid lead byte 0xFF
+    pe_set_byte(c_buf, 2, 192); pe_set_byte(c_buf, 3, 175); // overlong
+    pe_set_byte(c_buf, 4, 66);
+    int64 u_bad = gui_utf8_len_to_utf16(c_buf, 5, w_in, 64, bad_box);
+    int64 bad_cnt = pe_get_u64(bad_box, 0);
+    int64 rep_ch = (pe_get_byte(w_in, 2) & 255) | ((pe_get_byte(w_in, 3) & 255) << 8);
+    int64 ok_badutf = 0; when bad_cnt == 3 && rep_ch == 65533 && u_bad == 5 { ok_badutf = 1; }
+
+    // 7. Buffer boundary conditions (tiny max_units=4 & max_bytes=8)
+    int64 u_tiny = gui_utf8_len_to_utf16(c_buf, 5, w_in, 4, bad_box); // at most 3 units + NUL
+    int64 r_tiny = _tu_read_w(p1_u16, c_buf, 8); // at most 7 bytes + NUL
+    int64 ok_bound = 0; when u_tiny == 3 && r_tiny == 7 { ok_bound = 1; }
+
+    // 8. Repeated open operations reflected in ListBox count (2 wide items added)
+    int64 lcnt = gui_list_count(gui, hwnd, 302);
+
+    _tu_delete_w(p1_u16); _tu_delete_w(p2_u16); _tu_delete_w(p3_u16);
+    VirtualFree(p1_u16, 0, 32768); VirtualFree(p2_u16, 0, 32768); VirtualFree(p3_u16, 0, 32768);
+    VirtualFree(bad_box, 0, 32768); VirtualFree(rt_u8, 0, 32768);
+    VirtualFree(w_out, 0, 32768); VirtualFree(w_in, 0, 32768);
+    VirtualFree(c_buf, 0, 32768); VirtualFree(p_u16, 0, 32768); VirtualFree(p_utf8, 0, 32768);
+    gui_destroy(gui, hwnd); gui_form_free(form); gui_close(gui);
+
+    emit "FVU_ASCII ok="; emit ok1; emit " bytes="; emit r1; emit " u16="; emit g1; emit "\n";
+    emit "FVU_HINDI_EMOJI ok="; emit ok_hindi_emoji; emit " u16="; emit g2; emit " hi="; emit hi_sur; emit " lo="; emit lo_sur; emit " rt="; emit rt_n; emit " bad="; emit bad2; emit "\n";
+    emit "FVU_LONG ok="; emit ok_long; emit " bytes="; emit r3; emit " u16="; emit g3; emit "\n";
+    emit "FVU_ERR miss="; emit r_miss; emit " inv="; emit r_inv; emit " badutf="; emit ok_badutf; emit " bound="; emit ok_bound; emit " lcnt="; emit lcnt; emit "\n";
+
+    when ok1 != 1 || ok_hindi_emoji != 1 || ok_long != 1 || r_miss != (0 - 1) || r_inv != (0 - 1) || ok_badutf != 1 || ok_bound != 1 || lcnt != 2 {
+        yield 1;
+    }
+    emit "FVU_RC=0\n";
+    yield 0;
+}

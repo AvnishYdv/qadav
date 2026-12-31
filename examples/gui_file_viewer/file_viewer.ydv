@@ -1,11 +1,12 @@
 // examples/gui_file_viewer/file_viewer.ydv
-// Independent Reusable Pure-.ydv Native Win32 Desktop App (ZERO AI, ZERO Neural Studio)
-// Features: Native Win32 Menu + ListBox + Open File Dialog + REAL File Reading (CreateFileA/ReadFile)
+// Pure-.ydv Native Win32 Desktop File Viewer (ECO-04 Complete Unicode Open Path)
+// Uses: GetOpenFileNameW (UTF-16 dialog) + CreateFileW (UTF-16 paths) +
+//       Strict UTF-8 -> UTF-16LE (with Emoji surrogate pairs & U+FFFD on invalid UTF-8) +
+//       SetWindowTextW / SendMessageW(LB_ADDSTRING) + blocking GetMessageW (zero lag, 0% idle CPU)
 
 import gui_win32;
 
 declare i64 @GetCommandLineA()
-declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
 declare i64 @ReadFile(i64, i64, i64, i64, i64)
 declare i64 @GetFileSize(i64, i64)
 declare i64 @CloseHandle(i64)
@@ -25,21 +26,61 @@ process _fv_has_flag(int64 cmd, text flag) -> int64 {
     yield 0;
 }
 
-// Reads up to max_bytes from a real file on disk into out_buf (NUL-terminated), returns bytes read or -1
-process _fv_read_file(int64 path_ptr, int64 out_buf, int64 max_bytes) -> int64 {
-    int64 h = CreateFileA(path_ptr, 2147483648, 1, 0, 3, 128, 0);
-    when h == (0 - 1) { yield 0 - 1; }
-    int64 sz = GetFileSize(h, 0);
+// Reads up to max_bytes - 1 bytes from a UTF-16LE path via CreateFileW.
+// Returns: >=0 bytes read, -1 open error/invalid path, -2 read error, -3 missing API/args
+process _fv_read_file_w(int64 path_u16, int64 out_buf, int64 max_bytes) -> int64 {
+    when path_u16 == 0 || out_buf == 0 || max_bytes < 2 { yield 0 - 3; }
+    int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+    int64 fn_cw = GetProcAddress(hk, to_i64("CreateFileW"));
+    when fn_cw == 0 { yield 0 - 3; }
+    // GENERIC_READ=0x80000000 (2147483648), FILE_SHARE_READ=1, OPEN_EXISTING=3, FILE_ATTRIBUTE_NORMAL=128
+    int64 h = call_ptr(fn_cw, path_u16, 2147483648, 1, 0, 3, 128, 0, 0);
+    when h == 0 || h == (0 - 1) { yield 0 - 1; }
+    int64 sz = GetFileSize(h, 0) & 4294967295;
     int64 to_read = sz;
     when to_read > (max_bytes - 1) { to_read = max_bytes - 1; }
     int64 rd = VirtualAlloc(0, 16, 12288, 4);
-    int64 ok = ReadFile(h, out_buf, to_read, rd, 0);
-    int64 got = pe_get_u64(rd, 0);
+    when rd == 0 { CloseHandle(h); yield 0 - 2; }
+    pe_set_u64(rd, 0, 0);
+    int64 ok = 1;
+    int64 got = 0;
+    when to_read > 0 {
+        ok = ReadFile(h, out_buf, to_read, rd, 0);
+        got = pe_get_u64(rd, 0) & 4294967295;
+    }
     CloseHandle(h);
     VirtualFree(rd, 0, 32768);
     when ok == 0 { yield 0 - 2; }
     pe_set_byte(out_buf, got, 0);
     yield got;
+}
+
+// Shared Unicode open & display path used by BOTH interactive Open (button/menu 303) & self-tests.
+// Reads via CreateFileW, converts UTF-8 -> UTF-16LE (strict, surrogate pairs for emoji, U+FFFD on bad seq),
+// displays via SetWindowTextW, adds UTF-16 filename to ListBox via SendMessageW(LB_ADDSTRING).
+// Returns bytes read (>= 0) or negative error code.
+process _fv_open_and_show_w(int64 gui, int64 hwnd, int64 path_u16, int64 byte_buf, int64 byte_cap, int64 u16_buf, int64 u16_cap, int64 out_bad_ptr) -> int64 {
+    when out_bad_ptr != 0 { pe_set_u64(out_bad_ptr, 0, 0); }
+    int64 nb = _fv_read_file_w(path_u16, byte_buf, byte_cap);
+    when nb < 0 {
+        gui_set_item_text(gui, hwnd, 305, "Error: unable to open or read selected file.");
+        gui_set_item_text(gui, hwnd, 301, "File Viewer - Open failed (invalid or missing path)");
+        yield nb;
+    }
+    int64 bad_box = VirtualAlloc(0, 16, 12288, 4);
+    int64 units = gui_utf8_len_to_utf16(byte_buf, nb, u16_buf, u16_cap, bad_box);
+    int64 bad_cnt = pe_get_u64(bad_box, 0);
+    VirtualFree(bad_box, 0, 32768);
+    when out_bad_ptr != 0 { pe_set_u64(out_bad_ptr, 0, bad_cnt); }
+
+    gui_list_add_w(gui, hwnd, 302, path_u16);
+    gui_set_item_text_w(gui, hwnd, 305, u16_buf);
+    when bad_cnt > 0 {
+        gui_set_item_text(gui, hwnd, 301, "File Viewer - Opened with UTF-8 replacement chars (U+FFFD)");
+    } otherwise {
+        gui_set_item_text(gui, hwnd, 301, "File Viewer - Unicode UTF-8 file loaded OK");
+    }
+    yield nb;
 }
 
 process _fv_on_close(int64 hwnd, int64 id, int64 gui) -> int64 {
@@ -59,14 +100,14 @@ process main() -> int64 {
     gui_set_user_data(gui, gui);
     gui_on_click(gui, 304, fn_addr(_fv_on_close));
 
-    int64 form = gui_form_new("Qadav File Viewer (Menu + ListBox + Real File Reader)", 100, 80, 360, 220);
-    gui_add_label(form, 301, 12, 10, 330, 14, "File Viewer - Open a real file to read its contents:");
+    int64 form = gui_form_new("Qadav File Viewer (Unicode UTF-16 | Zero-Lag GetMessageW)", 100, 80, 360, 220);
+    gui_add_label(form, 301, 12, 10, 330, 14, "File Viewer - Open any ASCII or Unicode (UTF-8) file:");
     gui_add_listbox(form, 302, 12, 28, 330, 56);
     gui_add_multiline_edit(form, 305, 12, 90, 330, 82, "Preview will appear here...");
     gui_add_button(form, 303, 12, 182, 95, 20, "Open File...");
     gui_add_button(form, 304, 247, 182, 95, 20, "Close");
 
-    int64 hwnd = gui_create_form_cb(gui, form, fn_addr(_fv_dlg_proc));
+    int64 hwnd = gui_create_form_cb_w(gui, form, fn_addr(_fv_dlg_proc));
     int64 menu = gui_menu_new(gui);
     gui_menu_add_item(gui, menu, 303, "Open");
     gui_menu_add_item(gui, menu, 304, "Exit");
@@ -75,53 +116,63 @@ process main() -> int64 {
 
     gui_list_add(gui, hwnd, 302, "README.md");
     gui_list_add(gui, hwnd, 302, "M124_ROADMAP_AND_ACCEPTANCE_MATRIX.md");
-    int64 pbuf = VirtualAlloc(0, 8192, 12288, 4);
-    int64 cbuf = VirtualAlloc(0, 32768, 12288, 4);
+
+    // Generous Unicode buffers: 1024 UTF-16 code units path (2048B), 64KB file content, 64K UTF-16 units (128KB)
+    int64 path_u16 = VirtualAlloc(0, 4096, 12288, 4);
+    int64 title_u16 = VirtualAlloc(0, 256, 12288, 4);
+    int64 cbuf = VirtualAlloc(0, 65536, 12288, 4);
+    int64 u16_buf = VirtualAlloc(0, 131072, 12288, 4);
+    int64 bad_box = VirtualAlloc(0, 16, 12288, 4);
+    gui_utf8_to_utf16(to_i64("Open File (Unicode)"), title_u16, 120);
     int64 rc = 0;
 
     when selftest == 0 {
-        int64 msg = VirtualAlloc(0, 64, 12288, 4);
+        // Blocking event-driven GetMessageW loop: 0ms wake-up latency, 0% idle CPU (fixes PeekMessageA+Sleep(10) lag!)
+        int64 hu = pe_get_u64(gui, 0);
+        int64 fn_gm = GetProcAddress(hu, to_i64("GetMessageW"));
+        int64 fn_tm = GetProcAddress(hu, to_i64("TranslateMessage"));
+        int64 fn_dm = GetProcAddress(hu, to_i64("DispatchMessageW"));
         int64 fn_iw = pe_get_u64(gui, 88);
-        int64 fn_pm = pe_get_u64(gui, 48);
-        int64 fn_tm = pe_get_u64(gui, 56);
-        int64 fn_dm = pe_get_u64(gui, 64);
+        int64 msg = VirtualAlloc(0, 64, 12288, 4);
         cycle call_ptr(fn_iw, hwnd, 0, 0, 0, 0, 0, 0, 0) != 0 {
-            when call_ptr(fn_pm, msg, 0, 0, 0, 1, 0, 0, 0) != 0 {
-                call_ptr(fn_tm, msg, 0, 0, 0, 0, 0, 0, 0);
-                call_ptr(fn_dm, msg, 0, 0, 0, 0, 0, 0, 0);
-                when gui_take_pending_command(gui) == 303 {
-                    when gui_open_file_dialog(hwnd, "Open File", pbuf, 260) != 0 {
-                        gui_list_add(gui, hwnd, 302, ptr_to_text(to_raw_ptr(pbuf)));
-                        int64 nb = _fv_read_file(pbuf, cbuf, 1024);
-                        when nb >= 0 { gui_set_item_cstr(gui, hwnd, 305, cbuf); }
-                        otherwise { gui_set_item_text(gui, hwnd, 305, "Error: unable to read file"); }
-                    }
+            int64 gm_rc = call_ptr(fn_gm, msg, 0, 0, 0, 0, 0, 0, 0);
+            when gm_rc <= 0 { break; }
+            call_ptr(fn_tm, msg, 0, 0, 0, 0, 0, 0, 0);
+            call_ptr(fn_dm, msg, 0, 0, 0, 0, 0, 0, 0);
+            when gui_take_pending_command(gui) == 303 {
+                when gui_open_file_dialog_w(hwnd, title_u16, path_u16, 1024) != 0 {
+                    _fv_open_and_show_w(gui, hwnd, path_u16, cbuf, 65536, u16_buf, 65536, bad_box);
                 }
-            } otherwise { Sleep(10); }
+            }
         }
         VirtualFree(msg, 0, 32768);
     } otherwise {
-        // Real large file read (>2KB) into multiline scrollable viewer + clipboard roundtrip test
-        int64 nread = _fv_read_file(to_i64("M124_ROADMAP_AND_ACCEPTANCE_MATRIX.md"), cbuf, 16384);
-        when nread > 0 { gui_set_item_cstr(gui, hwnd, 305, cbuf); }
-        int64 vlen = gui_get_item_text(gui, hwnd, 305, pbuf, 8000);
+        // Interactive-path self-test via UTF-16 CreateFileW + SetWindowTextW + GetWindowTextW readback
+        gui_utf8_to_utf16(to_i64("M124_ROADMAP_AND_ACCEPTANCE_MATRIX.md"), path_u16, 1024);
+        int64 nread = _fv_open_and_show_w(gui, hwnd, path_u16, cbuf, 65536, u16_buf, 65536, bad_box);
+        int64 vunits = gui_get_item_text_w(gui, hwnd, 305, u16_buf, 65536);
         int64 clip_ok = gui_clipboard_set_text(gui, hwnd, to_i64("QADAV_CLIP_OK"), 13);
-        int64 cgot = gui_clipboard_get_text(gui, hwnd, pbuf, 64);
+        int64 cgot = gui_clipboard_get_text(gui, hwnd, cbuf, 64);
         int64 lcnt = gui_list_count(gui, hwnd, 302);
-        int64 cok = gui_comdlg_probe();
+        int64 hc = LoadLibraryA(to_i64("comdlg32.dll"));
+        int64 cok_w = 0;
+        when GetProcAddress(hc, to_i64("GetOpenFileNameW")) != 0 { cok_w = 1; }
         int64 rsz = gui_anchor_resize(gui, hwnd, 305, 12, 90, 720, 440, 24, 64);
         int64 ab = gui_is_window(gui, hwnd);
         gui_click_button(gui, hwnd, 304);
         int64 aa = gui_is_window(gui, hwnd);
         emit "FV_SELFTEST menu="; emit mok; emit " list_count="; emit lcnt;
-        emit " real_file_bytes="; emit nread; emit " viewer_len="; emit vlen;
+        emit " real_file_bytes="; emit nread; emit " viewer_u16_units="; emit vunits;
         emit " clip="; emit clip_ok; emit "/"; emit cgot; emit " resize="; emit rsz;
-        emit " comdlg="; emit cok; emit " alive_before="; emit ab; emit " alive_after="; emit aa; emit "\n";
-        when mok != 0 && lcnt == 2 && nread > 2000 && vlen > 2000 && cok == 1 && ab != 0 && aa == 0 { rc = 0; } otherwise { rc = 1; }
+        emit " comdlg_w="; emit cok_w; emit " alive_before="; emit ab; emit " alive_after="; emit aa; emit "\n";
+        when mok != 0 && lcnt == 3 && nread > 2000 && vunits > 2000 && cok_w == 1 && ab != 0 && aa == 0 { rc = 0; } otherwise { rc = 1; }
     }
 
+    VirtualFree(bad_box, 0, 32768);
+    VirtualFree(u16_buf, 0, 32768);
     VirtualFree(cbuf, 0, 32768);
-    VirtualFree(pbuf, 0, 32768);
+    VirtualFree(title_u16, 0, 32768);
+    VirtualFree(path_u16, 0, 32768);
     gui_form_free(form);
     gui_close(gui);
     yield rc;

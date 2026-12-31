@@ -34,7 +34,7 @@ $reqLogs = @(
     "01_bootstrap.txt", "01_doctor.txt", "02_qnmf_v8.txt", "03_qnfw_v3.txt",
     "04_utf8_bpe.txt", "05_vulkan_matmul.txt", "05_vulkan_vec.txt",
     "06_qnmf_agent_unlearning_ecra.txt", "07_patents_25.txt",
-    "08_memory_safety_concurrency.txt", "09_gui_capture_log.txt",
+    "08_memory_safety_concurrency.txt", "09_gui_capture_log.txt", "09_file_viewer_unicode_test.txt",
     "10_toolchain_tls_log.txt"
 )
 foreach ($rl in $reqLogs) {
@@ -220,6 +220,18 @@ function Render-Video([string]$fileName, [string]$badge, [string]$title, [string
         & $saveFrame $c.bmp $rep
         $c.g.Dispose(); $c.bmp.Dispose()
     }
+    # If the log exceeds 18 lines, automatically render a second full-tail page so PASS/RC=0 lines are never cut off!
+    if ($termLines.Count -gt 18) {
+        $tailLines = @($termLines | Select-Object -Skip 18 | Select-Object -First 18)
+        if ($tailLines.Count -gt 0) {
+            $c = New-Canvas
+            Draw-Header $c.g $badge $title "Live Execution Evidence (Continued - Final Results)" $rgb[0] $rgb[1] $rgb[2]
+            Draw-Terminal $c.g 56 190 1168 452 "$termTitle (page 2)" $tailLines $tailLines.Count
+            Draw-Footer $c.g $footerL $footerR
+            & $saveFrame $c.bmp 12
+            $c.g.Dispose(); $c.bmp.Dispose()
+        }
+    }
 
     if ($null -ne $chart) {
         $c = New-Canvas
@@ -287,13 +299,15 @@ try {
         "raw_logs\01_bootstrap.txt" (@('$ .\bin\qadav_boot.exe') + (Load-CleanLines "01_bootstrap.txt" 14)) `
         (Join-Path $shotDir "ui_qadav_ide.png") "Real Capture: Qadav Desktop IDE v1.1 (Pure .ydv)"
 
+    $l02Full = @('$ .\bin\qnmf_v8_eval.exe (selected summary + scaling gates)') +
+        @(Get-Content (Join-Path $logDir "02_qnmf_v8.txt") -Encoding UTF8 | Where-Object { $_ -match 'FD_|AXIS5|CONTINUAL|SEED_LM|WINS|UNLEARN|QERA|SCALE_N|QV8_P|TF_P|SPEEDUP|ALL_GATES|MATCHED_PARAM' })
     Render-Video "02_qnmf_v8_transformer_free_ai.mp4" "INNOVATION 02 / 10" "QNMF-v8 Transformer-Free AI Core" "O(N) Gated Delta-Rule + SwiGLU + FWHT + Crystalline Slots" @(52,211,153) `
         @("Standard Attention scales O(N^2) in time and KV-cache memory.", "Many frameworks depend on external Python/PyTorch stacks.") `
-        @("Zero QK^T attention or KV cache inside stdlib/qnmf_*.ydv.", "100% Alice pg11 (5 seeds, 2938==2938 params): 2.240 vs 2.544 loss.", "37.9% vs 29.9% held-out byte accuracy; O(N) CPU scaling below.") `
-        "raw_logs\02_qnmf_v8.txt" (@('$ .\bin\qnmf_v8_eval.exe') + (Load-CleanLines "02_qnmf_v8.txt" 16)) `
+        @("Scaling Bench (02_qnmf_v8.txt): QV8_P=3240 vs TF_P=3152.", "Full Alice 5-Seed Eval (separate): QV8=2938 == TF=2938.", "Alice: 2.240 vs 2.544 loss | 37.9% vs 29.9% byte accuracy.") `
+        "raw_logs\02_qnmf_v8.txt" $l02Full `
         (Join-Path $shotDir "ui_neural_studio.png") "Real Capture: Qadav Neural Studio v3.0 (QNMF-v8)" `
-        @{ title="QNMF-v8 vs Matched Transformer (Parsed from 02_qnmf_v8.txt)"; labels=$spLabels; vals=$spVals; max=$spMax; unit="x faster"; note="Measured on Intel i5-6200U CPU (QV8_P=3240 vs TF_P=3152). 10% frontier GPU cost remains a research target." } `
-        $null "Single-book byte-level eval (2938 params); NOT frontier LLM proof."
+        @{ title="Scaling Bench Speedup (QV8_P=3240 vs TF_P=3152 | 02_qnmf_v8.txt)"; labels=$spLabels; vals=$spVals; max=$spMax; unit="x faster"; note="Separate from Alice 5-seed matched-param eval (2938==2938). Intel i5-6200U CPU; 10% GPU cost is a research goal." } `
+        $null "Do NOT mix scaling params (3240 vs 3152) with Alice eval params (2938==2938)."
 
     Render-Video "03_qnfw_v3_hmac_sha3_256_checkpoints.mp4" "INNOVATION 03 / 10" "QNFW v3 HMAC-SHA3-256 Checkpoints" "Standardized RFC 2104 MAC Authentication for All 15 Model Arrays" @(167,139,250) `
         @("Untrusted or tampered model weights corrupt live AI systems.", "Legacy 64-bit keys or partial hashes leave arrays unprotected.") `
@@ -332,15 +346,16 @@ try {
         "raw_logs\08_memory_safety_concurrency.txt" (Load-CleanLines "08_memory_safety_concurrency.txt" 17) `
         "" "" $null $null "Full alias analysis & advanced optimizer gaps remain tracked in ECO-01/M124.7."
 
-    Render-Video "09_native_win32_gui_and_ide.mp4" "INNOVATION 09 / 10" "Native Win32 GUI Framework & IDE" "Real Zero-Electron Desktop Software Written 100% in .ydv" @(129,140,248) `
-        @("Electron/WebView desktop tools ship massive runtimes & RAM overhead.", "Command-line compilers alone lack an approachable developer IDE.") `
-        @("Direct Win32 GUI framework built in pure .ydv (stdlib/gui_win32.ydv).", "File Viewer mojibake fixed at source (file_viewer.ydv:63).", "All 3 screenshots captured live via EnumWindows + PrintWindow(2).") `
-        "raw_logs\09_gui_capture_log.txt" (Load-CleanLines "09_gui_capture_log.txt" 8) `
+    $l09Full = (Load-CleanLines "09_gui_capture_log.txt" 6) + @("--- ECO-04 Unicode File Viewer Tests ---") + (Load-CleanLines "09_file_viewer_unicode_test.txt" 28)
+    Render-Video "09_native_win32_gui_and_ide.mp4" "INNOVATION 09 / 10" "Native Win32 GUI Framework & IDE" "Zero-Electron Desktop Software | Native UTF-16 & GetMessageW" @(129,140,248) `
+        @("Electron/WebView desktop tools ship massive runtimes & RAM overhead.", "Polling loops (PeekMessageA+Sleep) cause visible UI lag.") `
+        @("File Viewer upgraded: CreateDialogIndirectParamW + GetMessageW.", "CreateFileW + SetWindowTextW: Hindi & Emoji surrogate pairs verified.", "All 3 screenshots captured live via EnumWindows + PrintWindow(2).") `
+        "raw_logs\09_gui_capture_log.txt + 09_file_viewer_unicode_test.txt" $l09Full `
         (Join-Path $shotDir "ui_qadav_ide.png") "Real Capture 1/3: Qadav Desktop IDE v1.1 (936x519)" $null `
         @(
             @{ path=(Join-Path $shotDir "ui_neural_studio.png"); caption="Real Capture 2/3: Qadav Neural Studio v3.0 (816x559)" },
-            @{ path=(Join-Path $shotDir "ui_file_viewer.png"); caption="Real Capture 3/3: Qadav File Viewer (736x479, Mojibake Fixed)" }
-        ) "Flex/grid layout & live IDE pipe streaming remain open in ECO-02 / ECO-03."
+            @{ path=(Join-Path $shotDir "ui_file_viewer.png"); caption="Real Capture 3/3: Qadav File Viewer (736x479, is_unicode=True, GetMessageW)" }
+        ) "IDE/Neural Studio still use PeekMessageA+Sleep; nested flex/grid open (ECO-02/03)."
 
     Render-Video "10_cross_platform_tls_toolchain_ecosystem.mp4" "INNOVATION 10 / 10" "Native Toolchain, TLS & Ecosystem" "61 Stdlib Modules, qpk, LSP, Debugger, Schannel TLS & Cross-Binaries" @(56,189,248) `
         @("Languages fail adoption without CLI, LSP, debugger, TLS & packages.", "Many ecosystems pull external C OpenSSL or Node/Python tooling.") `

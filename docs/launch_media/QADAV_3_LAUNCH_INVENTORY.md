@@ -2,7 +2,8 @@
 
 - **Repository:** `https://github.com/AvnishYdv/qadav`
 - **Branch:** `ecosystem-hardening`
-- **Verified Base Commit:** `98c4b73cb8e24f48c8983139cfb6d7e291d1f1dd` (+ File Viewer ASCII label fix)
+- **Base Commit:** `98c4b73cb8e24f48c8983139cfb6d7e291d1f1dd` (Vulkan `usage=32`, 100% Alice 5-seed eval)
+- **File Viewer Label Fix & Launch Media Audit Commit:** `26e6bbd0fc2f34e40cf488cb301887e96274f586`
 - **Core Rule:** Pure `.ydv` (`EXT_CORE_FILES=0`), static Win64 PE import `KERNEL32.dll` only, zero Transformer imports in any `stdlib/qnmf_*.ydv` production path.
 - **Release Archive:** `dist/qadav-3.0.0-win64.zip` (`1,008,042` bytes, SHA-256 `B34B4E5FDDFCE581EE7C28ABC5B1D8DCEBD74A94373BADA46B3416DCBCFB26D0`).
 - **Media Status:** Launch videos & screenshots remain **LOCAL ONLY** in `docs/launch_media/` (git-ignored, NOT uploaded to GitHub).
@@ -76,7 +77,7 @@ See `QADAV_ECOSYSTEM_TASK_LEDGER.md` for full status tracking. None of `ECO-01`â
 - `ECO-01` scalar/matmul loop-unroll gap vs Rust
 - `ECO-02` nested flex/grid GUI layout & `TVM_INSERTITEM`/`TCM_INSERTITEM`
 - `ECO-03` IDE background pipe streaming, debugger UI, `qpk` UI panel
-- `ECO-04` File Viewer wide-char `SetWindowTextW` default interactive Open
+- `ECO-04` File Viewer Unicode interactive Open (`CreateFileW` / `GetOpenFileNameW` / `SetWindowTextW`) â€” **PARTIAL** until verified end-to-end
 - `ECO-05` `NativeTransformer`/`NativeMLP` full checkpoints & larger dataset
 - `ECO-06` WebSocket live TCP upgrade handshake & SHA-1 accept key
 - `ECO-07` HTTP/2 HPACK & multiplexed stream state machine

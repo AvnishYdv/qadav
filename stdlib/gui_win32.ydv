@@ -378,6 +378,22 @@ process gui_create_form(int64 ctx, int64 b) -> int64 {
     yield hwnd;
 }
 
+// Create native UNICODE dialog WITH a real Win32 DLGPROC callback (CreateDialogIndirectParamW).
+// Child EDIT/LISTBOX/STATIC controls become native UTF-16 windows (IsWindowUnicode == TRUE),
+// preserving Hindi Devanagari and 4-byte Emoji surrogate pairs losslessly via SetWindowTextW/GetWindowTextW.
+process gui_create_form_cb_w(int64 ctx, int64 b, int64 dlg_proc_fn) -> int64 {
+    int64 hu = pe_get_u64(ctx, 0);
+    int64 fn_cdw = GetProcAddress(hu, to_i64("CreateDialogIndirectParamW"));
+    when fn_cdw == 0 || b == 0 { yield 0; }
+    int64 tpl = pe_get_u64(b, 0);
+    int64 hwnd = call_ptr(fn_cdw, 0, tpl, 0, dlg_proc_fn, 0, 0, 0, 0);
+    when hwnd != 0 {
+        pe_set_u64(ctx, 464, hwnd);
+        call_ptr(pe_get_u64(ctx, 120), hwnd, to_i64("qctx"), ctx, 0, 0, 0, 0, 0);
+    }
+    yield hwnd;
+}
+
 // Create native dialog WITH a real Win32 DLGPROC callback (fn_addr)
 process gui_create_form_cb(int64 ctx, int64 b, int64 dlg_proc_fn) -> int64 {
     int64 fn_cd = pe_get_u64(ctx, 8);
@@ -840,39 +856,249 @@ process gui_clipboard_get_text(int64 ctx, int64 hwnd, int64 out_buf, int64 max_l
 // and Automatic Vertical/Horizontal Stack Layout Helpers.
 // =========================================================================
 
-// UTF-8 -> UTF-16LE converter (handles ASCII + 2-byte + 3-byte UTF-8; returns UTF-16 code units)
+// Strict UTF-8 -> UTF-16LE converter (handles ASCII, 2-byte, 3-byte Hindi/Devanagari,
+// AND 4-byte supplementary Unicode / Emoji as valid UTF-16 surrogate pairs).
+// Invalid UTF-8 byte sequences emit U+FFFD (0xFFFD) safely without crashing or silent truncation.
+// Returns UTF-16 code units written (excluding NUL terminator).
 process gui_utf8_to_utf16(int64 src, int64 dst_u16, int64 max_units) -> int64 {
+    when src == 0 || dst_u16 == 0 || max_units < 1 { yield 0; }
     int64 si = 0;
     int64 di = 0;
-    cycle pe_get_byte(src, si) != 0 && di < (max_units - 1) {
-        int64 b0 = pe_get_byte(src, si);
-        int64 cp = b0;
+    int64 limit = max_units - 1;
+    cycle pe_get_byte(src, si) != 0 && di < limit {
+        int64 b0 = pe_get_byte(src, si) & 255;
+        int64 cp = 65533; // U+FFFD replacement default
+        int64 step = 1;
         when b0 < 128 {
-            si = si + 1;
+            cp = b0;
+            step = 1;
         } otherwise {
-            when (b0 & 224) == 192 {
-                int64 b1 = pe_get_byte(src, si + 1);
-                cp = ((b0 & 31) << 6) | (b1 & 63);
-                si = si + 2;
+            when b0 >= 194 && b0 <= 223 {
+                int64 b1 = pe_get_byte(src, si + 1) & 255;
+                when (b1 & 192) == 128 {
+                    cp = ((b0 & 31) << 6) | (b1 & 63);
+                    step = 2;
+                }
             } otherwise {
-                when (b0 & 240) == 224 {
-                    int64 b1 = pe_get_byte(src, si + 1);
-                    int64 b2 = pe_get_byte(src, si + 2);
-                    cp = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63);
-                    si = si + 3;
+                when b0 >= 224 && b0 <= 239 {
+                    int64 b1 = pe_get_byte(src, si + 1) & 255;
+                    int64 b2 = pe_get_byte(src, si + 2) & 255;
+                    when (b1 & 192) == 128 && (b2 & 192) == 128 {
+                        int64 valid3 = 1;
+                        when b0 == 224 && b1 < 160 { valid3 = 0; } // overlong
+                        when b0 == 237 && b1 >= 160 { valid3 = 0; } // UTF-16 surrogate
+                        when valid3 == 1 {
+                            cp = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63);
+                            step = 3;
+                        }
+                    }
                 } otherwise {
-                    cp = 63; // '?' replacement for unsupported 4-byte surrogate
-                    si = si + 1;
+                    when b0 >= 240 && b0 <= 244 {
+                        int64 b1 = pe_get_byte(src, si + 1) & 255;
+                        int64 b2 = pe_get_byte(src, si + 2) & 255;
+                        int64 b3 = pe_get_byte(src, si + 3) & 255;
+                        when (b1 & 192) == 128 && (b2 & 192) == 128 && (b3 & 192) == 128 {
+                            int64 valid4 = 1;
+                            when b0 == 240 && b1 < 144 { valid4 = 0; } // overlong
+                            when b0 == 244 && b1 >= 144 { valid4 = 0; } // > U+10FFFF
+                            when valid4 == 1 {
+                                cp = ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63);
+                                step = 4;
+                            }
+                        }
+                    }
                 }
             }
         }
-        pe_set_byte(dst_u16, di * 2, cp & 255);
-        pe_set_byte(dst_u16, (di * 2) + 1, (cp >> 8) & 255);
-        di = di + 1;
+        si = si + step;
+        when cp <= 65535 {
+            pe_set_byte(dst_u16, di * 2, cp & 255);
+            pe_set_byte(dst_u16, (di * 2) + 1, (cp >> 8) & 255);
+            di = di + 1;
+        } otherwise {
+            // Emit UTF-16 surrogate pair (need 2 code units)
+            when (di + 1) >= limit { break; }
+            int64 u = cp - 65536;
+            int64 hi = 55296 + ((u >> 10) & 1023); // 0xD800 + high 10 bits
+            int64 lo = 56320 + (u & 1023);         // 0xDC00 + low 10 bits
+            pe_set_byte(dst_u16, di * 2, hi & 255);
+            pe_set_byte(dst_u16, (di * 2) + 1, (hi >> 8) & 255);
+            di = di + 1;
+            pe_set_byte(dst_u16, di * 2, lo & 255);
+            pe_set_byte(dst_u16, (di * 2) + 1, (lo >> 8) & 255);
+            di = di + 1;
+        }
     }
     pe_set_byte(dst_u16, di * 2, 0);
     pe_set_byte(dst_u16, (di * 2) + 1, 0);
     yield di;
+}
+
+// Strict UTF-8 -> UTF-16LE with explicit byte length (safe for buffers with/without NUL)
+// Also writes invalid_seq_count into out_bad_ptr if != 0.
+process gui_utf8_len_to_utf16(int64 src, int64 src_len, int64 dst_u16, int64 max_units, int64 out_bad_ptr) -> int64 {
+    when out_bad_ptr != 0 { pe_set_u64(out_bad_ptr, 0, 0); }
+    when src == 0 || dst_u16 == 0 || max_units < 1 || src_len < 0 { yield 0; }
+    int64 si = 0;
+    int64 di = 0;
+    int64 bad = 0;
+    int64 limit = max_units - 1;
+    cycle si < src_len && di < limit {
+        int64 b0 = pe_get_byte(src, si) & 255;
+        int64 cp = 65533;
+        int64 step = 1;
+        int64 ok = 0;
+        when b0 < 128 {
+            cp = b0; step = 1; ok = 1;
+        } otherwise {
+            when b0 >= 194 && b0 <= 223 && (si + 1) < src_len {
+                int64 b1 = pe_get_byte(src, si + 1) & 255;
+                when (b1 & 192) == 128 {
+                    cp = ((b0 & 31) << 6) | (b1 & 63); step = 2; ok = 1;
+                }
+            } otherwise {
+                when b0 >= 224 && b0 <= 239 && (si + 2) < src_len {
+                    int64 b1 = pe_get_byte(src, si + 1) & 255;
+                    int64 b2 = pe_get_byte(src, si + 2) & 255;
+                    when (b1 & 192) == 128 && (b2 & 192) == 128 {
+                        int64 v3 = 1;
+                        when b0 == 224 && b1 < 160 { v3 = 0; }
+                        when b0 == 237 && b1 >= 160 { v3 = 0; }
+                        when v3 == 1 {
+                            cp = ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63); step = 3; ok = 1;
+                        }
+                    }
+                } otherwise {
+                    when b0 >= 240 && b0 <= 244 && (si + 3) < src_len {
+                        int64 b1 = pe_get_byte(src, si + 1) & 255;
+                        int64 b2 = pe_get_byte(src, si + 2) & 255;
+                        int64 b3 = pe_get_byte(src, si + 3) & 255;
+                        when (b1 & 192) == 128 && (b2 & 192) == 128 && (b3 & 192) == 128 {
+                            int64 v4 = 1;
+                            when b0 == 240 && b1 < 144 { v4 = 0; }
+                            when b0 == 244 && b1 >= 144 { v4 = 0; }
+                            when v4 == 1 {
+                                cp = ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63); step = 4; ok = 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        when ok == 0 { bad = bad + 1; }
+        si = si + step;
+        when cp <= 65535 {
+            pe_set_byte(dst_u16, di * 2, cp & 255);
+            pe_set_byte(dst_u16, (di * 2) + 1, (cp >> 8) & 255);
+            di = di + 1;
+        } otherwise {
+            when (di + 1) >= limit { break; }
+            int64 u = cp - 65536;
+            int64 hi = 55296 + ((u >> 10) & 1023);
+            int64 lo = 56320 + (u & 1023);
+            pe_set_byte(dst_u16, di * 2, hi & 255);
+            pe_set_byte(dst_u16, (di * 2) + 1, (hi >> 8) & 255);
+            di = di + 1;
+            pe_set_byte(dst_u16, di * 2, lo & 255);
+            pe_set_byte(dst_u16, (di * 2) + 1, (lo >> 8) & 255);
+            di = di + 1;
+        }
+    }
+    pe_set_byte(dst_u16, di * 2, 0);
+    pe_set_byte(dst_u16, (di * 2) + 1, 0);
+    when out_bad_ptr != 0 { pe_set_u64(out_bad_ptr, 0, bad); }
+    yield di;
+}
+
+// UTF-16LE -> UTF-8 converter (handles BMP + surrogate pairs; bounds-safe)
+process gui_utf16_to_utf8(int64 src_u16, int64 dst_utf8, int64 max_bytes) -> int64 {
+    when src_u16 == 0 || dst_utf8 == 0 || max_bytes < 1 { yield 0; }
+    int64 si = 0;
+    int64 di = 0;
+    int64 limit = max_bytes - 1;
+    cycle di < limit {
+        int64 w0 = (pe_get_byte(src_u16, si * 2) & 255) | ((pe_get_byte(src_u16, si * 2 + 1) & 255) << 8);
+        when w0 == 0 { break; }
+        int64 cp = w0;
+        si = si + 1;
+        when w0 >= 55296 && w0 <= 56319 {
+            int64 w1 = (pe_get_byte(src_u16, si * 2) & 255) | ((pe_get_byte(src_u16, si * 2 + 1) & 255) << 8);
+            when w1 >= 56320 && w1 <= 57343 {
+                cp = 65536 + ((w0 - 55296) << 10) + (w1 - 56320);
+                si = si + 1;
+            } otherwise {
+                cp = 65533;
+            }
+        }
+        when cp < 128 {
+            pe_set_byte(dst_utf8, di, cp); di = di + 1;
+        } otherwise {
+            when cp < 2048 {
+                when (di + 2) > limit { break; }
+                pe_set_byte(dst_utf8, di, 192 | (cp >> 6));
+                pe_set_byte(dst_utf8, di + 1, 128 | (cp & 63));
+                di = di + 2;
+            } otherwise {
+                when cp <= 65535 {
+                    when (di + 3) > limit { break; }
+                    pe_set_byte(dst_utf8, di, 224 | (cp >> 12));
+                    pe_set_byte(dst_utf8, di + 1, 128 | ((cp >> 6) & 63));
+                    pe_set_byte(dst_utf8, di + 2, 128 | (cp & 63));
+                    di = di + 3;
+                } otherwise {
+                    when (di + 4) > limit { break; }
+                    pe_set_byte(dst_utf8, di, 240 | (cp >> 18));
+                    pe_set_byte(dst_utf8, di + 1, 128 | ((cp >> 12) & 63));
+                    pe_set_byte(dst_utf8, di + 2, 128 | ((cp >> 6) & 63));
+                    pe_set_byte(dst_utf8, di + 3, 128 | (cp & 63));
+                    di = di + 4;
+                }
+            }
+        }
+    }
+    pe_set_byte(dst_utf8, di, 0);
+    yield di;
+}
+
+// Native Unicode Open File Dialog (GetOpenFileNameW -> UTF-16LE path buffer)
+process gui_open_file_dialog_w(int64 hwnd, int64 title_u16, int64 out_path_u16, int64 max_units) -> int64 {
+    int64 hc = LoadLibraryA(to_i64("comdlg32.dll"));
+    int64 fn_ow = GetProcAddress(hc, to_i64("GetOpenFileNameW"));
+    when fn_ow == 0 || out_path_u16 == 0 || max_units < 2 { yield 0; }
+    // OPENFILENAMEW (152 bytes on x64)
+    int64 ofn = VirtualAlloc(0, 160, 12288, 4);
+    when ofn == 0 { yield 0; }
+    pe_set_byte(out_path_u16, 0, 0);    // ensure initial NUL-terminated UTF-16 buffer
+    pe_set_byte(out_path_u16, 1, 0);
+    pe_set_u64(ofn, 0, 152);            // lStructSize
+    pe_set_u64(ofn, 8, hwnd);           // hwndOwner
+    pe_set_u64(ofn, 48, out_path_u16);  // lpstrFile (LPWSTR)
+    pe_set_u64(ofn, 56, max_units);     // nMaxFile (DWORD in UTF-16 code units!)
+    pe_set_u64(ofn, 88, title_u16);     // lpstrTitle (LPCWSTR)
+    pe_set_u64(ofn, 96, 524288 | 4096); // OFN_EXPLORER | OFN_FILEMUSTEXIST
+    int64 ok = call_ptr(fn_ow, ofn, 0, 0, 0, 0, 0, 0, 0);
+    VirtualFree(ofn, 0, 32768);
+    yield ok;
+}
+
+// Read any control's text as UTF-16LE via native GetWindowTextW (returns code units copied)
+process gui_get_item_text_w(int64 ctx, int64 hwnd, int64 id, int64 out_u16, int64 max_units) -> int64 {
+    int64 hc = gui_get_item(ctx, hwnd, id);
+    when hc == 0 || out_u16 == 0 || max_units < 1 { yield 0; }
+    int64 hu = pe_get_u64(ctx, 0);
+    int64 fn_gw = GetProcAddress(hu, to_i64("GetWindowTextW"));
+    when fn_gw == 0 { yield 0; }
+    yield call_ptr(fn_gw, hc, out_u16, max_units, 0, 0, 0, 0, 0);
+}
+
+// Add a UTF-16LE string to a ListBox via native SendMessageW (LB_ADDSTRING = 0x0180 = 384)
+process gui_list_add_w(int64 ctx, int64 hwnd, int64 id, int64 utf16_ptr) -> int64 {
+    int64 hc = gui_get_item(ctx, hwnd, id);
+    when hc == 0 || utf16_ptr == 0 { yield 0 - 1; }
+    int64 hu = pe_get_u64(ctx, 0);
+    int64 fn_sm = GetProcAddress(hu, to_i64("SendMessageW"));
+    when fn_sm == 0 { yield 0 - 1; }
+    yield call_ptr(fn_sm, hc, 384, 0, utf16_ptr, 0, 0, 0, 0);
 }
 
 // Set any control's text using native Win32 SetWindowTextW (UTF-16LE)
