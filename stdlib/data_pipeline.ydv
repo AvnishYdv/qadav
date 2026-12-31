@@ -1,10 +1,21 @@
-// stdlib/data_pipeline.ydv — Pure-Qadav Streaming Dataset Pipeline
-// Complements internal/qadav_native/dataset.ydv (QDS1 binary tensor format)
-// with chunked text/token streaming, carry-buffer boundary safety, vocabulary
-// build/save/load (QVCD v1), strict validation, reproducible Fisher-Yates
-// shuffle, deterministic train/val/test split, and next-token batching.
+// stdlib/data_pipeline.ydv — Pure-Qadav UTF-8 Streaming Dataset Pipeline & BPE Tokenizer
+// Complements internal/qadav_native/dataset.ydv (QDS1 binary tensor format) with:
+//   1. Strict RFC 3629 UTF-8 decoder/validator (handles Hindi/Devanagari, emoji, multi-byte)
+//   2. Chunked streaming reader with carry-buffer + split-UTF-8 boundary safety
+//      (never loads an entire corpus into RAM; never silently truncates tokens)
+//   3. Variable-length UTF-8 Vocabulary (QTV2 v2) with configurable max_tok_bytes,
+//      normalization flags, explicit error codes, and lossless decode/persistence
+//   4. Pure-.ydv Byte-Pair Encoding (BPE) subword tokenizer (QBPE v1) with
+//      deterministic training, merge-table persistence, and exact UTF-8 round-trip
+//   5. Validation, reproducible Fisher-Yates shuffle, deterministic train/val/test split
 //
-// Zero external dependencies. Never loads an entire dataset file into RAM.
+// Error codes:
+//   -1 = invalid argument / open error
+//   -2 = I/O read/write error
+//   -3 = invalid format / out-of-range ID / OOD token
+//   -4 = oversized token / output buffer too small (never silently truncated)
+//   -5 = capacity full / OOM
+//   -6 = invalid UTF-8 byte sequence
 
 declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
 declare i64 @ReadFile(i64, i64, i64, i64, i64)
@@ -18,29 +29,14 @@ declare void @pe_set_byte(i64, i64, i64)
 declare i64 @pe_get_u64(i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
 
-// Constants:
-//   QVCD_MAGIC = 0x51564344 (1364607812, "QVCD")
-//   QVCD_VER   = 1
-//   SLOT_BYTES = 32 (1 byte length + up to 31 ASCII token bytes)
-//   MAX_TOK_LEN = 31
-//
-// DpVocab header (32 bytes):
-//   +0  : max_entries (int64)
-//   +8  : count (int64, starts at 1; ID 0 reserved for <UNK>)
-//   +16 : slots_ptr (int64, max_entries * 32 bytes)
-//   +24 : reserved (int64)
-//
-// DpStream header (80 bytes):
-//   +0  : h_file (int64)
-//   +8  : chunk_buf (int64)
-//   +16 : chunk_cap (int64)
-//   +24 : chunk_len (int64)
-//   +32 : chunk_pos (int64)
-//   +40 : carry_buf (int64, 32 bytes)
-//   +48 : carry_len (int64)
-//   +56 : eof (int64)
-//   +64 : bytes_read (int64)
-//   +72 : chunks_read (int64)
+// =========================================================================
+// Shared helpers & Strict RFC 3629 UTF-8 validation/decoding
+// =========================================================================
+
+process _dp_is_ws(int64 ch) -> int64 {
+    when ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 0 { yield 1; }
+    yield 0;
+}
 
 process _dp_is_delim(int64 ch) -> int64 {
     when ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 44 || ch == 59 || ch == 0 {
@@ -49,55 +45,177 @@ process _dp_is_delim(int64 ch) -> int64 {
     yield 0;
 }
 
+process _dp_is_ascii_punct(int64 ch) -> int64 {
+    when ch == 46 || ch == 44 || ch == 33 || ch == 63 || ch == 58 || ch == 59 ||
+         ch == 40 || ch == 41 || ch == 91 || ch == 93 || ch == 123 || ch == 125 ||
+         ch == 34 || ch == 39 || ch == 45 {
+        yield 1;
+    }
+    yield 0;
+}
+
+process _dp_memcpy(int64 dst, int64 src, int64 nbytes) -> int64 {
+    int64 i = 0;
+    cycle (i + 8) <= nbytes {
+        pe_set_u64(dst, i, pe_get_u64(src, i));
+        i = i + 8;
+    }
+    cycle i < nbytes {
+        pe_set_byte(dst, i, pe_get_byte(src, i));
+        i = i + 1;
+    }
+    yield nbytes;
+}
+
 process _dp_write_exact(int64 h_file, int64 buf, int64 nbytes) -> int64 {
+    when nbytes == 0 { yield 1; }
     int64 wr = VirtualAlloc(0, 16, 12288, 4);
     when wr == 0 { yield 0; }
     pe_set_u64(wr, 0, 0);
     int64 ok = WriteFile(h_file, buf, nbytes, wr, 0);
-    int64 wrote = pe_get_u64(wr, 0);
+    int64 wrote = pe_get_u64(wr, 0) & 4294967295;
     VirtualFree(wr, 0, 32768);
     when ok != 0 && wrote == nbytes { yield 1; }
     yield 0;
 }
 
 process _dp_read_exact(int64 h_file, int64 buf, int64 nbytes) -> int64 {
+    when nbytes == 0 { yield 1; }
     int64 rd = VirtualAlloc(0, 16, 12288, 4);
     when rd == 0 { yield 0; }
     pe_set_u64(rd, 0, 0);
     int64 ok = ReadFile(h_file, buf, nbytes, rd, 0);
-    int64 got = pe_get_u64(rd, 0);
+    int64 got = pe_get_u64(rd, 0) & 4294967295;
     VirtualFree(rd, 0, 32768);
     when ok != 0 && got == nbytes { yield 1; }
     yield 0;
 }
 
-process dp_vocab_new(int64 max_entries) -> int64 {
-    when max_entries < 2 || max_entries > 65536 { yield 0; }
-    int64 v = VirtualAlloc(0, 32, 12288, 4);
-    when v == 0 { yield 0; }
-    int64 slots = VirtualAlloc(0, max_entries * 32, 12288, 4);
-    when slots == 0 {
-        VirtualFree(v, 0, 32768);
+// Strict RFC 3629 UTF-8 step starting at buf[pos] with total buffer length `total_len`.
+// Returns:
+//   1..4 : valid codepoint byte length (writes scalar codepoint into out_cp_ptr if != 0)
+//   0    : incomplete multi-byte sequence at end of buffer (need more bytes from stream)
+//   -1   : invalid UTF-8 sequence (bad lead, bad continuation, overlong, surrogate, > U+10FFFF)
+process dp_utf8_step(int64 buf, int64 pos, int64 total_len, int64 out_cp_ptr) -> int64 {
+    when buf == 0 || pos < 0 || pos >= total_len { yield 0; }
+    int64 b0 = pe_get_byte(buf, pos) & 255;
+    // 1-byte ASCII (0x00..0x7F)
+    when b0 < 128 {
+        when out_cp_ptr != 0 { pe_set_u64(out_cp_ptr, 0, b0); }
+        yield 1;
+    }
+    // Continuation byte or 0xC0/0xC1 overlong or 0xF5..0xFF invalid lead
+    when b0 < 194 || b0 > 244 { yield 0 - 1; }
+    int64 avail = total_len - pos;
+    // 2-byte sequence (0xC2..0xDF)
+    when b0 <= 223 {
+        when avail < 2 { yield 0; }
+        int64 b1 = pe_get_byte(buf, pos + 1) & 255;
+        when (b1 & 192) != 128 { yield 0 - 1; }
+        when out_cp_ptr != 0 { pe_set_u64(out_cp_ptr, 0, ((b0 & 31) << 6) | (b1 & 63)); }
+        yield 2;
+    }
+    // 3-byte sequence (0xE0..0xEF, covers Devanagari/Hindi U+0900..U+097F)
+    when b0 <= 239 {
+        when avail < 3 { yield 0; }
+        int64 b1 = pe_get_byte(buf, pos + 1) & 255;
+        int64 b2 = pe_get_byte(buf, pos + 2) & 255;
+        when (b1 & 192) != 128 || (b2 & 192) != 128 { yield 0 - 1; }
+        when b0 == 224 && b1 < 160 { yield 0 - 1; } // overlong < U+0800
+        when b0 == 237 && b1 >= 160 { yield 0 - 1; } // UTF-16 surrogates U+D800..U+DFFF
+        when out_cp_ptr != 0 {
+            pe_set_u64(out_cp_ptr, 0, ((b0 & 15) << 12) | ((b1 & 63) << 6) | (b2 & 63));
+        }
+        yield 3;
+    }
+    // 4-byte sequence (0xF0..0xF4, covers Emoji / supplementary planes)
+    when avail < 4 { yield 0; }
+    int64 b1 = pe_get_byte(buf, pos + 1) & 255;
+    int64 b2 = pe_get_byte(buf, pos + 2) & 255;
+    int64 b3 = pe_get_byte(buf, pos + 3) & 255;
+    when (b1 & 192) != 128 || (b2 & 192) != 128 || (b3 & 192) != 128 { yield 0 - 1; }
+    when b0 == 240 && b1 < 144 { yield 0 - 1; } // overlong < U+10000
+    when b0 == 244 && b1 >= 144 { yield 0 - 1; } // > U+10FFFF
+    when out_cp_ptr != 0 {
+        pe_set_u64(out_cp_ptr, 0, ((b0 & 7) << 18) | ((b1 & 63) << 12) | ((b2 & 63) << 6) | (b3 & 63));
+    }
+    yield 4;
+}
+
+// Validate entire buffer as strict UTF-8. Returns 0 if valid, -6 if invalid.
+process dp_utf8_validate_buffer(int64 buf, int64 nbytes) -> int64 {
+    when nbytes < 0 { yield 0 - 1; }
+    when nbytes == 0 { yield 0; }
+    when buf == 0 { yield 0 - 1; }
+    int64 pos = 0;
+    cycle pos < nbytes {
+        int64 step = dp_utf8_step(buf, pos, nbytes, 0);
+        when step <= 0 { yield 0 - 6; }
+        pos = pos + step;
+    }
+    yield 0;
+}
+
+// =========================================================================
+// Variable-Length UTF-8 Vocabulary (QTV2 v2) — Zero Silent Truncation
+// =========================================================================
+// DpVocab header (64 bytes):
+//   +0  : max_entries (int64)
+//   +8  : count (int64, starts at 1; ID 0 reserved for <UNK>)
+//   +16 : meta_ptr (int64, max_entries * 16 bytes: [off:u64, len:u64])
+//   +24 : arena_ptr (int64, raw UTF-8 byte arena)
+//   +32 : arena_cap (int64)
+//   +40 : arena_used (int64)
+//   +48 : max_tok_bytes (int64, configurable; default 256)
+//   +56 : norm_flags (int64: bit0=ascii_lower, bit1=split_punct, bit2=emit_nl)
+//
+// Legacy dp_vocab_new(max_entries) defaults to max_tok_bytes=256, norm_flags=0.
+
+process dp_uvocab_new(int64 max_entries, int64 max_tok_bytes, int64 arena_cap, int64 norm_flags) -> int64 {
+    when max_entries < 2 || max_entries > 262144 { yield 0; }
+    when max_tok_bytes < 5 || max_tok_bytes > 4096 { yield 0; }
+    when arena_cap < 64 || arena_cap > 67108864 { yield 0; }
+    int64 v = VirtualAlloc(0, 64, 12288, 4);
+    int64 meta = VirtualAlloc(0, max_entries * 16, 12288, 4);
+    int64 arena = VirtualAlloc(0, arena_cap, 12288, 4);
+    when v == 0 || meta == 0 || arena == 0 {
+        when v != 0 { VirtualFree(v, 0, 32768); }
+        when meta != 0 { VirtualFree(meta, 0, 32768); }
+        when arena != 0 { VirtualFree(arena, 0, 32768); }
         yield 0;
     }
-    // Slot 0 = "<UNK>" (len=5)
-    pe_set_byte(slots, 0, 5);
-    pe_set_byte(slots, 1, 60);  // <
-    pe_set_byte(slots, 2, 85);  // U
-    pe_set_byte(slots, 3, 78);  // N
-    pe_set_byte(slots, 4, 75);  // K
-    pe_set_byte(slots, 5, 62);  // >
+    // Slot 0 = "<UNK>" (5 bytes)
+    pe_set_byte(arena, 0, 60);
+    pe_set_byte(arena, 1, 85);
+    pe_set_byte(arena, 2, 78);
+    pe_set_byte(arena, 3, 75);
+    pe_set_byte(arena, 4, 62);
+    pe_set_u64(meta, 0, 0);
+    pe_set_u64(meta, 8, 5);
+
     pe_set_u64(v, 0, max_entries);
     pe_set_u64(v, 8, 1);
-    pe_set_u64(v, 16, slots);
-    pe_set_u64(v, 24, 0);
+    pe_set_u64(v, 16, meta);
+    pe_set_u64(v, 24, arena);
+    pe_set_u64(v, 32, arena_cap);
+    pe_set_u64(v, 40, 5);
+    pe_set_u64(v, 48, max_tok_bytes);
+    pe_set_u64(v, 56, norm_flags);
     yield v;
+}
+
+process dp_vocab_new(int64 max_entries) -> int64 {
+    int64 acap = max_entries * 64;
+    when acap < 4096 { acap = 4096; }
+    yield dp_uvocab_new(max_entries, 256, acap, 0);
 }
 
 process dp_vocab_free(int64 v) -> int64 {
     when v == 0 { yield 0; }
-    int64 slots = pe_get_u64(v, 16);
-    when slots != 0 { VirtualFree(slots, 0, 32768); }
+    int64 meta = pe_get_u64(v, 16);
+    int64 arena = pe_get_u64(v, 24);
+    when meta != 0 { VirtualFree(meta, 0, 32768); }
+    when arena != 0 { VirtualFree(arena, 0, 32768); }
     VirtualFree(v, 0, 32768);
     yield 0;
 }
@@ -107,119 +225,193 @@ process dp_vocab_size(int64 v) -> int64 {
     yield pe_get_u64(v, 8);
 }
 
+process dp_vocab_norm_flags(int64 v) -> int64 {
+    when v == 0 { yield 0; }
+    yield pe_get_u64(v, 56);
+}
+
+process dp_vocab_max_tok_bytes(int64 v) -> int64 {
+    when v == 0 { yield 0; }
+    yield pe_get_u64(v, 48);
+}
+
 process dp_vocab_find(int64 v, int64 tok_ptr, int64 tok_len) -> int64 {
-    when v == 0 || tok_ptr == 0 || tok_len <= 0 || tok_len > 31 { yield 0; }
+    when v == 0 || tok_ptr == 0 || tok_len <= 0 { yield 0; }
+    int64 max_tb = pe_get_u64(v, 48);
+    when tok_len > max_tb { yield 0; }
     int64 cnt = pe_get_u64(v, 8);
-    int64 slots = pe_get_u64(v, 16);
-    int64 id = 1;
-    cycle id < cnt {
-        int64 base = slots + id * 32;
-        int64 slen = pe_get_byte(base, 0);
+    int64 meta = pe_get_u64(v, 16);
+    int64 arena = pe_get_u64(v, 24);
+    int64 tid = 1;
+    cycle tid < cnt {
+        int64 off = pe_get_u64(meta, tid * 16);
+        int64 slen = pe_get_u64(meta, tid * 16 + 8);
         when slen == tok_len {
             int64 eq_ok = 1;
             int64 k = 0;
             cycle k < tok_len {
-                when pe_get_byte(base, 1 + k) != pe_get_byte(tok_ptr, k) {
+                when pe_get_byte(arena + off, k) != pe_get_byte(tok_ptr, k) {
                     eq_ok = 0;
                     break;
                 }
                 k = k + 1;
             }
-            when eq_ok == 1 { yield id; }
+            when eq_ok == 1 { yield tid; }
         }
-        id = id + 1;
+        tid = tid + 1;
     }
     yield 0;
 }
 
+// Add UTF-8 token to vocab. NEVER silently truncates.
+// Returns: ID >= 1 on success, -1 invalid, -4 oversized (> max_tok_bytes), -5 vocab/arena full, -6 invalid UTF-8.
 process dp_vocab_add(int64 v, int64 tok_ptr, int64 tok_len) -> int64 {
-    when v == 0 || tok_ptr == 0 || tok_len <= 0 || tok_len > 31 { yield 0 - 1; }
+    when v == 0 || tok_ptr == 0 || tok_len <= 0 { yield 0 - 1; }
+    int64 max_tb = pe_get_u64(v, 48);
+    when tok_len > max_tb { yield 0 - 4; }
+    when dp_utf8_validate_buffer(tok_ptr, tok_len) != 0 { yield 0 - 6; }
     int64 found = dp_vocab_find(v, tok_ptr, tok_len);
     when found > 0 { yield found; }
     int64 max_e = pe_get_u64(v, 0);
     int64 cnt = pe_get_u64(v, 8);
-    when cnt >= max_e { yield 0 - 1; }
-    int64 slots = pe_get_u64(v, 16);
-    int64 base = slots + cnt * 32;
-    pe_set_byte(base, 0, tok_len);
-    int64 k = 0;
-    cycle k < tok_len {
-        pe_set_byte(base, 1 + k, pe_get_byte(tok_ptr, k));
-        k = k + 1;
-    }
+    int64 acap = pe_get_u64(v, 32);
+    int64 aused = pe_get_u64(v, 40);
+    when cnt >= max_e || (aused + tok_len) > acap { yield 0 - 5; }
+    int64 meta = pe_get_u64(v, 16);
+    int64 arena = pe_get_u64(v, 24);
+    _dp_memcpy(arena + aused, tok_ptr, tok_len);
+    pe_set_u64(meta, cnt * 16, aused);
+    pe_set_u64(meta, cnt * 16 + 8, tok_len);
+    pe_set_u64(v, 40, aused + tok_len);
     pe_set_u64(v, 8, cnt + 1);
     yield cnt;
 }
 
-// Save vocab to canonical QVCD v1 file. Returns 0 on success, <0 on error.
+// Lossless decode: copies exact stored UTF-8 bytes for token ID into out_ptr (up to out_cap).
+// Returns byte length (>= 0), -3 if ID out of range, -4 if out_cap too small.
+process dp_vocab_decode_id(int64 v, int64 tid, int64 out_ptr, int64 out_cap) -> int64 {
+    when v == 0 || out_ptr == 0 || out_cap < 0 { yield 0 - 1; }
+    int64 cnt = pe_get_u64(v, 8);
+    when tid < 0 || tid >= cnt { yield 0 - 3; }
+    int64 meta = pe_get_u64(v, 16);
+    int64 arena = pe_get_u64(v, 24);
+    int64 off = pe_get_u64(meta, tid * 16);
+    int64 slen = pe_get_u64(meta, tid * 16 + 8);
+    when slen > out_cap { yield 0 - 4; }
+    _dp_memcpy(out_ptr, arena + off, slen);
+    yield slen;
+}
+
+// Save vocab to canonical QTV2 v2 format (48-byte header + meta table + UTF-8 byte arena).
+// Header: +0 magic "QTV2" (1364481586), +8 ver=2, +16 cnt, +24 arena_used, +32 max_tok_bytes, +40 norm_flags.
 process dp_vocab_save(int64 v, int64 path_ptr) -> int64 {
     when v == 0 || path_ptr == 0 { yield 0 - 1; }
     int64 cnt = pe_get_u64(v, 8);
-    int64 slots = pe_get_u64(v, 16);
+    int64 aused = pe_get_u64(v, 40);
+    int64 meta = pe_get_u64(v, 16);
+    int64 arena = pe_get_u64(v, 24);
     int64 h = CreateFileA(path_ptr, 1073741824, 0, 0, 2, 128, 0);
     when h == 0 || h == (0 - 1) { yield 0 - 1; }
-    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 hdr = VirtualAlloc(0, 48, 12288, 4);
     when hdr == 0 { CloseHandle(h); yield 0 - 5; }
-    pe_set_u64(hdr, 0, 1364607812); // "QVCD"
-    pe_set_u64(hdr, 8, 1);          // version 1
-    pe_set_u64(hdr, 16, cnt);       // entry count
-    pe_set_u64(hdr, 24, 32);        // slot_bytes
-    int64 ok1 = _dp_write_exact(h, hdr, 32);
+    pe_set_u64(hdr, 0, 1364481586); // "QTV2"
+    pe_set_u64(hdr, 8, 2);          // version 2 (UTF-8 variable-length)
+    pe_set_u64(hdr, 16, cnt);
+    pe_set_u64(hdr, 24, aused);
+    pe_set_u64(hdr, 32, pe_get_u64(v, 48));
+    pe_set_u64(hdr, 40, pe_get_u64(v, 56));
+    int64 ok1 = _dp_write_exact(h, hdr, 48);
     VirtualFree(hdr, 0, 32768);
     int64 ok2 = 0;
+    int64 ok3 = 0;
     when ok1 == 1 {
-        ok2 = _dp_write_exact(h, slots, cnt * 32);
+        ok2 = _dp_write_exact(h, meta, cnt * 16);
+        when ok2 == 1 { ok3 = _dp_write_exact(h, arena, aused); }
     }
     CloseHandle(h);
-    when ok1 == 1 && ok2 == 1 { yield 0; }
+    when ok1 == 1 && ok2 == 1 && ok3 == 1 { yield 0; }
     yield 0 - 2;
 }
 
-// Load vocab from canonical QVCD v1 file with strict size validation.
-// Returns vocab ptr or 0 on error.
+// Load QTV2 v2 vocab with strict size, bounds, and UTF-8 validation.
 process dp_vocab_load(int64 path_ptr, int64 max_entries) -> int64 {
-    when path_ptr == 0 || max_entries < 2 || max_entries > 65536 { yield 0; }
+    when path_ptr == 0 || max_entries < 2 || max_entries > 262144 { yield 0; }
     int64 h = CreateFileA(path_ptr, 2147483648, 1, 0, 3, 128, 0);
     when h == 0 || h == (0 - 1) { yield 0; }
-    int64 fsz = GetFileSize(h, 0);
+    int64 fsz = GetFileSize(h, 0) & 4294967295;
     when fsz < 64 { CloseHandle(h); yield 0; }
-    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 hdr = VirtualAlloc(0, 48, 12288, 4);
     when hdr == 0 { CloseHandle(h); yield 0; }
-    int64 ok1 = _dp_read_exact(h, hdr, 32);
+    int64 ok1 = _dp_read_exact(h, hdr, 48);
     int64 magic = pe_get_u64(hdr, 0);
     int64 ver = pe_get_u64(hdr, 8);
     int64 cnt = pe_get_u64(hdr, 16);
-    int64 ssz = pe_get_u64(hdr, 24);
+    int64 aused = pe_get_u64(hdr, 24);
+    int64 max_tb = pe_get_u64(hdr, 32);
+    int64 nflags = pe_get_u64(hdr, 40);
     VirtualFree(hdr, 0, 32768);
-    when ok1 != 1 || magic != 1364607812 || ver != 1 || ssz != 32 {
-        CloseHandle(h);
-        yield 0;
+    when ok1 != 1 || magic != 1364481586 || ver != 2 {
+        CloseHandle(h); yield 0;
     }
-    when cnt < 1 || cnt > max_entries || fsz != 32 + cnt * 32 {
-        CloseHandle(h);
-        yield 0;
+    when cnt < 1 || cnt > max_entries || max_tb < 5 || max_tb > 4096 || aused < 5 || aused > 67108864 {
+        CloseHandle(h); yield 0;
     }
-    int64 v = dp_vocab_new(max_entries);
+    int64 exp_sz = 48 + cnt * 16 + aused;
+    when fsz != exp_sz { CloseHandle(h); yield 0; }
+    int64 acap = aused + 4096;
+    int64 v = dp_uvocab_new(max_entries, max_tb, acap, nflags);
     when v == 0 { CloseHandle(h); yield 0; }
-    int64 slots = pe_get_u64(v, 16);
-    int64 ok2 = _dp_read_exact(h, slots, cnt * 32);
+    int64 meta = pe_get_u64(v, 16);
+    int64 arena = pe_get_u64(v, 24);
+    int64 ok2 = _dp_read_exact(h, meta, cnt * 16);
+    int64 ok3 = 0;
+    when ok2 == 1 { ok3 = _dp_read_exact(h, arena, aused); }
     CloseHandle(h);
-    when ok2 != 1 {
-        dp_vocab_free(v);
-        yield 0;
+    when ok2 != 1 || ok3 != 1 { dp_vocab_free(v); yield 0; }
+    // Verify every entry offset/len bounds and valid UTF-8
+    int64 tid = 0;
+    cycle tid < cnt {
+        int64 off = pe_get_u64(meta, tid * 16);
+        int64 slen = pe_get_u64(meta, tid * 16 + 8);
+        when off < 0 || slen <= 0 || slen > max_tb || (off + slen) > aused {
+            dp_vocab_free(v); yield 0;
+        }
+        when dp_utf8_validate_buffer(arena + off, slen) != 0 {
+            dp_vocab_free(v); yield 0;
+        }
+        tid = tid + 1;
     }
     pe_set_u64(v, 8, cnt);
+    pe_set_u64(v, 40, aused);
     yield v;
 }
 
-// Open a streaming chunked text/token reader.
-process dp_stream_open(int64 path_ptr, int64 chunk_bytes) -> int64 {
+// =========================================================================
+// Chunked UTF-8 Streaming Reader (Zero Full-File RAM Load)
+// =========================================================================
+// DpStream header (104 bytes):
+//   +0  : h_file
+//   +8  : chunk_buf (chunk_cap + 8 bytes headroom for carry-over UTF-8 bytes)
+//   +16 : chunk_cap
+//   +24 : chunk_len
+//   +32 : chunk_pos
+//   +40 : carry_buf (max_tok_bytes + 8 bytes)
+//   +48 : carry_len
+//   +56 : eof
+//   +64 : bytes_read
+//   +72 : chunks_read
+//   +80 : carry_cap (max_tok_bytes)
+//   +88 : pend_len (0..3 partial UTF-8 bytes waiting for next chunk)
+//   +96 : pend_punct (0 or 1-4 byte pending punct token? stored as len in +96?)
+
+process dp_ustream_open(int64 path_ptr, int64 chunk_bytes, int64 max_tok_bytes) -> int64 {
     when path_ptr == 0 || chunk_bytes < 8 || chunk_bytes > 65536 { yield 0; }
+    when max_tok_bytes < 5 || max_tok_bytes > 4096 { yield 0; }
     int64 h = CreateFileA(path_ptr, 2147483648, 1, 0, 3, 128, 0);
     when h == 0 || h == (0 - 1) { yield 0; }
-    int64 s = VirtualAlloc(0, 80, 12288, 4);
-    int64 cbuf = VirtualAlloc(0, chunk_bytes, 12288, 4);
-    int64 carry = VirtualAlloc(0, 32, 12288, 4);
+    int64 s = VirtualAlloc(0, 128, 12288, 4);
+    int64 cbuf = VirtualAlloc(0, chunk_bytes + 16, 12288, 4);
+    int64 carry = VirtualAlloc(0, max_tok_bytes + 16, 12288, 4);
     when s == 0 || cbuf == 0 || carry == 0 {
         when s != 0 { VirtualFree(s, 0, 32768); }
         when cbuf != 0 { VirtualFree(cbuf, 0, 32768); }
@@ -237,7 +429,14 @@ process dp_stream_open(int64 path_ptr, int64 chunk_bytes) -> int64 {
     pe_set_u64(s, 56, 0);
     pe_set_u64(s, 64, 0);
     pe_set_u64(s, 72, 0);
+    pe_set_u64(s, 80, max_tok_bytes);
+    pe_set_u64(s, 88, 0);
+    pe_set_u64(s, 96, 0);
     yield s;
+}
+
+process dp_stream_open(int64 path_ptr, int64 chunk_bytes) -> int64 {
+    yield dp_ustream_open(path_ptr, chunk_bytes, 256);
 }
 
 process dp_stream_bytes_read(int64 s) -> int64 {
@@ -266,14 +465,26 @@ process _dp_refill(int64 s) -> int64 {
     int64 h = pe_get_u64(s, 0);
     int64 cbuf = pe_get_u64(s, 8);
     int64 cap = pe_get_u64(s, 16);
+    int64 clen = pe_get_u64(s, 24);
+    int64 cpos = pe_get_u64(s, 32);
+    // Preserve any leftover partial UTF-8 bytes (0..3 bytes) at head of chunk buffer
+    int64 rem = clen - cpos;
+    when rem < 0 { rem = 0; }
+    when rem > 0 {
+        int64 ri = 0;
+        cycle ri < rem {
+            pe_set_byte(cbuf, ri, pe_get_byte(cbuf, cpos + ri));
+            ri = ri + 1;
+        }
+    }
     int64 rd = VirtualAlloc(0, 16, 12288, 4);
     when rd == 0 { yield 0 - 1; }
     pe_set_u64(rd, 0, 0);
-    int64 ok = ReadFile(h, cbuf, cap, rd, 0);
-    int64 got = pe_get_u64(rd, 0);
+    int64 ok = ReadFile(h, cbuf + rem, cap, rd, 0);
+    int64 got = pe_get_u64(rd, 0) & 4294967295;
     VirtualFree(rd, 0, 32768);
     when ok == 0 { yield 0 - 1; }
-    pe_set_u64(s, 24, got);
+    pe_set_u64(s, 24, rem + got);
     pe_set_u64(s, 32, 0);
     when got == 0 {
         pe_set_u64(s, 56, 1);
@@ -285,9 +496,20 @@ process _dp_refill(int64 s) -> int64 {
     yield got;
 }
 
-// Stream up to max_tokens IDs into out_ids. If add_new == 1, unseen tokens are
-// added to vocab; otherwise unseen tokens map to 0 (<UNK>).
-// Returns number of tokens emitted (0 on EOF), or <0 on error.
+// Helper: emit/resolve one token from buffer; propagates -4/-5/-6 errors explicitly.
+process _dp_emit_tok(int64 v, int64 ptr, int64 tlen, int64 add_new) -> int64 {
+    when add_new == 1 {
+        yield dp_vocab_add(v, ptr, tlen);
+    }
+    int64 max_tb = pe_get_u64(v, 48);
+    when tlen > max_tb { yield 0 - 4; }
+    when dp_utf8_validate_buffer(ptr, tlen) != 0 { yield 0 - 6; }
+    yield dp_vocab_find(v, ptr, tlen);
+}
+
+// Stream up to max_tokens UTF-8 token IDs into out_ids.
+// Returns count (>= 0; 0 on EOF), or explicit error:
+//   -1 bad args, -2 I/O error, -4 oversized token, -5 vocab/arena full, -6 invalid UTF-8.
 process dp_stream_read_tokens(int64 s, int64 v, array<int64> out_ids, int64 max_tokens, int64 add_new) -> int64 {
     when s == 0 || v == 0 || max_tokens <= 0 { yield 0 - 1; }
     int64 cbuf = pe_get_u64(s, 8);
@@ -296,58 +518,149 @@ process dp_stream_read_tokens(int64 s, int64 v, array<int64> out_ids, int64 max_
     int64 carry = pe_get_u64(s, 40);
     int64 carry_len = pe_get_u64(s, 48);
     int64 eof = pe_get_u64(s, 56);
+    int64 carry_cap = pe_get_u64(s, 80);
+    int64 nflags = pe_get_u64(v, 56);
+    int64 do_lower = nflags & 1;
+    int64 do_punct = (nflags >> 1) & 1;
+    int64 cp_box = VirtualAlloc(0, 16, 12288, 4);
+    when cp_box == 0 { yield 0 - 5; }
     int64 emitted = 0;
 
     cycle emitted < max_tokens {
         when cpos >= clen {
             when eof == 1 {
-                // Flush trailing token at EOF
                 when carry_len > 0 {
-                    int64 tid = 0;
-                    when add_new == 1 { tid = dp_vocab_add(v, carry, carry_len); }
-                    when add_new != 1 { tid = dp_vocab_find(v, carry, carry_len); }
-                    when tid < 0 { tid = 0; }
+                    int64 tid = _dp_emit_tok(v, carry, carry_len, add_new);
+                    when tid < 0 {
+                        pe_set_u64(s, 24, clen); pe_set_u64(s, 32, cpos); pe_set_u64(s, 48, carry_len);
+                        VirtualFree(cp_box, 0, 32768); yield tid;
+                    }
                     out_ids[emitted] = tid;
                     emitted = emitted + 1;
                     carry_len = 0;
                 }
                 break;
             }
+            pe_set_u64(s, 24, clen);
+            pe_set_u64(s, 32, cpos);
             int64 got = _dp_refill(s);
             when got < 0 {
-                pe_set_u64(s, 24, clen);
-                pe_set_u64(s, 32, cpos);
-                pe_set_u64(s, 48, carry_len);
-                yield 0 - 2;
+                pe_set_u64(s, 24, clen); pe_set_u64(s, 32, cpos); pe_set_u64(s, 48, carry_len);
+                VirtualFree(cp_box, 0, 32768); yield 0 - 2;
             }
             clen = pe_get_u64(s, 24);
             cpos = pe_get_u64(s, 32);
             eof = pe_get_u64(s, 56);
             continue;
         }
-        int64 ch = pe_get_byte(cbuf, cpos);
-        cpos = cpos + 1;
-        when _dp_is_delim(ch) == 1 {
+
+        int64 step = dp_utf8_step(cbuf, cpos, clen, cp_box);
+        when step < 0 {
+            pe_set_u64(s, 24, clen); pe_set_u64(s, 32, cpos); pe_set_u64(s, 48, carry_len);
+            VirtualFree(cp_box, 0, 32768); yield 0 - 6;
+        }
+        when step == 0 {
+            // Incomplete multi-byte UTF-8 sequence at end of chunk!
+            when eof == 1 {
+                pe_set_u64(s, 24, clen); pe_set_u64(s, 32, cpos); pe_set_u64(s, 48, carry_len);
+                VirtualFree(cp_box, 0, 32768); yield 0 - 6;
+            }
+            pe_set_u64(s, 24, clen);
+            pe_set_u64(s, 32, cpos);
+            int64 got = _dp_refill(s);
+            when got < 0 {
+                pe_set_u64(s, 24, clen); pe_set_u64(s, 32, cpos); pe_set_u64(s, 48, carry_len);
+                VirtualFree(cp_box, 0, 32768); yield 0 - 2;
+            }
+            clen = pe_get_u64(s, 24);
+            cpos = pe_get_u64(s, 32);
+            eof = pe_get_u64(s, 56);
+            when got == 0 && (clen - cpos) > 0 {
+                // Truncated UTF-8 at EOF -> explicit error -6!
+                pe_set_u64(s, 24, clen); pe_set_u64(s, 32, cpos); pe_set_u64(s, 48, carry_len);
+                VirtualFree(cp_box, 0, 32768); yield 0 - 6;
+            }
+            continue;
+        }
+
+        int64 cp = pe_get_u64(cp_box, 0);
+        int64 is_sep = 0;
+        int64 is_punct_tok = 0;
+        when step == 1 {
+            when do_punct == 1 {
+                when _dp_is_ws(cp) == 1 { is_sep = 1; }
+                when _dp_is_ascii_punct(cp) == 1 { is_punct_tok = 1; }
+            }
+            when do_punct == 0 {
+                when _dp_is_delim(cp) == 1 { is_sep = 1; }
+            }
+        }
+        // Devanagari danda (U+0964) & double danda (U+0965) treated as standalone punct when split_punct=1
+        when do_punct == 1 && (cp == 2404 || cp == 2405) {
+            is_punct_tok = 1;
+        }
+
+        when is_punct_tok == 1 {
+            // Flush current word first; keep punct byte(s) unconsumed for next iteration if carry was non-empty
             when carry_len > 0 {
-                int64 tid = 0;
-                when add_new == 1 { tid = dp_vocab_add(v, carry, carry_len); }
-                when add_new != 1 { tid = dp_vocab_find(v, carry, carry_len); }
-                when tid < 0 { tid = 0; }
+                int64 tid = _dp_emit_tok(v, carry, carry_len, add_new);
+                when tid < 0 {
+                    pe_set_u64(s, 24, clen); pe_set_u64(s, 32, cpos); pe_set_u64(s, 48, carry_len);
+                    VirtualFree(cp_box, 0, 32768); yield tid;
+                }
+                out_ids[emitted] = tid;
+                emitted = emitted + 1;
+                carry_len = 0;
+                continue;
+            }
+            int64 ptid = _dp_emit_tok(v, cbuf + cpos, step, add_new);
+            when ptid < 0 {
+                pe_set_u64(s, 24, clen); pe_set_u64(s, 32, cpos); pe_set_u64(s, 48, carry_len);
+                VirtualFree(cp_box, 0, 32768); yield ptid;
+            }
+            out_ids[emitted] = ptid;
+            emitted = emitted + 1;
+            cpos = cpos + step;
+            continue;
+        }
+
+        when is_sep == 1 {
+            cpos = cpos + step;
+            when carry_len > 0 {
+                int64 tid = _dp_emit_tok(v, carry, carry_len, add_new);
+                when tid < 0 {
+                    pe_set_u64(s, 24, clen); pe_set_u64(s, 32, cpos); pe_set_u64(s, 48, carry_len);
+                    VirtualFree(cp_box, 0, 32768); yield tid;
+                }
                 out_ids[emitted] = tid;
                 emitted = emitted + 1;
                 carry_len = 0;
             }
+            continue;
         }
-        when _dp_is_delim(ch) == 0 {
-            when carry_len < 31 {
-                pe_set_byte(carry, carry_len, ch);
-                carry_len = carry_len + 1;
+
+        // Normal UTF-8 codepoint -> append ALL bytes (error -4 if > carry_cap; NEVER truncate!)
+        when (carry_len + step) > carry_cap {
+            pe_set_u64(s, 24, clen); pe_set_u64(s, 32, cpos); pe_set_u64(s, 48, carry_len);
+            VirtualFree(cp_box, 0, 32768); yield 0 - 4;
+        }
+        when step == 1 && do_lower == 1 && cp >= 65 && cp <= 90 {
+            pe_set_byte(carry, carry_len, cp + 32);
+        } otherwise {
+            int64 bi = 0;
+            cycle bi < step {
+                pe_set_byte(carry, carry_len + bi, pe_get_byte(cbuf, cpos + bi));
+                bi = bi + 1;
             }
         }
+        carry_len = carry_len + step;
+        cpos = cpos + step;
     }
+
     pe_set_u64(s, 24, clen);
     pe_set_u64(s, 32, cpos);
     pe_set_u64(s, 48, carry_len);
+    VirtualFree(cp_box, 0, 32768);
     yield emitted;
 }
 
@@ -356,33 +669,310 @@ process dp_vocab_build_from_file(int64 path_ptr, int64 max_entries, int64 chunk_
     int64 v = dp_vocab_new(max_entries);
     when v == 0 { yield 0; }
     int64 s = dp_stream_open(path_ptr, chunk_bytes);
-    when s == 0 {
-        dp_vocab_free(v);
-        yield 0;
-    }
+    when s == 0 { dp_vocab_free(v); yield 0; }
     int64 hdr = VirtualAlloc(0, 32, 12288, 4);
     int64 dat = VirtualAlloc(0, 64 * 8, 12288, 4);
-    pe_set_u64(hdr, 0, dat);
-    pe_set_u64(hdr, 8, 64);
-    pe_set_u64(hdr, 16, 64);
+    pe_set_u64(hdr, 0, dat); pe_set_u64(hdr, 8, 64); pe_set_u64(hdr, 16, 64);
     array<int64> tmp = hdr;
     int64 rc = 0;
     cycle 1 == 1 {
         int64 n = dp_stream_read_tokens(s, v, tmp, 64, 1);
-        when n < 0 { rc = 0 - 1; break; }
+        when n < 0 { rc = n; break; }
         when n == 0 { break; }
     }
     VirtualFree(dat, 0, 32768);
     VirtualFree(hdr, 0, 32768);
     dp_stream_close(s);
-    when rc < 0 {
-        dp_vocab_free(v);
-        yield 0;
-    }
+    when rc < 0 { dp_vocab_free(v); yield 0; }
     yield v;
 }
 
-// Strict token array validation: 0=OK, -1=bad n, -2=bad vocab_size, -3=OOD id
+// =========================================================================
+// Pure-Qadav BPE / Subword Tokenizer (QBPE v1)
+// =========================================================================
+// Base vocab: 0=<UNK>, 1..256 = raw byte values (0x00..0xFF), 257+ = learned merges.
+// DpBpe header (40 bytes):
+//   +0  : max_merges (int64)
+//   +8  : n_merges (int64)
+//   +16 : table_ptr (int64, max_merges * 24 bytes: [a:u64, b:u64, new_id:u64])
+//   +24 : norm_flags (int64)
+//   +32 : vocab_size (257 + n_merges)
+
+process dp_bpe_new(int64 max_merges, int64 norm_flags) -> int64 {
+    when max_merges < 0 || max_merges > 16384 { yield 0; }
+    int64 b = VirtualAlloc(0, 48, 12288, 4);
+    int64 cap = max_merges;
+    when cap < 1 { cap = 1; }
+    int64 tbl = VirtualAlloc(0, cap * 24, 12288, 4);
+    when b == 0 || tbl == 0 {
+        when b != 0 { VirtualFree(b, 0, 32768); }
+        when tbl != 0 { VirtualFree(tbl, 0, 32768); }
+        yield 0;
+    }
+    pe_set_u64(b, 0, max_merges);
+    pe_set_u64(b, 8, 0);
+    pe_set_u64(b, 16, tbl);
+    pe_set_u64(b, 24, norm_flags);
+    pe_set_u64(b, 32, 257);
+    yield b;
+}
+
+process dp_bpe_free(int64 b) -> int64 {
+    when b == 0 { yield 0; }
+    int64 tbl = pe_get_u64(b, 16);
+    when tbl != 0 { VirtualFree(tbl, 0, 32768); }
+    VirtualFree(b, 0, 32768);
+    yield 0;
+}
+
+process dp_bpe_vocab_size(int64 b) -> int64 {
+    when b == 0 { yield 0; }
+    yield pe_get_u64(b, 32);
+}
+
+process dp_bpe_merge_count(int64 b) -> int64 {
+    when b == 0 { yield 0; }
+    yield pe_get_u64(b, 8);
+}
+
+// Train up to `num_merges` deterministic BPE merges from a UTF-8 byte buffer.
+// Validates UTF-8 strictly (-6 on invalid UTF-8). Returns actual number of merges learned (>= 0).
+process dp_bpe_train_utf8(int64 bpe, int64 text_ptr, int64 text_len, int64 num_merges) -> int64 {
+    when bpe == 0 || text_ptr == 0 || text_len < 2 || num_merges <= 0 { yield 0 - 1; }
+    when dp_utf8_validate_buffer(text_ptr, text_len) != 0 { yield 0 - 6; }
+    int64 max_m = pe_get_u64(bpe, 0);
+    int64 tbl = pe_get_u64(bpe, 16);
+    int64 target = num_merges;
+    when target > max_m { target = max_m; }
+
+    int64 seq = VirtualAlloc(0, text_len * 8 + 16, 12288, 4);
+    when seq == 0 { yield 0 - 5; }
+    int64 n = text_len;
+    int64 i = 0;
+    cycle i < n {
+        pe_set_u64(seq, i * 8, (pe_get_byte(text_ptr, i) & 255) + 1);
+        i = i + 1;
+    }
+
+    int64 learned = 0;
+    cycle learned < target && n >= 2 {
+        // Find highest-frequency adjacent pair (deterministic tie-break: smallest a, then b)
+        int64 best_cnt = 1; // require frequency >= 2 to merge
+        int64 best_a = 0;
+        int64 best_b = 0;
+        i = 0;
+        cycle i < (n - 1) {
+            int64 a = pe_get_u64(seq, i * 8);
+            int64 b = pe_get_u64(seq, (i + 1) * 8);
+            int64 cnt = 1;
+            int64 j = i + 1;
+            cycle j < (n - 1) {
+                when pe_get_u64(seq, j * 8) == a && pe_get_u64(seq, (j + 1) * 8) == b {
+                    cnt = cnt + 1;
+                }
+                j = j + 1;
+            }
+            int64 better = 0;
+            when cnt > best_cnt { better = 1; }
+            when cnt == best_cnt && best_cnt >= 2 {
+                when a < best_a || (a == best_a && b < best_b) { better = 1; }
+            }
+            when better == 1 {
+                best_cnt = cnt; best_a = a; best_b = b;
+            }
+            i = i + 1;
+        }
+        when best_cnt < 2 { break; }
+        int64 new_id = 257 + learned;
+        pe_set_u64(tbl, learned * 24, best_a);
+        pe_set_u64(tbl, learned * 24 + 8, best_b);
+        pe_set_u64(tbl, learned * 24 + 16, new_id);
+        // Apply merge left-to-right in place
+        int64 r = 0;
+        int64 w = 0;
+        cycle r < n {
+            when (r + 1) < n && pe_get_u64(seq, r * 8) == best_a && pe_get_u64(seq, (r + 1) * 8) == best_b {
+                pe_set_u64(seq, w * 8, new_id);
+                r = r + 2;
+            } otherwise {
+                pe_set_u64(seq, w * 8, pe_get_u64(seq, r * 8));
+                r = r + 1;
+            }
+            w = w + 1;
+        }
+        n = w;
+        learned = learned + 1;
+    }
+
+    pe_set_u64(bpe, 8, learned);
+    pe_set_u64(bpe, 32, 257 + learned);
+    VirtualFree(seq, 0, 32768);
+    yield learned;
+}
+
+// Encode valid UTF-8 byte sequence into BPE token IDs (out_ids).
+// Returns token count (>= 0), -4 if max_out insufficient, -6 if invalid UTF-8.
+process dp_bpe_encode(int64 bpe, int64 text_ptr, int64 text_len, array<int64> out_ids, int64 max_out) -> int64 {
+    when bpe == 0 || text_len < 0 || max_out < 0 { yield 0 - 1; }
+    when text_len == 0 { yield 0; }
+    when text_ptr == 0 { yield 0 - 1; }
+    when dp_utf8_validate_buffer(text_ptr, text_len) != 0 { yield 0 - 6; }
+
+    int64 seq = VirtualAlloc(0, text_len * 8 + 16, 12288, 4);
+    when seq == 0 { yield 0 - 5; }
+    int64 n = text_len;
+    int64 i = 0;
+    cycle i < n {
+        pe_set_u64(seq, i * 8, (pe_get_byte(text_ptr, i) & 255) + 1);
+        i = i + 1;
+    }
+
+    int64 nm = pe_get_u64(bpe, 8);
+    int64 tbl = pe_get_u64(bpe, 16);
+    int64 mi = 0;
+    cycle mi < nm && n >= 2 {
+        int64 pa = pe_get_u64(tbl, mi * 24);
+        int64 pb = pe_get_u64(tbl, mi * 24 + 8);
+        int64 nid = pe_get_u64(tbl, mi * 24 + 16);
+        int64 r = 0;
+        int64 w = 0;
+        cycle r < n {
+            when (r + 1) < n && pe_get_u64(seq, r * 8) == pa && pe_get_u64(seq, (r + 1) * 8) == pb {
+                pe_set_u64(seq, w * 8, nid);
+                r = r + 2;
+            } otherwise {
+                pe_set_u64(seq, w * 8, pe_get_u64(seq, r * 8));
+                r = r + 1;
+            }
+            w = w + 1;
+        }
+        n = w;
+        mi = mi + 1;
+    }
+
+    when n > max_out {
+        VirtualFree(seq, 0, 32768);
+        yield 0 - 4;
+    }
+    i = 0;
+    cycle i < n {
+        out_ids[i] = pe_get_u64(seq, i * 8);
+        i = i + 1;
+    }
+    VirtualFree(seq, 0, 32768);
+    yield n;
+}
+
+// Helper: recursively emit exact raw bytes for one BPE token ID.
+process _dp_bpe_emit_id(int64 bpe, int64 tid, int64 out_bytes, int64 pos_ptr, int64 max_out) -> int64 {
+    when tid >= 1 && tid <= 256 {
+        int64 pos = pe_get_u64(pos_ptr, 0);
+        when pos >= max_out { yield 0 - 4; }
+        pe_set_byte(out_bytes, pos, tid - 1);
+        pe_set_u64(pos_ptr, 0, pos + 1);
+        yield 0;
+    }
+    int64 nm = pe_get_u64(bpe, 8);
+    int64 idx = tid - 257;
+    when idx < 0 || idx >= nm { yield 0 - 3; }
+    int64 tbl = pe_get_u64(bpe, 16);
+    int64 pa = pe_get_u64(tbl, idx * 24);
+    int64 pb = pe_get_u64(tbl, idx * 24 + 8);
+    int64 rc = _dp_bpe_emit_id(bpe, pa, out_bytes, pos_ptr, max_out);
+    when rc != 0 { yield rc; }
+    yield _dp_bpe_emit_id(bpe, pb, out_bytes, pos_ptr, max_out);
+}
+
+// Decode BPE token IDs back to exact UTF-8 bytes. Returns byte length (>= 0) or < 0 on error.
+process dp_bpe_decode(int64 bpe, array<int64> ids, int64 n_ids, int64 out_bytes, int64 max_out) -> int64 {
+    when bpe == 0 || out_bytes == 0 || n_ids < 0 || max_out < 0 { yield 0 - 1; }
+    int64 pos_ptr = VirtualAlloc(0, 16, 12288, 4);
+    when pos_ptr == 0 { yield 0 - 5; }
+    pe_set_u64(pos_ptr, 0, 0);
+    int64 i = 0;
+    cycle i < n_ids {
+        int64 rc = _dp_bpe_emit_id(bpe, ids[i], out_bytes, pos_ptr, max_out);
+        when rc != 0 { VirtualFree(pos_ptr, 0, 32768); yield rc; }
+        i = i + 1;
+    }
+    int64 total = pe_get_u64(pos_ptr, 0);
+    VirtualFree(pos_ptr, 0, 32768);
+    yield total;
+}
+
+// Save BPE merge table in QBPE v1 format (40-byte header + n_merges * 24 bytes).
+process dp_bpe_save(int64 bpe, int64 path_ptr) -> int64 {
+    when bpe == 0 || path_ptr == 0 { yield 0 - 1; }
+    int64 nm = pe_get_u64(bpe, 8);
+    int64 tbl = pe_get_u64(bpe, 16);
+    int64 h = CreateFileA(path_ptr, 1073741824, 0, 0, 2, 128, 0);
+    when h == 0 || h == (0 - 1) { yield 0 - 1; }
+    int64 hdr = VirtualAlloc(0, 40, 12288, 4);
+    when hdr == 0 { CloseHandle(h); yield 0 - 5; }
+    pe_set_u64(hdr, 0, 1363296325); // "QBPE"
+    pe_set_u64(hdr, 8, 1);          // version 1
+    pe_set_u64(hdr, 16, 257);       // base_vocab
+    pe_set_u64(hdr, 24, nm);        // n_merges
+    pe_set_u64(hdr, 32, pe_get_u64(bpe, 24)); // norm_flags
+    int64 ok1 = _dp_write_exact(h, hdr, 40);
+    VirtualFree(hdr, 0, 32768);
+    int64 ok2 = 1;
+    when ok1 == 1 && nm > 0 {
+        ok2 = _dp_write_exact(h, tbl, nm * 24);
+    }
+    CloseHandle(h);
+    when ok1 == 1 && ok2 == 1 { yield 0; }
+    yield 0 - 2;
+}
+
+// Load BPE merge table with strict size & merge-ID integrity validation.
+process dp_bpe_load(int64 path_ptr) -> int64 {
+    when path_ptr == 0 { yield 0; }
+    int64 h = CreateFileA(path_ptr, 2147483648, 1, 0, 3, 128, 0);
+    when h == 0 || h == (0 - 1) { yield 0; }
+    int64 fsz = GetFileSize(h, 0) & 4294967295;
+    when fsz < 40 { CloseHandle(h); yield 0; }
+    int64 hdr = VirtualAlloc(0, 40, 12288, 4);
+    when hdr == 0 { CloseHandle(h); yield 0; }
+    int64 ok1 = _dp_read_exact(h, hdr, 40);
+    int64 magic = pe_get_u64(hdr, 0);
+    int64 ver = pe_get_u64(hdr, 8);
+    int64 base_v = pe_get_u64(hdr, 16);
+    int64 nm = pe_get_u64(hdr, 24);
+    int64 nf = pe_get_u64(hdr, 32);
+    VirtualFree(hdr, 0, 32768);
+    when ok1 != 1 || magic != 1363296325 || ver != 1 || base_v != 257 || nm < 0 || nm > 16384 {
+        CloseHandle(h); yield 0;
+    }
+    when fsz != (40 + nm * 24) { CloseHandle(h); yield 0; }
+    int64 bpe = dp_bpe_new(nm, nf);
+    when bpe == 0 { CloseHandle(h); yield 0; }
+    int64 tbl = pe_get_u64(bpe, 16);
+    int64 ok2 = 1;
+    when nm > 0 { ok2 = _dp_read_exact(h, tbl, nm * 24); }
+    CloseHandle(h);
+    when ok2 != 1 { dp_bpe_free(bpe); yield 0; }
+    // Verify acyclic merge IDs (a, b < 257 + i, new_id == 257 + i)
+    int64 i = 0;
+    cycle i < nm {
+        int64 pa = pe_get_u64(tbl, i * 24);
+        int64 pb = pe_get_u64(tbl, i * 24 + 8);
+        int64 nid = pe_get_u64(tbl, i * 24 + 16);
+        int64 lim = 257 + i;
+        when pa < 1 || pa >= lim || pb < 1 || pb >= lim || nid != lim {
+            dp_bpe_free(bpe); yield 0;
+        }
+        i = i + 1;
+    }
+    pe_set_u64(bpe, 8, nm);
+    pe_set_u64(bpe, 32, 257 + nm);
+    yield bpe;
+}
+
+// =========================================================================
+// Validation, Reproducible Shuffle, Split & Next-Token Batching
+// =========================================================================
+
 process dp_validate_tokens(array<int64> tokens, int64 n, int64 vocab_size) -> int64 {
     when n <= 0 { yield 0 - 1; }
     when vocab_size <= 0 { yield 0 - 2; }
@@ -395,7 +985,6 @@ process dp_validate_tokens(array<int64> tokens, int64 n, int64 vocab_size) -> in
     yield 0;
 }
 
-// Reproducible Fisher-Yates shuffle of integer index array using 64-bit LCG.
 process dp_shuffle_indices(array<int64> indices, int64 n, int64 seed) -> int64 {
     when n <= 1 { yield 0; }
     int64 state = seed * 6364136223846793005 + 1442695040888963407;
@@ -414,7 +1003,6 @@ process dp_shuffle_indices(array<int64> indices, int64 n, int64 seed) -> int64 {
     yield 0;
 }
 
-// Deterministic train/val/test split counts written to out3_ptr (+0=train,+8=val,+16=test).
 process dp_split_counts(int64 total_samples, int64 train_pct, int64 val_pct, int64 out3_ptr) -> int64 {
     when total_samples <= 0 || out3_ptr == 0 { yield 0 - 1; }
     when train_pct <= 0 || val_pct < 0 || train_pct + val_pct > 100 { yield 0 - 1; }
@@ -427,7 +1015,6 @@ process dp_split_counts(int64 total_samples, int64 train_pct, int64 val_pct, int
     yield 0;
 }
 
-// Fill next-token causal pair batch: out_x[i]=tokens[start+i], out_y[i]=tokens[start+i+1].
 process dp_make_next_token_batch(array<int64> tokens, int64 total_toks, int64 start_idx, int64 seq_len, array<int64> out_x, array<int64> out_y) -> int64 {
     when total_toks <= 1 || seq_len <= 0 || start_idx < 0 { yield 0 - 1; }
     when start_idx + seq_len + 1 > total_toks { yield 0 - 1; }

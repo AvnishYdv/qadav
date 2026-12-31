@@ -1,0 +1,193 @@
+// tests/test_utf8_bpe_pipeline.ydv
+// Exhaustive tests for UTF-8 safety, zero silent truncation, Hindi/English/mixed/emoji,
+// punctuation splitting, empty lines, chunk-boundary splitting of multi-byte UTF-8,
+// invalid UTF-8 rejection, vocab overflow, QTV2 lossless save/load, and QBPE v1 BPE round-trip.
+
+import data_pipeline;
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+
+process _u_alloc_i64(int64 n) -> array<int64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process _u_write_file(int64 path_ptr, int64 buf, int64 len) -> int64 {
+    int64 h = CreateFileA(path_ptr, 1073741824, 0, 0, 2, 128, 0);
+    when h == 0 || h == (0 - 1) { yield 0 - 1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    WriteFile(h, buf, len, wr, 0);
+    VirtualFree(wr, 0, 32768);
+    CloseHandle(h);
+    yield 0;
+}
+
+process _u_bytes_eq(int64 a, int64 b, int64 n) -> int64 {
+    int64 i = 0;
+    cycle i < n {
+        when pe_get_byte(a, i) != pe_get_byte(b, i) { yield 0; }
+        i = i + 1;
+    }
+    yield 1;
+}
+
+process _u_append_cstr(int64 dst, int64 pos, int64 cstr) -> int64 {
+    int64 i = 0;
+    cycle pe_get_byte(cstr, i) != 0 {
+        pe_set_byte(dst, pos + i, pe_get_byte(cstr, i));
+        i = i + 1;
+    }
+    yield pos + i;
+}
+
+process _u_put_b(int64 dst, int64 pos, int64 b) -> int64 {
+    pe_set_byte(dst, pos, b);
+    yield pos + 1;
+}
+
+process main() -> int64 {
+    int64 buf = VirtualAlloc(0, 1024, 12288, 4);
+    int64 p = 0;
+
+    // Build exact UTF-8 mixed corpus:
+    // "नमस्ते" (Hindi 6 codepoints = 18 bytes) + " " + "world!" + "\n\n" +
+    // "कविता" (Hindi) + " " + "Qadav" + " " + "🚀" (4-byte emoji F0 9F 9A 80) + " " +
+    // "। " (Devanagari danda E0 A5 A4) +
+    // "supercalifragilisticexpialidocious_longword_12345" (49 bytes > old 31-byte limit!)
+    // न=E0 A4 A8, म=E0 A4 AE, स=E0 A4 B8, ्=E0 A5 8D, त=E0 A4 A4, े=E0 A5 87
+    p = _u_put_b(buf, p, 224); p = _u_put_b(buf, p, 164); p = _u_put_b(buf, p, 168);
+    p = _u_put_b(buf, p, 224); p = _u_put_b(buf, p, 164); p = _u_put_b(buf, p, 174);
+    p = _u_put_b(buf, p, 224); p = _u_put_b(buf, p, 164); p = _u_put_b(buf, p, 184);
+    p = _u_put_b(buf, p, 224); p = _u_put_b(buf, p, 165); p = _u_put_b(buf, p, 141);
+    p = _u_put_b(buf, p, 224); p = _u_put_b(buf, p, 164); p = _u_put_b(buf, p, 164);
+    p = _u_put_b(buf, p, 224); p = _u_put_b(buf, p, 165); p = _u_put_b(buf, p, 135);
+    int64 namaste_len = 18;
+
+    p = _u_append_cstr(buf, p, to_i64(" world!\n\n"));
+    // "भारत" = भ(E0 A4 AD) ा(E0 A4 BE) र(E0 A4 B0) त(E0 A4 A4)
+    p = _u_put_b(buf, p, 224); p = _u_put_b(buf, p, 164); p = _u_put_b(buf, p, 173);
+    p = _u_put_b(buf, p, 224); p = _u_put_b(buf, p, 164); p = _u_put_b(buf, p, 190);
+    p = _u_put_b(buf, p, 224); p = _u_put_b(buf, p, 164); p = _u_put_b(buf, p, 176);
+    p = _u_put_b(buf, p, 224); p = _u_put_b(buf, p, 164); p = _u_put_b(buf, p, 164);
+    // " Qadav 🚀।"
+    p = _u_append_cstr(buf, p, to_i64(" Qadav "));
+    p = _u_put_b(buf, p, 240); p = _u_put_b(buf, p, 159); p = _u_put_b(buf, p, 154); p = _u_put_b(buf, p, 128);
+    p = _u_put_b(buf, p, 224); p = _u_put_b(buf, p, 165); p = _u_put_b(buf, p, 164);
+    p = _u_append_cstr(buf, p, to_i64(" supercalifragilisticexpialidocious_longword_12345\n"));
+
+    int64 f_ok = to_i64("bin\\_utf8_mix_tmp.txt");
+    int64 f_bad = to_i64("bin\\_utf8_bad_tmp.txt");
+    int64 f_v = to_i64("bin\\_utf8_v_tmp.qtv2");
+    int64 f_b = to_i64("bin\\_utf8_b_tmp.qbpe");
+    _u_write_file(f_ok, buf, p);
+
+    // 1. Validate UTF-8 buffer (valid == 0, invalid sequences == -6)
+    int64 uv_ok = dp_utf8_validate_buffer(buf, p);
+    int64 bad = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_byte(bad, 0, 192); pe_set_byte(bad, 1, 175); // overlong 0xC0 0xAF
+    int64 uv_overlong = dp_utf8_validate_buffer(bad, 2);
+    pe_set_byte(bad, 0, 237); pe_set_byte(bad, 1, 160); pe_set_byte(bad, 2, 128); // surrogate U+D800
+    int64 uv_surr = dp_utf8_validate_buffer(bad, 3);
+    pe_set_byte(bad, 0, 244); pe_set_byte(bad, 1, 144); pe_set_byte(bad, 2, 128); pe_set_byte(bad, 3, 128); // > U+10FFFF
+    int64 uv_hi = dp_utf8_validate_buffer(bad, 4);
+    _u_write_file(f_bad, bad, 3);
+    VirtualFree(bad, 0, 32768);
+
+    // 2. Stream with 11-byte chunks (splits 3-byte Hindi AND 4-byte emoji across boundaries!)
+    // norm_flags = 3 (ascii_lower + split_punct)
+    int64 v = dp_uvocab_new(64, 128, 4096, 3);
+    int64 st = dp_ustream_open(f_ok, 11, 128);
+    array<int64> ids = _u_alloc_i64(32);
+    int64 ntok = dp_stream_read_tokens(st, v, ids, 32, 1);
+    int64 nchunks = dp_stream_chunks_read(st);
+    dp_stream_close(st);
+    // Expected tokens: [नमस्ते, world, !, भारत, qadav, 🚀, ।, supercalifragilisticexpialidocious_longword_12345] => 8 tokens!
+
+    // 3. Exact lossless decode of Hindi token (id=1, 18 bytes) and long word (id=8, 49 bytes)
+    int64 dec = VirtualAlloc(0, 128, 12288, 4);
+    int64 d1 = dp_vocab_decode_id(v, 1, dec, 128);
+    int64 h_eq = 0;
+    when d1 == namaste_len && _u_bytes_eq(dec, buf, namaste_len) == 1 { h_eq = 1; }
+    int64 d8 = dp_vocab_decode_id(v, 8, dec, 128);
+    int64 d_small = dp_vocab_decode_id(v, 8, dec, 10); // must return -4, never truncate!
+
+    // 4. QTV2 save/load exact parity
+    int64 vs = dp_vocab_save(v, f_v);
+    int64 v2 = dp_vocab_load(f_v, 64);
+    int64 d1_r = dp_vocab_decode_id(v2, 1, dec, 128);
+    int64 reload_eq = 0;
+    when v2 != 0 && dp_vocab_size(v2) == dp_vocab_size(v) && d1_r == namaste_len && _u_bytes_eq(dec, buf, namaste_len) == 1 {
+        reload_eq = 1;
+    }
+    VirtualFree(dec, 0, 32768);
+    dp_vocab_free(v2);
+
+    // 5. Explicit error tests: oversized token (-4), invalid UTF-8 stream (-6), vocab full (-5)
+    int64 v_tiny_tok = dp_uvocab_new(16, 10, 1024, 0);
+    int64 st_ov = dp_ustream_open(f_ok, 11, 10);
+    int64 rc_ov = dp_stream_read_tokens(st_ov, v_tiny_tok, ids, 32, 1); // नमस्ते is 18 bytes > 10 => -4!
+    dp_stream_close(st_ov);
+    dp_vocab_free(v_tiny_tok);
+
+    int64 v_bad = dp_uvocab_new(16, 64, 1024, 0);
+    int64 st_bad = dp_ustream_open(f_bad, 11, 64);
+    int64 rc_badutf = dp_stream_read_tokens(st_bad, v_bad, ids, 32, 1); // => -6!
+    dp_stream_close(st_bad);
+    dp_vocab_free(v_bad);
+
+    int64 v_cap = dp_uvocab_new(3, 128, 1024, 0); // only 3 slots (<UNK> + 2 tokens)
+    int64 st_cap = dp_ustream_open(f_ok, 11, 128);
+    int64 rc_cap = dp_stream_read_tokens(st_cap, v_cap, ids, 32, 1); // => -5!
+    dp_stream_close(st_cap);
+    dp_vocab_free(v_cap);
+
+    // 6. BPE subword tokenizer: train on repeated UTF-8 Hindi+English+emoji text, save/load, exact round-trip!
+    int64 btxt = VirtualAlloc(0, 512, 12288, 4);
+    int64 bp = 0;
+    int64 rep = 0;
+    cycle rep < 3 {
+        bp = _dp_memcpy(btxt + bp, buf, p) + bp;
+        rep = rep + 1;
+    }
+    int64 bpe = dp_bpe_new(64, 0);
+    int64 nmerges = dp_bpe_train_utf8(bpe, btxt, bp, 16);
+    array<int64> bids = _u_alloc_i64(512);
+    int64 benc = dp_bpe_encode(bpe, buf, p, bids, 512);
+    int64 bdec_buf = VirtualAlloc(0, 512, 12288, 4);
+    int64 bdec = dp_bpe_decode(bpe, bids, benc, bdec_buf, 512);
+    int64 bpe_rt = 0;
+    when bdec == p && _u_bytes_eq(bdec_buf, buf, p) == 1 { bpe_rt = 1; }
+    int64 bpe_small = dp_bpe_encode(bpe, buf, p, bids, 5); // must return -4!
+
+    int64 bs = dp_bpe_save(bpe, f_b);
+    int64 bpe2 = dp_bpe_load(f_b);
+    int64 benc2 = dp_bpe_encode(bpe2, buf, p, bids, 512);
+    int64 bdec2 = dp_bpe_decode(bpe2, bids, benc2, bdec_buf, 512);
+    int64 bpe_rel = 0;
+    when bpe2 != 0 && dp_bpe_merge_count(bpe2) == nmerges && benc2 == benc && bdec2 == p && _u_bytes_eq(bdec_buf, buf, p) == 1 {
+        bpe_rel = 1;
+    }
+
+    dp_bpe_free(bpe2); dp_bpe_free(bpe);
+    dp_vocab_free(v);
+    VirtualFree(bdec_buf, 0, 32768); VirtualFree(btxt, 0, 32768); VirtualFree(buf, 0, 32768);
+    DeleteFileA(f_ok); DeleteFileA(f_bad); DeleteFileA(f_v); DeleteFileA(f_b);
+
+    emit "UTF8_VAL ok="; emit uv_ok; emit " ov="; emit uv_overlong; emit " sur="; emit uv_surr; emit " hi="; emit uv_hi; emit "\n";
+    emit "UTF8_STR ntok="; emit ntok; emit " chunks="; emit nchunks; emit " hindi_eq="; emit h_eq; emit " d8="; emit d8; emit " dsmall="; emit d_small; emit " rel="; emit reload_eq; emit "\n";
+    emit "UTF8_ERR ov="; emit rc_ov; emit " bad="; emit rc_badutf; emit " cap="; emit rc_cap; emit "\n";
+    emit "BPE merges="; emit nmerges; emit " raw_b="; emit p; emit " enc_t="; emit benc; emit " rt="; emit bpe_rt; emit " sm="; emit bpe_small; emit " sv="; emit bs; emit " rel="; emit bpe_rel; emit "\n";
+
+    when uv_ok != 0 || uv_overlong != (0 - 6) || uv_surr != (0 - 6) || uv_hi != (0 - 6) { yield 1; }
+    when ntok != 8 || nchunks < 8 || h_eq != 1 || d8 != 49 || d_small != (0 - 4) || reload_eq != 1 { yield 2; }
+    when rc_ov != (0 - 4) || rc_badutf != (0 - 6) || rc_cap != (0 - 5) { yield 3; }
+    when nmerges != 16 || benc >= p || bpe_rt != 1 || bpe_small != (0 - 4) || bs != 0 || bpe_rel != 1 { yield 4; }
+
+    emit "UTF8_BPE_RC=0\n";
+    yield 0;
+}

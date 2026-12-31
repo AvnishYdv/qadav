@@ -659,3 +659,462 @@ process qadav_vulkan_compute_dispatch(int64 data_u32_buf, int64 count_u32, int64
     when fn_free_lib != 0 { call_ptr(fn_free_lib, h_vk, 0, 0, 0, 0, 0, 0, 0); }
     yield disp_ok;
 }
+
+// =========================================================================
+// Vulkan SPIR-V 1.5 IEEE-754 Float32 Matrix Multiplication (C[M,N] = A[M,K] * B[K,N])
+// Single storage buffer layout (binding 0): [A: M*K f32 | B: K*N f32 | C: M*N f32]
+// =========================================================================
+
+process _spv_put(int64 buf, int64 byte_pos, int64 word) -> int64 {
+    pe_set_u32(buf, byte_pos, word);
+    yield byte_pos + 4;
+}
+
+process qadav_spirv_emit_matmul_f32(int64 out_buf, int64 m, int64 k, int64 n) -> int64 {
+    int64 mn = m * n;
+    int64 mk = m * k;
+    int64 bc = mk + (k * n);
+
+    // Header (5 words)
+    int64 p = 0;
+    p = _spv_put(out_buf, p, 119734787);  // 0x07230203 Magic
+    p = _spv_put(out_buf, p, 66816);      // 0x00010500 Version 1.5
+    p = _spv_put(out_buf, p, 917504);     // Generator
+    p = _spv_put(out_buf, p, 64);         // Bound
+    p = _spv_put(out_buf, p, 0);          // Reserved
+
+    // OpCapability Shader (2, 17)
+    p = _spv_put(out_buf, p, 131089); p = _spv_put(out_buf, p, 1);
+    // OpMemoryModel Logical GLSL450 (3, 14)
+    p = _spv_put(out_buf, p, 196622); p = _spv_put(out_buf, p, 0); p = _spv_put(out_buf, p, 1);
+    // OpEntryPoint GLCompute %1 "main" %9 (6, 15)
+    p = _spv_put(out_buf, p, 393231); p = _spv_put(out_buf, p, 5); p = _spv_put(out_buf, p, 1);
+    p = _spv_put(out_buf, p, 1852400237); p = _spv_put(out_buf, p, 0); p = _spv_put(out_buf, p, 9);
+    // OpExecutionMode %1 LocalSize 64 1 1 (6, 16)
+    p = _spv_put(out_buf, p, 393232); p = _spv_put(out_buf, p, 1); p = _spv_put(out_buf, p, 17);
+    p = _spv_put(out_buf, p, 64); p = _spv_put(out_buf, p, 1); p = _spv_put(out_buf, p, 1);
+
+    // Decorations
+    // OpDecorate %9 BuiltIn GlobalInvocationId (28)
+    p = _spv_put(out_buf, p, 262215); p = _spv_put(out_buf, p, 9); p = _spv_put(out_buf, p, 11); p = _spv_put(out_buf, p, 28);
+    // OpDecorate %10 ArrayStride 4
+    p = _spv_put(out_buf, p, 262215); p = _spv_put(out_buf, p, 10); p = _spv_put(out_buf, p, 6); p = _spv_put(out_buf, p, 4);
+    // OpMemberDecorate %11 0 Offset 0
+    p = _spv_put(out_buf, p, 327752); p = _spv_put(out_buf, p, 11); p = _spv_put(out_buf, p, 0); p = _spv_put(out_buf, p, 35); p = _spv_put(out_buf, p, 0);
+    // OpDecorate %11 BufferBlock (3)
+    p = _spv_put(out_buf, p, 196679); p = _spv_put(out_buf, p, 11); p = _spv_put(out_buf, p, 3);
+    // OpDecorate %13 DescriptorSet 0
+    p = _spv_put(out_buf, p, 262215); p = _spv_put(out_buf, p, 13); p = _spv_put(out_buf, p, 34); p = _spv_put(out_buf, p, 0);
+    // OpDecorate %13 Binding 0
+    p = _spv_put(out_buf, p, 262215); p = _spv_put(out_buf, p, 13); p = _spv_put(out_buf, p, 33); p = _spv_put(out_buf, p, 0);
+
+    // Types
+    // %2 void (2, 19)
+    p = _spv_put(out_buf, p, 131091); p = _spv_put(out_buf, p, 2);
+    // %3 fn void (3, 33)
+    p = _spv_put(out_buf, p, 196641); p = _spv_put(out_buf, p, 3); p = _spv_put(out_buf, p, 2);
+    // %4 u32 (4, 21)
+    p = _spv_put(out_buf, p, 262165); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 32); p = _spv_put(out_buf, p, 0);
+    // %5 f32 (3, 22)
+    p = _spv_put(out_buf, p, 196630); p = _spv_put(out_buf, p, 5); p = _spv_put(out_buf, p, 32);
+    // %6 bool (2, 20)
+    p = _spv_put(out_buf, p, 131092); p = _spv_put(out_buf, p, 6);
+    // %7 vec3 u32 (4, 23)
+    p = _spv_put(out_buf, p, 262167); p = _spv_put(out_buf, p, 7); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 3);
+    // %8 ptr Input %7 (4, 32)
+    p = _spv_put(out_buf, p, 262176); p = _spv_put(out_buf, p, 8); p = _spv_put(out_buf, p, 1); p = _spv_put(out_buf, p, 7);
+    // %9 var Input gl_GlobalInvocationID (4, 59)
+    p = _spv_put(out_buf, p, 262203); p = _spv_put(out_buf, p, 8); p = _spv_put(out_buf, p, 9); p = _spv_put(out_buf, p, 1);
+    // %10 runtime array f32 (3, 29)
+    p = _spv_put(out_buf, p, 196637); p = _spv_put(out_buf, p, 10); p = _spv_put(out_buf, p, 5);
+    // %11 struct { %10 } (3, 30)
+    p = _spv_put(out_buf, p, 196638); p = _spv_put(out_buf, p, 11); p = _spv_put(out_buf, p, 10);
+    // %12 ptr Uniform %11 (4, 32)
+    p = _spv_put(out_buf, p, 262176); p = _spv_put(out_buf, p, 12); p = _spv_put(out_buf, p, 2); p = _spv_put(out_buf, p, 11);
+    // %13 var Uniform buf (4, 59)
+    p = _spv_put(out_buf, p, 262203); p = _spv_put(out_buf, p, 12); p = _spv_put(out_buf, p, 13); p = _spv_put(out_buf, p, 2);
+    // %14 ptr Input u32
+    p = _spv_put(out_buf, p, 262176); p = _spv_put(out_buf, p, 14); p = _spv_put(out_buf, p, 1); p = _spv_put(out_buf, p, 4);
+    // %15 ptr Uniform f32
+    p = _spv_put(out_buf, p, 262176); p = _spv_put(out_buf, p, 15); p = _spv_put(out_buf, p, 2); p = _spv_put(out_buf, p, 5);
+    // %16 ptr Function(7) u32
+    p = _spv_put(out_buf, p, 262176); p = _spv_put(out_buf, p, 16); p = _spv_put(out_buf, p, 7); p = _spv_put(out_buf, p, 4);
+    // %17 ptr Function(7) f32
+    p = _spv_put(out_buf, p, 262176); p = _spv_put(out_buf, p, 17); p = _spv_put(out_buf, p, 7); p = _spv_put(out_buf, p, 5);
+
+    // Constants (4, 43)
+    p = _spv_put(out_buf, p, 262187); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 18); p = _spv_put(out_buf, p, 0);   // 0u
+    p = _spv_put(out_buf, p, 262187); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 19); p = _spv_put(out_buf, p, 1);   // 1u
+    p = _spv_put(out_buf, p, 262187); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 20); p = _spv_put(out_buf, p, mn);  // M*N
+    p = _spv_put(out_buf, p, 262187); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 21); p = _spv_put(out_buf, p, k);   // K
+    p = _spv_put(out_buf, p, 262187); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 22); p = _spv_put(out_buf, p, n);   // N
+    p = _spv_put(out_buf, p, 262187); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 23); p = _spv_put(out_buf, p, mk);  // M*K (base B)
+    p = _spv_put(out_buf, p, 262187); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 24); p = _spv_put(out_buf, p, bc);  // M*K+K*N (base C)
+    p = _spv_put(out_buf, p, 262187); p = _spv_put(out_buf, p, 5); p = _spv_put(out_buf, p, 25); p = _spv_put(out_buf, p, 0);   // 0.0f
+
+    // Function %1 (5, 54)
+    p = _spv_put(out_buf, p, 327734); p = _spv_put(out_buf, p, 2); p = _spv_put(out_buf, p, 1); p = _spv_put(out_buf, p, 0); p = _spv_put(out_buf, p, 3);
+    // %26 = OpLabel (entry)
+    p = _spv_put(out_buf, p, 131320); p = _spv_put(out_buf, p, 26);
+    // Function variables %33=k_var, %34=acc_var (storage class Function=7)
+    p = _spv_put(out_buf, p, 262203); p = _spv_put(out_buf, p, 16); p = _spv_put(out_buf, p, 33); p = _spv_put(out_buf, p, 7);
+    p = _spv_put(out_buf, p, 262203); p = _spv_put(out_buf, p, 17); p = _spv_put(out_buf, p, 34); p = _spv_put(out_buf, p, 7);
+    // %35 = OpAccessChain %14 %9 %18 (gl_GlobalInvocationID.x)
+    p = _spv_put(out_buf, p, 327745); p = _spv_put(out_buf, p, 14); p = _spv_put(out_buf, p, 35); p = _spv_put(out_buf, p, 9); p = _spv_put(out_buf, p, 18);
+    // %36 = OpLoad %4 %35 (idx)
+    p = _spv_put(out_buf, p, 262205); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 36); p = _spv_put(out_buf, p, 35);
+    // %37 = OpULessThan %6 %36 %20 (idx < M*N)  op=176
+    p = _spv_put(out_buf, p, 327856); p = _spv_put(out_buf, p, 6); p = _spv_put(out_buf, p, 37); p = _spv_put(out_buf, p, 36); p = _spv_put(out_buf, p, 20);
+    // OpSelectionMerge %32 None (3, 247)
+    p = _spv_put(out_buf, p, 196855); p = _spv_put(out_buf, p, 32); p = _spv_put(out_buf, p, 0);
+    // OpBranchConditional %37 %27 %32 (4, 250)
+    p = _spv_put(out_buf, p, 262394); p = _spv_put(out_buf, p, 37); p = _spv_put(out_buf, p, 27); p = _spv_put(out_buf, p, 32);
+
+    // %27 = OpLabel (in_bounds)
+    p = _spv_put(out_buf, p, 131320); p = _spv_put(out_buf, p, 27);
+    // %38 = OpUDiv %4 %36 %22 (row = idx / N)  op=134
+    p = _spv_put(out_buf, p, 327814); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 38); p = _spv_put(out_buf, p, 36); p = _spv_put(out_buf, p, 22);
+    // %39 = OpUMod %4 %36 %22 (col = idx % N)  op=137
+    p = _spv_put(out_buf, p, 327817); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 39); p = _spv_put(out_buf, p, 36); p = _spv_put(out_buf, p, 22);
+    // %40 = OpIMul %4 %38 %21 (row_base = row * K)  op=132
+    p = _spv_put(out_buf, p, 327812); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 40); p = _spv_put(out_buf, p, 38); p = _spv_put(out_buf, p, 21);
+    // OpStore %33 %18 (k_var = 0)
+    p = _spv_put(out_buf, p, 196670); p = _spv_put(out_buf, p, 33); p = _spv_put(out_buf, p, 18);
+    // OpStore %34 %25 (acc_var = 0.0)
+    p = _spv_put(out_buf, p, 196670); p = _spv_put(out_buf, p, 34); p = _spv_put(out_buf, p, 25);
+    // OpBranch %28 (2, 249)
+    p = _spv_put(out_buf, p, 131321); p = _spv_put(out_buf, p, 28);
+
+    // %28 = OpLabel (loop_hdr)
+    p = _spv_put(out_buf, p, 131320); p = _spv_put(out_buf, p, 28);
+    // %41 = OpLoad %4 %33 (kk)
+    p = _spv_put(out_buf, p, 262205); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 41); p = _spv_put(out_buf, p, 33);
+    // %42 = OpULessThan %6 %41 %21 (kk < K)
+    p = _spv_put(out_buf, p, 327856); p = _spv_put(out_buf, p, 6); p = _spv_put(out_buf, p, 42); p = _spv_put(out_buf, p, 41); p = _spv_put(out_buf, p, 21);
+    // OpLoopMerge %31 %30 None (4, 246)
+    p = _spv_put(out_buf, p, 262390); p = _spv_put(out_buf, p, 31); p = _spv_put(out_buf, p, 30); p = _spv_put(out_buf, p, 0);
+    // OpBranchConditional %42 %29 %31
+    p = _spv_put(out_buf, p, 262394); p = _spv_put(out_buf, p, 42); p = _spv_put(out_buf, p, 29); p = _spv_put(out_buf, p, 31);
+
+    // %29 = OpLabel (loop_body)
+    p = _spv_put(out_buf, p, 131320); p = _spv_put(out_buf, p, 29);
+    // %43 = OpIAdd %4 %40 %41 (row_base + kk)  op=128
+    p = _spv_put(out_buf, p, 327808); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 43); p = _spv_put(out_buf, p, 40); p = _spv_put(out_buf, p, 41);
+    // %44 = OpAccessChain %15 %13 %18 %43 (&A[row,kk])
+    p = _spv_put(out_buf, p, 393281); p = _spv_put(out_buf, p, 15); p = _spv_put(out_buf, p, 44); p = _spv_put(out_buf, p, 13); p = _spv_put(out_buf, p, 18); p = _spv_put(out_buf, p, 43);
+    // %45 = OpLoad %5 %44 (a_val)
+    p = _spv_put(out_buf, p, 262205); p = _spv_put(out_buf, p, 5); p = _spv_put(out_buf, p, 45); p = _spv_put(out_buf, p, 44);
+    // %46 = OpIMul %4 %41 %22 (kk * N)
+    p = _spv_put(out_buf, p, 327812); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 46); p = _spv_put(out_buf, p, 41); p = _spv_put(out_buf, p, 22);
+    // %47 = OpIAdd %4 %46 %39 (kk * N + col)
+    p = _spv_put(out_buf, p, 327808); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 47); p = _spv_put(out_buf, p, 46); p = _spv_put(out_buf, p, 39);
+    // %48 = OpIAdd %4 %23 %47 (base_B + kk*N + col)
+    p = _spv_put(out_buf, p, 327808); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 48); p = _spv_put(out_buf, p, 23); p = _spv_put(out_buf, p, 47);
+    // %49 = OpAccessChain %15 %13 %18 %48 (&B[kk,col])
+    p = _spv_put(out_buf, p, 393281); p = _spv_put(out_buf, p, 15); p = _spv_put(out_buf, p, 49); p = _spv_put(out_buf, p, 13); p = _spv_put(out_buf, p, 18); p = _spv_put(out_buf, p, 48);
+    // %50 = OpLoad %5 %49 (b_val)
+    p = _spv_put(out_buf, p, 262205); p = _spv_put(out_buf, p, 5); p = _spv_put(out_buf, p, 50); p = _spv_put(out_buf, p, 49);
+    // %51 = OpFMul %5 %45 %50 (prod)  op=133
+    p = _spv_put(out_buf, p, 327813); p = _spv_put(out_buf, p, 5); p = _spv_put(out_buf, p, 51); p = _spv_put(out_buf, p, 45); p = _spv_put(out_buf, p, 50);
+    // %52 = OpLoad %5 %34 (acc)
+    p = _spv_put(out_buf, p, 262205); p = _spv_put(out_buf, p, 5); p = _spv_put(out_buf, p, 52); p = _spv_put(out_buf, p, 34);
+    // %53 = OpFAdd %5 %52 %51 (acc + prod)  op=129
+    p = _spv_put(out_buf, p, 327809); p = _spv_put(out_buf, p, 5); p = _spv_put(out_buf, p, 53); p = _spv_put(out_buf, p, 52); p = _spv_put(out_buf, p, 51);
+    // OpStore %34 %53
+    p = _spv_put(out_buf, p, 196670); p = _spv_put(out_buf, p, 34); p = _spv_put(out_buf, p, 53);
+    // OpBranch %30
+    p = _spv_put(out_buf, p, 131321); p = _spv_put(out_buf, p, 30);
+
+    // %30 = OpLabel (loop_cont)
+    p = _spv_put(out_buf, p, 131320); p = _spv_put(out_buf, p, 30);
+    // %54 = OpLoad %4 %33
+    p = _spv_put(out_buf, p, 262205); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 54); p = _spv_put(out_buf, p, 33);
+    // %55 = OpIAdd %4 %54 %19 (kk + 1)
+    p = _spv_put(out_buf, p, 327808); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 55); p = _spv_put(out_buf, p, 54); p = _spv_put(out_buf, p, 19);
+    // OpStore %33 %55
+    p = _spv_put(out_buf, p, 196670); p = _spv_put(out_buf, p, 33); p = _spv_put(out_buf, p, 55);
+    // OpBranch %28
+    p = _spv_put(out_buf, p, 131321); p = _spv_put(out_buf, p, 28);
+
+    // %31 = OpLabel (loop_exit)
+    p = _spv_put(out_buf, p, 131320); p = _spv_put(out_buf, p, 31);
+    // %56 = OpLoad %5 %34 (final acc)
+    p = _spv_put(out_buf, p, 262205); p = _spv_put(out_buf, p, 5); p = _spv_put(out_buf, p, 56); p = _spv_put(out_buf, p, 34);
+    // %57 = OpIAdd %4 %24 %36 (base_C + idx)
+    p = _spv_put(out_buf, p, 327808); p = _spv_put(out_buf, p, 4); p = _spv_put(out_buf, p, 57); p = _spv_put(out_buf, p, 24); p = _spv_put(out_buf, p, 36);
+    // %58 = OpAccessChain %15 %13 %18 %57 (&C[idx])
+    p = _spv_put(out_buf, p, 393281); p = _spv_put(out_buf, p, 15); p = _spv_put(out_buf, p, 58); p = _spv_put(out_buf, p, 13); p = _spv_put(out_buf, p, 18); p = _spv_put(out_buf, p, 57);
+    // OpStore %58 %56
+    p = _spv_put(out_buf, p, 196670); p = _spv_put(out_buf, p, 58); p = _spv_put(out_buf, p, 56);
+    // OpBranch %32
+    p = _spv_put(out_buf, p, 131321); p = _spv_put(out_buf, p, 32);
+
+    // %32 = OpLabel (func_merge)
+    p = _spv_put(out_buf, p, 131320); p = _spv_put(out_buf, p, 32);
+    // OpReturn (1, 253)
+    p = _spv_put(out_buf, p, 65789);
+    // OpFunctionEnd (1, 56)
+    p = _spv_put(out_buf, p, 65592);
+
+    yield p / 4;
+}
+
+// Dispatches a single-storage-buffer IEEE-754 float32 matmul (C[M,N] = A[M,K] * B[K,N]) on Vulkan GPU.
+// Returns 1 if GPU executed & verified dispatch status OK, 0 if unavailable (caller uses CPU fallback).
+process qadav_vulkan_matmul_f32_dispatch(int64 data_f32_buf, int64 m, int64 k, int64 n, int64 out_name_buf, int64 out_info_buf) -> int64 {
+    when m <= 0 || k <= 0 || n <= 0 { yield 0; }
+    int64 h_k32 = LoadLibraryA("Kernel32.dll");
+    int64 fn_free_lib = GetProcAddress(h_k32, "FreeLibrary");
+    int64 h_vk = LoadLibraryA("vulkan-1.dll");
+    when h_vk == 0 { yield 0; }
+
+    int64 fn_create_inst = GetProcAddress(h_vk, "vkCreateInstance");
+    int64 fn_destroy_inst = GetProcAddress(h_vk, "vkDestroyInstance");
+    int64 fn_enum_phys = GetProcAddress(h_vk, "vkEnumeratePhysicalDevices");
+    int64 fn_get_props = GetProcAddress(h_vk, "vkGetPhysicalDeviceProperties");
+    int64 fn_get_mem_props = GetProcAddress(h_vk, "vkGetPhysicalDeviceMemoryProperties");
+    int64 fn_create_dev = GetProcAddress(h_vk, "vkCreateDevice");
+    int64 fn_destroy_dev = GetProcAddress(h_vk, "vkDestroyDevice");
+    int64 fn_get_q = GetProcAddress(h_vk, "vkGetDeviceQueue");
+    int64 fn_create_sm = GetProcAddress(h_vk, "vkCreateShaderModule");
+    int64 fn_destroy_sm = GetProcAddress(h_vk, "vkDestroyShaderModule");
+    int64 fn_create_buf = GetProcAddress(h_vk, "vkCreateBuffer");
+    int64 fn_destroy_buf = GetProcAddress(h_vk, "vkDestroyBuffer");
+    int64 fn_get_buf_req = GetProcAddress(h_vk, "vkGetBufferMemoryRequirements");
+    int64 fn_alloc_mem = GetProcAddress(h_vk, "vkAllocateMemory");
+    int64 fn_free_mem = GetProcAddress(h_vk, "vkFreeMemory");
+    int64 fn_bind_buf = GetProcAddress(h_vk, "vkBindBufferMemory");
+    int64 fn_map_mem = GetProcAddress(h_vk, "vkMapMemory");
+    int64 fn_unmap_mem = GetProcAddress(h_vk, "vkUnmapMemory");
+    int64 fn_create_dsl = GetProcAddress(h_vk, "vkCreateDescriptorSetLayout");
+    int64 fn_destroy_dsl = GetProcAddress(h_vk, "vkDestroyDescriptorSetLayout");
+    int64 fn_create_pl = GetProcAddress(h_vk, "vkCreatePipelineLayout");
+    int64 fn_destroy_pl = GetProcAddress(h_vk, "vkDestroyPipelineLayout");
+    int64 fn_create_cp = GetProcAddress(h_vk, "vkCreateComputePipelines");
+    int64 fn_destroy_pipe = GetProcAddress(h_vk, "vkDestroyPipeline");
+    int64 fn_create_dp = GetProcAddress(h_vk, "vkCreateDescriptorPool");
+    int64 fn_destroy_dp = GetProcAddress(h_vk, "vkDestroyDescriptorPool");
+    int64 fn_alloc_ds = GetProcAddress(h_vk, "vkAllocateDescriptorSets");
+    int64 fn_update_ds = GetProcAddress(h_vk, "vkUpdateDescriptorSets");
+    int64 fn_create_cpool = GetProcAddress(h_vk, "vkCreateCommandPool");
+    int64 fn_destroy_cpool = GetProcAddress(h_vk, "vkDestroyCommandPool");
+    int64 fn_alloc_cb = GetProcAddress(h_vk, "vkAllocateCommandBuffers");
+    int64 fn_begin_cb = GetProcAddress(h_vk, "vkBeginCommandBuffer");
+    int64 fn_end_cb = GetProcAddress(h_vk, "vkEndCommandBuffer");
+    int64 fn_cmd_bind_p = GetProcAddress(h_vk, "vkCmdBindPipeline");
+    int64 fn_cmd_bind_ds = GetProcAddress(h_vk, "vkCmdBindDescriptorSets");
+    int64 fn_cmd_disp = GetProcAddress(h_vk, "vkCmdDispatch");
+    int64 fn_q_sub = GetProcAddress(h_vk, "vkQueueSubmit");
+    int64 fn_q_wait = GetProcAddress(h_vk, "vkQueueWaitIdle");
+
+    when fn_create_inst == 0 || fn_create_cp == 0 || fn_cmd_disp == 0 || fn_q_sub == 0 {
+        when fn_free_lib != 0 { call_ptr(fn_free_lib, h_vk, 0, 0, 0, 0, 0, 0, 0); }
+        yield 0;
+    }
+
+    int64 app_info = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u32(app_info, 0, 0); pe_set_u64(app_info, 16, text_to_raw_ptr("QadavMatmul"));
+    pe_set_u32(app_info, 24, 1); pe_set_u32(app_info, 40, 4198400);
+    int64 inst_info = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u32(inst_info, 0, 1); pe_set_u64(inst_info, 24, app_info);
+    int64 p_inst = VirtualAlloc(0, 16, 12288, 4);
+    when call_ptr(fn_create_inst, inst_info, 0, p_inst, 0, 0, 0, 0, 0) != 0 {
+        VirtualFree(app_info, 0, 32768); VirtualFree(inst_info, 0, 32768); VirtualFree(p_inst, 0, 32768);
+        when fn_free_lib != 0 { call_ptr(fn_free_lib, h_vk, 0, 0, 0, 0, 0, 0, 0); }
+        yield 0;
+    }
+    int64 inst = _vk_read_u64(p_inst, 0);
+    int64 p_cnt = VirtualAlloc(0, 16, 12288, 4);
+    call_ptr(fn_enum_phys, inst, p_cnt, 0, 0, 0, 0, 0, 0);
+    when vk_read_u32(p_cnt, 0) <= 0 {
+        call_ptr(fn_destroy_inst, inst, 0, 0, 0, 0, 0, 0, 0);
+        when fn_free_lib != 0 { call_ptr(fn_free_lib, h_vk, 0, 0, 0, 0, 0, 0, 0); }
+        yield 0;
+    }
+    int64 devs = VirtualAlloc(0, 128, 12288, 4);
+    pe_set_u32(p_cnt, 0, 1);
+    call_ptr(fn_enum_phys, inst, p_cnt, devs, 0, 0, 0, 0, 0);
+    int64 phys_dev = _vk_read_u64(devs, 0);
+
+    int64 props = VirtualAlloc(0, 1024, 12288, 4);
+    call_ptr(fn_get_props, phys_dev, props, 0, 0, 0, 0, 0, 0);
+    when out_info_buf != 0 { pe_set_u64(out_info_buf, 0, vk_read_u32(props, 0)); }
+    when out_name_buf != 0 {
+        int64 ni = 0;
+        cycle ni < 255 {
+            int64 ch = pe_get_byte(props, 20 + ni);
+            pe_set_byte(out_name_buf, ni, ch);
+            when ch == 0 { break; }
+            ni = ni + 1;
+        }
+        pe_set_byte(out_name_buf, 255, 0);
+    }
+
+    int64 mem_props = VirtualAlloc(0, 1024, 12288, 4);
+    call_ptr(fn_get_mem_props, phys_dev, mem_props, 0, 0, 0, 0, 0, 0);
+    int64 prio = VirtualAlloc(0, 16, 12288, 4); pe_set_u32(prio, 0, 1065353216);
+    int64 qinfo = VirtualAlloc(0, 48, 12288, 4);
+    pe_set_u32(qinfo, 0, 2); pe_set_u32(qinfo, 20, 0); pe_set_u32(qinfo, 24, 1); pe_set_u64(qinfo, 32, prio);
+    int64 dinfo = VirtualAlloc(0, 80, 12288, 4);
+    pe_set_u32(dinfo, 0, 3); pe_set_u32(dinfo, 20, 1); pe_set_u64(dinfo, 24, qinfo);
+    int64 p_dev = VirtualAlloc(0, 16, 12288, 4);
+    when call_ptr(fn_create_dev, phys_dev, dinfo, 0, p_dev, 0, 0, 0, 0) != 0 {
+        call_ptr(fn_destroy_inst, inst, 0, 0, 0, 0, 0, 0, 0);
+        when fn_free_lib != 0 { call_ptr(fn_free_lib, h_vk, 0, 0, 0, 0, 0, 0, 0); }
+        yield 0;
+    }
+    int64 ldev = _vk_read_u64(p_dev, 0);
+    int64 p_q = VirtualAlloc(0, 16, 12288, 4);
+    call_ptr(fn_get_q, ldev, 0, 0, p_q, 0, 0, 0, 0);
+    int64 queue = _vk_read_u64(p_q, 0);
+
+    int64 spv = VirtualAlloc(0, 4096, 12288, 4);
+    int64 spv_words = qadav_spirv_emit_matmul_f32(spv, m, k, n);
+    int64 sminfo = VirtualAlloc(0, 48, 12288, 4);
+    pe_set_u32(sminfo, 0, 16); pe_set_u64(sminfo, 24, spv_words * 4); pe_set_u64(sminfo, 32, spv);
+    int64 p_sm = VirtualAlloc(0, 16, 12288, 4);
+    call_ptr(fn_create_sm, ldev, sminfo, 0, p_sm, 0, 0, 0, 0);
+    int64 sm = _vk_read_u64(p_sm, 0);
+
+    int64 total_f32 = (m * k) + (k * n) + (m * n);
+    int64 byte_sz = total_f32 * 4;
+    int64 binfo = VirtualAlloc(0, 64, 12288, 4);
+    pe_set_u32(binfo, 0, 12); pe_set_u64(binfo, 24, byte_sz); pe_set_u32(binfo, 32, 128); pe_set_u32(binfo, 36, 0);
+    int64 p_buf = VirtualAlloc(0, 16, 12288, 4);
+    call_ptr(fn_create_buf, ldev, binfo, 0, p_buf, 0, 0, 0, 0);
+    int64 vk_buf = _vk_read_u64(p_buf, 0);
+
+    int64 mem_req = VirtualAlloc(0, 32, 12288, 4);
+    call_ptr(fn_get_buf_req, ldev, vk_buf, mem_req, 0, 0, 0, 0, 0);
+    int64 alloc_sz = _vk_read_u64(mem_req, 0);
+    int64 type_bits = vk_read_u32(mem_req, 16);
+    int64 mtype_cnt = vk_read_u32(mem_props, 0);
+    int64 mem_idx = 0;
+    int64 mi = 0;
+    cycle mi < mtype_cnt {
+        int64 bit_ok = (type_bits >> mi) & 1;
+        int64 pflags = vk_read_u32(mem_props, 4 + (mi * 8));
+        when bit_ok != 0 && (pflags & 6) == 6 { mem_idx = mi; break; }
+        mi = mi + 1;
+    }
+
+    int64 ainfo = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(ainfo, 0, 5); pe_set_u64(ainfo, 16, alloc_sz); pe_set_u32(ainfo, 24, mem_idx);
+    int64 p_mem = VirtualAlloc(0, 16, 12288, 4);
+    call_ptr(fn_alloc_mem, ldev, ainfo, 0, p_mem, 0, 0, 0, 0);
+    int64 vk_mem = _vk_read_u64(p_mem, 0);
+    call_ptr(fn_bind_buf, ldev, vk_buf, vk_mem, 0, 0, 0, 0, 0);
+
+    int64 p_mapped = VirtualAlloc(0, 16, 12288, 4);
+    int64 rc_map = call_ptr(fn_map_mem, ldev, vk_mem, 0, byte_sz, 0, p_mapped, 0, 0);
+    int64 mapped = _vk_read_u64(p_mapped, 0);
+    when rc_map != 0 || mapped == 0 { yield 0; }
+    int64 ci = 0;
+    cycle (ci + 8) <= byte_sz { fast_set_u64(mapped, ci, fast_get_u64(data_f32_buf, ci)); ci = ci + 8; }
+    cycle ci < byte_sz { pe_set_byte(mapped, ci, pe_get_byte(data_f32_buf, ci)); ci = ci + 1; }
+    call_ptr(fn_unmap_mem, ldev, vk_mem, 0, 0, 0, 0, 0, 0);
+
+    int64 dsl_bind = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(dsl_bind, 0, 0); pe_set_u32(dsl_bind, 4, 7); pe_set_u32(dsl_bind, 8, 1); pe_set_u32(dsl_bind, 12, 32);
+    int64 dsl_info = VirtualAlloc(0, 32, 12288, 4);
+    pe_set_u32(dsl_info, 0, 32); pe_set_u32(dsl_info, 20, 1); pe_set_u64(dsl_info, 24, dsl_bind);
+    int64 p_dsl = VirtualAlloc(0, 16, 12288, 4);
+    call_ptr(fn_create_dsl, ldev, dsl_info, 0, p_dsl, 0, 0, 0, 0);
+    int64 dsl = _vk_read_u64(p_dsl, 0);
+    int64 pl_info = VirtualAlloc(0, 48, 12288, 4);
+    pe_set_u32(pl_info, 0, 30); pe_set_u32(pl_info, 20, 1); pe_set_u64(pl_info, 24, p_dsl);
+    int64 p_pl = VirtualAlloc(0, 16, 12288, 4);
+    call_ptr(fn_create_pl, ldev, pl_info, 0, p_pl, 0, 0, 0, 0);
+    int64 pl = _vk_read_u64(p_pl, 0);
+
+    int64 p_main_str = VirtualAlloc(0, 16, 12288, 4);
+    pe_set_u32(p_main_str, 0, 1852400237); pe_set_u32(p_main_str, 4, 0);
+    int64 cp_info = VirtualAlloc(0, 128, 12288, 4);
+    pe_set_u32(cp_info, 0, 29); pe_set_u32(cp_info, 24, 18); pe_set_u32(cp_info, 44, 32);
+    pe_set_u64(cp_info, 48, sm); pe_set_u64(cp_info, 56, p_main_str);
+    pe_set_u64(cp_info, 72, pl); pe_set_u32(cp_info, 88, 0 - 1);
+    int64 p_pipe = VirtualAlloc(0, 16, 12288, 4);
+    int64 rc_cp = call_ptr(fn_create_cp, ldev, 0, 1, cp_info, 0, p_pipe, 0, 0);
+    int64 pipe = _vk_read_u64(p_pipe, 0);
+
+    int64 disp_ok = 0;
+    when sm != 0 && rc_cp == 0 && pipe != 0 {
+        int64 dp_sz = VirtualAlloc(0, 16, 12288, 4); pe_set_u32(dp_sz, 0, 7); pe_set_u32(dp_sz, 4, 1);
+        int64 dp_info = VirtualAlloc(0, 48, 12288, 4);
+        pe_set_u32(dp_info, 0, 33); pe_set_u32(dp_info, 20, 1); pe_set_u32(dp_info, 24, 1); pe_set_u64(dp_info, 32, dp_sz);
+        int64 p_dp = VirtualAlloc(0, 16, 12288, 4);
+        call_ptr(fn_create_dp, ldev, dp_info, 0, p_dp, 0, 0, 0, 0);
+        int64 dp = _vk_read_u64(p_dp, 0);
+        int64 ds_ainfo = VirtualAlloc(0, 48, 12288, 4);
+        pe_set_u32(ds_ainfo, 0, 34); pe_set_u64(ds_ainfo, 16, dp); pe_set_u32(ds_ainfo, 24, 1); pe_set_u64(ds_ainfo, 32, p_dsl);
+        int64 p_ds = VirtualAlloc(0, 16, 12288, 4);
+        call_ptr(fn_alloc_ds, ldev, ds_ainfo, p_ds, 0, 0, 0, 0, 0);
+        int64 ds = _vk_read_u64(p_ds, 0);
+        int64 dbi = VirtualAlloc(0, 32, 12288, 4); pe_set_u64(dbi, 0, vk_buf); pe_set_u64(dbi, 8, 0); pe_set_u64(dbi, 16, byte_sz);
+        int64 wds = VirtualAlloc(0, 64, 12288, 4);
+        pe_set_u32(wds, 0, 35); pe_set_u64(wds, 16, ds); pe_set_u32(wds, 32, 1); pe_set_u32(wds, 36, 7); pe_set_u64(wds, 48, dbi);
+        call_ptr(fn_update_ds, ldev, 1, wds, 0, 0, 0, 0, 0);
+
+        int64 cpool_info = VirtualAlloc(0, 32, 12288, 4); pe_set_u32(cpool_info, 0, 39); pe_set_u32(cpool_info, 20, 0);
+        int64 p_cpool = VirtualAlloc(0, 16, 12288, 4);
+        call_ptr(fn_create_cpool, ldev, cpool_info, 0, p_cpool, 0, 0, 0, 0);
+        int64 cpool = _vk_read_u64(p_cpool, 0);
+        int64 cb_ainfo = VirtualAlloc(0, 32, 12288, 4);
+        pe_set_u32(cb_ainfo, 0, 40); pe_set_u64(cb_ainfo, 16, cpool); pe_set_u32(cb_ainfo, 24, 0); pe_set_u32(cb_ainfo, 28, 1);
+        int64 p_cb = VirtualAlloc(0, 16, 12288, 4);
+        call_ptr(fn_alloc_cb, ldev, cb_ainfo, p_cb, 0, 0, 0, 0, 0);
+        int64 cb = _vk_read_u64(p_cb, 0);
+
+        int64 cbbi = VirtualAlloc(0, 32, 12288, 4); pe_set_u32(cbbi, 0, 42); pe_set_u32(cbbi, 16, 1);
+        call_ptr(fn_begin_cb, cb, cbbi, 0, 0, 0, 0, 0, 0);
+        call_ptr(fn_cmd_bind_p, cb, 1, pipe, 0, 0, 0, 0, 0);
+        call_ptr(fn_cmd_bind_ds, cb, 1, pl, 0, 1, p_ds, 0, 0);
+        int64 wg = ((m * n) + 63) / 64;
+        call_ptr(fn_cmd_disp, cb, wg, 1, 1, 0, 0, 0, 0);
+        call_ptr(fn_end_cb, cb, 0, 0, 0, 0, 0, 0, 0);
+
+        int64 sub_info = VirtualAlloc(0, 80, 12288, 4);
+        pe_set_u32(sub_info, 0, 4); pe_set_u32(sub_info, 40, 1); pe_set_u64(sub_info, 48, p_cb);
+        int64 rc_sub = call_ptr(fn_q_sub, queue, 1, sub_info, 0, 0, 0, 0, 0);
+        int64 rc_wait = call_ptr(fn_q_wait, queue, 0, 0, 0, 0, 0, 0, 0);
+
+        call_ptr(fn_map_mem, ldev, vk_mem, 0, byte_sz, 0, p_mapped, 0, 0);
+        mapped = _vk_read_u64(p_mapped, 0);
+        ci = 0;
+        cycle (ci + 8) <= byte_sz { fast_set_u64(data_f32_buf, ci, fast_get_u64(mapped, ci)); ci = ci + 8; }
+        cycle ci < byte_sz { pe_set_byte(data_f32_buf, ci, pe_get_byte(mapped, ci)); ci = ci + 1; }
+        call_ptr(fn_unmap_mem, ldev, vk_mem, 0, 0, 0, 0, 0, 0);
+
+        when rc_sub == 0 && rc_wait == 0 { disp_ok = 1; }
+        when out_info_buf != 0 {
+            pe_set_u64(out_info_buf, 8, wg);
+            pe_set_u64(out_info_buf, 16, disp_ok);
+            pe_set_u64(out_info_buf, 24, spv_words);
+        }
+        call_ptr(fn_destroy_cpool, ldev, cpool, 0, 0, 0, 0, 0, 0);
+        call_ptr(fn_destroy_dp, ldev, dp, 0, 0, 0, 0, 0, 0);
+        call_ptr(fn_destroy_pipe, ldev, pipe, 0, 0, 0, 0, 0, 0);
+        VirtualFree(dp_sz, 0, 32768); VirtualFree(dp_info, 0, 32768); VirtualFree(p_dp, 0, 32768);
+        VirtualFree(ds_ainfo, 0, 32768); VirtualFree(p_ds, 0, 32768); VirtualFree(dbi, 0, 32768); VirtualFree(wds, 0, 32768);
+        VirtualFree(cpool_info, 0, 32768); VirtualFree(p_cpool, 0, 32768); VirtualFree(cb_ainfo, 0, 32768); VirtualFree(p_cb, 0, 32768);
+        VirtualFree(cbbi, 0, 32768); VirtualFree(sub_info, 0, 32768);
+    }
+
+    call_ptr(fn_destroy_pl, ldev, pl, 0, 0, 0, 0, 0, 0);
+    call_ptr(fn_destroy_dsl, ldev, dsl, 0, 0, 0, 0, 0, 0);
+    call_ptr(fn_destroy_buf, ldev, vk_buf, 0, 0, 0, 0, 0, 0);
+    call_ptr(fn_free_mem, ldev, vk_mem, 0, 0, 0, 0, 0, 0);
+    when sm != 0 { call_ptr(fn_destroy_sm, ldev, sm, 0, 0, 0, 0, 0, 0); }
+    call_ptr(fn_destroy_dev, ldev, 0, 0, 0, 0, 0, 0, 0);
+    call_ptr(fn_destroy_inst, inst, 0, 0, 0, 0, 0, 0, 0);
+
+    VirtualFree(app_info, 0, 32768); VirtualFree(inst_info, 0, 32768); VirtualFree(p_inst, 0, 32768);
+    VirtualFree(p_cnt, 0, 32768); VirtualFree(devs, 0, 32768); VirtualFree(props, 0, 32768); VirtualFree(mem_props, 0, 32768);
+    VirtualFree(prio, 0, 32768); VirtualFree(qinfo, 0, 32768); VirtualFree(dinfo, 0, 32768); VirtualFree(p_dev, 0, 32768); VirtualFree(p_q, 0, 32768);
+    VirtualFree(spv, 0, 32768); VirtualFree(sminfo, 0, 32768); VirtualFree(p_sm, 0, 32768);
+    VirtualFree(binfo, 0, 32768); VirtualFree(p_buf, 0, 32768); VirtualFree(mem_req, 0, 32768); VirtualFree(ainfo, 0, 32768); VirtualFree(p_mem, 0, 32768); VirtualFree(p_mapped, 0, 32768);
+    VirtualFree(dsl_bind, 0, 32768); VirtualFree(dsl_info, 0, 32768); VirtualFree(p_dsl, 0, 32768); VirtualFree(pl_info, 0, 32768); VirtualFree(p_pl, 0, 32768);
+    VirtualFree(cp_info, 0, 32768); VirtualFree(p_pipe, 0, 32768); VirtualFree(p_main_str, 0, 32768);
+    when fn_free_lib != 0 { call_ptr(fn_free_lib, h_vk, 0, 0, 0, 0, 0, 0, 0); }
+    yield disp_ok;
+}

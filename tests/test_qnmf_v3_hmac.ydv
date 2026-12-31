@@ -1,0 +1,254 @@
+// tests/test_qnmf_v3_hmac.ydv
+// Independent cryptographic & adversarial verification of QNFW v3 (RFC 2104 HMAC-SHA3-256).
+// Covers:
+//  1. 5 independent HMAC-SHA3-256 known-answer test vectors (empty, 20B RFC-style, 32B, 136B rate boundary, 200B > rate hashed key + multi-block msg)
+//  2. Short-key (<256-bit) rejection (-6)
+//  3. Full 15-array save/load exact parameter parity
+//  4. All 15 arrays independently flipped -> every single one caught (-4) AND live model untouched
+//  5. Metadata tampering (magic, version, dims, payload_bytes) -> rejected (-3)
+//  6. Wrong key (-4), truncated (-3), appended (-3), missing (-1)
+//  7. Strict no-downgrade: loading a v2 file via qfw_load_checkpoint_v3 fails (-3)
+//  8. Explicit key rotation (old->new works, old fails on rotated file, new succeeds)
+//  9. Explicit v2->v3 migration (fails on wrong v2 key, succeeds on valid v2 key, v3 load matches)
+
+import qnmf_framework;
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @GetFileSize(i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+
+process _hex_nib(int64 ch) -> int64 {
+    when ch >= 48 && ch <= 57 { yield ch - 48; }
+    when ch >= 97 && ch <= 102 { yield ch - 87; }
+    when ch >= 65 && ch <= 70 { yield ch - 55; }
+    yield 0 - 1;
+}
+
+process _eq_hex32(int64 tag32, int64 hex_cstr) -> int64 {
+    int64 i = 0;
+    cycle i < 32 {
+        int64 hi = _hex_nib(pe_get_byte(hex_cstr, i * 2));
+        int64 lo = _hex_nib(pe_get_byte(hex_cstr, i * 2 + 1));
+        int64 exp = (hi << 4) | lo;
+        when pe_get_byte(tag32, i) != exp { yield 0; }
+        i = i + 1;
+    }
+    yield 1;
+}
+
+process _cstrlen(int64 p) -> int64 {
+    int64 n = 0;
+    cycle pe_get_byte(p, n) != 0 { n = n + 1; }
+    yield n;
+}
+
+process _tamper_copy(int64 src_path, int64 dst_path, int64 flip_off, int64 delta_sz) -> int64 {
+    int64 h = CreateFileA(src_path, 2147483648, 1, 0, 3, 128, 0);
+    when h == (0 - 1) { yield 0 - 1; }
+    int64 sz = GetFileSize(h, 0) & 4294967295;
+    int64 buf = VirtualAlloc(0, sz + 64, 12288, 4);
+    int64 rd = VirtualAlloc(0, 16, 12288, 4);
+    ReadFile(h, buf, sz, rd, 0);
+    CloseHandle(h);
+    VirtualFree(rd, 0, 32768);
+    when flip_off >= 0 && flip_off < sz {
+        pe_set_byte(buf, flip_off, pe_get_byte(buf, flip_off) ^ 1);
+    }
+    int64 out_sz = sz + delta_sz;
+    when out_sz < 0 { out_sz = 0; }
+    int64 hw = CreateFileA(dst_path, 1073741824, 0, 0, 2, 128, 0);
+    when hw == (0 - 1) { VirtualFree(buf, 0, 32768); yield 0 - 1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    WriteFile(hw, buf, out_sz, wr, 0);
+    CloseHandle(hw);
+    VirtualFree(wr, 0, 32768);
+    VirtualFree(buf, 0, 32768);
+    yield 0;
+}
+
+process _arr_eq(array<float64> a, array<float64> b, int64 n) -> int64 {
+    int64 i = 0;
+    cycle i < n {
+        when pe_get_u64(pe_get_u64(a, 0), i * 8) != pe_get_u64(pe_get_u64(b, 0), i * 8) { yield 0; }
+        i = i + 1;
+    }
+    yield 1;
+}
+
+process _models_eq(QnmfV8Model m1, QnmfV8Model m2) -> int64 {
+    QnmfV6Model c1 = m1.core; QnmfV6Model c2 = m2.core;
+    int64 dm = c1.d_model; int64 nh = c1.n_heads; int64 df = c1.d_ff; int64 vo = c1.vocab_size;
+    when _arr_eq(c1.tok_emb, c2.tok_emb, vo * dm) == 0 { yield 0; }
+    when _arr_eq(c1.wq, c2.wq, dm * dm) == 0 { yield 0; }
+    when _arr_eq(c1.wk, c2.wk, dm * dm) == 0 { yield 0; }
+    when _arr_eq(c1.wv, c2.wv, dm * dm) == 0 { yield 0; }
+    when _arr_eq(c1.wo, c2.wo, dm * dm) == 0 { yield 0; }
+    when _arr_eq(c1.w_gamma, c2.w_gamma, dm * nh) == 0 { yield 0; }
+    when _arr_eq(c1.b_gamma, c2.b_gamma, nh) == 0 { yield 0; }
+    when _arr_eq(c1.w_beta, c2.w_beta, dm * nh) == 0 { yield 0; }
+    when _arr_eq(c1.b_beta, c2.b_beta, nh) == 0 { yield 0; }
+    when _arr_eq(c1.rms1_g, c2.rms1_g, dm) == 0 { yield 0; }
+    when _arr_eq(c1.w_ff_gate, c2.w_ff_gate, dm * df) == 0 { yield 0; }
+    when _arr_eq(c1.w_ff_up, c2.w_ff_up, dm * df) == 0 { yield 0; }
+    when _arr_eq(c1.w_ff_down, c2.w_ff_down, dm * df) == 0 { yield 0; }
+    when _arr_eq(c1.w_out, c2.w_out, vo * dm) == 0 { yield 0; }
+    when _arr_eq(c1.b_out, c2.b_out, vo) == 0 { yield 0; }
+    yield 1;
+}
+
+process main() -> int64 {
+    // 1. Independent RFC 2104 / FIPS-202 HMAC-SHA3-256 KAT vectors (cross-checked via Python 3.15 hmac+hashlib.sha3_256)
+    int64 tag = VirtualAlloc(0, 64, 12288, 4);
+    int64 kbuf = VirtualAlloc(0, 256, 12288, 4);
+    int64 mbuf = VirtualAlloc(0, 512, 12288, 4);
+
+    // KAT 1: empty key, empty message
+    qfw_hmac_sha3_256(kbuf, 0, mbuf, 0, tag);
+    int64 kat1 = _eq_hex32(tag, to_i64("e841c164e5b4f10c9f3985587962af72fd607a951196fc92fb3a5251941784ea"));
+
+    // KAT 2: 20 x 0x0b key, "Hi There"
+    int64 i = 0;
+    cycle i < 20 { pe_set_byte(kbuf, i, 11); i = i + 1; }
+    int64 m_hi = to_i64("Hi There");
+    qfw_hmac_sha3_256(kbuf, 20, m_hi, 8, tag);
+    int64 kat2 = _eq_hex32(tag, to_i64("ba85192310dffa96e2a3a40e69774351140bb7185e1202cdcc917589f95e16bb"));
+
+    // KAT 3: 32-byte key 0..31, "QADAV_QNFW_V3_HMAC_SHA3_256_KAT"
+    i = 0;
+    cycle i < 32 { pe_set_byte(kbuf, i, i); i = i + 1; }
+    int64 m3 = to_i64("QADAV_QNFW_V3_HMAC_SHA3_256_KAT");
+    qfw_hmac_sha3_256(kbuf, 32, m3, _cstrlen(m3), tag);
+    int64 kat3 = _eq_hex32(tag, to_i64("ca220450e9ef4b7b72f76c33222922db4b69a4a5d726bb3c8d227d7b75fed68c"));
+
+    // KAT 4: 136-byte key (exact SHA3-256 rate boundary), "block_boundary_msg"
+    i = 0;
+    cycle i < 136 { pe_set_byte(kbuf, i, i & 255); i = i + 1; }
+    int64 m4 = to_i64("block_boundary_msg");
+    qfw_hmac_sha3_256(kbuf, 136, m4, _cstrlen(m4), tag);
+    int64 kat4 = _eq_hex32(tag, to_i64("4d49d92522f6b3f121c37ccfbb30dcb16a0add67b60480445ea94d9f6a4ea215"));
+
+    // KAT 5: 200-byte key (>136, hashed first!), 250-byte multi-block message
+    i = 0;
+    cycle i < 200 { pe_set_byte(kbuf, i, (i * 7 + 3) & 255); i = i + 1; }
+    int64 pat = to_i64("long_key_and_multi_block_"); // 25 bytes x 10 = 250 bytes
+    i = 0;
+    cycle i < 250 { pe_set_byte(mbuf, i, pe_get_byte(pat, i % 25)); i = i + 1; }
+    qfw_hmac_sha3_256(kbuf, 200, mbuf, 250, tag);
+    int64 kat5 = _eq_hex32(tag, to_i64("f9b3d57f2ff00574a12a58f8c2b0bb0da49bcb44a0da54719da832b283991aac"));
+
+    emit "HMAC_KAT "; emit kat1; emit kat2; emit kat3; emit kat4; emit kat5; emit "\n";
+    when kat1 != 1 || kat2 != 1 || kat3 != 1 || kat4 != 1 || kat5 != 1 { yield 1; }
+
+    // 2. Prepare 32-byte keys (256-bit) and models
+    int64 key1 = VirtualAlloc(0, 64, 12288, 4);
+    int64 key2 = VirtualAlloc(0, 64, 12288, 4);
+    i = 0;
+    cycle i < 32 {
+        pe_set_byte(key1, i, (i * 13 + 5) & 255);
+        pe_set_byte(key2, i, (i * 17 + 9) & 255);
+        i = i + 1;
+    }
+
+    QnmfV8Model m_src = qfw_create_model(8, 8, 2, 4, 16, 16, 101);
+    QnmfV8Model m_dst = qfw_create_model(8, 8, 2, 4, 16, 16, 999);
+    QnmfV8Model m_dim = qfw_create_model(8, 4, 2, 4, 8, 16, 101);
+
+    int64 p_v3 = to_i64("bin\\_qfw3_ok.ckpt");
+    int64 p_tmp = to_i64("bin\\_qfw3_tmp.ckpt");
+    int64 p_rot = to_i64("bin\\_qfw3_rot.ckpt");
+    int64 p_v2 = to_i64("bin\\_qfw3_oldv2.ckpt");
+    int64 p_mig = to_i64("bin\\_qfw3_migv3.ckpt");
+
+    // 3. Short key (<32 bytes) MUST be rejected (-6)
+    int64 sk_sv = qfw_save_checkpoint_v3(p_v3, m_src, key1, 16);
+    int64 sk_ld = qfw_load_checkpoint_v3(p_v3, m_dst, key1, 8);
+    int64 sk_z = qfw_save_checkpoint_v3(p_v3, m_src, 0, 32);
+
+    // 4. Full 15-array save/load exact parity
+    int64 sv = qfw_save_checkpoint_v3(p_v3, m_src, key1, 32);
+    int64 ld = qfw_load_checkpoint_v3(p_v3, m_dst, key1, 32);
+    int64 peq = _models_eq(m_src, m_dst);
+
+    // 5. All 15 arrays independently flipped -> every one caught (-4) AND sentinel untouched
+    QnmfV6Model cd = m_dst.core;
+    int64 sent_before = pe_get_u64(pe_get_u64(cd.tok_emb, 0), 0);
+    int64 off = 232;
+    int64 dm = cd.d_model; int64 nh = cd.n_heads; int64 df = cd.d_ff; int64 vo = cd.vocab_size;
+    int64 caught = 0;
+    int64 sz_list = VirtualAlloc(0, 128, 12288, 4);
+    pe_set_u64(sz_list, 0, vo * dm * 8);
+    pe_set_u64(sz_list, 8, dm * dm * 8);
+    pe_set_u64(sz_list, 16, dm * dm * 8);
+    pe_set_u64(sz_list, 24, dm * dm * 8);
+    pe_set_u64(sz_list, 32, dm * dm * 8);
+    pe_set_u64(sz_list, 40, dm * nh * 8);
+    pe_set_u64(sz_list, 48, nh * 8);
+    pe_set_u64(sz_list, 56, dm * nh * 8);
+    pe_set_u64(sz_list, 64, nh * 8);
+    pe_set_u64(sz_list, 72, dm * 8);
+    pe_set_u64(sz_list, 80, dm * df * 8);
+    pe_set_u64(sz_list, 88, dm * df * 8);
+    pe_set_u64(sz_list, 96, dm * df * 8);
+    pe_set_u64(sz_list, 104, vo * dm * 8);
+    pe_set_u64(sz_list, 112, vo * 8);
+    int64 ai = 0;
+    cycle ai < 15 {
+        _tamper_copy(p_v3, p_tmp, off, 0);
+        int64 trc = qfw_load_checkpoint_v3(p_tmp, m_dst, key1, 32);
+        when trc == (0 - 4) { caught = caught + 1; }
+        off = off + pe_get_u64(sz_list, ai * 8);
+        ai = ai + 1;
+    }
+    int64 sent_ok = 0;
+    when pe_get_u64(pe_get_u64(cd.tok_emb, 0), 0) == sent_before { sent_ok = 1; }
+    VirtualFree(sz_list, 0, 32768);
+
+    // 6. Adversarial tests: wrong key, magic, version, metadata, tag, trunc, append, miss, dim
+    int64 wk = qfw_load_checkpoint_v3(p_v3, m_dst, key2, 32);
+    _tamper_copy(p_v3, p_tmp, 0, 0); int64 bad_magic = qfw_load_checkpoint_v3(p_tmp, m_dst, key1, 32);
+    _tamper_copy(p_v3, p_tmp, 8, 0); int64 bad_ver = qfw_load_checkpoint_v3(p_tmp, m_dst, key1, 32);
+    _tamper_copy(p_v3, p_tmp, 32, 0); int64 bad_hdr = qfw_load_checkpoint_v3(p_tmp, m_dst, key1, 32);
+    _tamper_copy(p_v3, p_tmp, 200, 0); int64 bad_tag = qfw_load_checkpoint_v3(p_tmp, m_dst, key1, 32);
+    _tamper_copy(p_v3, p_tmp, 0 - 1, 0 - 1); int64 bad_trunc = qfw_load_checkpoint_v3(p_tmp, m_dst, key1, 32);
+    _tamper_copy(p_v3, p_tmp, 0 - 1, 1); int64 bad_app = qfw_load_checkpoint_v3(p_tmp, m_dst, key1, 32);
+    int64 bad_miss = qfw_load_checkpoint_v3(to_i64("bin\\_qfw3_nope.ckpt"), m_dst, key1, 32);
+    int64 bad_dim = qfw_load_checkpoint_v3(p_v3, m_dim, key1, 32);
+
+    // 7. Key rotation (key1 -> key2)
+    int64 rot_bad = qfw_rotate_key_v3(p_v3, p_rot, m_dst, key2, 32, key1, 32);
+    int64 rot_ok = qfw_rotate_key_v3(p_v3, p_rot, m_dst, key1, 32, key2, 32);
+    int64 rot_old = qfw_load_checkpoint_v3(p_rot, m_dst, key1, 32);
+    int64 rot_new = qfw_load_checkpoint_v3(p_rot, m_dst, key2, 32);
+
+    // 8. No silent downgrade + explicit v2->v3 migration
+    int64 v2_sv = qfw_save_checkpoint(p_v2, m_src, 424242);
+    int64 v3_rej_v2 = qfw_load_checkpoint_v3(p_v2, m_dst, key1, 32);
+    int64 mig_bad = qfw_migrate_v2_to_v3(p_v2, p_mig, m_dst, 999999, key2, 32);
+    int64 mig_ok = qfw_migrate_v2_to_v3(p_v2, p_mig, m_dst, 424242, key2, 32);
+    QnmfV8Model m_mig = qfw_create_model(8, 8, 2, 4, 16, 16, 777);
+    int64 mig_ld = qfw_load_checkpoint_v3(p_mig, m_mig, key2, 32);
+    int64 mig_eq = _models_eq(m_src, m_mig);
+
+    // Cleanup temp files & buffers
+    DeleteFileA(p_v3); DeleteFileA(p_tmp); DeleteFileA(p_rot); DeleteFileA(p_v2); DeleteFileA(p_mig);
+    VirtualFree(tag, 0, 32768); VirtualFree(kbuf, 0, 32768); VirtualFree(mbuf, 0, 32768);
+    VirtualFree(key1, 0, 32768); VirtualFree(key2, 0, 32768);
+
+    emit "QFW3_KEY sk="; emit sk_sv; emit ","; emit sk_ld; emit ","; emit sk_z; emit "\n";
+    emit "QFW3_CKPT sv="; emit sv; emit " ld="; emit ld; emit " peq="; emit peq; emit " caught="; emit caught; emit "/15 sent="; emit sent_ok; emit "\n";
+    emit "QFW3_ADV wk="; emit wk; emit " mag="; emit bad_magic; emit " ver="; emit bad_ver; emit " hdr="; emit bad_hdr; emit " tag="; emit bad_tag; emit " tr="; emit bad_trunc; emit " ap="; emit bad_app; emit " ms="; emit bad_miss; emit " dm="; emit bad_dim; emit "\n";
+    emit "QFW3_ROT bad="; emit rot_bad; emit " ok="; emit rot_ok; emit " old="; emit rot_old; emit " new="; emit rot_new; emit "\n";
+    emit "QFW3_MIG v2sv="; emit v2_sv; emit " rej="; emit v3_rej_v2; emit " bad="; emit mig_bad; emit " ok="; emit mig_ok; emit " ld="; emit mig_ld; emit " eq="; emit mig_eq; emit "\n";
+
+    when sk_sv != (0 - 6) || sk_ld != (0 - 6) || sk_z != (0 - 6) { yield 2; }
+    when sv != 0 || ld != 0 || peq != 1 || caught != 15 || sent_ok != 1 { yield 3; }
+    when wk != (0 - 4) || bad_magic != (0 - 3) || bad_ver != (0 - 3) || bad_hdr != (0 - 3) || bad_tag != (0 - 4) || bad_trunc != (0 - 3) || bad_app != (0 - 3) || bad_miss != (0 - 1) || bad_dim != (0 - 3) { yield 4; }
+    when rot_bad != (0 - 4) || rot_ok != 0 || rot_old != (0 - 4) || rot_new != 0 { yield 5; }
+    when v2_sv != 0 || v3_rej_v2 != (0 - 3) || mig_bad != (0 - 4) || mig_ok != 0 || mig_ld != 0 || mig_eq != 1 { yield 6; }
+
+    emit "QFW3_RC=0\n";
+    yield 0;
+}

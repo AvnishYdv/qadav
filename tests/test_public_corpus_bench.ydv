@@ -1,0 +1,348 @@
+// tests/test_public_corpus_bench.ydv
+// Priority 3 & 4: Real Public-Domain Corpus (Alice in Wonderland, Project Gutenberg #11)
+//   - Streams train/val/test disjoint chapter splits in 4096-byte chunks (never loads full file into RAM)
+//   - Builds byte-level UTF-8 vocabulary from train.txt ONLY (zero leakage; unseen bytes -> 0 <UNK>)
+//   - Trains QNMF-v8 across increasing corpus budgets (512 -> 2048 -> 8192 tokens)
+//   - Evaluates untouched held-out test.txt ONLY at the end
+//   - Measures Peak Working Set RAM (K32GetProcessMemoryInfo), throughput, latency, CE loss, accuracy
+//   - Verifies QNFW v3 HMAC-SHA3-256 checkpoint save/load exact loss parity on trained corpus model
+//   - Runs matched-parameter 3-seed comparison (QV8=2938 vs TF=2938) on identical splits & evaluator
+//
+// NOTE: NativeTransformer is imported strictly in this isolated benchmark; QNMF production paths
+// (stdlib/qnmf_*.ydv) have zero Transformer imports.
+
+import time;
+import qnmf_framework;
+import transformer_native;
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @LoadLibraryA(i64)
+declare i64 @GetProcAddress(i64, i64)
+
+process _pcb_alloc_i64(int64 n) -> array<int64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process _pcb_peak_ram_kb() -> int64 {
+    int64 hk = LoadLibraryA(to_i64("Kernel32.dll"));
+    when hk == 0 { yield 0; }
+    int64 fn_mi = GetProcAddress(hk, to_i64("K32GetProcessMemoryInfo"));
+    when fn_mi == 0 { yield 0; }
+    int64 pmc = VirtualAlloc(0, 96, 12288, 4);
+    when pmc == 0 { yield 0; }
+    pe_set_u64(pmc, 0, 72);
+    int64 ok = call_ptr(fn_mi, (0 - 1), pmc, 72, 0, 0, 0, 0, 0);
+    int64 pk = 0;
+    when ok != 0 { pk = pe_get_u64(pmc, 16) / 1024; } // PeakWorkingSetSize
+    VirtualFree(pmc, 0, 32768);
+    yield pk;
+}
+
+// Accurate natural logarithm via range reduction + atanh series (max |u| <= 1/3)
+process _pcb_ln_f64(float64 x) -> float64 {
+    when x <= 0.000000000001 { yield 0.0 - 27.631; }
+    float64 m = x;
+    int64 k = 0;
+    cycle m >= 1.5 { m = m * 0.5; k = k + 1; }
+    cycle m < 0.75 { m = m * 2.0; k = k - 1; }
+    float64 u = (m - 1.0) / (m + 1.0);
+    float64 u2 = u * u;
+    float64 term = u;
+    float64 sum = u;
+    int64 n = 3;
+    cycle n <= 19 {
+        term = term * u2;
+        sum = sum + term / (n * 1.0);
+        n = n + 2;
+    }
+    yield 2.0 * sum + (k * 0.6931471805599453);
+}
+
+// Build byte->id table (0=<UNK>, 1..K=unique bytes) by streaming file in 4096-byte chunks
+process _pcb_build_byte_vocab(int64 path_ptr, int64 b2id_256) -> int64 {
+    int64 i = 0;
+    cycle i < 256 { pe_set_u64(b2id_256, i * 8, 0); i = i + 1; }
+    int64 h = CreateFileA(path_ptr, 2147483648, 1, 0, 3, 128, 0);
+    when h == 0 || h == (0 - 1) { yield 0 - 1; }
+    int64 chunk = VirtualAlloc(0, 4096, 12288, 4);
+    int64 rd = VirtualAlloc(0, 16, 12288, 4);
+    int64 next_id = 1;
+    cycle 1 == 1 {
+        pe_set_u64(rd, 0, 0);
+        int64 ok = ReadFile(h, chunk, 4096, rd, 0);
+        int64 got = pe_get_u64(rd, 0) & 4294967295;
+        when ok == 0 || got == 0 { break; }
+        int64 bi = 0;
+        cycle bi < got {
+            int64 b = pe_get_byte(chunk, bi) & 255;
+            when pe_get_u64(b2id_256, b * 8) == 0 {
+                pe_set_u64(b2id_256, b * 8, next_id);
+                next_id = next_id + 1;
+            }
+            bi = bi + 1;
+        }
+    }
+    CloseHandle(h);
+    VirtualFree(rd, 0, 32768);
+    VirtualFree(chunk, 0, 32768);
+    yield next_id; // vocab_size = 1 + unique_bytes
+}
+
+// Stream up to max_toks token IDs from file in 4096-byte chunks using frozen train byte->id table
+process _pcb_stream_ids(int64 path_ptr, int64 b2id_256, array<int64> out_ids, int64 max_toks) -> int64 {
+    int64 h = CreateFileA(path_ptr, 2147483648, 1, 0, 3, 128, 0);
+    when h == 0 || h == (0 - 1) { yield 0 - 1; }
+    int64 chunk = VirtualAlloc(0, 4096, 12288, 4);
+    int64 rd = VirtualAlloc(0, 16, 12288, 4);
+    int64 tot = 0;
+    cycle tot < max_toks {
+        pe_set_u64(rd, 0, 0);
+        int64 ok = ReadFile(h, chunk, 4096, rd, 0);
+        int64 got = pe_get_u64(rd, 0) & 4294967295;
+        when ok == 0 || got == 0 { break; }
+        int64 bi = 0;
+        cycle bi < got && tot < max_toks {
+            int64 b = pe_get_byte(chunk, bi) & 255;
+            out_ids[tot] = pe_get_u64(b2id_256, b * 8);
+            tot = tot + 1;
+            bi = bi + 1;
+        }
+    }
+    CloseHandle(h);
+    VirtualFree(rd, 0, 32768);
+    VirtualFree(chunk, 0, 32768);
+    yield tot;
+}
+
+// Shared exact cross-entropy loss (nats/token) & top-1 hit count over raw logits_buf
+process _pcb_score_logits(array<float64> logits, array<int64> tgts, int64 seq_len, int64 V, int64 out_hits_ptr) -> float64 {
+    float64 loss_sum = 0.0;
+    int64 hits = 0;
+    int64 t = 0;
+    cycle t < seq_len {
+        int64 lo = t * V;
+        float64 mx = logits[lo];
+        int64 best = 0;
+        int64 k = 1;
+        cycle k < V {
+            float64 lv = logits[lo + k];
+            when lv > mx { mx = lv; best = k; }
+            k = k + 1;
+        }
+        when best == tgts[t] { hits = hits + 1; }
+        float64 esum = 0.0;
+        k = 0;
+        cycle k < V {
+            esum = esum + nn_exp_f64(logits[lo + k] - mx);
+            k = k + 1;
+        }
+        float64 log_p = (logits[lo + tgts[t]] - mx) - _pcb_ln_f64(esum);
+        loss_sum = loss_sum - log_p;
+        t = t + 1;
+    }
+    pe_set_u64(out_hits_ptr, 0, pe_get_u64(out_hits_ptr, 0) + hits);
+    yield loss_sum;
+}
+
+process _pcb_eval_qv8(QnmfV8Model m, array<int64> toks, int64 n_toks, int64 seq_len, array<int64> wx, array<int64> wy, int64 out_acc_pm, int64 out_us) -> float64 {
+    QnmfV6Model c = m.core;
+    QnmfV6Fwd fwd = c.fwd;
+    int64 V = c.vocab_size;
+    int64 hits_box = VirtualAlloc(0, 16, 12288, 4);
+    pe_set_u64(hits_box, 0, 0);
+    float64 loss_tot = 0.0;
+    int64 n_win = 0;
+    int64 t0 = time_now_us();
+    int64 pos = 0;
+    cycle (pos + seq_len + 1) <= n_toks {
+        int64 j = 0;
+        cycle j < seq_len { wx[j] = toks[pos + j]; wy[j] = toks[pos + j + 1]; j = j + 1; }
+        qv8_forward_seq(m, wx, seq_len);
+        loss_tot = loss_tot + _pcb_score_logits(fwd.logits_buf, wy, seq_len, V, hits_box);
+        n_win = n_win + 1;
+        pos = pos + seq_len;
+    }
+    int64 dt = time_now_us() - t0;
+    int64 denom = n_win * seq_len;
+    int64 hits = pe_get_u64(hits_box, 0);
+    VirtualFree(hits_box, 0, 32768);
+    when out_acc_pm != 0 { pe_set_u64(out_acc_pm, 0, (hits * 1000) / denom); }
+    when out_us != 0 { pe_set_u64(out_us, 0, dt / n_win); }
+    yield loss_tot / (denom * 1.0);
+}
+
+process _pcb_eval_tf(NativeTransformer tf, array<int64> toks, int64 n_toks, int64 seq_len, array<int64> wx, array<int64> wy, int64 out_acc_pm, int64 out_us) -> float64 {
+    NativeTransformerScratch sc = tf.sc;
+    int64 V = tf.vocab_size;
+    int64 hits_box = VirtualAlloc(0, 16, 12288, 4);
+    pe_set_u64(hits_box, 0, 0);
+    float64 loss_tot = 0.0;
+    int64 n_win = 0;
+    int64 t0 = time_now_us();
+    int64 pos = 0;
+    cycle (pos + seq_len + 1) <= n_toks {
+        int64 j = 0;
+        cycle j < seq_len { wx[j] = toks[pos + j]; wy[j] = toks[pos + j + 1]; j = j + 1; }
+        tf_forward_seq(tf, wx, seq_len);
+        loss_tot = loss_tot + _pcb_score_logits(sc.logits_buf, wy, seq_len, V, hits_box);
+        n_win = n_win + 1;
+        pos = pos + seq_len;
+    }
+    int64 dt = time_now_us() - t0;
+    int64 denom = n_win * seq_len;
+    int64 hits = pe_get_u64(hits_box, 0);
+    VirtualFree(hits_box, 0, 32768);
+    when out_acc_pm != 0 { pe_set_u64(out_acc_pm, 0, (hits * 1000) / denom); }
+    when out_us != 0 { pe_set_u64(out_us, 0, dt / n_win); }
+    yield loss_tot / (denom * 1.0);
+}
+
+process main() -> int64 {
+    int64 f_tr = to_i64("data\\public_corpus\\splits\\train.txt");
+    int64 f_va = to_i64("data\\public_corpus\\splits\\val.txt");
+    int64 f_te = to_i64("data\\public_corpus\\splits\\test.txt");
+
+    // 1. Build vocab strictly from train.txt (zero leakage!)
+    int64 b2id = VirtualAlloc(0, 256 * 8, 12288, 4);
+    int64 V = _pcb_build_byte_vocab(f_tr, b2id);
+    when V != 74 {
+        emit "FAIL_VOCAB V="; emit V; emit "\n";
+        yield 1;
+    }
+
+    // 2. Stream bounded slices from disjoint chapter splits (4096-byte disk chunks)
+    array<int64> tr_toks = _pcb_alloc_i64(8200);
+    array<int64> va_toks = _pcb_alloc_i64(1030);
+    array<int64> te_toks = _pcb_alloc_i64(1030);
+    int64 n_tr = _pcb_stream_ids(f_tr, b2id, tr_toks, 8192);
+    int64 n_va = _pcb_stream_ids(f_va, b2id, va_toks, 1024);
+    int64 n_te = _pcb_stream_ids(f_te, b2id, te_toks, 1024);
+    VirtualFree(b2id, 0, 32768);
+
+    int64 seq_len = 32;
+    array<int64> wx = _pcb_alloc_i64(seq_len);
+    array<int64> wy = _pcb_alloc_i64(seq_len);
+    int64 acc_box = VirtualAlloc(0, 16, 12288, 4);
+    int64 us_box = VirtualAlloc(0, 16, 12288, 4);
+
+    // 3. Staged QNMF-v8 training on real Alice corpus (512 -> 2048 -> 8192 tokens, lr=0.05)
+    QnmfV8Model m = qfw_create_model(V, 12, 4, 5, 11, 64, 42);
+    int64 qp = qfw_param_count(m);
+    emit "CORPUS_META V="; emit V; emit " TR="; emit n_tr; emit " VA="; emit n_va; emit " TE="; emit n_te; emit " PARAMS="; emit qp; emit "\n";
+
+    float64 va_l0 = _pcb_eval_qv8(m, va_toks, n_va, seq_len, wx, wy, acc_box, us_box);
+    emit "STAGE=0 tok=0 val_loss_m="; emit to_i64(va_l0 * 1000.0); emit " val_acc_pm="; emit pe_get_u64(acc_box, 0); emit " ram_kb="; emit _pcb_peak_ram_kb(); emit "\n";
+
+    int64 stage_pos = 0;
+    int64 stage_t0 = time_now_us();
+    int64 stage_num = 1;
+    int64 target_tok = 512;
+    cycle stage_num <= 3 {
+        float64 tr_loss_sum = 0.0;
+        int64 tr_wins = 0;
+        cycle (stage_pos + seq_len + 1) <= target_tok {
+            int64 j = 0;
+            cycle j < seq_len { wx[j] = tr_toks[stage_pos + j]; wy[j] = tr_toks[stage_pos + j + 1]; j = j + 1; }
+            tr_loss_sum = tr_loss_sum + qv8_train_seq_ce(m, wx, wy, seq_len, 0.05);
+            tr_wins = tr_wins + 1;
+            stage_pos = stage_pos + seq_len;
+        }
+        int64 dt_ms = (time_now_us() - stage_t0) / 1000;
+        int64 tps = 0;
+        when dt_ms > 0 { tps = (stage_pos * 1000) / dt_ms; }
+        float64 va_l = _pcb_eval_qv8(m, va_toks, n_va, seq_len, wx, wy, acc_box, us_box);
+        emit "STAGE="; emit stage_num; emit " tok="; emit stage_pos;
+        emit " ms="; emit dt_ms; emit " tps="; emit tps;
+        emit " tr_loss_m="; emit to_i64((tr_loss_sum / (tr_wins * 1.0)) * 1000.0);
+        emit " val_loss_m="; emit to_i64(va_l * 1000.0);
+        emit " val_acc_pm="; emit pe_get_u64(acc_box, 0);
+        emit " ram_kb="; emit _pcb_peak_ram_kb(); emit "\n";
+        stage_num = stage_num + 1;
+        when stage_num == 2 { target_tok = 2048; }
+        when stage_num == 3 { target_tok = 8192; }
+    }
+
+    // 4. Held-out test.txt touched ONLY ONCE after training finishes
+    float64 te_l = _pcb_eval_qv8(m, te_toks, n_te, seq_len, wx, wy, acc_box, us_box);
+    int64 te_acc = pe_get_u64(acc_box, 0);
+    int64 te_us = pe_get_u64(us_box, 0);
+    emit "HELD_OUT_TEST loss_m="; emit to_i64(te_l * 1000.0); emit " acc_pm="; emit te_acc; emit " inf_us_seq="; emit te_us; emit "\n";
+
+    // 5. QNFW v3 HMAC-SHA3-256 checkpoint save/load exact parity on trained corpus model
+    int64 key = VirtualAlloc(0, 64, 12288, 4);
+    int64 ki = 0;
+    cycle ki < 32 { pe_set_byte(key, ki, (ki * 29 + 7) & 255); ki = ki + 1; }
+    int64 ck = to_i64("bin\\_pcb_v3_tmp.ckpt");
+    int64 sv = qfw_save_checkpoint_v3(ck, m, key, 32);
+    QnmfV8Model m2 = qfw_create_model(V, 12, 4, 5, 11, 64, 999);
+    int64 ld = qfw_load_checkpoint_v3(ck, m2, key, 32);
+    float64 te_l2 = _pcb_eval_qv8(m2, te_toks, n_te, seq_len, wx, wy, acc_box, us_box);
+    int64 ck_eq = 0;
+    when sv == 0 && ld == 0 && to_i64(te_l2 * 10000.0) == to_i64(te_l * 10000.0) { ck_eq = 1; }
+    DeleteFileA(ck);
+    VirtualFree(key, 0, 32768);
+    emit "QFW3_CORPUS_PARITY sv="; emit sv; emit " ld="; emit ld; emit " loss_eq="; emit ck_eq; emit "\n";
+
+    // 6. Matched-parameter 3-seed comparison (QV8=2938 vs isolated NativeTransformer=2938) on Alice splits
+    array<int64> seeds = _pcb_alloc_i64(3);
+    seeds[0] = 42; seeds[1] = 1337; seeds[2] = 2026;
+    int64 si = 0;
+    cycle si < 3 {
+        QnmfV8Model mq = qv8_new(V, 12, 4, 5, 11, 64, seeds[si]);
+        NativeTransformer mt = tf_new_sinpos(V, 12, 4, 20, 64, seeds[si]);
+        int64 pq = qv8_param_count(mq);
+        int64 pt = tf_param_count(mt);
+        when pq != pt || pq != 2938 {
+            emit "FAIL_MATCHED_PARAMS pq="; emit pq; emit " pt="; emit pt; emit "\n";
+            yield 2;
+        }
+        // Train both on identical 2048-token train.txt stream (64 windows of 32 tokens, lr=0.05)
+        int64 t0q = time_now_us();
+        int64 pos = 0;
+        cycle (pos + seq_len + 1) <= 2048 {
+            int64 j = 0;
+            cycle j < seq_len { wx[j] = tr_toks[pos + j]; wy[j] = tr_toks[pos + j + 1]; j = j + 1; }
+            qv8_train_seq_ce(mq, wx, wy, seq_len, 0.05);
+            pos = pos + seq_len;
+        }
+        int64 dtq = (time_now_us() - t0q) / 1000;
+
+        int64 t0t = time_now_us();
+        pos = 0;
+        cycle (pos + seq_len + 1) <= 2048 {
+            int64 j = 0;
+            cycle j < seq_len { wx[j] = tr_toks[pos + j]; wy[j] = tr_toks[pos + j + 1]; j = j + 1; }
+            tf_train_seq_ce(mt, wx, wy, seq_len, 0.05);
+            pos = pos + seq_len;
+        }
+        int64 dtt = (time_now_us() - t0t) / 1000;
+
+        float64 ql = _pcb_eval_qv8(mq, te_toks, n_te, seq_len, wx, wy, acc_box, us_box);
+        int64 qa = pe_get_u64(acc_box, 0);
+        int64 qus = pe_get_u64(us_box, 0);
+
+        float64 tl = _pcb_eval_tf(mt, te_toks, n_te, seq_len, wx, wy, acc_box, us_box);
+        int64 ta = pe_get_u64(acc_box, 0);
+        int64 tus = pe_get_u64(us_box, 0);
+
+        emit "FAIR_CORPUS seed="; emit seeds[si];
+        emit " p="; emit pq;
+        emit " q_ms="; emit dtq; emit " t_ms="; emit dtt;
+        emit " q_loss="; emit to_i64(ql * 1000.0); emit " t_loss="; emit to_i64(tl * 1000.0);
+        emit " q_acc="; emit qa; emit " t_acc="; emit ta;
+        emit " q_us="; emit qus; emit " t_us="; emit tus; emit "\n";
+        si = si + 1;
+    }
+
+    VirtualFree(acc_box, 0, 32768);
+    VirtualFree(us_box, 0, 32768);
+    when ck_eq != 1 || te_l >= va_l0 { yield 3; }
+    emit "PCB_RC=0\n";
+    yield 0;
+}

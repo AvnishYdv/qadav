@@ -4,9 +4,16 @@
 // Integrates:
 //   - QnmfV8Model (O(N) gated Delta-Rule + SwiGLU + FWHT + Crystalline slots)
 //   - gpu_accel (optional CUDA probe -> Vulkan 1.3 -> AVX2 -> Scalar CPU)
-//   - QNFW v2 checkpoint format: canonical 232-byte header + full 256-bit keyed
-//     FIPS-202 SHA3-256 over vault_key || header_meta(200B) || ALL 15 parameter arrays
-//     with staged load-verify-then-commit (zero partial live-model corruption)
+//   - QNFW v3 checkpoint format (RECOMMENDED): canonical 232-byte header +
+//     standardized RFC 2104 HMAC-SHA3-256 (block size B=136, >=256-bit key)
+//     over header_meta(200B) || ALL 15 parameter arrays with staged
+//     load-verify-then-commit (zero partial live-model corruption).
+//   - QNFW v2 legacy format retained ONLY for explicit v2->v3 migration;
+//     qfw_load_checkpoint_v3 NEVER silently downgrades to v2.
+//   - Key storage & memory-clearing limitations: keys are caller-provided
+//     in-process buffers. Internal key/pad/state buffers are overwritten with
+//     zeros before VirtualFree, but OS swap/hibernation, crash dumps, or
+//     caller-owned copies remain outside this library's control.
 //   - AAD variance + margin calibrated abstention decoder
 
 import qnmf_v8;
@@ -42,6 +49,95 @@ process _qfw_memcpy(int64 dst, int64 src, int64 nbytes) -> int64 {
         i = i + 1;
     }
     yield nbytes;
+}
+
+// Best-effort zeroization of sensitive key/pad/sponge buffers before free.
+process _qfw_zeroize(int64 ptr, int64 nbytes) -> int64 {
+    when ptr == 0 || nbytes <= 0 { yield 0; }
+    int64 i = 0;
+    cycle (i + 8) <= nbytes {
+        pe_set_u64(ptr, i, 0);
+        i = i + 8;
+    }
+    cycle i < nbytes {
+        pe_set_byte(ptr, i, 0);
+        i = i + 1;
+    }
+    yield nbytes;
+}
+
+// Compute FIPS-202 SHA3-256 over 1, 2, or 3 contiguous byte ranges.
+process _qfw_sha3_256_3(int64 p1, int64 l1, int64 p2, int64 l2, int64 p3, int64 l3, int64 out32) -> int64 {
+    int64 st = VirtualAlloc(0, 400, 12288, 4);
+    when st == 0 { yield 0 - 1; }
+    _pat_init_keccak_rc(st);
+    int64 pos = 0;
+    when p1 != 0 && l1 > 0 { pos = _qfw_sha3_absorb(st, pos, p1, l1); }
+    when p2 != 0 && l2 > 0 { pos = _qfw_sha3_absorb(st, pos, p2, l2); }
+    when p3 != 0 && l3 > 0 { pos = _qfw_sha3_absorb(st, pos, p3, l3); }
+    // FIPS-202 SHA3 domain byte 0x06, end-of-block 0x80 at rate-1 (135)
+    pe_set_byte(st, pos, pe_get_byte(st, pos) ^ 6);
+    pe_set_byte(st, 135, pe_get_byte(st, 135) ^ 128);
+    keccak_f1600_hw(st);
+    pe_set_u64(out32, 0, pe_get_u64(st, 0));
+    pe_set_u64(out32, 8, pe_get_u64(st, 8));
+    pe_set_u64(out32, 16, pe_get_u64(st, 16));
+    pe_set_u64(out32, 24, pe_get_u64(st, 24));
+    _qfw_zeroize(st, 400);
+    VirtualFree(st, 0, 32768);
+    yield 0;
+}
+
+// Standardized RFC 2104 HMAC-SHA3-256 (rate/block size B = 136 bytes, output = 32 bytes)
+// over msg1(len1) || msg2(len2). Allows empty keys/messages for KAT verification.
+process qfw_hmac_sha3_256_2(int64 key_ptr, int64 key_len, int64 m1_ptr, int64 m1_len, int64 m2_ptr, int64 m2_len, int64 out_tag32) -> int64 {
+    when key_len < 0 || m1_len < 0 || m2_len < 0 || out_tag32 == 0 { yield 0 - 1; }
+    when key_len > 0 && key_ptr == 0 { yield 0 - 1; }
+    int64 k0 = VirtualAlloc(0, 144, 12288, 4);
+    int64 ipad = VirtualAlloc(0, 144, 12288, 4);
+    int64 opad = VirtualAlloc(0, 144, 12288, 4);
+    int64 inner = VirtualAlloc(0, 64, 12288, 4);
+    when k0 == 0 || ipad == 0 || opad == 0 || inner == 0 {
+        when k0 != 0 { VirtualFree(k0, 0, 32768); }
+        when ipad != 0 { VirtualFree(ipad, 0, 32768); }
+        when opad != 0 { VirtualFree(opad, 0, 32768); }
+        when inner != 0 { VirtualFree(inner, 0, 32768); }
+        yield 0 - 5;
+    }
+    int64 rc = 0;
+    when key_len > 136 {
+        rc = _qfw_sha3_256_3(key_ptr, key_len, 0, 0, 0, 0, k0);
+    }
+    when key_len <= 136 && key_len > 0 {
+        _qfw_memcpy(k0, key_ptr, key_len);
+    }
+    when rc == 0 {
+        int64 i = 0;
+        cycle i < 136 {
+            int64 kb = pe_get_byte(k0, i);
+            pe_set_byte(ipad, i, kb ^ 54);   // 0x36
+            pe_set_byte(opad, i, kb ^ 92);   // 0x5C
+            i = i + 1;
+        }
+        rc = _qfw_sha3_256_3(ipad, 136, m1_ptr, m1_len, m2_ptr, m2_len, inner);
+        when rc == 0 {
+            rc = _qfw_sha3_256_3(opad, 136, inner, 32, 0, 0, out_tag32);
+        }
+    }
+    _qfw_zeroize(k0, 144);
+    _qfw_zeroize(ipad, 144);
+    _qfw_zeroize(opad, 144);
+    _qfw_zeroize(inner, 64);
+    VirtualFree(k0, 0, 32768);
+    VirtualFree(ipad, 0, 32768);
+    VirtualFree(opad, 0, 32768);
+    VirtualFree(inner, 0, 32768);
+    yield rc;
+}
+
+// Convenience single-buffer HMAC-SHA3-256 wrapper
+process qfw_hmac_sha3_256(int64 key_ptr, int64 key_len, int64 msg_ptr, int64 msg_len, int64 out_tag32) -> int64 {
+    yield qfw_hmac_sha3_256_2(key_ptr, key_len, msg_ptr, msg_len, 0, 0, out_tag32);
 }
 
 // Helper: absorb arbitrary byte range into FIPS-202 Keccak-f[1600] sponge (rate=136)
@@ -411,4 +507,283 @@ process qfw_load_checkpoint(int64 path_ptr, QnmfV8Model m, int64 vault_key) -> i
     VirtualFree(got_hdr, 0, 32768);
     VirtualFree(exp_meta, 0, 32768);
     yield 0;
+}
+
+// =========================================================================
+// QNFW v3 — Standardized RFC 2104 HMAC-SHA3-256 (>= 256-bit secret key)
+// =========================================================================
+
+// Write canonical 200-byte QNFW v3 metadata header; returns total payload_bytes
+process _qfw_fill_meta_v3(int64 meta, QnmfV8Model m) -> int64 {
+    int64 pbytes = _qfw_fill_meta(meta, m);
+    pe_set_u64(meta, 8, 3); // format version = 3 (strictly HMAC-SHA3-256)
+    yield pbytes;
+}
+
+// Pack all 15 trainable parameter arrays into staging buffer; returns bytes copied
+process _qfw_pack_model_15(QnmfV8Model m, int64 stage) -> int64 {
+    QnmfV6Model c = m.core;
+    int64 dm = c.d_model;
+    int64 nh = c.n_heads;
+    int64 df = c.d_ff;
+    int64 vo = c.vocab_size;
+    int64 b_emb = vo * dm * 8;
+    int64 b_m = dm * dm * 8;
+    int64 b_gh = dm * nh * 8;
+    int64 b_nh = nh * 8;
+    int64 b_dm = dm * 8;
+    int64 b_ff = dm * df * 8;
+    int64 b_vo = vo * 8;
+    int64 off = 0;
+    off = off + _qfw_memcpy(stage + off, pe_get_u64(c.tok_emb, 0), b_emb);
+    off = off + _qfw_memcpy(stage + off, pe_get_u64(c.wq, 0), b_m);
+    off = off + _qfw_memcpy(stage + off, pe_get_u64(c.wk, 0), b_m);
+    off = off + _qfw_memcpy(stage + off, pe_get_u64(c.wv, 0), b_m);
+    off = off + _qfw_memcpy(stage + off, pe_get_u64(c.wo, 0), b_m);
+    off = off + _qfw_memcpy(stage + off, pe_get_u64(c.w_gamma, 0), b_gh);
+    off = off + _qfw_memcpy(stage + off, pe_get_u64(c.b_gamma, 0), b_nh);
+    off = off + _qfw_memcpy(stage + off, pe_get_u64(c.w_beta, 0), b_gh);
+    off = off + _qfw_memcpy(stage + off, pe_get_u64(c.b_beta, 0), b_nh);
+    off = off + _qfw_memcpy(stage + off, pe_get_u64(c.rms1_g, 0), b_dm);
+    off = off + _qfw_memcpy(stage + off, pe_get_u64(c.w_ff_gate, 0), b_ff);
+    off = off + _qfw_memcpy(stage + off, pe_get_u64(c.w_ff_up, 0), b_ff);
+    off = off + _qfw_memcpy(stage + off, pe_get_u64(c.w_ff_down, 0), b_ff);
+    off = off + _qfw_memcpy(stage + off, pe_get_u64(c.w_out, 0), b_emb);
+    off = off + _qfw_memcpy(stage + off, pe_get_u64(c.b_out, 0), b_vo);
+    yield off;
+}
+
+// Commit staged 15 arrays into live model (called ONLY after full authentication)
+process _qfw_commit_model_15(QnmfV8Model m, int64 stage) -> int64 {
+    QnmfV6Model c = m.core;
+    int64 dm = c.d_model;
+    int64 nh = c.n_heads;
+    int64 df = c.d_ff;
+    int64 vo = c.vocab_size;
+    int64 b_emb = vo * dm * 8;
+    int64 b_m = dm * dm * 8;
+    int64 b_gh = dm * nh * 8;
+    int64 b_nh = nh * 8;
+    int64 b_dm = dm * 8;
+    int64 b_ff = dm * df * 8;
+    int64 b_vo = vo * 8;
+    int64 off = 0;
+    off = off + _qfw_memcpy(pe_get_u64(c.tok_emb, 0), stage + off, b_emb);
+    off = off + _qfw_memcpy(pe_get_u64(c.wq, 0), stage + off, b_m);
+    off = off + _qfw_memcpy(pe_get_u64(c.wk, 0), stage + off, b_m);
+    off = off + _qfw_memcpy(pe_get_u64(c.wv, 0), stage + off, b_m);
+    off = off + _qfw_memcpy(pe_get_u64(c.wo, 0), stage + off, b_m);
+    off = off + _qfw_memcpy(pe_get_u64(c.w_gamma, 0), stage + off, b_gh);
+    off = off + _qfw_memcpy(pe_get_u64(c.b_gamma, 0), stage + off, b_nh);
+    off = off + _qfw_memcpy(pe_get_u64(c.w_beta, 0), stage + off, b_gh);
+    off = off + _qfw_memcpy(pe_get_u64(c.b_beta, 0), stage + off, b_nh);
+    off = off + _qfw_memcpy(pe_get_u64(c.rms1_g, 0), stage + off, b_dm);
+    off = off + _qfw_memcpy(pe_get_u64(c.w_ff_gate, 0), stage + off, b_ff);
+    off = off + _qfw_memcpy(pe_get_u64(c.w_ff_up, 0), stage + off, b_ff);
+    off = off + _qfw_memcpy(pe_get_u64(c.w_ff_down, 0), stage + off, b_ff);
+    off = off + _qfw_memcpy(pe_get_u64(c.w_out, 0), stage + off, b_emb);
+    off = off + _qfw_memcpy(pe_get_u64(c.b_out, 0), stage + off, b_vo);
+    QnmfV6Q8 q8 = c.q8; q8.ready = 0;
+    QnmfV8Q8 q8v = m.q8_v8; q8v.ready = 0;
+    yield off;
+}
+
+// Write a verified QNFW v3 header + staged payload to path_ptr using >=256-bit key.
+process _qfw_write_v3_staged(int64 path_ptr, int64 hdr256, int64 stage, int64 pbytes, int64 key_ptr, int64 key_len) -> int64 {
+    when key_ptr == 0 || key_len < 32 { yield 0 - 6; }
+    int64 drc = qfw_hmac_sha3_256_2(key_ptr, key_len, hdr256, 200, stage, pbytes, hdr256 + 200);
+    when drc != 0 { yield 0 - 5; }
+    int64 h = CreateFileA(path_ptr, 1073741824, 0, 0, 2, 128, 0);
+    when h == (0 - 1) { yield 0 - 1; }
+    int64 w1 = _qfw_write_exact(h, hdr256, 232);
+    int64 w2 = _qfw_write_exact(h, stage, pbytes);
+    CloseHandle(h);
+    when w1 == 0 || w2 == 0 { yield 0 - 2; }
+    yield 0;
+}
+
+// Read & authenticate a QNFW v3 file strictly into caller-supplied hdr/stage buffers.
+// Never downgrades to v2. Never modifies live model.
+process _qfw_read_verify_v3_staged(int64 path_ptr, QnmfV8Model m, int64 key_ptr, int64 key_len, int64 out_hdr256, int64 out_stage, int64 pbytes) -> int64 {
+    when key_ptr == 0 || key_len < 32 { yield 0 - 6; }
+    int64 exp_meta = VirtualAlloc(0, 256, 12288, 4);
+    int64 calc_tag = VirtualAlloc(0, 64, 12288, 4);
+    when exp_meta == 0 || calc_tag == 0 {
+        when exp_meta != 0 { VirtualFree(exp_meta, 0, 32768); }
+        when calc_tag != 0 { VirtualFree(calc_tag, 0, 32768); }
+        yield 0 - 5;
+    }
+    _qfw_fill_meta_v3(exp_meta, m);
+    int64 exp_file_sz = 232 + pbytes;
+
+    int64 h = CreateFileA(path_ptr, 2147483648, 1, 0, 3, 128, 0);
+    when h == (0 - 1) {
+        VirtualFree(calc_tag, 0, 32768); VirtualFree(exp_meta, 0, 32768);
+        yield 0 - 1;
+    }
+    int64 fsz = GetFileSize(h, 0) & 4294967295;
+    when fsz != exp_file_sz {
+        CloseHandle(h);
+        VirtualFree(calc_tag, 0, 32768); VirtualFree(exp_meta, 0, 32768);
+        yield 0 - 3;
+    }
+    when _qfw_read_exact(h, out_hdr256, 232) == 0 {
+        CloseHandle(h);
+        VirtualFree(calc_tag, 0, 32768); VirtualFree(exp_meta, 0, 32768);
+        yield 0 - 2;
+    }
+    // Strict exact metadata match (enforces version == 3; NEVER accepts v2!)
+    int64 meta_ok = 1;
+    int64 mi = 0;
+    cycle mi < 200 {
+        when pe_get_u64(out_hdr256, mi) != pe_get_u64(exp_meta, mi) { meta_ok = 0; }
+        mi = mi + 8;
+    }
+    when meta_ok == 0 {
+        CloseHandle(h);
+        VirtualFree(calc_tag, 0, 32768); VirtualFree(exp_meta, 0, 32768);
+        yield 0 - 3;
+    }
+    int64 rok = _qfw_read_exact(h, out_stage, pbytes);
+    CloseHandle(h);
+    when rok == 0 {
+        VirtualFree(calc_tag, 0, 32768); VirtualFree(exp_meta, 0, 32768);
+        yield 0 - 2;
+    }
+    int64 drc = qfw_hmac_sha3_256_2(key_ptr, key_len, out_hdr256, 200, out_stage, pbytes, calc_tag);
+    int64 tag_ok = 0;
+    when drc == 0 { tag_ok = _qfw_digest_eq(calc_tag, out_hdr256 + 200); }
+    _qfw_zeroize(calc_tag, 64);
+    VirtualFree(calc_tag, 0, 32768);
+    VirtualFree(exp_meta, 0, 32768);
+    when tag_ok == 0 { yield 0 - 4; }
+    yield 0;
+}
+
+// 7. Save QNFW v3 checkpoint with standardized RFC 2104 HMAC-SHA3-256.
+// Requires key_len >= 32 bytes (256-bit minimum secret key).
+// Returns: 0 OK, -1 open err, -2 short write, -3 invalid payload size, -5 alloc err, -6 invalid/short key.
+process qfw_save_checkpoint_v3(int64 path_ptr, QnmfV8Model m, int64 key_ptr, int64 key_len) -> int64 {
+    when path_ptr == 0 { yield 0 - 1; }
+    when key_ptr == 0 || key_len < 32 { yield 0 - 6; }
+    int64 hdr = VirtualAlloc(0, 256, 12288, 4);
+    when hdr == 0 { yield 0 - 5; }
+    int64 pbytes = _qfw_fill_meta_v3(hdr, m);
+    when pbytes <= 0 || pbytes > 268435456 {
+        VirtualFree(hdr, 0, 32768);
+        yield 0 - 3;
+    }
+    int64 stage = VirtualAlloc(0, pbytes + 64, 12288, 4);
+    when stage == 0 { VirtualFree(hdr, 0, 32768); yield 0 - 5; }
+    _qfw_pack_model_15(m, stage);
+    int64 rc = _qfw_write_v3_staged(path_ptr, hdr, stage, pbytes, key_ptr, key_len);
+    VirtualFree(stage, 0, 32768);
+    VirtualFree(hdr, 0, 32768);
+    yield rc;
+}
+
+// 8. Load QNFW v3 checkpoint with strict version=3 enforcement & staged verification.
+// NEVER silently downgrades to v2. NEVER mutates live model on any failure.
+// Returns: 0 OK, -1 open err, -2 short read, -3 invalid header/version/dims/size, -4 HMAC mismatch, -5 alloc err, -6 invalid/short key.
+process qfw_load_checkpoint_v3(int64 path_ptr, QnmfV8Model m, int64 key_ptr, int64 key_len) -> int64 {
+    when path_ptr == 0 { yield 0 - 1; }
+    when key_ptr == 0 || key_len < 32 { yield 0 - 6; }
+    int64 hdr = VirtualAlloc(0, 256, 12288, 4);
+    when hdr == 0 { yield 0 - 5; }
+    int64 pbytes = _qfw_fill_meta_v3(hdr, m);
+    int64 stage = VirtualAlloc(0, pbytes + 64, 12288, 4);
+    when stage == 0 { VirtualFree(hdr, 0, 32768); yield 0 - 5; }
+    int64 rc = _qfw_read_verify_v3_staged(path_ptr, m, key_ptr, key_len, hdr, stage, pbytes);
+    when rc == 0 {
+        _qfw_commit_model_15(m, stage);
+    }
+    VirtualFree(stage, 0, 32768);
+    VirtualFree(hdr, 0, 32768);
+    yield rc;
+}
+
+// 9. Safe key rotation: verifies src_path under old_key in staging, writes dst_path under new_key.
+// Never mutates live model. Both keys must be >= 32 bytes.
+process qfw_rotate_key_v3(int64 src_path, int64 dst_path, QnmfV8Model m, int64 old_key, int64 old_len, int64 new_key, int64 new_len) -> int64 {
+    when src_path == 0 || dst_path == 0 { yield 0 - 1; }
+    when old_key == 0 || old_len < 32 || new_key == 0 || new_len < 32 { yield 0 - 6; }
+    int64 hdr = VirtualAlloc(0, 256, 12288, 4);
+    when hdr == 0 { yield 0 - 5; }
+    int64 pbytes = _qfw_fill_meta_v3(hdr, m);
+    int64 stage = VirtualAlloc(0, pbytes + 64, 12288, 4);
+    when stage == 0 { VirtualFree(hdr, 0, 32768); yield 0 - 5; }
+    int64 rc = _qfw_read_verify_v3_staged(src_path, m, old_key, old_len, hdr, stage, pbytes);
+    when rc == 0 {
+        rc = _qfw_write_v3_staged(dst_path, hdr, stage, pbytes, new_key, new_len);
+    }
+    VirtualFree(stage, 0, 32768);
+    VirtualFree(hdr, 0, 32768);
+    yield rc;
+}
+
+// 10. Explicit opt-in v2 -> v3 migration. Never called implicitly by v3 load.
+// Verifies legacy v2 file under old_v2_key_i64 in staging, then writes QNFW v3 under new_key (>=32B).
+process qfw_migrate_v2_to_v3(int64 src_v2_path, int64 dst_v3_path, QnmfV8Model m, int64 old_v2_key_i64, int64 new_key, int64 new_len) -> int64 {
+    when src_v2_path == 0 || dst_v3_path == 0 { yield 0 - 1; }
+    when new_key == 0 || new_len < 32 { yield 0 - 6; }
+    int64 exp_meta = VirtualAlloc(0, 256, 12288, 4);
+    int64 got_hdr = VirtualAlloc(0, 256, 12288, 4);
+    int64 calc_dig = VirtualAlloc(0, 64, 12288, 4);
+    when exp_meta == 0 || got_hdr == 0 || calc_dig == 0 {
+        when exp_meta != 0 { VirtualFree(exp_meta, 0, 32768); }
+        when got_hdr != 0 { VirtualFree(got_hdr, 0, 32768); }
+        when calc_dig != 0 { VirtualFree(calc_dig, 0, 32768); }
+        yield 0 - 5;
+    }
+    int64 pbytes = _qfw_fill_meta(exp_meta, m);
+    int64 h = CreateFileA(src_v2_path, 2147483648, 1, 0, 3, 128, 0);
+    when h == (0 - 1) {
+        VirtualFree(calc_dig, 0, 32768); VirtualFree(got_hdr, 0, 32768); VirtualFree(exp_meta, 0, 32768);
+        yield 0 - 1;
+    }
+    int64 fsz = GetFileSize(h, 0) & 4294967295;
+    when fsz != (232 + pbytes) {
+        CloseHandle(h);
+        VirtualFree(calc_dig, 0, 32768); VirtualFree(got_hdr, 0, 32768); VirtualFree(exp_meta, 0, 32768);
+        yield 0 - 3;
+    }
+    when _qfw_read_exact(h, got_hdr, 232) == 0 {
+        CloseHandle(h);
+        VirtualFree(calc_dig, 0, 32768); VirtualFree(got_hdr, 0, 32768); VirtualFree(exp_meta, 0, 32768);
+        yield 0 - 2;
+    }
+    int64 meta_ok = 1;
+    int64 mi = 0;
+    cycle mi < 200 {
+        when pe_get_u64(got_hdr, mi) != pe_get_u64(exp_meta, mi) { meta_ok = 0; }
+        mi = mi + 8;
+    }
+    when meta_ok == 0 {
+        CloseHandle(h);
+        VirtualFree(calc_dig, 0, 32768); VirtualFree(got_hdr, 0, 32768); VirtualFree(exp_meta, 0, 32768);
+        yield 0 - 3;
+    }
+    int64 stage = VirtualAlloc(0, pbytes + 64, 12288, 4);
+    when stage == 0 {
+        CloseHandle(h);
+        VirtualFree(calc_dig, 0, 32768); VirtualFree(got_hdr, 0, 32768); VirtualFree(exp_meta, 0, 32768);
+        yield 0 - 5;
+    }
+    int64 rok = _qfw_read_exact(h, stage, pbytes);
+    CloseHandle(h);
+    int64 rc = 0 - 2;
+    when rok != 0 {
+        int64 drc = _qfw_compute_digest256(old_v2_key_i64, got_hdr, stage, pbytes, calc_dig);
+        when drc == 0 && _qfw_digest_eq(calc_dig, got_hdr + 200) == 1 {
+            _qfw_fill_meta_v3(got_hdr, m);
+            rc = _qfw_write_v3_staged(dst_v3_path, got_hdr, stage, pbytes, new_key, new_len);
+        } otherwise {
+            rc = 0 - 4;
+        }
+    }
+    VirtualFree(stage, 0, 32768);
+    VirtualFree(calc_dig, 0, 32768);
+    VirtualFree(got_hdr, 0, 32768);
+    VirtualFree(exp_meta, 0, 32768);
+    yield rc;
 }
