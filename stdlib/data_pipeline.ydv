@@ -1,0 +1,441 @@
+// stdlib/data_pipeline.ydv — Pure-Qadav Streaming Dataset Pipeline
+// Complements internal/qadav_native/dataset.ydv (QDS1 binary tensor format)
+// with chunked text/token streaming, carry-buffer boundary safety, vocabulary
+// build/save/load (QVCD v1), strict validation, reproducible Fisher-Yates
+// shuffle, deterministic train/val/test split, and next-token batching.
+//
+// Zero external dependencies. Never loads an entire dataset file into RAM.
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @GetFileSize(i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+
+// Constants:
+//   QVCD_MAGIC = 0x51564344 (1364607812, "QVCD")
+//   QVCD_VER   = 1
+//   SLOT_BYTES = 32 (1 byte length + up to 31 ASCII token bytes)
+//   MAX_TOK_LEN = 31
+//
+// DpVocab header (32 bytes):
+//   +0  : max_entries (int64)
+//   +8  : count (int64, starts at 1; ID 0 reserved for <UNK>)
+//   +16 : slots_ptr (int64, max_entries * 32 bytes)
+//   +24 : reserved (int64)
+//
+// DpStream header (80 bytes):
+//   +0  : h_file (int64)
+//   +8  : chunk_buf (int64)
+//   +16 : chunk_cap (int64)
+//   +24 : chunk_len (int64)
+//   +32 : chunk_pos (int64)
+//   +40 : carry_buf (int64, 32 bytes)
+//   +48 : carry_len (int64)
+//   +56 : eof (int64)
+//   +64 : bytes_read (int64)
+//   +72 : chunks_read (int64)
+
+process _dp_is_delim(int64 ch) -> int64 {
+    when ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 44 || ch == 59 || ch == 0 {
+        yield 1;
+    }
+    yield 0;
+}
+
+process _dp_write_exact(int64 h_file, int64 buf, int64 nbytes) -> int64 {
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    when wr == 0 { yield 0; }
+    pe_set_u64(wr, 0, 0);
+    int64 ok = WriteFile(h_file, buf, nbytes, wr, 0);
+    int64 wrote = pe_get_u64(wr, 0);
+    VirtualFree(wr, 0, 32768);
+    when ok != 0 && wrote == nbytes { yield 1; }
+    yield 0;
+}
+
+process _dp_read_exact(int64 h_file, int64 buf, int64 nbytes) -> int64 {
+    int64 rd = VirtualAlloc(0, 16, 12288, 4);
+    when rd == 0 { yield 0; }
+    pe_set_u64(rd, 0, 0);
+    int64 ok = ReadFile(h_file, buf, nbytes, rd, 0);
+    int64 got = pe_get_u64(rd, 0);
+    VirtualFree(rd, 0, 32768);
+    when ok != 0 && got == nbytes { yield 1; }
+    yield 0;
+}
+
+process dp_vocab_new(int64 max_entries) -> int64 {
+    when max_entries < 2 || max_entries > 65536 { yield 0; }
+    int64 v = VirtualAlloc(0, 32, 12288, 4);
+    when v == 0 { yield 0; }
+    int64 slots = VirtualAlloc(0, max_entries * 32, 12288, 4);
+    when slots == 0 {
+        VirtualFree(v, 0, 32768);
+        yield 0;
+    }
+    // Slot 0 = "<UNK>" (len=5)
+    pe_set_byte(slots, 0, 5);
+    pe_set_byte(slots, 1, 60);  // <
+    pe_set_byte(slots, 2, 85);  // U
+    pe_set_byte(slots, 3, 78);  // N
+    pe_set_byte(slots, 4, 75);  // K
+    pe_set_byte(slots, 5, 62);  // >
+    pe_set_u64(v, 0, max_entries);
+    pe_set_u64(v, 8, 1);
+    pe_set_u64(v, 16, slots);
+    pe_set_u64(v, 24, 0);
+    yield v;
+}
+
+process dp_vocab_free(int64 v) -> int64 {
+    when v == 0 { yield 0; }
+    int64 slots = pe_get_u64(v, 16);
+    when slots != 0 { VirtualFree(slots, 0, 32768); }
+    VirtualFree(v, 0, 32768);
+    yield 0;
+}
+
+process dp_vocab_size(int64 v) -> int64 {
+    when v == 0 { yield 0; }
+    yield pe_get_u64(v, 8);
+}
+
+process dp_vocab_find(int64 v, int64 tok_ptr, int64 tok_len) -> int64 {
+    when v == 0 || tok_ptr == 0 || tok_len <= 0 || tok_len > 31 { yield 0; }
+    int64 cnt = pe_get_u64(v, 8);
+    int64 slots = pe_get_u64(v, 16);
+    int64 id = 1;
+    cycle id < cnt {
+        int64 base = slots + id * 32;
+        int64 slen = pe_get_byte(base, 0);
+        when slen == tok_len {
+            int64 eq_ok = 1;
+            int64 k = 0;
+            cycle k < tok_len {
+                when pe_get_byte(base, 1 + k) != pe_get_byte(tok_ptr, k) {
+                    eq_ok = 0;
+                    break;
+                }
+                k = k + 1;
+            }
+            when eq_ok == 1 { yield id; }
+        }
+        id = id + 1;
+    }
+    yield 0;
+}
+
+process dp_vocab_add(int64 v, int64 tok_ptr, int64 tok_len) -> int64 {
+    when v == 0 || tok_ptr == 0 || tok_len <= 0 || tok_len > 31 { yield 0 - 1; }
+    int64 found = dp_vocab_find(v, tok_ptr, tok_len);
+    when found > 0 { yield found; }
+    int64 max_e = pe_get_u64(v, 0);
+    int64 cnt = pe_get_u64(v, 8);
+    when cnt >= max_e { yield 0 - 1; }
+    int64 slots = pe_get_u64(v, 16);
+    int64 base = slots + cnt * 32;
+    pe_set_byte(base, 0, tok_len);
+    int64 k = 0;
+    cycle k < tok_len {
+        pe_set_byte(base, 1 + k, pe_get_byte(tok_ptr, k));
+        k = k + 1;
+    }
+    pe_set_u64(v, 8, cnt + 1);
+    yield cnt;
+}
+
+// Save vocab to canonical QVCD v1 file. Returns 0 on success, <0 on error.
+process dp_vocab_save(int64 v, int64 path_ptr) -> int64 {
+    when v == 0 || path_ptr == 0 { yield 0 - 1; }
+    int64 cnt = pe_get_u64(v, 8);
+    int64 slots = pe_get_u64(v, 16);
+    int64 h = CreateFileA(path_ptr, 1073741824, 0, 0, 2, 128, 0);
+    when h == 0 || h == (0 - 1) { yield 0 - 1; }
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    when hdr == 0 { CloseHandle(h); yield 0 - 5; }
+    pe_set_u64(hdr, 0, 1364607812); // "QVCD"
+    pe_set_u64(hdr, 8, 1);          // version 1
+    pe_set_u64(hdr, 16, cnt);       // entry count
+    pe_set_u64(hdr, 24, 32);        // slot_bytes
+    int64 ok1 = _dp_write_exact(h, hdr, 32);
+    VirtualFree(hdr, 0, 32768);
+    int64 ok2 = 0;
+    when ok1 == 1 {
+        ok2 = _dp_write_exact(h, slots, cnt * 32);
+    }
+    CloseHandle(h);
+    when ok1 == 1 && ok2 == 1 { yield 0; }
+    yield 0 - 2;
+}
+
+// Load vocab from canonical QVCD v1 file with strict size validation.
+// Returns vocab ptr or 0 on error.
+process dp_vocab_load(int64 path_ptr, int64 max_entries) -> int64 {
+    when path_ptr == 0 || max_entries < 2 || max_entries > 65536 { yield 0; }
+    int64 h = CreateFileA(path_ptr, 2147483648, 1, 0, 3, 128, 0);
+    when h == 0 || h == (0 - 1) { yield 0; }
+    int64 fsz = GetFileSize(h, 0);
+    when fsz < 64 { CloseHandle(h); yield 0; }
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    when hdr == 0 { CloseHandle(h); yield 0; }
+    int64 ok1 = _dp_read_exact(h, hdr, 32);
+    int64 magic = pe_get_u64(hdr, 0);
+    int64 ver = pe_get_u64(hdr, 8);
+    int64 cnt = pe_get_u64(hdr, 16);
+    int64 ssz = pe_get_u64(hdr, 24);
+    VirtualFree(hdr, 0, 32768);
+    when ok1 != 1 || magic != 1364607812 || ver != 1 || ssz != 32 {
+        CloseHandle(h);
+        yield 0;
+    }
+    when cnt < 1 || cnt > max_entries || fsz != 32 + cnt * 32 {
+        CloseHandle(h);
+        yield 0;
+    }
+    int64 v = dp_vocab_new(max_entries);
+    when v == 0 { CloseHandle(h); yield 0; }
+    int64 slots = pe_get_u64(v, 16);
+    int64 ok2 = _dp_read_exact(h, slots, cnt * 32);
+    CloseHandle(h);
+    when ok2 != 1 {
+        dp_vocab_free(v);
+        yield 0;
+    }
+    pe_set_u64(v, 8, cnt);
+    yield v;
+}
+
+// Open a streaming chunked text/token reader.
+process dp_stream_open(int64 path_ptr, int64 chunk_bytes) -> int64 {
+    when path_ptr == 0 || chunk_bytes < 8 || chunk_bytes > 65536 { yield 0; }
+    int64 h = CreateFileA(path_ptr, 2147483648, 1, 0, 3, 128, 0);
+    when h == 0 || h == (0 - 1) { yield 0; }
+    int64 s = VirtualAlloc(0, 80, 12288, 4);
+    int64 cbuf = VirtualAlloc(0, chunk_bytes, 12288, 4);
+    int64 carry = VirtualAlloc(0, 32, 12288, 4);
+    when s == 0 || cbuf == 0 || carry == 0 {
+        when s != 0 { VirtualFree(s, 0, 32768); }
+        when cbuf != 0 { VirtualFree(cbuf, 0, 32768); }
+        when carry != 0 { VirtualFree(carry, 0, 32768); }
+        CloseHandle(h);
+        yield 0;
+    }
+    pe_set_u64(s, 0, h);
+    pe_set_u64(s, 8, cbuf);
+    pe_set_u64(s, 16, chunk_bytes);
+    pe_set_u64(s, 24, 0);
+    pe_set_u64(s, 32, 0);
+    pe_set_u64(s, 40, carry);
+    pe_set_u64(s, 48, 0);
+    pe_set_u64(s, 56, 0);
+    pe_set_u64(s, 64, 0);
+    pe_set_u64(s, 72, 0);
+    yield s;
+}
+
+process dp_stream_bytes_read(int64 s) -> int64 {
+    when s == 0 { yield 0; }
+    yield pe_get_u64(s, 64);
+}
+
+process dp_stream_chunks_read(int64 s) -> int64 {
+    when s == 0 { yield 0; }
+    yield pe_get_u64(s, 72);
+}
+
+process dp_stream_close(int64 s) -> int64 {
+    when s == 0 { yield 0; }
+    int64 h = pe_get_u64(s, 0);
+    int64 cbuf = pe_get_u64(s, 8);
+    int64 carry = pe_get_u64(s, 40);
+    when h != 0 && h != (0 - 1) { CloseHandle(h); }
+    when cbuf != 0 { VirtualFree(cbuf, 0, 32768); }
+    when carry != 0 { VirtualFree(carry, 0, 32768); }
+    VirtualFree(s, 0, 32768);
+    yield 0;
+}
+
+process _dp_refill(int64 s) -> int64 {
+    int64 h = pe_get_u64(s, 0);
+    int64 cbuf = pe_get_u64(s, 8);
+    int64 cap = pe_get_u64(s, 16);
+    int64 rd = VirtualAlloc(0, 16, 12288, 4);
+    when rd == 0 { yield 0 - 1; }
+    pe_set_u64(rd, 0, 0);
+    int64 ok = ReadFile(h, cbuf, cap, rd, 0);
+    int64 got = pe_get_u64(rd, 0);
+    VirtualFree(rd, 0, 32768);
+    when ok == 0 { yield 0 - 1; }
+    pe_set_u64(s, 24, got);
+    pe_set_u64(s, 32, 0);
+    when got == 0 {
+        pe_set_u64(s, 56, 1);
+    }
+    when got > 0 {
+        pe_set_u64(s, 64, pe_get_u64(s, 64) + got);
+        pe_set_u64(s, 72, pe_get_u64(s, 72) + 1);
+    }
+    yield got;
+}
+
+// Stream up to max_tokens IDs into out_ids. If add_new == 1, unseen tokens are
+// added to vocab; otherwise unseen tokens map to 0 (<UNK>).
+// Returns number of tokens emitted (0 on EOF), or <0 on error.
+process dp_stream_read_tokens(int64 s, int64 v, array<int64> out_ids, int64 max_tokens, int64 add_new) -> int64 {
+    when s == 0 || v == 0 || max_tokens <= 0 { yield 0 - 1; }
+    int64 cbuf = pe_get_u64(s, 8);
+    int64 clen = pe_get_u64(s, 24);
+    int64 cpos = pe_get_u64(s, 32);
+    int64 carry = pe_get_u64(s, 40);
+    int64 carry_len = pe_get_u64(s, 48);
+    int64 eof = pe_get_u64(s, 56);
+    int64 emitted = 0;
+
+    cycle emitted < max_tokens {
+        when cpos >= clen {
+            when eof == 1 {
+                // Flush trailing token at EOF
+                when carry_len > 0 {
+                    int64 tid = 0;
+                    when add_new == 1 { tid = dp_vocab_add(v, carry, carry_len); }
+                    when add_new != 1 { tid = dp_vocab_find(v, carry, carry_len); }
+                    when tid < 0 { tid = 0; }
+                    out_ids[emitted] = tid;
+                    emitted = emitted + 1;
+                    carry_len = 0;
+                }
+                break;
+            }
+            int64 got = _dp_refill(s);
+            when got < 0 {
+                pe_set_u64(s, 24, clen);
+                pe_set_u64(s, 32, cpos);
+                pe_set_u64(s, 48, carry_len);
+                yield 0 - 2;
+            }
+            clen = pe_get_u64(s, 24);
+            cpos = pe_get_u64(s, 32);
+            eof = pe_get_u64(s, 56);
+            continue;
+        }
+        int64 ch = pe_get_byte(cbuf, cpos);
+        cpos = cpos + 1;
+        when _dp_is_delim(ch) == 1 {
+            when carry_len > 0 {
+                int64 tid = 0;
+                when add_new == 1 { tid = dp_vocab_add(v, carry, carry_len); }
+                when add_new != 1 { tid = dp_vocab_find(v, carry, carry_len); }
+                when tid < 0 { tid = 0; }
+                out_ids[emitted] = tid;
+                emitted = emitted + 1;
+                carry_len = 0;
+            }
+        }
+        when _dp_is_delim(ch) == 0 {
+            when carry_len < 31 {
+                pe_set_byte(carry, carry_len, ch);
+                carry_len = carry_len + 1;
+            }
+        }
+    }
+    pe_set_u64(s, 24, clen);
+    pe_set_u64(s, 32, cpos);
+    pe_set_u64(s, 48, carry_len);
+    yield emitted;
+}
+
+// Build vocabulary by streaming file in chunk_bytes chunks (no full-file load).
+process dp_vocab_build_from_file(int64 path_ptr, int64 max_entries, int64 chunk_bytes) -> int64 {
+    int64 v = dp_vocab_new(max_entries);
+    when v == 0 { yield 0; }
+    int64 s = dp_stream_open(path_ptr, chunk_bytes);
+    when s == 0 {
+        dp_vocab_free(v);
+        yield 0;
+    }
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, 64 * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat);
+    pe_set_u64(hdr, 8, 64);
+    pe_set_u64(hdr, 16, 64);
+    array<int64> tmp = hdr;
+    int64 rc = 0;
+    cycle 1 == 1 {
+        int64 n = dp_stream_read_tokens(s, v, tmp, 64, 1);
+        when n < 0 { rc = 0 - 1; break; }
+        when n == 0 { break; }
+    }
+    VirtualFree(dat, 0, 32768);
+    VirtualFree(hdr, 0, 32768);
+    dp_stream_close(s);
+    when rc < 0 {
+        dp_vocab_free(v);
+        yield 0;
+    }
+    yield v;
+}
+
+// Strict token array validation: 0=OK, -1=bad n, -2=bad vocab_size, -3=OOD id
+process dp_validate_tokens(array<int64> tokens, int64 n, int64 vocab_size) -> int64 {
+    when n <= 0 { yield 0 - 1; }
+    when vocab_size <= 0 { yield 0 - 2; }
+    int64 i = 0;
+    cycle i < n {
+        int64 t = tokens[i];
+        when t < 0 || t >= vocab_size { yield 0 - 3; }
+        i = i + 1;
+    }
+    yield 0;
+}
+
+// Reproducible Fisher-Yates shuffle of integer index array using 64-bit LCG.
+process dp_shuffle_indices(array<int64> indices, int64 n, int64 seed) -> int64 {
+    when n <= 1 { yield 0; }
+    int64 state = seed * 6364136223846793005 + 1442695040888963407;
+    int64 i = n - 1;
+    cycle i > 0 {
+        state = state * 6364136223846793005 + 1442695040888963407;
+        int64 u = (state >> 1) & 9223372036854775807;
+        int64 m = i + 1;
+        int64 q = u / m;
+        int64 j = u - q * m;
+        int64 tmp = indices[i];
+        indices[i] = indices[j];
+        indices[j] = tmp;
+        i = i - 1;
+    }
+    yield 0;
+}
+
+// Deterministic train/val/test split counts written to out3_ptr (+0=train,+8=val,+16=test).
+process dp_split_counts(int64 total_samples, int64 train_pct, int64 val_pct, int64 out3_ptr) -> int64 {
+    when total_samples <= 0 || out3_ptr == 0 { yield 0 - 1; }
+    when train_pct <= 0 || val_pct < 0 || train_pct + val_pct > 100 { yield 0 - 1; }
+    int64 tr = (total_samples * train_pct) / 100;
+    int64 va = (total_samples * val_pct) / 100;
+    int64 te = total_samples - tr - va;
+    pe_set_u64(out3_ptr, 0, tr);
+    pe_set_u64(out3_ptr, 8, va);
+    pe_set_u64(out3_ptr, 16, te);
+    yield 0;
+}
+
+// Fill next-token causal pair batch: out_x[i]=tokens[start+i], out_y[i]=tokens[start+i+1].
+process dp_make_next_token_batch(array<int64> tokens, int64 total_toks, int64 start_idx, int64 seq_len, array<int64> out_x, array<int64> out_y) -> int64 {
+    when total_toks <= 1 || seq_len <= 0 || start_idx < 0 { yield 0 - 1; }
+    when start_idx + seq_len + 1 > total_toks { yield 0 - 1; }
+    int64 i = 0;
+    cycle i < seq_len {
+        out_x[i] = tokens[start_idx + i];
+        out_y[i] = tokens[start_idx + i + 1];
+        i = i + 1;
+    }
+    yield 0;
+}

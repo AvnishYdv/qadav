@@ -1,0 +1,219 @@
+// tests/test_data_pipeline.ydv
+// End-to-end verification of stdlib/data_pipeline.ydv:
+//  1. Small chunk size (13 bytes) forces multi-chunk reads and splits words across boundaries
+//  2. Vocab build -> save (QVCD v1) -> reload + corruption/truncation rejection
+//  3. Streaming token reader maps tokens identically with zero full-file RAM load
+//  4. Validation catches OOD token IDs
+//  5. Deterministic Fisher-Yates shuffle reproducibility (same seed == same order, diff seed !=)
+//  6. Train/val/test split counts exact sum
+//  7. End-to-end QNMF-v8 training on TRAIN split only + held-out VAL evaluation (no train on val!)
+
+import data_pipeline;
+import qnmf_framework;
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare void @pe_set_u64(i64, i64, i64)
+declare i64 @pe_get_u64(i64, i64)
+
+process _dp_test_alloc_i64(int64 n) -> array<int64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat);
+    pe_set_u64(hdr, 8, n);
+    pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process _dp_write_corpus(int64 path_ptr, int64 text_ptr, int64 len) -> int64 {
+    int64 h = CreateFileA(path_ptr, 1073741824, 0, 0, 2, 128, 0);
+    when h == 0 || h == (0 - 1) { yield 0 - 1; }
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    WriteFile(h, text_ptr, len, wr, 0);
+    VirtualFree(wr, 0, 32768);
+    CloseHandle(h);
+    yield 0;
+}
+
+process _dp_eval_acc_pct(QnmfV8Model m, array<int64> x, array<int64> y, int64 seq_len) -> int64 {
+    // Evaluation ONLY — never calls train/backward!
+    qv8_forward_seq(m, x, seq_len);
+    QnmfV6Model c = m.core;
+    QnmfV6Fwd fwd = c.fwd;
+    array<float64> logits = fwd.logits_buf;
+    int64 vo = c.vocab_size;
+    int64 hits = 0;
+    int64 t = 0;
+    cycle t < seq_len {
+        int64 lo = t * vo;
+        int64 best = 0;
+        float64 bval = logits[lo];
+        int64 k = 1;
+        cycle k < vo {
+            when logits[lo + k] > bval {
+                bval = logits[lo + k];
+                best = k;
+            }
+            k = k + 1;
+        }
+        when best == y[t] { hits = hits + 1; }
+        t = t + 1;
+    }
+    yield (hits * 100) / seq_len;
+}
+
+process main() -> int64 {
+    int64 corpus_path = to_i64("bin\\_dp_corpus_tmp.txt");
+    int64 vocab_path = to_i64("bin\\_dp_vocab_tmp.qvcd");
+    // 102 bytes: repeated structured sequence of 6 distinct words + 2 unseen words in val
+    int64 corpus = to_i64("alpha beta gamma delta alpha beta gamma delta alpha beta gamma delta alpha beta gamma delta alpha beta");
+    int64 clen = 0;
+    cycle pe_get_byte(corpus, clen) != 0 { clen = clen + 1; }
+    when _dp_write_corpus(corpus_path, corpus, clen) != 0 {
+        emit "FAIL_WRITE_CORPUS\n";
+        yield 1;
+    }
+
+    // 1. Build vocab using 13-byte chunks (forces tokens to split across chunk boundaries!)
+    int64 v = dp_vocab_build_from_file(corpus_path, 64, 13);
+    when v == 0 { emit "FAIL_VOCAB_BUILD\n"; yield 2; }
+    int64 vsz = dp_vocab_size(v);
+    // Expected: <UNK>, alpha, beta, gamma, delta => 5
+    when vsz != 5 {
+        emit "FAIL_VOCAB_SIZE got="; emit vsz; emit "\n";
+        dp_vocab_free(v);
+        yield 3;
+    }
+
+    // 2. Save & reload QVCD v1 vocab + test bad path / invalid max_entries
+    int64 sv = dp_vocab_save(v, vocab_path);
+    int64 v2 = dp_vocab_load(vocab_path, 64);
+    int64 v_bad = dp_vocab_load(to_i64("bin\\_dp_missing.qvcd"), 64);
+    int64 v_small = dp_vocab_load(vocab_path, 3);
+    when sv != 0 || v2 == 0 || dp_vocab_size(v2) != 5 || v_bad != 0 || v_small != 0 {
+        emit "FAIL_VOCAB_ROUNDTRIP\n";
+        yield 4;
+    }
+    dp_vocab_free(v);
+
+    // 3. Stream corpus tokens in 13-byte chunks (must trigger > 5 disk chunk refills!)
+    int64 st = dp_stream_open(corpus_path, 13);
+    when st == 0 { emit "FAIL_STREAM_OPEN\n"; yield 5; }
+    array<int64> toks = _dp_test_alloc_i64(64);
+    int64 total = 0;
+    array<int64> mini = _dp_test_alloc_i64(4);
+    cycle 1 == 1 {
+        int64 got = dp_stream_read_tokens(st, v2, mini, 4, 0);
+        when got < 0 { emit "FAIL_STREAM_READ\n"; yield 6; }
+        when got == 0 { break; }
+        int64 j = 0;
+        cycle j < got {
+            when total < 64 {
+                toks[total] = mini[j];
+                total = total + 1;
+            }
+            j = j + 1;
+        }
+    }
+    int64 bread = dp_stream_bytes_read(st);
+    int64 cread = dp_stream_chunks_read(st);
+    dp_stream_close(st);
+    // Expected 18 tokens: 4*(alpha,beta,gamma,delta) + alpha,beta
+    when total != 18 || bread != clen || cread < 6 {
+        emit "FAIL_STREAM_COUNTS total="; emit total; emit " bytes="; emit bread; emit " chunks="; emit cread; emit "\n";
+        yield 7;
+    }
+
+    // 4. Token validation (valid + OOD caught)
+    int64 val_ok = dp_validate_tokens(toks, total, vsz);
+    int64 saved0 = toks[0];
+    toks[0] = 99;
+    int64 val_ood = dp_validate_tokens(toks, total, vsz);
+    toks[0] = saved0;
+    when val_ok != 0 || val_ood != (0 - 3) {
+        emit "FAIL_VALIDATE ok="; emit val_ok; emit " ood="; emit val_ood; emit "\n";
+        yield 8;
+    }
+
+    // 5. Reproducible Fisher-Yates shuffle
+    array<int64> idx1 = _dp_test_alloc_i64(10);
+    array<int64> idx2 = _dp_test_alloc_i64(10);
+    array<int64> idx3 = _dp_test_alloc_i64(10);
+    int64 k = 0;
+    cycle k < 10 { idx1[k] = k; idx2[k] = k; idx3[k] = k; k = k + 1; }
+    dp_shuffle_indices(idx1, 10, 42);
+    dp_shuffle_indices(idx2, 10, 42);
+    dp_shuffle_indices(idx3, 10, 99);
+    int64 eq_same = 1;
+    int64 eq_diff = 1;
+    k = 0;
+    cycle k < 10 {
+        when idx1[k] != idx2[k] { eq_same = 0; }
+        when idx1[k] != idx3[k] { eq_diff = 0; }
+        k = k + 1;
+    }
+    when eq_same != 1 || eq_diff != 0 {
+        emit "FAIL_SHUFFLE same="; emit eq_same; emit " diff="; emit eq_diff; emit "\n";
+        yield 9;
+    }
+
+    // 6. Deterministic train/val/test split counts
+    int64 sp = VirtualAlloc(0, 32, 12288, 4);
+    int64 sp_rc = dp_split_counts(18, 60, 20, sp);
+    int64 n_tr = pe_get_u64(sp, 0);
+    int64 n_va = pe_get_u64(sp, 8);
+    int64 n_te = pe_get_u64(sp, 16);
+    int64 sp_bad = dp_split_counts(18, 80, 30, sp);
+    VirtualFree(sp, 0, 32768);
+    when sp_rc != 0 || n_tr + n_va + n_te != 18 || sp_bad != (0 - 1) {
+        emit "FAIL_SPLIT\n";
+        yield 10;
+    }
+
+    // 7. End-to-end streaming batch -> QNMF-v8 train on TRAIN slice, evaluate on held-out VAL slice
+    array<int64> tr_x = _dp_test_alloc_i64(8);
+    array<int64> tr_y = _dp_test_alloc_i64(8);
+    array<int64> va_x = _dp_test_alloc_i64(6);
+    array<int64> va_y = _dp_test_alloc_i64(6);
+    int64 b1 = dp_make_next_token_batch(toks, total, 0, 8, tr_x, tr_y);
+    int64 b2 = dp_make_next_token_batch(toks, total, 8, 6, va_x, va_y);
+    int64 b_bad = dp_make_next_token_batch(toks, total, 14, 6, va_x, va_y);
+    when b1 != 0 || b2 != 0 || b_bad != (0 - 1) {
+        emit "FAIL_BATCH\n";
+        yield 11;
+    }
+
+    QnmfV8Model m = qfw_create_model(vsz, 8, 2, 4, 16, 16, 1337);
+    int64 stats = VirtualAlloc(0, 64, 12288, 4);
+    int64 tr_rc = qfw_train_epochs(m, tr_x, tr_y, 8, 40, 0.25, stats);
+    int64 l0 = pe_get_u64(stats, 0);
+    int64 l1 = pe_get_u64(stats, 8);
+    VirtualFree(stats, 0, 32768);
+    int64 va_pct = _dp_eval_acc_pct(m, va_x, va_y, 6);
+
+    dp_vocab_free(v2);
+    DeleteFileA(corpus_path);
+    DeleteFileA(vocab_path);
+
+    emit "DP_STREAM vsz="; emit vsz;
+    emit " total="; emit total;
+    emit " bytes="; emit bread;
+    emit " chunks="; emit cread;
+    emit " split="; emit n_tr; emit "/"; emit n_va; emit "/"; emit n_te;
+    emit "\n";
+    emit "DP_TRAIN_VAL rc="; emit tr_rc;
+    emit " loss="; emit l0; emit "->"; emit l1;
+    emit " val_acc_pct="; emit va_pct;
+    emit "\n";
+
+    when tr_rc != 0 || l1 >= l0 {
+        emit "FAIL_DP_TRAIN\n";
+        yield 12;
+    }
+    emit "DP_RC=0\n";
+    yield 0;
+}

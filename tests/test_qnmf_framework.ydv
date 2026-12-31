@@ -1,5 +1,5 @@
 // tests/test_qnmf_framework.ydv
-// End-to-end verification of the Transformer-free QNMF-Native AI Framework (stdlib/qnmf_framework.ydv)
+// Exhaustive Adversarial Checkpoint Integrity (QNFW v2) + Real QNMF Training Verification
 
 import qnmf_framework;
 
@@ -12,52 +12,169 @@ process _qft_alloc_i64(int64 n) -> array<int64> {
     yield hdr;
 }
 
+// Flip 1 bit at byte_off in file src_path -> write to dst_path
+process _qft_tamper_file(int64 src_path, int64 dst_path, int64 byte_off, int64 xor_val) -> int64 {
+    int64 h = CreateFileA(src_path, 2147483648, 1, 0, 3, 128, 0);
+    when h == (0 - 1) { yield 0 - 1; }
+    int64 fsz = GetFileSize(h, 0) & 4294967295;
+    int64 buf = VirtualAlloc(0, fsz + 16, 12288, 4);
+    int64 okr = _qfw_read_exact(h, buf, fsz);
+    CloseHandle(h);
+    when okr == 0 { VirtualFree(buf, 0, 32768); yield 0 - 2; }
+    pe_set_byte(buf, byte_off, pe_get_byte(buf, byte_off) ^ xor_val);
+    int64 hw = CreateFileA(dst_path, 1073741824, 0, 0, 2, 128, 0);
+    int64 okw = _qfw_write_exact(hw, buf, fsz);
+    CloseHandle(hw);
+    VirtualFree(buf, 0, 32768);
+    when okw == 0 { yield 0 - 3; }
+    yield 0;
+}
+
+process _qft_copy_resize(int64 src_path, int64 dst_path, int64 new_sz) -> int64 {
+    int64 h = CreateFileA(src_path, 2147483648, 1, 0, 3, 128, 0);
+    when h == (0 - 1) { yield 0 - 1; }
+    int64 fsz = GetFileSize(h, 0) & 4294967295;
+    int64 alloc_sz = fsz;
+    when new_sz > alloc_sz { alloc_sz = new_sz; }
+    int64 buf = VirtualAlloc(0, alloc_sz + 16, 12288, 4);
+    _qfw_read_exact(h, buf, fsz);
+    CloseHandle(h);
+    int64 hw = CreateFileA(dst_path, 1073741824, 0, 0, 2, 128, 0);
+    int64 okw = _qfw_write_exact(hw, buf, new_sz);
+    CloseHandle(hw);
+    VirtualFree(buf, 0, 32768);
+    when okw == 0 { yield 0 - 2; }
+    yield 0;
+}
+
 process main() -> int64 {
     int64 caps = VirtualAlloc(0, 64, 12288, 4);
     int64 be = qfw_probe_backend(caps);
-    int64 has_vk = pe_get_u64(caps, 8);
-    int64 has_avx2 = pe_get_u64(caps, 16);
     VirtualFree(caps, 0, 32768);
 
-    QnmfV8Model m = qfw_create_model(32, 16, 4, 8, 48, 256, 42);
-    int64 np = qfw_param_count(m);
-    int64 nb = qfw_estimate_bytes(m);
+    // 1. Deterministic seed reproducibility & parameter-change verification
+    QnmfV8Model m = qfw_create_model(32, 16, 4, 8, 48, 128, 42);
+    QnmfV8Model m_rep = qfw_create_model(32, 16, 4, 8, 48, 128, 42);
+    QnmfV6Model mc = m.core;
+    int64 init_bits_emb = pe_get_u64(pe_get_u64(mc.tok_emb, 0), 0);
+    int64 init_bits_out = pe_get_u64(pe_get_u64(mc.w_out, 0), 0);
 
     array<int64> tx = _qft_alloc_i64(24);
     array<int64> ty = _qft_alloc_i64(24);
     int64 i = 0;
     cycle i < 24 { tx[i] = i % 16; ty[i] = (i + 1) % 16; i = i + 1; }
 
-    int64 stats = VirtualAlloc(0, 64, 12288, 4);
-    int64 trc = qfw_train_epochs(m, tx, ty, 24, 45, 0.22, stats);
-    int64 l0 = pe_get_u64(stats, 0);
-    int64 l1 = pe_get_u64(stats, 8);
-    int64 tms = pe_get_u64(stats, 16);
-    VirtualFree(stats, 0, 32768);
+    int64 st1 = VirtualAlloc(0, 64, 12288, 4);
+    int64 st2 = VirtualAlloc(0, 64, 12288, 4);
+    int64 tr1 = qfw_train_epochs(m, tx, ty, 24, 25, 0.22, st1);
+    int64 tr2 = qfw_train_epochs(m_rep, tx, ty, 24, 25, 0.22, st2);
+    int64 l0 = pe_get_u64(st1, 0);
+    int64 l1 = pe_get_u64(st1, 8);
+    int64 rep_match = (pe_get_u64(st1, 0) == pe_get_u64(st2, 0) && pe_get_u64(st1, 8) == pe_get_u64(st2, 8));
+    int64 changed = (pe_get_u64(pe_get_u64(mc.tok_emb, 0), 0) != init_bits_emb && pe_get_u64(pe_get_u64(mc.w_out, 0), 0) != init_bits_out);
 
-    // Save sealed full checkpoint (tok_emb + wq/wk/wv/wo + SHA3-256 seal)
-    int64 ck = to_i64("bin\\_qfw_test.qnfw");
+    // 2. Invalid training/inference input guards
+    array<int64> bad_tok = _qft_alloc_i64(4); bad_tok[0] = 99;
+    array<int64> bad_tgt = _qft_alloc_i64(4); bad_tgt[0] = 1;
+    int64 inv_tok = qfw_train_epochs(m, bad_tok, bad_tgt, 4, 1, 0.1, 0);
+    int64 inv_lr = qfw_train_epochs(m, tx, ty, 4, 1, 0.0 - 0.1, 0);
+    int64 inv_len = qfw_train_epochs(m, tx, ty, 0, 1, 0.1, 0);
+    array<int64> qb = _qft_alloc_i64(1);
+    int64 inv_inf = qfw_infer_token(m, qb, 99, 0.0, 0.0);
+
+    // 3. Save QNFW v2 full 15-array checkpoint
+    int64 ck = to_i64("bin\\_qfw_v2.qnfw");
+    int64 ckt = to_i64("bin\\_qfw_v2_tamper.qnfw");
     DeleteFileA(ck);
     int64 sv = qfw_save_checkpoint(ck, m, 987654);
 
-    // Reload into a FRESH model and verify exact prediction parity
-    QnmfV8Model m2 = qfw_create_model(32, 16, 4, 8, 48, 256, 7);
+    // Verify clean reload into fresh seed=7 model + exact parameter & prediction parity
+    QnmfV8Model m2 = qfw_create_model(32, 16, 4, 8, 48, 128, 7);
     int64 ld_ok = qfw_load_checkpoint(ck, m2, 987654);
-    int64 ld_bad_key = qfw_load_checkpoint(ck, m2, 987655); // tamper/wrong-key trap = -4
+    QnmfV6Model m2c = m2.core;
+    int64 param_eq = (pe_get_u64(pe_get_u64(m2c.tok_emb, 0), 0) == pe_get_u64(pe_get_u64(mc.tok_emb, 0), 0) && pe_get_u64(pe_get_u64(m2c.b_out, 0), 0) == pe_get_u64(pe_get_u64(mc.b_out, 0), 0));
 
-    array<int64> qb = _qft_alloc_i64(1);
-    int64 p_orig = qfw_infer_token(m, qb, 3, 3.5, 0.1);
-    int64 p_reld = qfw_infer_token(m2, qb, 3, 3.5, 0.1);
+    // Record sentinel live word on m2 to prove failed loads NEVER modify live model memory
+    int64 sentinel_before = pe_get_u64(pe_get_u64(m2c.tok_emb, 0), 0);
+
+    // 4. ADVERSARIAL: independently flip 1 bit inside EVERY SINGLE ONE of the 15 arrays!
+    // Byte sizes for (vocab=32, dm=16, nh=4, df=48):
+    //   0:tok_emb=4096, 1:wq=2048, 2:wk=2048, 3:wv=2048, 4:wo=2048,
+    //   5:w_gamma=512, 6:b_gamma=32, 7:w_beta=512, 8:b_beta=32, 9:rms1_g=128,
+    //   10:w_ff_gate=6144, 11:w_ff_up=6144, 12:w_ff_down=6144, 13:w_out=4096, 14:b_out=256
+    array<int64> offs = _qft_alloc_i64(15);
+    int64 hsz = 232;
+    offs[0] = hsz;
+    offs[1] = hsz + 4096;
+    offs[2] = hsz + 6144;
+    offs[3] = hsz + 8192;
+    offs[4] = hsz + 10240;
+    offs[5] = hsz + 12288;
+    offs[6] = hsz + 12800;
+    offs[7] = hsz + 12832;
+    offs[8] = hsz + 13344;
+    offs[9] = hsz + 13376;
+    offs[10] = hsz + 13504;
+    offs[11] = hsz + 19648;
+    offs[12] = hsz + 25792;
+    offs[13] = hsz + 31936;
+    offs[14] = hsz + 36032;
+
+    int64 arr_caught = 0;
+    int64 ai = 0;
+    cycle ai < 15 {
+        _qft_tamper_file(ck, ckt, offs[ai], 1);
+        when qfw_load_checkpoint(ckt, m2, 987654) == (0 - 4) { arr_caught = arr_caught + 1; }
+        ai = ai + 1;
+    }
+
+    // 5. Header metadata tamper, wrong key, magic, version, truncate, append, missing, wrong dims
+    int64 wk_rc = qfw_load_checkpoint(ck, m2, 987655); // wrong key -> -4
+    _qft_tamper_file(ck, ckt, 0, 1); int64 bad_magic = qfw_load_checkpoint(ckt, m2, 987654); // -3
+    _qft_tamper_file(ck, ckt, 8, 1); int64 bad_ver = qfw_load_checkpoint(ckt, m2, 987654);   // -3
+    _qft_tamper_file(ck, ckt, 32, 1); int64 bad_hdr = qfw_load_checkpoint(ckt, m2, 987654);  // -3
+    _qft_tamper_file(ck, ckt, 200, 1); int64 bad_dig = qfw_load_checkpoint(ckt, m2, 987654); // -4
+
+    int64 h0 = CreateFileA(ck, 2147483648, 1, 0, 3, 128, 0);
+    int64 full_sz = GetFileSize(h0, 0) & 4294967295;
+    CloseHandle(h0);
+    _qft_copy_resize(ck, ckt, full_sz - 1); int64 trunc_rc = qfw_load_checkpoint(ckt, m2, 987654);   // -3
+    _qft_copy_resize(ck, ckt, full_sz + 8); int64 app_rc = qfw_load_checkpoint(ckt, m2, 987654);     // -3
+    int64 miss_rc = qfw_load_checkpoint(to_i64("bin\\_no_such_ckpt.qnfw"), m2, 987654);              // -1
+    QnmfV8Model m_dim = qfw_create_model(16, 16, 4, 8, 48, 128, 1);
+    int64 dim_rc = qfw_load_checkpoint(ck, m_dim, 987654);                                           // -3
+
+    // Verify live model memory was NEVER corrupted by ANY failed load!
+    int64 sentinel_ok = (pe_get_u64(pe_get_u64(m2c.tok_emb, 0), 0) == sentinel_before);
+
+    // 6. Save/reload continuation training + inference + OOD abstention
+    int64 tr_cont = qfw_train_epochs(m2, tx, ty, 24, 20, 0.22, st2);
+    int64 l_cont = pe_get_u64(st2, 8);
+    int64 p_id = qfw_infer_token(m2, qb, 3, 3.5, 0.1);
     int64 p_ood = qfw_infer_token(m2, qb, 25, 3.5, 0.1);
-    DeleteFileA(ck);
 
-    emit "QFW_BACKEND active="; emit be; emit " vk="; emit has_vk; emit " avx2="; emit has_avx2; emit "\n";
-    emit "QFW_MODEL params="; emit np; emit " bytes="; emit nb; emit " trc="; emit trc;
-    emit " loss="; emit l0; emit "->"; emit l1; emit " ms="; emit tms; emit "\n";
-    emit "QFW_CKPT save="; emit sv; emit " load_ok="; emit ld_ok; emit " wrong_key="; emit ld_bad_key; emit "\n";
-    emit "QFW_INFER orig="; emit p_orig; emit " reload="; emit p_reld; emit " ood="; emit p_ood; emit "\n";
+    // 7. Longer sequence (N=64) on alternate vocab=16 model
+    QnmfV8Model m_long = qfw_create_model(16, 8, 2, 4, 16, 128, 99);
+    array<int64> lx = _qft_alloc_i64(64);
+    array<int64> ly = _qft_alloc_i64(64);
+    int64 li = 0;
+    cycle li < 64 { lx[li] = li % 16; ly[li] = (li + 1) % 16; li = li + 1; }
+    int64 l_rc = qfw_train_epochs(m_long, lx, ly, 64, 5, 0.15, st2);
 
-    when trc == 0 && l1 < l0 && sv == 0 && ld_ok == 0 && ld_bad_key == (0 - 4) && p_orig == 4 && p_reld == 4 && p_ood == (0 - 1) {
+    DeleteFileA(ck); DeleteFileA(ckt);
+    VirtualFree(st1, 0, 32768); VirtualFree(st2, 0, 32768);
+
+    emit "QFW_V2_TRAIN be="; emit be; emit " loss="; emit l0; emit "->"; emit l1; emit "->"; emit l_cont;
+    emit " rep="; emit rep_match; emit " changed="; emit changed; emit " long64_rc="; emit l_rc; emit "\n";
+    emit "QFW_V2_GUARDS tok="; emit inv_tok; emit " lr="; emit inv_lr; emit " len="; emit inv_len; emit " inf="; emit inv_inf; emit "\n";
+    emit "QFW_V2_CKPT sv="; emit sv; emit " ld="; emit ld_ok; emit " param_eq="; emit param_eq;
+    emit " arr15_caught="; emit arr_caught; emit "/15 sentinel_ok="; emit sentinel_ok; emit "\n";
+    emit "QFW_V2_ADV wk="; emit wk_rc; emit " magic="; emit bad_magic; emit " ver="; emit bad_ver;
+    emit " hdr="; emit bad_hdr; emit " dig="; emit bad_dig; emit " trunc="; emit trunc_rc;
+    emit " app="; emit app_rc; emit " miss="; emit miss_rc; emit " dim="; emit dim_rc; emit "\n";
+    emit "QFW_V2_INFER id="; emit p_id; emit " ood="; emit p_ood; emit "\n";
+
+    when tr1 == 0 && tr2 == 0 && rep_match == 1 && changed == 1 && l_rc == 0 && inv_tok == (0 - 2) && inv_lr == (0 - 1) && inv_len == (0 - 1) && inv_inf == (0 - 2) && sv == 0 && ld_ok == 0 && param_eq == 1 && arr_caught == 15 && sentinel_ok == 1 && wk_rc == (0 - 4) && bad_magic == (0 - 3) && bad_ver == (0 - 3) && bad_hdr == (0 - 3) && bad_dig == (0 - 4) && trunc_rc == (0 - 3) && app_rc == (0 - 3) && miss_rc == (0 - 1) && dim_rc == (0 - 3) && tr_cont == 0 && l_cont < l1 && p_id == 4 && p_ood == (0 - 1) {
         yield 0;
     }
     yield 1;
