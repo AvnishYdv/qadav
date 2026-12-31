@@ -1,11 +1,12 @@
 // tests/test_open_dialog_e2e.ydv
 // REAL End-to-End Native Win32 GetOpenFileNameW Dialog Test Harness
 // Modes (passed via command line):
-//   --mode-select : Opens real GetOpenFileNameW ("Qadav E2E Open Select"), verifies returned Hindi
-//                   UTF-16 path + OPENFILENAMEW WORD outputs (nFileOffset, nFileExtension), reads via
-//                   CreateFileW, renders via SetWindowTextW, reads back via GetWindowTextW (Hindi + Emoji).
-//   --mode-cancel : Opens real GetOpenFileNameW ("Qadav E2E Open Cancel"), verifies ok==0 && cd_err==0.
-//   --mode-err    : Verifies invalid max_units=1 returns ok==0 && cd_err!=0 (distinct from cancel).
+//   --mode-select     : Opens real GetOpenFileNameW ("Qadav E2E Open Select"), verifies returned Unicode
+//                       UTF-16 path + OPENFILENAMEW WORD outputs (nFileOffset, nFileExtension), reads via
+//                       CreateFileW, renders via SetWindowTextW, reads back via GetWindowTextW (Hindi + Emoji).
+//   --mode-cancel     : Opens real GetOpenFileNameW ("Qadav E2E Open Cancel"), verifies ok==0 && cd_err==0.
+//   --mode-err        : Wrapper invalid-argument check (max_units=1 -> ok==0 && cd_err==-1; NOT native API error).
+//   --mode-native-err : Triggers genuine comdlg32.dll CommDlgExtendedError (CDERR_STRUCTSIZE = 1) via bad lStructSize.
 
 import gui_win32;
 
@@ -38,6 +39,7 @@ process main() -> int64 {
     int64 cmd = GetCommandLineA();
     int64 mode_sel = _dlg_has(cmd, "--mode-select");
     int64 mode_can = _dlg_has(cmd, "--mode-cancel");
+    int64 mode_nerr = _dlg_has(cmd, "--mode-native-err");
 
     int64 gui = gui_init();
     gui_set_user_data(gui, gui);
@@ -97,12 +99,29 @@ process main() -> int64 {
             emit "E2E_CANCEL ok="; emit ok; emit " cde="; emit cde; emit "\n";
             when ok != 0 || cde != 0 { rc = 5; }
         } otherwise {
-            // Invalid buffer size (max_units=1) -> must distinguish error (cde != 0) from cancel (cde == 0)
-            gui_utf8_to_utf16(to_i64("Bad"), title_u16, 120);
-            int64 ok = gui_open_file_dialog_w_ex(hwnd, title_u16, path_u16, 1, cde_box, off_box);
-            int64 cde = pe_get_u64(cde_box, 0);
-            emit "E2E_ERR ok="; emit ok; emit " cde="; emit cde; emit "\n";
-            when ok != 0 || cde == 0 { rc = 6; }
+            when mode_nerr == 1 {
+                // Genuine native comdlg32.dll failure: invalid lStructSize=16 triggers CDERR_STRUCTSIZE (0x0001 = 1) synchronously.
+                int64 hc = LoadLibraryA(to_i64("comdlg32.dll"));
+                int64 fn_ow = GetProcAddress(hc, to_i64("GetOpenFileNameW"));
+                int64 fn_ce = GetProcAddress(hc, to_i64("CommDlgExtendedError"));
+                int64 ofn = VirtualAlloc(0, 160, 12288, 4);
+                pe_set_u32(ofn, 0, 16); // intentionally invalid DWORD lStructSize (must be 152 on Win64)
+                pe_set_u64(ofn, 8, hwnd);
+                pe_set_u64(ofn, 48, path_u16);
+                pe_set_u32(ofn, 56, 1024);
+                int64 ok = call_ptr(fn_ow, ofn, 0, 0, 0, 0, 0, 0, 0);
+                int64 cde = call_ptr(fn_ce, 0, 0, 0, 0, 0, 0, 0, 0);
+                VirtualFree(ofn, 0, 32768);
+                emit "E2E_NATIVE_ERR ok="; emit ok; emit " cde="; emit cde; emit "\n";
+                when ok != 0 || cde != 1 { rc = 7; }
+            } otherwise {
+                // Wrapper invalid-argument validation (max_units=1) -> cd_err == -1 (NOT a native CommDlgExtendedError)
+                gui_utf8_to_utf16(to_i64("Bad"), title_u16, 120);
+                int64 ok = gui_open_file_dialog_w_ex(hwnd, title_u16, path_u16, 1, cde_box, off_box);
+                int64 cde = pe_get_u64(cde_box, 0);
+                emit "E2E_WRAPPER_ERR ok="; emit ok; emit " cde="; emit cde; emit "\n";
+                when ok != 0 || cde != (0 - 1) { rc = 6; }
+            }
         }
     }
 

@@ -195,36 +195,38 @@ process main() -> int64 {
     int64 rc = 0;
 
     when selftest == 0 {
+        // Blocking event-driven GetMessageA loop: 0ms wake-up latency, 0% idle CPU (replaces PeekMessageA+Sleep(10))
         int64 msg = VirtualAlloc(0, 64, 12288, 4);
+        int64 hu = pe_get_u64(gui, 0);
+        int64 fn_gm = GetProcAddress(hu, to_i64("GetMessageA"));
         int64 fn_iw = pe_get_u64(gui, 88);
-        int64 fn_pm = pe_get_u64(gui, 48);
         int64 fn_tm = pe_get_u64(gui, 56);
         int64 fn_dm = pe_get_u64(gui, 64);
         cycle call_ptr(fn_iw, hwnd, 0, 0, 0, 0, 0, 0, 0) != 0 {
-            when call_ptr(fn_pm, msg, 0, 0, 0, 1, 0, 0, 0) != 0 {
-                call_ptr(fn_tm, msg, 0, 0, 0, 0, 0, 0, 0);
-                call_ptr(fn_dm, msg, 0, 0, 0, 0, 0, 0, 0);
-                int64 cmd = gui_take_pending_command(gui);
-                when cmd == 408 {
-                    _ide_save_src(gui, hwnd, src_p);
-                    gui_set_item_text(gui, hwnd, 405, "Output: Save All complete");
-                }
-                when cmd == 403 {
-                    gui_progress_set(gui, hwnd, 411, 40);
-                    _ide_save_src(gui, hwnd, src_p);
-                    int64 brc = _ide_exec("bin\\qyn_cli.exe build bin\\_ide_tmp.ydv -o bin\\_ide_tmp.exe");
-                    gui_progress_set(gui, hwnd, 411, 100);
-                    when brc == 0 { gui_set_item_text(gui, hwnd, 405, "Output: Build succeeded (rc=0)"); }
-                    otherwise { gui_set_item_text(gui, hwnd, 405, "Output: Build failed"); }
-                }
-                when cmd == 404 {
-                    int64 cap_p2 = to_i64("bin\\_ide_out.txt");
-                    int64 cap_b2 = VirtualAlloc(0, 1024, 12288, 4);
-                    int64 rrc = _ide_exec_capture("bin\\_ide_tmp.exe", cap_p2, cap_b2, 1024);
-                    when rrc >= 0 { gui_set_item_cstr(gui, hwnd, 405, cap_b2); }
-                    VirtualFree(cap_b2, 0, 32768);
-                }
-            } otherwise { Sleep(10); }
+            int64 gm_rc = call_ptr(fn_gm, msg, 0, 0, 0, 0, 0, 0, 0);
+            when gm_rc <= 0 { break; }
+            call_ptr(fn_tm, msg, 0, 0, 0, 0, 0, 0, 0);
+            call_ptr(fn_dm, msg, 0, 0, 0, 0, 0, 0, 0);
+            int64 cmd = gui_take_pending_command(gui);
+            when cmd == 408 {
+                _ide_save_src(gui, hwnd, src_p);
+                gui_set_item_text(gui, hwnd, 405, "Output: Save All complete");
+            }
+            when cmd == 403 {
+                gui_progress_set(gui, hwnd, 411, 40);
+                _ide_save_src(gui, hwnd, src_p);
+                int64 brc = _ide_exec("bin\\qyn_cli.exe build bin\\_ide_tmp.ydv -o bin\\_ide_tmp.exe");
+                gui_progress_set(gui, hwnd, 411, 100);
+                when brc == 0 { gui_set_item_text(gui, hwnd, 405, "Output: Build succeeded (rc=0)"); }
+                otherwise { gui_set_item_text(gui, hwnd, 405, "Output: Build failed"); }
+            }
+            when cmd == 404 {
+                int64 cap_p2 = to_i64("bin\\_ide_out.txt");
+                int64 cap_b2 = VirtualAlloc(0, 1024, 12288, 4);
+                int64 rrc = _ide_exec_capture("bin\\_ide_tmp.exe", cap_p2, cap_b2, 1024);
+                when rrc >= 0 { gui_set_item_cstr(gui, hwnd, 405, cap_b2); }
+                VirtualFree(cap_b2, 0, 32768);
+            }
         }
         VirtualFree(msg, 0, 32768);
     } otherwise {
