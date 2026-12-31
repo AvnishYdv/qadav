@@ -26,6 +26,7 @@ declare i64 @pe_get_byte(i64, i64)
 declare void @pe_set_byte(i64, i64, i64)
 declare i64 @pe_get_u64(i64, i64)
 declare void @pe_set_u64(i64, i64, i64)
+declare void @pe_set_u32(i64, i64, i64)
 
 // Context layout (512 bytes):
 //   +0   h_user32
@@ -726,18 +727,56 @@ process gui_comdlg_probe() -> int64 {
     yield 0;
 }
 
+// Write a 16-bit WORD (little-endian) at byte offset `off`
+process _gui_set_u16(int64 base, int64 off, int64 val) -> int64 {
+    pe_set_byte(base, off, val & 255);
+    pe_set_byte(base, off + 1, (val >> 8) & 255);
+    yield 0;
+}
+
+// Read a 16-bit WORD (little-endian) at byte offset `off`
+process _gui_get_u16(int64 base, int64 off) -> int64 {
+    yield (pe_get_byte(base, off) & 255) | ((pe_get_byte(base, off + 1) & 255) << 8);
+}
+
+// Win64 OPENFILENAMEA / OPENFILENAMEW layout (Windows SDK commdlg.h, sizeof = 152 bytes):
+//   +0   DWORD     lStructSize      (4B + 4B pad)
+//   +8   HWND      hwndOwner        (8B)
+//   +16  HINSTANCE hInstance        (8B)
+//   +24  LPCSTR/W  lpstrFilter      (8B)
+//   +32  LPSTR/W   lpstrCustomFilter(8B)
+//   +40  DWORD     nMaxCustFilter   (4B)
+//   +44  DWORD     nFilterIndex     (4B)
+//   +48  LPSTR/W   lpstrFile        (8B)
+//   +56  DWORD     nMaxFile         (4B + 4B pad)
+//   +64  LPSTR/W   lpstrFileTitle   (8B)
+//   +72  DWORD     nMaxFileTitle    (4B + 4B pad)
+//   +80  LPCSTR/W  lpstrInitialDir  (8B)
+//   +88  LPCSTR/W  lpstrTitle       (8B)
+//   +96  DWORD     Flags            (4B)
+//   +100 WORD      nFileOffset      (2B, output)
+//   +102 WORD      nFileExtension   (2B, output)
+//   +104 LPCSTR/W  lpstrDefExt      (8B)
+//   +112 LPARAM    lCustData        (8B)
+//   +120 LPOFNHOOK lpfnHook         (8B)
+//   +128 LPCSTR/W  lpTemplateName   (8B)
+//   +136 void*     pvReserved       (8B)
+//   +144 DWORD     dwReserved       (4B + 4B pad)
 process gui_open_file_dialog(int64 hwnd, text title, int64 out_path, int64 max_len) -> int64 {
     int64 hc = LoadLibraryA(to_i64("comdlg32.dll"));
     int64 fn_o = GetProcAddress(hc, to_i64("GetOpenFileNameA"));
-    when fn_o == 0 || out_path == 0 { yield 0; }
-    // OPENFILENAMEA (152 bytes on x64)
+    when fn_o == 0 || out_path == 0 || max_len < 2 { yield 0; }
     int64 ofn = VirtualAlloc(0, 160, 12288, 4);
-    pe_set_u64(ofn, 0, 152);           // lStructSize
-    pe_set_u64(ofn, 8, hwnd);          // hwndOwner
-    pe_set_u64(ofn, 48, out_path);     // lpstrFile
-    pe_set_u64(ofn, 56, max_len);      // nMaxFile
-    pe_set_u64(ofn, 88, to_i64(title));// lpstrTitle
-    pe_set_u64(ofn, 96, 524288 | 4096);// OFN_EXPLORER | OFN_FILEMUSTEXIST
+    when ofn == 0 { yield 0; }
+    pe_set_byte(out_path, 0, 0);
+    pe_set_u32(ofn, 0, 152);            // DWORD lStructSize
+    pe_set_u64(ofn, 8, hwnd);           // HWND  hwndOwner
+    pe_set_u64(ofn, 48, out_path);      // LPSTR lpstrFile
+    pe_set_u32(ofn, 56, max_len);       // DWORD nMaxFile
+    pe_set_u64(ofn, 88, to_i64(title)); // LPCSTR lpstrTitle
+    pe_set_u32(ofn, 96, 524288 | 4096); // DWORD Flags (OFN_EXPLORER | OFN_FILEMUSTEXIST)
+    _gui_set_u16(ofn, 100, 0);          // WORD nFileOffset
+    _gui_set_u16(ofn, 102, 0);          // WORD nFileExtension
     int64 ok = call_ptr(fn_o, ofn, 0, 0, 0, 0, 0, 0, 0);
     VirtualFree(ofn, 0, 32768);
     yield ok;
@@ -746,14 +785,18 @@ process gui_open_file_dialog(int64 hwnd, text title, int64 out_path, int64 max_l
 process gui_save_file_dialog(int64 hwnd, text title, int64 out_path, int64 max_len) -> int64 {
     int64 hc = LoadLibraryA(to_i64("comdlg32.dll"));
     int64 fn_s = GetProcAddress(hc, to_i64("GetSaveFileNameA"));
-    when fn_s == 0 || out_path == 0 { yield 0; }
+    when fn_s == 0 || out_path == 0 || max_len < 2 { yield 0; }
     int64 ofn = VirtualAlloc(0, 160, 12288, 4);
-    pe_set_u64(ofn, 0, 152);
-    pe_set_u64(ofn, 8, hwnd);
-    pe_set_u64(ofn, 48, out_path);
-    pe_set_u64(ofn, 56, max_len);
-    pe_set_u64(ofn, 88, to_i64(title));
-    pe_set_u64(ofn, 96, 524288 | 2);   // OFN_EXPLORER | OFN_OVERWRITEPROMPT
+    when ofn == 0 { yield 0; }
+    pe_set_byte(out_path, 0, 0);
+    pe_set_u32(ofn, 0, 152);            // DWORD lStructSize
+    pe_set_u64(ofn, 8, hwnd);           // HWND  hwndOwner
+    pe_set_u64(ofn, 48, out_path);      // LPSTR lpstrFile
+    pe_set_u32(ofn, 56, max_len);       // DWORD nMaxFile
+    pe_set_u64(ofn, 88, to_i64(title)); // LPCSTR lpstrTitle
+    pe_set_u32(ofn, 96, 524288 | 2);    // DWORD Flags (OFN_EXPLORER | OFN_OVERWRITEPROMPT)
+    _gui_set_u16(ofn, 100, 0);          // WORD nFileOffset
+    _gui_set_u16(ofn, 102, 0);          // WORD nFileExtension
     int64 ok = call_ptr(fn_s, ofn, 0, 0, 0, 0, 0, 0, 0);
     VirtualFree(ofn, 0, 32768);
     yield ok;
@@ -1022,12 +1065,17 @@ process gui_utf16_to_utf8(int64 src_u16, int64 dst_utf8, int64 max_bytes) -> int
         int64 cp = w0;
         si = si + 1;
         when w0 >= 55296 && w0 <= 56319 {
+            // High surrogate: must be followed by valid low surrogate (0xDC00..0xDFFF)
             int64 w1 = (pe_get_byte(src_u16, si * 2) & 255) | ((pe_get_byte(src_u16, si * 2 + 1) & 255) << 8);
             when w1 >= 56320 && w1 <= 57343 {
                 cp = 65536 + ((w0 - 55296) << 10) + (w1 - 56320);
                 si = si + 1;
             } otherwise {
-                cp = 65533;
+                cp = 65533; // U+FFFD for isolated high surrogate (never emit invalid UTF-8)
+            }
+        } otherwise {
+            when w0 >= 56320 && w0 <= 57343 {
+                cp = 65533; // U+FFFD for isolated low surrogate (never emit invalid UTF-8)
             }
         }
         when cp < 128 {
@@ -1060,25 +1108,53 @@ process gui_utf16_to_utf8(int64 src_u16, int64 dst_utf8, int64 max_bytes) -> int
     yield di;
 }
 
-// Native Unicode Open File Dialog (GetOpenFileNameW -> UTF-16LE path buffer)
-process gui_open_file_dialog_w(int64 hwnd, int64 title_u16, int64 out_path_u16, int64 max_units) -> int64 {
+// Extended Native Unicode Open File Dialog (GetOpenFileNameW -> UTF-16LE path buffer).
+// Properly uses exact Win64 field widths (pe_set_u32 for DWORD, _gui_set_u16 for WORD, pe_set_u64 for pointers).
+// Caller MUST allocate out_path_u16 with at least (max_units * 2) bytes.
+// out_cd_err_ptr (if != 0): receives CommDlgExtendedError() (0 on user cancel when return == 0, nonzero on API error).
+// out_offsets_ptr (if != 0): receives (+0: nFileOffset WORD, +8: nFileExtension WORD) on success.
+process gui_open_file_dialog_w_ex(int64 hwnd, int64 title_u16, int64 out_path_u16, int64 max_units, int64 out_cd_err_ptr, int64 out_offsets_ptr) -> int64 {
+    when out_cd_err_ptr != 0 { pe_set_u64(out_cd_err_ptr, 0, 0); }
+    when out_offsets_ptr != 0 { pe_set_u64(out_offsets_ptr, 0, 0); pe_set_u64(out_offsets_ptr, 8, 0); }
     int64 hc = LoadLibraryA(to_i64("comdlg32.dll"));
     int64 fn_ow = GetProcAddress(hc, to_i64("GetOpenFileNameW"));
-    when fn_ow == 0 || out_path_u16 == 0 || max_units < 2 { yield 0; }
-    // OPENFILENAMEW (152 bytes on x64)
+    int64 fn_err = GetProcAddress(hc, to_i64("CommDlgExtendedError"));
+    when fn_ow == 0 || out_path_u16 == 0 || max_units < 2 {
+        when out_cd_err_ptr != 0 { pe_set_u64(out_cd_err_ptr, 0, 0 - 1); }
+        yield 0;
+    }
     int64 ofn = VirtualAlloc(0, 160, 12288, 4);
-    when ofn == 0 { yield 0; }
-    pe_set_byte(out_path_u16, 0, 0);    // ensure initial NUL-terminated UTF-16 buffer
-    pe_set_byte(out_path_u16, 1, 0);
-    pe_set_u64(ofn, 0, 152);            // lStructSize
-    pe_set_u64(ofn, 8, hwnd);           // hwndOwner
-    pe_set_u64(ofn, 48, out_path_u16);  // lpstrFile (LPWSTR)
-    pe_set_u64(ofn, 56, max_units);     // nMaxFile (DWORD in UTF-16 code units!)
-    pe_set_u64(ofn, 88, title_u16);     // lpstrTitle (LPCWSTR)
-    pe_set_u64(ofn, 96, 524288 | 4096); // OFN_EXPLORER | OFN_FILEMUSTEXIST
+    when ofn == 0 {
+        when out_cd_err_ptr != 0 { pe_set_u64(out_cd_err_ptr, 0, 0 - 2); }
+        yield 0;
+    }
+    _gui_set_u16(out_path_u16, 0, 0);   // NUL-terminated UTF-16LE initial buffer
+    pe_set_u32(ofn, 0, 152);            // DWORD lStructSize (sizeof OPENFILENAMEW on Win64)
+    pe_set_u64(ofn, 8, hwnd);           // HWND  hwndOwner
+    pe_set_u64(ofn, 48, out_path_u16);  // LPWSTR lpstrFile
+    pe_set_u32(ofn, 56, max_units);     // DWORD nMaxFile (UTF-16 code units, NOT bytes)
+    pe_set_u64(ofn, 88, title_u16);     // LPCWSTR lpstrTitle
+    pe_set_u32(ofn, 96, 524288 | 4096); // DWORD Flags (OFN_EXPLORER | OFN_FILEMUSTEXIST)
+    _gui_set_u16(ofn, 100, 0);          // WORD  nFileOffset
+    _gui_set_u16(ofn, 102, 0);          // WORD  nFileExtension
     int64 ok = call_ptr(fn_ow, ofn, 0, 0, 0, 0, 0, 0, 0);
+    when ok == 0 {
+        int64 cde = 0;
+        when fn_err != 0 { cde = call_ptr(fn_err, 0, 0, 0, 0, 0, 0, 0, 0); }
+        when out_cd_err_ptr != 0 { pe_set_u64(out_cd_err_ptr, 0, cde); }
+    } otherwise {
+        when out_offsets_ptr != 0 {
+            pe_set_u64(out_offsets_ptr, 0, _gui_get_u16(ofn, 100));
+            pe_set_u64(out_offsets_ptr, 8, _gui_get_u16(ofn, 102));
+        }
+    }
     VirtualFree(ofn, 0, 32768);
     yield ok;
+}
+
+// Backward-compatible wrapper (returns 1 on selection, 0 on cancel/error)
+process gui_open_file_dialog_w(int64 hwnd, int64 title_u16, int64 out_path_u16, int64 max_units) -> int64 {
+    yield gui_open_file_dialog_w_ex(hwnd, title_u16, out_path_u16, max_units, 0, 0);
 }
 
 // Read any control's text as UTF-16LE via native GetWindowTextW (returns code units copied)

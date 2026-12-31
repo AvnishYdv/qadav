@@ -188,6 +188,53 @@ process main() -> int64 {
     // 8. Repeated open operations reflected in ListBox count (2 wide items added)
     int64 lcnt = gui_list_count(gui, hwnd, 302);
 
+    // 9. Exhaustive UTF converter edge cases (Phase 4)
+    // 9a. Truncated 3-byte UTF-8 at EOF (E0 A4) -> replaced with U+FFFD, bad=1
+    pe_set_byte(c_buf, 0, 224); pe_set_byte(c_buf, 1, 164);
+    int64 ec_trunc_u = gui_utf8_len_to_utf16(c_buf, 2, w_in, 32, bad_box);
+    int64 ec_trunc_bad = pe_get_u64(bad_box, 0);
+    int64 ec_trunc_w0 = (pe_get_byte(w_in, 0) & 255) | ((pe_get_byte(w_in, 1) & 255) << 8);
+
+    // 9b. Isolated continuation byte (0x80) -> U+FFFD, bad=1
+    pe_set_byte(c_buf, 0, 128);
+    int64 ec_cont_u = gui_utf8_len_to_utf16(c_buf, 1, w_in, 32, bad_box);
+    int64 ec_cont_bad = pe_get_u64(bad_box, 0);
+
+    // 9c. UTF-8 encoded surrogate U+D800 (ED A0 80) -> replaced, bad=3
+    pe_set_byte(c_buf, 0, 237); pe_set_byte(c_buf, 1, 160); pe_set_byte(c_buf, 2, 128);
+    gui_utf8_len_to_utf16(c_buf, 3, w_in, 32, bad_box);
+    int64 ec_sur_bad = pe_get_u64(bad_box, 0);
+
+    // 9d. Codepoint > U+10FFFF (F4 90 80 80) -> replaced, bad=4
+    pe_set_byte(c_buf, 0, 244); pe_set_byte(c_buf, 1, 144); pe_set_byte(c_buf, 2, 128); pe_set_byte(c_buf, 3, 128);
+    gui_utf8_len_to_utf16(c_buf, 4, w_in, 32, bad_box);
+    int64 ec_hi_bad = pe_get_u64(bad_box, 0);
+
+    // 9e. Isolated HIGH surrogate (0xD800), 'A' (0x0041), isolated LOW surrogate (0xDC00) -> U+FFFD 'A' U+FFFD (7 bytes, NEVER invalid UTF-8!)
+    pe_set_byte(w_in, 0, 0); pe_set_byte(w_in, 1, 216); // 0xD800 (isolated high)
+    pe_set_byte(w_in, 2, 65); pe_set_byte(w_in, 3, 0);  // 'A' (breaks pair!)
+    pe_set_byte(w_in, 4, 0); pe_set_byte(w_in, 5, 220); // 0xDC00 (isolated low)
+    pe_set_byte(w_in, 6, 0); pe_set_byte(w_in, 7, 0);   // NUL
+    int64 ec_iso_n = gui_utf16_to_utf8(w_in, rt_u8, 64);
+    int64 ec_iso_ok = 0;
+    when ec_iso_n == 7 && pe_get_byte(rt_u8, 0) == 239 && pe_get_byte(rt_u8, 1) == 191 && pe_get_byte(rt_u8, 2) == 189 &&
+         pe_get_byte(rt_u8, 3) == 65 &&
+         pe_get_byte(rt_u8, 4) == 239 && pe_get_byte(rt_u8, 5) == 191 && pe_get_byte(rt_u8, 6) == 189 {
+        ec_iso_ok = 1;
+    }
+
+    // 9f. Output buffer too small for a complete surrogate pair (max_units=2 => only 1 unit before NUL -> emits 0 units, no half-surrogate!)
+    pe_set_byte(c_buf, 0, 240); pe_set_byte(c_buf, 1, 159); pe_set_byte(c_buf, 2, 154); pe_set_byte(c_buf, 3, 128);
+    int64 ec_half_u = gui_utf8_len_to_utf16(c_buf, 4, w_in, 2, bad_box);
+
+    int64 ok_edges = 0;
+    when ec_trunc_u == 2 && ec_trunc_bad == 2 && ec_trunc_w0 == 65533 &&
+         ec_cont_u == 1 && ec_cont_bad == 1 &&
+         ec_sur_bad == 3 && ec_hi_bad == 4 &&
+         ec_iso_ok == 1 && ec_half_u == 0 {
+        ok_edges = 1;
+    }
+
     _tu_delete_w(p1_u16); _tu_delete_w(p2_u16); _tu_delete_w(p3_u16);
     VirtualFree(p1_u16, 0, 32768); VirtualFree(p2_u16, 0, 32768); VirtualFree(p3_u16, 0, 32768);
     VirtualFree(bad_box, 0, 32768); VirtualFree(rt_u8, 0, 32768);
@@ -199,8 +246,9 @@ process main() -> int64 {
     emit "FVU_HINDI_EMOJI ok="; emit ok_hindi_emoji; emit " u16="; emit g2; emit " hi="; emit hi_sur; emit " lo="; emit lo_sur; emit " rt="; emit rt_n; emit " bad="; emit bad2; emit "\n";
     emit "FVU_LONG ok="; emit ok_long; emit " bytes="; emit r3; emit " u16="; emit g3; emit "\n";
     emit "FVU_ERR miss="; emit r_miss; emit " inv="; emit r_inv; emit " badutf="; emit ok_badutf; emit " bound="; emit ok_bound; emit " lcnt="; emit lcnt; emit "\n";
+    emit "FVU_EDGES ok="; emit ok_edges; emit " trunc="; emit ec_trunc_bad; emit " cont="; emit ec_cont_bad; emit " sur="; emit ec_sur_bad; emit " hi="; emit ec_hi_bad; emit " iso="; emit ec_iso_ok; emit " half="; emit ec_half_u; emit "\n";
 
-    when ok1 != 1 || ok_hindi_emoji != 1 || ok_long != 1 || r_miss != (0 - 1) || r_inv != (0 - 1) || ok_badutf != 1 || ok_bound != 1 || lcnt != 2 {
+    when ok1 != 1 || ok_hindi_emoji != 1 || ok_long != 1 || r_miss != (0 - 1) || r_inv != (0 - 1) || ok_badutf != 1 || ok_bound != 1 || lcnt != 2 || ok_edges != 1 {
         yield 1;
     }
     emit "FVU_RC=0\n";

@@ -1,0 +1,115 @@
+// tests/test_open_dialog_e2e.ydv
+// REAL End-to-End Native Win32 GetOpenFileNameW Dialog Test Harness
+// Modes (passed via command line):
+//   --mode-select : Opens real GetOpenFileNameW ("Qadav E2E Open Select"), verifies returned Hindi
+//                   UTF-16 path + OPENFILENAMEW WORD outputs (nFileOffset, nFileExtension), reads via
+//                   CreateFileW, renders via SetWindowTextW, reads back via GetWindowTextW (Hindi + Emoji).
+//   --mode-cancel : Opens real GetOpenFileNameW ("Qadav E2E Open Cancel"), verifies ok==0 && cd_err==0.
+//   --mode-err    : Verifies invalid max_units=1 returns ok==0 && cd_err!=0 (distinct from cancel).
+
+import gui_win32;
+
+declare i64 @GetCommandLineA()
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @GetFileSize(i64, i64)
+declare i64 @CloseHandle(i64)
+
+process _dlg_has(int64 cmd, text flag) -> int64 {
+    int64 fp = to_i64(flag);
+    int64 fl = 0; cycle pe_get_byte(fp, fl) != 0 { fl = fl + 1; }
+    int64 cl = 0; cycle pe_get_byte(cmd, cl) != 0 { cl = cl + 1; }
+    when cl < fl { yield 0; }
+    int64 i = 0;
+    cycle i <= (cl - fl) {
+        int64 ok = 1; int64 j = 0;
+        cycle j < fl { when pe_get_byte(cmd, i + j) != pe_get_byte(fp, j) { ok = 0; break; } j = j + 1; }
+        when ok == 1 { yield 1; }
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process _e2e_dlg_proc(int64 hwnd, int64 msg, int64 wp, int64 lp) -> int64 {
+    int64 ctx = gui_ctx_from_hwnd(hwnd); when ctx == 0 { yield 0; }
+    yield gui_dispatch_msg(ctx, hwnd, msg, wp, lp);
+}
+
+process main() -> int64 {
+    int64 cmd = GetCommandLineA();
+    int64 mode_sel = _dlg_has(cmd, "--mode-select");
+    int64 mode_can = _dlg_has(cmd, "--mode-cancel");
+
+    int64 gui = gui_init();
+    gui_set_user_data(gui, gui);
+    int64 form = gui_form_new("Qadav E2E Host", 40, 40, 300, 160);
+    gui_add_multiline_edit(form, 305, 8, 8, 280, 120, "");
+    int64 hwnd = gui_create_form_cb_w(gui, form, fn_addr(_e2e_dlg_proc));
+
+    int64 path_u16 = VirtualAlloc(0, 4096, 12288, 4);
+    int64 title_u16 = VirtualAlloc(0, 256, 12288, 4);
+    int64 cde_box = VirtualAlloc(0, 16, 12288, 4);
+    int64 off_box = VirtualAlloc(0, 32, 12288, 4);
+    int64 cbuf = VirtualAlloc(0, 8192, 12288, 4);
+    int64 ubuf = VirtualAlloc(0, 16384, 12288, 4);
+    int64 rbuf = VirtualAlloc(0, 16384, 12288, 4);
+    int64 rt8 = VirtualAlloc(0, 16384, 12288, 4);
+    int64 bad_box = VirtualAlloc(0, 16, 12288, 4);
+
+    int64 rc = 0;
+    when mode_sel == 1 {
+        gui_utf8_to_utf16(to_i64("Qadav E2E Open Select"), title_u16, 120);
+        int64 ok = gui_open_file_dialog_w_ex(hwnd, title_u16, path_u16, 1024, cde_box, off_box);
+        int64 cde = pe_get_u64(cde_box, 0);
+        int64 foff = pe_get_u64(off_box, 0);
+        int64 fext = pe_get_u64(off_box, 8);
+        when ok != 1 || cde != 0 || foff <= 0 || fext <= foff {
+            emit "E2E_SEL_FAIL ok="; emit ok; emit " cde="; emit cde; emit " foff="; emit foff; emit " fext="; emit fext; emit "\n";
+            rc = 2;
+        } otherwise {
+            int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+            int64 fn_cw = GetProcAddress(hk, to_i64("CreateFileW"));
+            int64 h = call_ptr(fn_cw, path_u16, 2147483648, 1, 0, 3, 128, 0, 0);
+            when h == 0 || h == (0 - 1) {
+                emit "E2E_OPEN_FAIL\n"; rc = 3;
+            } otherwise {
+                int64 sz = GetFileSize(h, 0) & 4294967295;
+                int64 rd = VirtualAlloc(0, 16, 12288, 4);
+                ReadFile(h, cbuf, sz, rd, 0);
+                int64 got = pe_get_u64(rd, 0) & 4294967295;
+                CloseHandle(h); VirtualFree(rd, 0, 32768);
+                int64 units = gui_utf8_len_to_utf16(cbuf, got, ubuf, 8192, bad_box);
+                gui_set_item_text_w(gui, hwnd, 305, ubuf);
+                int64 gunits = gui_get_item_text_w(gui, hwnd, 305, rbuf, 8192);
+                int64 rt_n = gui_utf16_to_utf8(rbuf, rt8, 8192);
+                int64 hi_sur = (pe_get_byte(rbuf, 24) & 255) | ((pe_get_byte(rbuf, 25) & 255) << 8);
+                int64 lo_sur = (pe_get_byte(rbuf, 26) & 255) | ((pe_get_byte(rbuf, 27) & 255) << 8);
+                emit "E2E_SEL_OK foff="; emit foff; emit " fext="; emit fext;
+                emit " bytes="; emit got; emit " u16="; emit gunits;
+                emit " hi="; emit hi_sur; emit " lo="; emit lo_sur; emit " rt="; emit rt_n; emit "\n";
+                when gunits != 14 || hi_sur != 55357 || lo_sur != 56960 || rt_n != 36 { rc = 4; }
+            }
+        }
+    } otherwise {
+        when mode_can == 1 {
+            gui_utf8_to_utf16(to_i64("Qadav E2E Open Cancel"), title_u16, 120);
+            int64 ok = gui_open_file_dialog_w_ex(hwnd, title_u16, path_u16, 1024, cde_box, off_box);
+            int64 cde = pe_get_u64(cde_box, 0);
+            emit "E2E_CANCEL ok="; emit ok; emit " cde="; emit cde; emit "\n";
+            when ok != 0 || cde != 0 { rc = 5; }
+        } otherwise {
+            // Invalid buffer size (max_units=1) -> must distinguish error (cde != 0) from cancel (cde == 0)
+            gui_utf8_to_utf16(to_i64("Bad"), title_u16, 120);
+            int64 ok = gui_open_file_dialog_w_ex(hwnd, title_u16, path_u16, 1, cde_box, off_box);
+            int64 cde = pe_get_u64(cde_box, 0);
+            emit "E2E_ERR ok="; emit ok; emit " cde="; emit cde; emit "\n";
+            when ok != 0 || cde == 0 { rc = 6; }
+        }
+    }
+
+    VirtualFree(bad_box, 0, 32768); VirtualFree(rt8, 0, 32768); VirtualFree(rbuf, 0, 32768);
+    VirtualFree(ubuf, 0, 32768); VirtualFree(cbuf, 0, 32768);
+    VirtualFree(off_box, 0, 32768); VirtualFree(cde_box, 0, 32768);
+    VirtualFree(title_u16, 0, 32768); VirtualFree(path_u16, 0, 32768);
+    gui_destroy(gui, hwnd); gui_form_free(form); gui_close(gui);
+    yield rc;
+}

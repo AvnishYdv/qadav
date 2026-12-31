@@ -140,9 +140,19 @@ process main() -> int64 {
             call_ptr(fn_tm, msg, 0, 0, 0, 0, 0, 0, 0);
             call_ptr(fn_dm, msg, 0, 0, 0, 0, 0, 0, 0);
             when gui_take_pending_command(gui) == 303 {
-                when gui_open_file_dialog_w(hwnd, title_u16, path_u16, 1024) != 0 {
+                int64 cde_box = VirtualAlloc(0, 16, 12288, 4);
+                int64 off_box = VirtualAlloc(0, 32, 12288, 4);
+                int64 dlg_ok = gui_open_file_dialog_w_ex(hwnd, title_u16, path_u16, 1024, cde_box, off_box);
+                when dlg_ok != 0 {
                     _fv_open_and_show_w(gui, hwnd, path_u16, cbuf, 65536, u16_buf, 65536, bad_box);
+                } otherwise {
+                    int64 cde = pe_get_u64(cde_box, 0);
+                    when cde != 0 {
+                        gui_set_item_text(gui, hwnd, 301, "File Viewer - Open dialog error (CommDlgExtendedError != 0)");
+                    }
                 }
+                VirtualFree(off_box, 0, 32768);
+                VirtualFree(cde_box, 0, 32768);
             }
         }
         VirtualFree(msg, 0, 32768);
