@@ -1,0 +1,121 @@
+// tests/ide_bg_test_child.ydv
+// Deterministic child-process helper for ECO-03 IDE background-execution regression tests.
+// Modes (passed as CLI argument):
+//   incremental | stderr | large | large_stderr | slow | sleep10 | exit37 | quick
+
+declare i64 @GetCommandLineA()
+declare i64 @GetStdHandle(i64)
+declare i64 @WriteFile(i64, i64, i64, i64, i64)
+declare i64 @VirtualAlloc(i64, i64, i64, i64)
+declare i64 @VirtualFree(i64, i64, i64)
+declare i64 @Sleep(i64)
+declare i64 @pe_get_byte(i64, i64)
+declare void @pe_set_byte(i64, i64, i64)
+
+process _c_len(int64 p) -> int64 {
+    int64 i = 0;
+    cycle pe_get_byte(p, i) != 0 { i = i + 1; }
+    yield i;
+}
+
+process _c_has(int64 cmd, text needle) -> int64 {
+    int64 np = to_i64(needle);
+    int64 nl = _c_len(np);
+    int64 cl = _c_len(cmd);
+    when cl < nl { yield 0; }
+    int64 i = 0;
+    cycle i <= (cl - nl) {
+        int64 ok = 1; int64 j = 0;
+        cycle j < nl {
+            when pe_get_byte(cmd, i + j) != pe_get_byte(np, j) { ok = 0; break; }
+            j = j + 1;
+        }
+        when ok == 1 { yield 1; }
+        i = i + 1;
+    }
+    yield 0;
+}
+
+process _c_write_fd(int64 std_id, int64 ptr, int64 len) -> int64 {
+    int64 h = GetStdHandle(std_id);
+    int64 wr = VirtualAlloc(0, 16, 12288, 4);
+    int64 off = 0;
+    cycle off < len {
+        int64 chunk = len - off;
+        when chunk > 4096 { chunk = 4096; }
+        int64 ok = WriteFile(h, ptr + off, chunk, wr, 0);
+        when ok == 0 { break; }
+        off = off + chunk;
+    }
+    VirtualFree(wr, 0, 32768);
+    yield off;
+}
+
+process _c_write_str(int64 std_id, text s) -> int64 {
+    int64 p = to_i64(s);
+    yield _c_write_fd(std_id, p, _c_len(p));
+}
+
+process _c_write_pattern(int64 std_id, int64 total, int64 ch) -> int64 {
+    int64 buf = VirtualAlloc(0, 4096, 12288, 4);
+    int64 i = 0;
+    cycle i < 4096 {
+        int64 b = ch;
+        when (i - ((i / 64) * 64)) == 63 { b = 10; }
+        pe_set_byte(buf, i, b);
+        i = i + 1;
+    }
+    int64 rem = total;
+    cycle rem > 0 {
+        int64 n = rem;
+        when n > 4096 { n = 4096; }
+        _c_write_fd(std_id, buf, n);
+        rem = rem - n;
+    }
+    VirtualFree(buf, 0, 32768);
+    yield total;
+}
+
+process main() -> int64 {
+    int64 cmd = GetCommandLineA();
+    // Note: check longer tokens before substrings (e.g. large_stderr before stderr/large)
+    when _c_has(cmd, "large_stderr") != 0 {
+        _c_write_pattern(0 - 12, 100000, 69); // 100 KB 'E' lines to stderr
+        _c_write_pattern(0 - 11, 50000, 79);  // 50 KB 'O' lines to stdout
+        yield 0;
+    }
+    when _c_has(cmd, "incremental") != 0 {
+        _c_write_str(0 - 11, "CHUNK_1\n");
+        Sleep(180);
+        _c_write_str(0 - 11, "CHUNK_2\n");
+        Sleep(180);
+        _c_write_str(0 - 11, "CHUNK_3\n");
+        yield 0;
+    }
+    when _c_has(cmd, "stderr") != 0 {
+        _c_write_str(0 - 11, "STDOUT_PART\n");
+        _c_write_str(0 - 12, "STDERR_PART\n");
+        yield 0;
+    }
+    when _c_has(cmd, "large") != 0 {
+        _c_write_pattern(0 - 11, 200000, 65); // 200 KB 'A' lines (>1024B & >30KB EDIT default)
+        yield 0;
+    }
+    when _c_has(cmd, "slow") != 0 {
+        _c_write_str(0 - 11, "SLOW_START\n");
+        Sleep(800);
+        _c_write_str(0 - 11, "SLOW_END\n");
+        yield 0;
+    }
+    when _c_has(cmd, "sleep10") != 0 {
+        _c_write_str(0 - 11, "SLEEPING\n");
+        Sleep(10000);
+        yield 0;
+    }
+    when _c_has(cmd, "exit37") != 0 {
+        _c_write_str(0 - 11, "EXIT_37\n");
+        yield 37;
+    }
+    _c_write_str(0 - 11, "QUICK_OK\n");
+    yield 0;
+}

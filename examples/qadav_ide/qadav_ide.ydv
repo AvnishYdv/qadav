@@ -1,6 +1,14 @@
 // examples/qadav_ide/qadav_ide.ydv
-// QADAV NATIVE DESKTOP IDE v1.0 (Pure .ydv / USER32.dll — Zero Electron, Zero Web Server)
-// Features: Code Editor (EDIT), Build Button (qyn_cli.exe), Run Button, Output Console, Native Menu.
+// QADAV NATIVE DESKTOP IDE v1.2 (Pure .ydv / USER32.dll — Zero Electron, Zero Web Server)
+// Features:
+//   - Code Editor (EDIT), Project Explorer, Progress Bar, Native Menu, Drag-Drop
+//   - Non-blocking background child execution via CreateThread + dual anonymous pipes
+//     (separate stdout/stderr drained with PeekNamedPipe — zero deadlock)
+//   - Growable output buffers (8 KB doubling up to 16 MB safety guard — no 1 KB truncation)
+//   - Coalesced WM_IDE_OUTPUT (WM_APP+1) and WM_IDE_DONE (WM_APP+2) notifications
+//     integrated with blocking GetMessageA loop (distinguishes 0=WM_QUIT from -1=error)
+//   - Safe cancellation (Stop button 407), configurable timeout, busy-reject guard
+//   - Exact OS handle accounting (handles_opened == handles_closed) + clean shutdown join
 
 import gui_win32;
 
@@ -10,14 +18,127 @@ declare i64 @WriteFile(i64, i64, i64, i64, i64)
 declare i64 @ReadFile(i64, i64, i64, i64, i64)
 declare i64 @CloseHandle(i64)
 declare i64 @CreateProcessA(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)
+declare i64 @CreateThread(i64, i64, i64, i64, i64, i64)
 declare i64 @WaitForSingleObject(i64, i64)
 declare i64 @GetExitCodeProcess(i64, i64)
 declare i64 @TerminateProcess(i64, i64)
+declare i64 @atomic_add64(i64, i64)
+declare i64 @atomic_cas64(i64, i64, i64)
+declare i64 @cpu_pause()
+
+// IdeBgState layout (512 bytes, 8-byte aligned slots):
+//   +0   lock            (atomic spinlock: 0=free, 1=held)
+//   +8   running         (atomic: 0=idle, 1=active job until UI joins worker)
+//   +16  cancel_req      (atomic: 0=run, 1=cancel requested)
+//   +24  dirty           (atomic: 0=clean, 1=WM_IDE_OUTPUT in flight)
+//   +32  job_id          (monotonic 1, 2, ...)
+//   +40  job_kind        (1=Build, 2=Run, 3=Custom)
+//   +48  hwnd            (target dialog HWND)
+//   +56  ht_worker       (worker thread HANDLE)
+//   +64  timeout_ms      (default 15000)
+//   +72  exit_code       (actual child exit code, -1 on launch error)
+//   +80  timed_out       (0/1)
+//   +88  cancelled       (0/1)
+//   +96  launch_err      (Win32 GetLastError() on pipe/process failure)
+//   +104 busy_rejects    (concurrent Build/Run rejected count)
+//   +112 out_ptr         (growable raw stdout buffer)
+//   +120 out_len         (exact raw stdout byte count)
+//   +128 out_cap         (stdout capacity)
+//   +136 err_ptr         (growable raw stderr buffer)
+//   +144 err_len         (exact raw stderr byte count)
+//   +152 err_cap         (stderr capacity)
+//   +160 log_ptr         (growable combined UI stream buffer)
+//   +168 log_len         (combined stream byte count)
+//   +176 log_cap         (combined capacity)
+//   +184 trunc_guard     (1 if 16 MB safety guard hit)
+//   +192 cmd_ptr         (1024-byte mutable command-line copy)
+//   +200 fn_create_pipe
+//   +208 fn_set_hinfo
+//   +216 fn_peek_pipe
+//   +224 fn_get_lasterr
+//   +232 fn_post_msg
+//   +240 start_tick
+//   +248 end_tick
+//   +256 output_notifs   (WM_IDE_OUTPUT posted count)
+//   +264 output_handled  (WM_IDE_OUTPUT handled count)
+//   +272 done_handled    (WM_IDE_DONE handled count)
+//   +280 child_pid
+//   +288 handles_opened  (pipes + process + thread + worker)
+//   +296 handles_closed  (must match handles_opened after every job)
+//   +304 ui_msg_count    (messages pumped while job was running)
+//   +312 out_pipe_err    (last non-EOF PeekNamedPipe/ReadFile note)
+//   +320 msg_err_code    (GetMessageA -1 error count)
+//   +328 build_done_ok   (1 after successful build)
+//   +336 run_chain_flag  (unused reserved)
+//   +344 total_jobs_done (completed jobs count)
+//   +352 wm_quit_seen    (1 if GetMessageA returned 0)
+//   +360 worker_exited   (atomic: 1 when worker finished body before PostMessage)
+//   +368 snap_buf        (reusable 131072-byte UI CRLF snapshot buffer)
+//   +376 snap_cap        (131072)
+
+process _ide_cstr_len(int64 p) -> int64 {
+    when p == 0 { yield 0; }
+    int64 i = 0;
+    cycle pe_get_byte(p, i) != 0 { i = i + 1; }
+    yield i;
+}
+
+process _ide_copy_bytes(int64 dst, int64 dst_off, int64 src, int64 n) -> int64 {
+    int64 i = 0;
+    cycle i < n {
+        pe_set_byte(dst, dst_off + i, pe_get_byte(src, i));
+        i = i + 1;
+    }
+    yield dst_off + n;
+}
+
+process _ide_copy_cstr(int64 dst, int64 dst_off, text s, int64 max_total) -> int64 {
+    int64 p = to_i64(s);
+    int64 i = 0;
+    cycle pe_get_byte(p, i) != 0 && (dst_off + i) < (max_total - 1) {
+        pe_set_byte(dst, dst_off + i, pe_get_byte(p, i));
+        i = i + 1;
+    }
+    pe_set_byte(dst, dst_off + i, 0);
+    yield dst_off + i;
+}
+
+process _ide_cat_i64(int64 dst, int64 off, int64 v, int64 max_total) -> int64 {
+    when off >= (max_total - 24) { yield off; }
+    int64 x = v;
+    when x < 0 {
+        pe_set_byte(dst, off, 45);
+        off = off + 1;
+        x = 0 - x;
+    }
+    when x == 0 {
+        pe_set_byte(dst, off, 48);
+        off = off + 1;
+        pe_set_byte(dst, off, 0);
+        yield off;
+    }
+    int64 tmp = VirtualAlloc(0, 32, 12288, 4);
+    int64 k = 0;
+    cycle x > 0 {
+        int64 d = x - ((x / 10) * 10);
+        pe_set_byte(tmp, k, 48 + d);
+        k = k + 1;
+        x = x / 10;
+    }
+    cycle k > 0 {
+        k = k - 1;
+        pe_set_byte(dst, off, pe_get_byte(tmp, k));
+        off = off + 1;
+    }
+    pe_set_byte(dst, off, 0);
+    VirtualFree(tmp, 0, 32768);
+    yield off;
+}
 
 process _ide_has_flag(int64 cmd, text flag) -> int64 {
     int64 fp = to_i64(flag);
-    int64 fl = 0; cycle pe_get_byte(fp, fl) != 0 { fl = fl + 1; }
-    int64 cl = 0; cycle pe_get_byte(cmd, cl) != 0 { cl = cl + 1; }
+    int64 fl = _ide_cstr_len(fp);
+    int64 cl = _ide_cstr_len(cmd);
     when cl < fl { yield 0; }
     int64 i = 0;
     cycle i <= (cl - fl) {
@@ -29,101 +150,529 @@ process _ide_has_flag(int64 cmd, text flag) -> int64 {
     yield 0;
 }
 
-process _ide_exec(text cmdline) -> int64 {
-    int64 si = VirtualAlloc(0, 128, 12288, 4);
-    int64 pi = VirtualAlloc(0, 64, 12288, 4);
-    int64 cb = VirtualAlloc(0, 512, 12288, 4);
-    int64 cp = to_i64(cmdline); int64 i = 0;
-    cycle pe_get_byte(cp, i) != 0 { pe_set_byte(cb, i, pe_get_byte(cp, i)); i = i + 1; }
-    pe_set_u64(si, 0, 104);
-    int64 ok = CreateProcessA(0, cb, 0, 0, 0, 0, 0, 0, si, pi);
-    int64 rc = 0 - 1;
-    when ok != 0 {
-        int64 hp = pe_get_u64(pi, 0);
-        int64 ht = pe_get_u64(pi, 8);
-        // Responsive pump while child runs (timeout = 15000 ms, Stop via TerminateProcess)
-        int64 t0 = GetTickCount64();
-        int64 done = 0;
-        cycle done == 0 {
-            int64 wr = WaitForSingleObject(hp, 25);
-            when wr == 0 { done = 1; }
-            otherwise {
-                when (GetTickCount64() - t0) > 15000 {
-                    TerminateProcess(hp, 124);
-                    WaitForSingleObject(hp, 1000);
-                    done = 1;
-                }
-            }
-        }
-        int64 ec = VirtualAlloc(0, 16, 12288, 4);
-        GetExitCodeProcess(hp, ec);
-        rc = pe_get_u64(ec, 0) & 4294967295;
-        VirtualFree(ec, 0, 32768);
-        CloseHandle(ht); CloseHandle(hp);
+// Extract value after `key=` from GetCommandLineA(), honoring optional surrounding double quotes.
+process _ide_get_flag_val(int64 cmd, text key, int64 out_buf, int64 max_len) -> int64 {
+    pe_set_byte(out_buf, 0, 0);
+    int64 kp = to_i64(key);
+    int64 kl = _ide_cstr_len(kp);
+    int64 cl = _ide_cstr_len(cmd);
+    when cl < kl { yield 0; }
+    int64 i = 0;
+    int64 found = 0 - 1;
+    cycle i <= (cl - kl) {
+        int64 ok = 1; int64 j = 0;
+        cycle j < kl { when pe_get_byte(cmd, i + j) != pe_get_byte(kp, j) { ok = 0; break; } j = j + 1; }
+        when ok == 1 { found = i + kl; break; }
+        i = i + 1;
     }
-    VirtualFree(cb, 0, 32768); VirtualFree(pi, 0, 32768); VirtualFree(si, 0, 32768);
-    yield rc;
+    when found < 0 { yield 0; }
+    int64 p = found;
+    int64 quoted = 0;
+    when pe_get_byte(cmd, p) == 34 { quoted = 1; p = p + 1; }
+    int64 k = 0;
+    cycle pe_get_byte(cmd, p) != 0 && k < (max_len - 1) {
+        int64 ch = pe_get_byte(cmd, p);
+        when quoted == 1 {
+            when ch == 34 { break; }
+        } otherwise {
+            when ch == 32 || ch == 9 { break; }
+        }
+        pe_set_byte(out_buf, k, ch);
+        k = k + 1;
+        p = p + 1;
+    }
+    pe_set_byte(out_buf, k, 0);
+    yield k;
 }
 
-process _ide_exec_capture(text cmdline, int64 out_file_ptr, int64 out_buf, int64 max_bytes) -> int64 {
+process _ide_parse_i64(int64 p) -> int64 {
+    int64 i = 0;
+    int64 v = 0;
+    int64 any = 0;
+    cycle pe_get_byte(p, i) != 0 {
+        int64 ch = pe_get_byte(p, i);
+        when ch >= 48 && ch <= 57 {
+            v = (v * 10) + (ch - 48);
+            any = 1;
+        } otherwise {
+            break;
+        }
+        i = i + 1;
+    }
+    when any == 0 { yield 0 - 1; }
+    yield v;
+}
+
+process _ide_lock(int64 bg) -> int64 {
+    cycle atomic_cas64(bg, 0, 1) != 0 {
+        cpu_pause();
+    }
+    yield 1;
+}
+
+process _ide_unlock(int64 bg) -> int64 {
+    atomic_cas64(bg, 1, 0);
+    yield 0;
+}
+
+// Growable append for stdout (+112), stderr (+136), or combined log (+160).
+// Caller MUST hold _ide_lock(bg). Never truncates silently; enforces 16 MB safety guard.
+process _ide_buf_append_locked(int64 bg, int64 base_off, int64 src, int64 n) -> int64 {
+    when n <= 0 { yield 0; }
+    int64 ptr = pe_get_u64(bg, base_off);
+    int64 len = pe_get_u64(bg, base_off + 8);
+    int64 cap = pe_get_u64(bg, base_off + 16);
+    int64 max_cap = 16777216;
+    when len >= max_cap {
+        pe_set_u64(bg, 184, 1);
+        yield 0;
+    }
+    int64 take = n;
+    when (len + take + 1) > max_cap {
+        take = max_cap - len - 1;
+        pe_set_u64(bg, 184, 1);
+        when take <= 0 { yield 0; }
+    }
+    int64 need = len + take + 1;
+    when need > cap {
+        int64 ncap = cap;
+        when ncap < 8192 { ncap = 8192; }
+        cycle ncap < need {
+            ncap = ncap * 2;
+            when ncap > max_cap { ncap = max_cap; break; }
+        }
+        int64 np = VirtualAlloc(0, ncap, 12288, 4);
+        when np == 0 {
+            pe_set_u64(bg, 184, 1);
+            yield 0;
+        }
+        when ptr != 0 && len > 0 {
+            _ide_copy_bytes(np, 0, ptr, len);
+        }
+        when ptr != 0 {
+            VirtualFree(ptr, 0, 32768);
+        }
+        ptr = np;
+        cap = ncap;
+        pe_set_u64(bg, base_off, ptr);
+        pe_set_u64(bg, base_off + 16, cap);
+    }
+    _ide_copy_bytes(ptr, len, src, take);
+    len = len + take;
+    pe_set_byte(ptr, len, 0);
+    pe_set_u64(bg, base_off + 8, len);
+    yield take;
+}
+
+process _ide_buf_reset_locked(int64 bg, int64 base_off) -> int64 {
+    int64 ptr = pe_get_u64(bg, base_off);
+    int64 cap = pe_get_u64(bg, base_off + 16);
+    when ptr == 0 {
+        cap = 8192;
+        ptr = VirtualAlloc(0, cap, 12288, 4);
+        pe_set_u64(bg, base_off, ptr);
+        pe_set_u64(bg, base_off + 16, cap);
+    }
+    pe_set_u64(bg, base_off + 8, 0);
+    when ptr != 0 { pe_set_byte(ptr, 0, 0); }
+    yield 0;
+}
+
+process _ide_bg_init(int64 gui, int64 hwnd) -> int64 {
+    int64 bg = VirtualAlloc(0, 512, 12288, 4);
+    int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+    int64 hu = pe_get_u64(gui, 0);
+    pe_set_u64(bg, 48, hwnd);
+    pe_set_u64(bg, 64, 15000);
+    pe_set_u64(bg, 112, VirtualAlloc(0, 8192, 12288, 4));
+    pe_set_u64(bg, 120, 0);
+    pe_set_u64(bg, 128, 8192);
+    pe_set_u64(bg, 136, VirtualAlloc(0, 8192, 12288, 4));
+    pe_set_u64(bg, 144, 0);
+    pe_set_u64(bg, 152, 8192);
+    pe_set_u64(bg, 160, VirtualAlloc(0, 8192, 12288, 4));
+    pe_set_u64(bg, 168, 0);
+    pe_set_u64(bg, 176, 8192);
+    pe_set_u64(bg, 192, VirtualAlloc(0, 1024, 12288, 4));
+    pe_set_u64(bg, 200, GetProcAddress(hk, to_i64("CreatePipe")));
+    pe_set_u64(bg, 208, GetProcAddress(hk, to_i64("SetHandleInformation")));
+    pe_set_u64(bg, 216, GetProcAddress(hk, to_i64("PeekNamedPipe")));
+    pe_set_u64(bg, 224, GetProcAddress(hk, to_i64("GetLastError")));
+    pe_set_u64(bg, 232, GetProcAddress(hu, to_i64("PostMessageA")));
+    pe_set_u64(bg, 368, VirtualAlloc(0, 131072, 12288, 4));
+    pe_set_u64(bg, 376, 131072);
+    yield bg;
+}
+
+process _ide_bg_free(int64 bg) -> int64 {
+    when bg == 0 { yield 0; }
+    int64 p = pe_get_u64(bg, 112); when p != 0 { VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(bg, 136); when p != 0 { VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(bg, 160); when p != 0 { VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(bg, 192); when p != 0 { VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(bg, 368); when p != 0 { VirtualFree(p, 0, 32768); }
+    VirtualFree(bg, 0, 32768);
+    yield 0;
+}
+
+process _ide_post_output_coalesced(int64 bg, int64 job_id) -> int64 {
+    when atomic_cas64(bg + 24, 0, 1) == 0 {
+        int64 fn_pm = pe_get_u64(bg, 232);
+        int64 hwnd = pe_get_u64(bg, 48);
+        when fn_pm != 0 && hwnd != 0 {
+            atomic_add64(bg + 256, 1);
+            int64 ok = call_ptr(fn_pm, hwnd, 32769, job_id, 0, 0, 0, 0, 0);
+            when ok == 0 {
+                atomic_cas64(bg + 24, 1, 0);
+            }
+        }
+    }
+    yield 0;
+}
+
+process _ide_drain_pipe_chunk(int64 bg, int64 hpipe, int64 is_err, int64 tmp, int64 avail_box, int64 rd_box, int64 job_id) -> int64 {
+    int64 fn_pk = pe_get_u64(bg, 216);
+    pe_set_u64(avail_box, 0, 0);
+    int64 pk_ok = call_ptr(fn_pk, hpipe, 0, 0, 0, avail_box, 0, 0, 0);
+    when pk_ok == 0 {
+        // Broken pipe (EOF) or closed write end
+        yield 0 - 1;
+    }
+    int64 avail = pe_get_u64(avail_box, 0) & 4294967295;
+    when avail == 0 {
+        yield 0;
+    }
+    int64 total_read = 0;
+    int64 loops = 0;
+    cycle avail > 0 && loops < 16 {
+        int64 want = avail;
+        when want > 4096 { want = 4096; }
+        pe_set_u64(rd_box, 0, 0);
+        int64 rok = ReadFile(hpipe, tmp, want, rd_box, 0);
+        int64 got = pe_get_u64(rd_box, 0) & 4294967295;
+        when rok == 0 || got == 0 {
+            when total_read > 0 { yield total_read; }
+            yield 0 - 1;
+        }
+        _ide_lock(bg);
+        when is_err == 0 {
+            _ide_buf_append_locked(bg, 112, tmp, got);
+            _ide_buf_append_locked(bg, 160, tmp, got);
+        } otherwise {
+            _ide_buf_append_locked(bg, 136, tmp, got);
+            int64 tag_p = to_i64("[stderr] ");
+            _ide_buf_append_locked(bg, 160, tag_p, 9);
+            _ide_buf_append_locked(bg, 160, tmp, got);
+        }
+        _ide_unlock(bg);
+        total_read = total_read + got;
+        loops = loops + 1;
+        pe_set_u64(avail_box, 0, 0);
+        int64 pk2 = call_ptr(fn_pk, hpipe, 0, 0, 0, avail_box, 0, 0, 0);
+        when pk2 == 0 { break; }
+        avail = pe_get_u64(avail_box, 0) & 4294967295;
+    }
+    when total_read > 0 {
+        _ide_post_output_coalesced(bg, job_id);
+    }
+    yield total_read;
+}
+
+process _ide_bg_close_handle(int64 bg, int64 h) -> int64 {
+    when h != 0 && h != (0 - 1) {
+        CloseHandle(h);
+        atomic_add64(bg + 296, 1);
+    }
+    yield 0;
+}
+
+process _ide_bg_worker(int64 bg) -> int64 {
+    int64 job_id = pe_get_u64(bg, 32);
+    int64 timeout_ms = pe_get_u64(bg, 64);
+    int64 fn_cp = pe_get_u64(bg, 200);
+    int64 fn_shi = pe_get_u64(bg, 208);
+    int64 fn_gle = pe_get_u64(bg, 224);
+    int64 fn_pm = pe_get_u64(bg, 232);
+    int64 hwnd = pe_get_u64(bg, 48);
+    int64 cmd_buf = pe_get_u64(bg, 192);
+
+    int64 sa = VirtualAlloc(0, 32, 12288, 4);
     int64 si = VirtualAlloc(0, 128, 12288, 4);
     int64 pi = VirtualAlloc(0, 64, 12288, 4);
-    int64 sa = VirtualAlloc(0, 32, 12288, 4);
-    int64 cb = VirtualAlloc(0, 512, 12288, 4);
-    int64 cp = to_i64(cmdline); int64 i = 0;
-    cycle pe_get_byte(cp, i) != 0 { pe_set_byte(cb, i, pe_get_byte(cp, i)); i = i + 1; }
-    // Inheritable SECURITY_ATTRIBUTES for redirecting child stdout to out_file_ptr
-    pe_set_u64(sa, 0, 24);
+    int64 hpair_out = VirtualAlloc(0, 32, 12288, 4);
+    int64 hpair_err = VirtualAlloc(0, 32, 12288, 4);
+    int64 tmp = VirtualAlloc(0, 4096, 12288, 4);
+    int64 avail_box = VirtualAlloc(0, 16, 12288, 4);
+    int64 rd_box = VirtualAlloc(0, 16, 12288, 4);
+    int64 ec_box = VirtualAlloc(0, 16, 12288, 4);
+
+    pe_set_u32(sa, 0, 24);
     pe_set_u64(sa, 8, 0);
-    pe_set_u64(sa, 16, 1);
-    int64 hf = CreateFileA(out_file_ptr, 1073741824, 3, sa, 2, 128, 0);
-    pe_set_u64(si, 0, 104);
-    pe_set_u64(si, 60, 256); // STARTF_USESTDHANDLES
-    pe_set_u64(si, 88, hf);  // hStdOutput
-    pe_set_u64(si, 96, hf);  // hStdError
-    int64 ok = CreateProcessA(0, cb, 0, 0, 1, 0, 0, 0, si, pi);
-    int64 rc = 0 - 1;
-    when ok != 0 {
-        int64 hp = pe_get_u64(pi, 0);
-        int64 ht = pe_get_u64(pi, 8);
-        // Responsive pump while child runs (timeout = 15000 ms, Stop via TerminateProcess)
+    pe_set_u32(sa, 16, 1); // bInheritHandle = TRUE
+
+    int64 h_out_r = 0; int64 h_out_w = 0;
+    int64 h_err_r = 0; int64 h_err_w = 0;
+    int64 hp = 0; int64 ht = 0;
+    int64 final_rc = 0 - 1;
+    int64 launch_err = 0;
+
+    int64 ok_p1 = call_ptr(fn_cp, hpair_out, hpair_out + 8, sa, 0, 0, 0, 0, 0);
+    when ok_p1 != 0 {
+        h_out_r = pe_get_u64(hpair_out, 0);
+        h_out_w = pe_get_u64(hpair_out, 8);
+        atomic_add64(bg + 288, 2);
+        call_ptr(fn_shi, h_out_r, 1, 0, 0, 0, 0, 0, 0); // read end NOT inheritable
+    } otherwise {
+        launch_err = call_ptr(fn_gle, 0, 0, 0, 0, 0, 0, 0, 0) & 4294967295;
+    }
+
+    int64 ok_p2 = 0;
+    when ok_p1 != 0 {
+        ok_p2 = call_ptr(fn_cp, hpair_err, hpair_err + 8, sa, 0, 0, 0, 0, 0);
+        when ok_p2 != 0 {
+            h_err_r = pe_get_u64(hpair_err, 0);
+            h_err_w = pe_get_u64(hpair_err, 8);
+            atomic_add64(bg + 288, 2);
+            call_ptr(fn_shi, h_err_r, 1, 0, 0, 0, 0, 0, 0); // read end NOT inheritable
+        } otherwise {
+            launch_err = call_ptr(fn_gle, 0, 0, 0, 0, 0, 0, 0, 0) & 4294967295;
+        }
+    }
+
+    int64 proc_ok = 0;
+    when ok_p1 != 0 && ok_p2 != 0 {
+        pe_set_u32(si, 0, 104);   // sizeof(STARTUPINFOA)
+        pe_set_u32(si, 60, 256);  // STARTF_USESTDHANDLES
+        pe_set_u64(si, 80, 0);    // hStdInput
+        pe_set_u64(si, 88, h_out_w);
+        pe_set_u64(si, 96, h_err_w);
+        proc_ok = CreateProcessA(0, cmd_buf, 0, 0, 1, 0, 0, 0, si, pi);
+        when proc_ok != 0 {
+            hp = pe_get_u64(pi, 0);
+            ht = pe_get_u64(pi, 8);
+            int64 pid = pe_get_u64(pi, 16) & 4294967295;
+            atomic_add64(bg + 288, 2);
+            pe_set_u64(bg, 280, pid);
+        } otherwise {
+            launch_err = call_ptr(fn_gle, 0, 0, 0, 0, 0, 0, 0, 0) & 4294967295;
+        }
+    }
+
+    // CRITICAL: close write ends in parent immediately so EOF reaches PeekNamedPipe/ReadFile.
+    _ide_bg_close_handle(bg, h_out_w); h_out_w = 0;
+    _ide_bg_close_handle(bg, h_err_w); h_err_w = 0;
+
+    when proc_ok != 0 {
+        int64 out_open = 1;
+        int64 err_open = 1;
+        int64 proc_done = 0;
+        int64 terminated = 0;
+        int64 post_exit_tick = 0;
         int64 t0 = GetTickCount64();
-        int64 done = 0;
-        cycle done == 0 {
-            int64 wr = WaitForSingleObject(hp, 25);
-            when wr == 0 { done = 1; }
-            otherwise {
-                when (GetTickCount64() - t0) > 15000 {
-                    TerminateProcess(hp, 124);
-                    WaitForSingleObject(hp, 1000);
-                    done = 1;
+
+        cycle (out_open != 0) || (err_open != 0) || (proc_done == 0) {
+            int64 got_any = 0;
+            when out_open != 0 {
+                int64 n1 = _ide_drain_pipe_chunk(bg, h_out_r, 0, tmp, avail_box, rd_box, job_id);
+                when n1 < 0 { _ide_bg_close_handle(bg, h_out_r); h_out_r = 0; out_open = 0; }
+                otherwise { when n1 > 0 { got_any = 1; } }
+            }
+            when err_open != 0 {
+                int64 n2 = _ide_drain_pipe_chunk(bg, h_err_r, 1, tmp, avail_box, rd_box, job_id);
+                when n2 < 0 { _ide_bg_close_handle(bg, h_err_r); h_err_r = 0; err_open = 0; }
+                otherwise { when n2 > 0 { got_any = 1; } }
+            }
+
+            when proc_done == 0 {
+                int64 creq = atomic_add64(bg + 16, 0);
+                when creq != 0 && terminated == 0 {
+                    pe_set_u64(bg, 88, 1);
+                    TerminateProcess(hp, 130);
+                    terminated = 1;
+                } otherwise {
+                    when timeout_ms > 0 && (GetTickCount64() - t0) > timeout_ms && terminated == 0 {
+                        pe_set_u64(bg, 80, 1);
+                        TerminateProcess(hp, 124);
+                        terminated = 1;
+                    }
+                }
+                int64 wr0 = WaitForSingleObject(hp, 0);
+                when wr0 == 0 {
+                    proc_done = 1;
+                    post_exit_tick = GetTickCount64();
+                }
+            }
+
+            when got_any == 0 {
+                when proc_done == 0 {
+                    WaitForSingleObject(hp, 10);
+                } otherwise {
+                    // Bound post-exit drain in case a detached grandchild inherited pipe write handle
+                    when (GetTickCount64() - post_exit_tick) > 250 {
+                        when out_open != 0 { _ide_bg_close_handle(bg, h_out_r); h_out_r = 0; out_open = 0; }
+                        when err_open != 0 { _ide_bg_close_handle(bg, h_err_r); h_err_r = 0; err_open = 0; }
+                    } otherwise {
+                        Sleep(2);
+                    }
                 }
             }
         }
-        int64 ec = VirtualAlloc(0, 16, 12288, 4);
-        GetExitCodeProcess(hp, ec);
-        rc = pe_get_u64(ec, 0) & 4294967295;
-        VirtualFree(ec, 0, 32768);
-        CloseHandle(ht); CloseHandle(hp);
+
+        pe_set_u64(ec_box, 0, 0);
+        GetExitCodeProcess(hp, ec_box);
+        final_rc = pe_get_u64(ec_box, 0) & 4294967295;
+        _ide_bg_close_handle(bg, ht); ht = 0;
+        _ide_bg_close_handle(bg, hp); hp = 0;
     }
-    when hf != (0 - 1) { CloseHandle(hf); }
-    // Read captured stdout into out_buf
-    pe_set_byte(out_buf, 0, 0);
-    int64 hr = CreateFileA(out_file_ptr, 2147483648, 1, 0, 3, 128, 0);
-    when hr != (0 - 1) {
-        int64 rd = VirtualAlloc(0, 16, 12288, 4);
-        ReadFile(hr, out_buf, max_bytes - 1, rd, 0);
-        int64 got = pe_get_u64(rd, 0);
-        pe_set_byte(out_buf, got, 0);
-        CloseHandle(hr); VirtualFree(rd, 0, 32768);
+
+    // Always close read ends even on launch failure
+    _ide_bg_close_handle(bg, h_out_r);
+    _ide_bg_close_handle(bg, h_err_r);
+
+    pe_set_u64(bg, 72, final_rc);
+    pe_set_u64(bg, 96, launch_err);
+    pe_set_u64(bg, 248, GetTickCount64());
+    pe_set_u64(bg, 280, 0);
+    atomic_cas64(bg + 360, 0, 1);
+
+    VirtualFree(ec_box, 0, 32768);
+    VirtualFree(rd_box, 0, 32768);
+    VirtualFree(avail_box, 0, 32768);
+    VirtualFree(tmp, 0, 32768);
+    VirtualFree(hpair_err, 0, 32768);
+    VirtualFree(hpair_out, 0, 32768);
+    VirtualFree(pi, 0, 32768);
+    VirtualFree(si, 0, 32768);
+    VirtualFree(sa, 0, 32768);
+
+    when fn_pm != 0 && hwnd != 0 {
+        call_ptr(fn_pm, hwnd, 32770, job_id, final_rc, 0, 0, 0, 0);
     }
-    VirtualFree(cb, 0, 32768); VirtualFree(pi, 0, 32768); VirtualFree(sa, 0, 32768); VirtualFree(si, 0, 32768);
-    yield rc;
+    yield 0;
+}
+
+process _ide_bg_start(int64 bg, int64 kind, int64 cmd_cstr) -> int64 {
+    // Reject concurrent Build/Run atomically without touching active buffers
+    when atomic_cas64(bg + 8, 0, 1) != 0 {
+        atomic_add64(bg + 104, 1);
+        yield 0;
+    }
+    int64 job_id = pe_get_u64(bg, 32) + 1;
+    pe_set_u64(bg, 32, job_id);
+    pe_set_u64(bg, 40, kind);
+    pe_set_u64(bg, 16, 0);
+    pe_set_u64(bg, 24, 0);
+    pe_set_u64(bg, 72, 0 - 1);
+    pe_set_u64(bg, 80, 0);
+    pe_set_u64(bg, 88, 0);
+    pe_set_u64(bg, 96, 0);
+    pe_set_u64(bg, 184, 0);
+    pe_set_u64(bg, 240, GetTickCount64());
+    pe_set_u64(bg, 248, 0);
+    pe_set_u64(bg, 256, 0);
+    pe_set_u64(bg, 264, 0);
+    pe_set_u64(bg, 360, 0);
+
+    _ide_lock(bg);
+    _ide_buf_reset_locked(bg, 112);
+    _ide_buf_reset_locked(bg, 136);
+    _ide_buf_reset_locked(bg, 160);
+    _ide_unlock(bg);
+
+    int64 dst = pe_get_u64(bg, 192);
+    int64 n = _ide_cstr_len(cmd_cstr);
+    when n > 1020 { n = 1020; }
+    _ide_copy_bytes(dst, 0, cmd_cstr, n);
+    pe_set_byte(dst, n, 0);
+
+    int64 ht = CreateThread(0, 0, fn_addr(_ide_bg_worker), bg, 0, 0);
+    when ht == 0 {
+        pe_set_u64(bg, 96, 8);
+        atomic_cas64(bg + 8, 1, 0);
+        yield 0;
+    }
+    atomic_add64(bg + 288, 1);
+    pe_set_u64(bg, 56, ht);
+    yield job_id;
+}
+
+process _ide_bg_cancel(int64 bg) -> int64 {
+    when atomic_add64(bg + 8, 0) == 0 { yield 0; }
+    atomic_cas64(bg + 16, 0, 1);
+    yield 1;
+}
+
+process _ide_bg_join_done(int64 bg) -> int64 {
+    int64 ht = pe_get_u64(bg, 56);
+    when ht != 0 {
+        WaitForSingleObject(ht, 5000);
+        _ide_bg_close_handle(bg, ht);
+        pe_set_u64(bg, 56, 0);
+    }
+    pe_set_u64(bg, 344, pe_get_u64(bg, 344) + 1);
+    atomic_cas64(bg + 8, 1, 0);
+    yield 0;
+}
+
+process _ide_bg_shutdown(int64 bg) -> int64 {
+    when atomic_add64(bg + 8, 0) != 0 {
+        atomic_cas64(bg + 16, 0, 1);
+        int64 ht = pe_get_u64(bg, 56);
+        when ht != 0 {
+            WaitForSingleObject(ht, 5000);
+            _ide_bg_close_handle(bg, ht);
+            pe_set_u64(bg, 56, 0);
+        }
+        atomic_cas64(bg + 8, 1, 0);
+    }
+    yield 0;
+}
+
+// Render combined log buffer safely to control 405 with LF->CRLF normalization.
+// Full raw stdout/stderr/log remain untouched in bg growable buffers (no capture truncation).
+process _ide_render_output(int64 gui, int64 hwnd, int64 bg, int64 footer_opt) -> int64 {
+    int64 snap = pe_get_u64(bg, 368);
+    int64 snap_cap = pe_get_u64(bg, 376);
+    int64 tail_max = 60000;
+    int64 sp = 0;
+
+    _ide_lock(bg);
+    pe_set_u64(bg, 24, 0); // clear dirty under lock so no update is lost
+    int64 lp = pe_get_u64(bg, 160);
+    int64 ll = pe_get_u64(bg, 168);
+    int64 start = 0;
+    when ll > tail_max {
+        start = ll - tail_max;
+        sp = _ide_copy_cstr(snap, sp, "[... ", snap_cap);
+        sp = _ide_cat_i64(snap, sp, start, snap_cap);
+        sp = _ide_copy_cstr(snap, sp, " earlier bytes in full capture ...]\r\n", snap_cap);
+    }
+    int64 i = start;
+    cycle i < ll && sp < (snap_cap - 512) {
+        int64 b = pe_get_byte(lp, i);
+        when b == 10 {
+            when i == start || pe_get_byte(lp, i - 1) != 13 {
+                pe_set_byte(snap, sp, 13);
+                sp = sp + 1;
+            }
+        }
+        when b == 0 { b = 32; } // avoid early NUL termination in EDIT control
+        pe_set_byte(snap, sp, b);
+        sp = sp + 1;
+        i = i + 1;
+    }
+    _ide_unlock(bg);
+
+    when footer_opt != 0 {
+        sp = _ide_copy_bytes(snap, sp, footer_opt, _ide_cstr_len(footer_opt));
+    }
+    pe_set_byte(snap, sp, 0);
+    gui_set_item_cstr(gui, hwnd, 405, snap);
+    yield sp;
 }
 
 process _ide_emit_cstr(int64 p) -> int64 {
-    int64 i = 0;
-    cycle pe_get_byte(p, i) != 0 { i = i + 1; }
+    int64 i = _ide_cstr_len(p);
     when i > 0 {
         int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
         int64 fn_gsh = GetProcAddress(hk, to_i64("GetStdHandle"));
@@ -147,6 +696,52 @@ process _ide_save_src(int64 gui, int64 hwnd, int64 path_ptr) -> int64 {
     yield len;
 }
 
+process _ide_format_done_footer(int64 bg, int64 fbuf) -> int64 {
+    int64 fp = 0;
+    int64 rc = pe_get_u64(bg, 72);
+    int64 to = pe_get_u64(bg, 80);
+    int64 cx = pe_get_u64(bg, 88);
+    int64 le = pe_get_u64(bg, 96);
+    fp = _ide_copy_cstr(fbuf, fp, "\r\n[done rc=", 256);
+    fp = _ide_cat_i64(fbuf, fp, rc, 256);
+    when cx != 0 { fp = _ide_copy_cstr(fbuf, fp, " cancelled=1", 256); }
+    when to != 0 { fp = _ide_copy_cstr(fbuf, fp, " timed_out=1", 256); }
+    when le != 0 {
+        fp = _ide_copy_cstr(fbuf, fp, " launch_err=", 256);
+        fp = _ide_cat_i64(fbuf, fp, le, 256);
+    }
+    fp = _ide_copy_cstr(fbuf, fp, " out=", 256);
+    fp = _ide_cat_i64(fbuf, fp, pe_get_u64(bg, 120), 256);
+    fp = _ide_copy_cstr(fbuf, fp, " err=", 256);
+    fp = _ide_cat_i64(fbuf, fp, pe_get_u64(bg, 144), 256);
+    fp = _ide_copy_cstr(fbuf, fp, "]", 256);
+    yield fp;
+}
+
+process _ide_emit_bg_summary(int64 bg) -> int64 {
+    int64 ms = pe_get_u64(bg, 248) - pe_get_u64(bg, 240);
+    emit "IDE_BG_RESULT job="; emit pe_get_u64(bg, 32);
+    emit " rc="; emit pe_get_u64(bg, 72);
+    emit " out_bytes="; emit pe_get_u64(bg, 120);
+    emit " err_bytes="; emit pe_get_u64(bg, 144);
+    emit " trunc="; emit pe_get_u64(bg, 184);
+    emit " notifs="; emit pe_get_u64(bg, 256);
+    emit " out_handled="; emit pe_get_u64(bg, 264);
+    emit " done_handled="; emit pe_get_u64(bg, 272);
+    emit " cancelled="; emit pe_get_u64(bg, 88);
+    emit " timed_out="; emit pe_get_u64(bg, 80);
+    emit " launch_err="; emit pe_get_u64(bg, 96);
+    emit " busy_rejects="; emit pe_get_u64(bg, 104);
+    emit " h_open="; emit pe_get_u64(bg, 288);
+    emit " h_close="; emit pe_get_u64(bg, 296);
+    emit " ui_msgs="; emit pe_get_u64(bg, 304);
+    emit " msg_err="; emit pe_get_u64(bg, 320);
+    emit " ms="; emit ms;
+    emit " jobs_done="; emit pe_get_u64(bg, 344);
+    emit "\n";
+    yield 0;
+}
+
 process _ide_on_close(int64 hwnd, int64 id, int64 gui) -> int64 {
     gui_destroy(gui, hwnd);
     yield 1;
@@ -158,13 +753,63 @@ process _ide_dlg_proc(int64 hwnd, int64 msg, int64 wp, int64 lp) -> int64 {
     yield gui_dispatch_msg(ctx, hwnd, msg, wp, lp);
 }
 
+process _ide_pump_until_done(int64 gui, int64 hwnd, int64 bg, int64 fbuf) -> int64 {
+    int64 msg = VirtualAlloc(0, 64, 12288, 4);
+    int64 hu = pe_get_u64(gui, 0);
+    int64 fn_gm = GetProcAddress(hu, to_i64("GetMessageA"));
+    int64 fn_iw = pe_get_u64(gui, 88);
+    int64 fn_tm = pe_get_u64(gui, 56);
+    int64 fn_dm = pe_get_u64(gui, 64);
+    int64 done = 0;
+    cycle done == 0 && call_ptr(fn_iw, hwnd, 0, 0, 0, 0, 0, 0, 0) != 0 {
+        int64 gm_rc = call_ptr(fn_gm, msg, 0, 0, 0, 0, 0, 0, 0);
+        when gm_rc == 0 { pe_set_u64(bg, 352, 1); break; }
+        when gm_rc == (0 - 1) { pe_set_u64(bg, 320, pe_get_u64(bg, 320) + 1); break; }
+        int64 mid = pe_get_u64(msg, 8) & 4294967295;
+        when mid == 32769 {
+            pe_set_u64(bg, 264, pe_get_u64(bg, 264) + 1);
+            _ide_render_output(gui, hwnd, bg, 0);
+        } otherwise {
+            when mid == 32770 {
+                pe_set_u64(bg, 272, pe_get_u64(bg, 272) + 1);
+                _ide_bg_join_done(bg);
+                _ide_format_done_footer(bg, fbuf);
+                _ide_render_output(gui, hwnd, bg, fbuf);
+                done = 1;
+            } otherwise {
+                call_ptr(fn_tm, msg, 0, 0, 0, 0, 0, 0, 0);
+                call_ptr(fn_dm, msg, 0, 0, 0, 0, 0, 0, 0);
+                when gui_take_pending_command(gui) == 407 {
+                    _ide_bg_cancel(bg);
+                }
+            }
+        }
+    }
+    VirtualFree(msg, 0, 32768);
+    yield pe_get_u64(bg, 72);
+}
+
 process main() -> int64 {
-    int64 selftest = _ide_has_flag(GetCommandLineA(), "--self-test");
+    int64 cmdline = GetCommandLineA();
+    int64 selftest = _ide_has_flag(cmdline, "--self-test");
+    int64 auto_close = _ide_has_flag(cmdline, "--bg-auto-close");
+    int64 bg_cmd_buf = VirtualAlloc(0, 1024, 12288, 4);
+    int64 has_bg_cmd = _ide_get_flag_val(cmdline, "--bg-cmd=", bg_cmd_buf, 1024);
+    int64 to_buf = VirtualAlloc(0, 64, 12288, 4);
+    int64 has_to = _ide_get_flag_val(cmdline, "--bg-timeout-ms=", to_buf, 64);
+    int64 rep_buf = VirtualAlloc(0, 64, 12288, 4);
+    int64 has_rep = _ide_get_flag_val(cmdline, "--bg-repeat=", rep_buf, 64);
+    int64 repeat_target = 1;
+    when has_rep > 0 {
+        int64 rv = _ide_parse_i64(rep_buf);
+        when rv >= 1 { repeat_target = rv; }
+    }
+
     int64 gui = gui_init();
     gui_set_user_data(gui, gui);
     gui_on_click(gui, 406, fn_addr(_ide_on_close));
 
-    int64 form = gui_form_new("Qadav Desktop IDE v1.1 (Pure .ydv)", 60, 40, 460, 240);
+    int64 form = gui_form_new("Qadav Desktop IDE v1.2 (Pure .ydv)", 60, 40, 460, 240);
     gui_add_label(form, 401, 12, 8, 430, 14, "Qadav IDE - Project Explorer | Editor | Build & Run | Drag-Drop");
     gui_add_listbox(form, 410, 12, 26, 118, 120);
     gui_add_multiline_edit(form, 402, 136, 26, 310, 96, "process main() -> int64 { emit \"IDE_OK\"; yield 42; }");
@@ -178,11 +823,20 @@ process main() -> int64 {
 
     gui_init_common_controls();
     int64 hwnd = gui_create_form_cb(gui, form, fn_addr(_ide_dlg_proc));
+    // Lift Win32 EDIT default 30 KB display cap (EM_SETLIMITTEXT = 0x00C5 = 197, wParam = 0)
+    int64 fn_sm = pe_get_u64(gui, 144);
+    int64 fn_gdi = pe_get_u64(gui, 80);
+    int64 h_out_edit = call_ptr(fn_gdi, hwnd, 405, 0, 0, 0, 0, 0, 0);
+    when h_out_edit != 0 {
+        call_ptr(fn_sm, h_out_edit, 197, 0, 0, 0, 0, 0, 0);
+    }
+
     gui_enable_drop_files(hwnd, 1);
     int64 menu = gui_menu_new(gui);
     gui_menu_add_item(gui, menu, 408, "Save All");
     gui_menu_add_item(gui, menu, 403, "Build");
     gui_menu_add_item(gui, menu, 404, "Run");
+    gui_menu_add_item(gui, menu, 407, "Stop");
     gui_menu_add_item(gui, menu, 406, "Exit");
     gui_menu_attach(gui, hwnd, menu);
     gui_list_add(gui, hwnd, 410, "src/main.ydv");
@@ -191,11 +845,26 @@ process main() -> int64 {
     gui_list_add(gui, hwnd, 410, "src/ns_engine.ydv");
     gui_show(gui, hwnd);
 
+    int64 bg = _ide_bg_init(gui, hwnd);
+    when has_to > 0 {
+        int64 tv = _ide_parse_i64(to_buf);
+        when tv >= 50 { pe_set_u64(bg, 64, tv); }
+    }
+    int64 fbuf = VirtualAlloc(0, 256, 12288, 4);
     int64 src_p = to_i64("bin\\_ide_tmp.ydv");
     int64 rc = 0;
 
     when selftest == 0 {
-        // Blocking event-driven GetMessageA loop: 0ms wake-up latency, 0% idle CPU (replaces PeekMessageA+Sleep(10))
+        int64 repeat_left = repeat_target;
+        when has_bg_cmd > 0 {
+            gui_progress_set(gui, hwnd, 411, 30);
+            gui_set_item_text(gui, hwnd, 405, "Output: running...");
+            _ide_bg_start(bg, 3, bg_cmd_buf);
+            repeat_left = repeat_left - 1;
+        }
+
+        // Blocking event-driven GetMessageA loop: 0ms wake-up, 0% idle CPU.
+        // Distinguishes return value 0 (WM_QUIT) from -1 (error).
         int64 msg = VirtualAlloc(0, 64, 12288, 4);
         int64 hu = pe_get_u64(gui, 0);
         int64 fn_gm = GetProcAddress(hu, to_i64("GetMessageA"));
@@ -204,42 +873,104 @@ process main() -> int64 {
         int64 fn_dm = pe_get_u64(gui, 64);
         cycle call_ptr(fn_iw, hwnd, 0, 0, 0, 0, 0, 0, 0) != 0 {
             int64 gm_rc = call_ptr(fn_gm, msg, 0, 0, 0, 0, 0, 0, 0);
-            when gm_rc <= 0 { break; }
-            call_ptr(fn_tm, msg, 0, 0, 0, 0, 0, 0, 0);
-            call_ptr(fn_dm, msg, 0, 0, 0, 0, 0, 0, 0);
-            int64 cmd = gui_take_pending_command(gui);
-            when cmd == 408 {
-                _ide_save_src(gui, hwnd, src_p);
-                gui_set_item_text(gui, hwnd, 405, "Output: Save All complete");
+            when gm_rc == 0 {
+                // WM_QUIT received cleanly
+                pe_set_u64(bg, 352, 1);
+                break;
             }
-            when cmd == 403 {
-                gui_progress_set(gui, hwnd, 411, 40);
-                _ide_save_src(gui, hwnd, src_p);
-                int64 brc = _ide_exec("bin\\qyn_cli.exe build bin\\_ide_tmp.ydv -o bin\\_ide_tmp.exe");
-                gui_progress_set(gui, hwnd, 411, 100);
-                when brc == 0 { gui_set_item_text(gui, hwnd, 405, "Output: Build succeeded (rc=0)"); }
-                otherwise { gui_set_item_text(gui, hwnd, 405, "Output: Build failed"); }
+            when gm_rc == (0 - 1) {
+                // GetMessageA error (distinct from WM_QUIT)
+                pe_set_u64(bg, 320, pe_get_u64(bg, 320) + 1);
+                rc = 2;
+                break;
             }
-            when cmd == 404 {
-                int64 cap_p2 = to_i64("bin\\_ide_out.txt");
-                int64 cap_b2 = VirtualAlloc(0, 1024, 12288, 4);
-                int64 rrc = _ide_exec_capture("bin\\_ide_tmp.exe", cap_p2, cap_b2, 1024);
-                when rrc >= 0 { gui_set_item_cstr(gui, hwnd, 405, cap_b2); }
-                VirtualFree(cap_b2, 0, 32768);
+            int64 mid = pe_get_u64(msg, 8) & 4294967295;
+            when mid == 32769 {
+                // Coalesced WM_IDE_OUTPUT: stream incremental output into IDE output panel
+                pe_set_u64(bg, 264, pe_get_u64(bg, 264) + 1);
+                _ide_render_output(gui, hwnd, bg, 0);
+            } otherwise {
+                when mid == 32770 {
+                    // WM_IDE_DONE: join worker, close thread handle, show final output + exit code
+                    pe_set_u64(bg, 272, pe_get_u64(bg, 272) + 1);
+                    _ide_bg_join_done(bg);
+                    gui_progress_set(gui, hwnd, 411, 100);
+                    _ide_format_done_footer(bg, fbuf);
+                    _ide_render_output(gui, hwnd, bg, fbuf);
+                    when has_bg_cmd > 0 {
+                        _ide_emit_bg_summary(bg);
+                        when repeat_left > 0 {
+                            repeat_left = repeat_left - 1;
+                            gui_progress_set(gui, hwnd, 411, 30);
+                            _ide_bg_start(bg, 3, bg_cmd_buf);
+                        } otherwise {
+                            when auto_close != 0 {
+                                gui_destroy(gui, hwnd);
+                            }
+                        }
+                    }
+                } otherwise {
+                    when atomic_add64(bg + 8, 0) != 0 {
+                        pe_set_u64(bg, 304, pe_get_u64(bg, 304) + 1);
+                    }
+                    call_ptr(fn_tm, msg, 0, 0, 0, 0, 0, 0, 0);
+                    call_ptr(fn_dm, msg, 0, 0, 0, 0, 0, 0, 0);
+                    int64 cmd = gui_take_pending_command(gui);
+                    when cmd == 408 {
+                        _ide_save_src(gui, hwnd, src_p);
+                        gui_set_item_text(gui, hwnd, 405, "Output: Save All complete");
+                    }
+                    when cmd == 403 {
+                        when atomic_add64(bg + 8, 0) != 0 {
+                            atomic_add64(bg + 104, 1);
+                            gui_set_item_text(gui, hwnd, 405, "Output: busy (job running; click Stop first)");
+                        } otherwise {
+                            gui_progress_set(gui, hwnd, 411, 30);
+                            _ide_save_src(gui, hwnd, src_p);
+                            gui_set_item_text(gui, hwnd, 405, "Output: building...");
+                            _ide_bg_start(bg, 1, to_i64("bin\\qyn_cli.exe build bin\\_ide_tmp.ydv -o bin\\_ide_tmp.exe"));
+                        }
+                    }
+                    when cmd == 404 {
+                        when atomic_add64(bg + 8, 0) != 0 {
+                            atomic_add64(bg + 104, 1);
+                            gui_set_item_text(gui, hwnd, 405, "Output: busy (job running; click Stop first)");
+                        } otherwise {
+                            gui_progress_set(gui, hwnd, 411, 30);
+                            gui_set_item_text(gui, hwnd, 405, "Output: running...");
+                            _ide_bg_start(bg, 2, to_i64("bin\\_ide_tmp.exe"));
+                        }
+                    }
+                    when cmd == 407 {
+                        when _ide_bg_cancel(bg) != 0 {
+                            gui_set_item_text(gui, hwnd, 405, "Output: cancelling...");
+                        } otherwise {
+                            gui_set_item_text(gui, hwnd, 405, "Output: no active job");
+                        }
+                    }
+                }
             }
         }
         VirtualFree(msg, 0, 32768);
-    } otherwise {
-        int64 bld_p = to_i64("bin\\_ide_out_build.txt");
-        int64 run_p = to_i64("bin\\_ide_out_run.txt");
-        int64 cap_buf = VirtualAlloc(0, 65536, 12288, 4);
-        int64 slen = _ide_save_src(gui, hwnd, src_p);
-        int64 brc = _ide_exec_capture("bin\\qyn_cli.exe build bin\\_ide_tmp.ydv -o bin\\_ide_tmp.exe", bld_p, cap_buf, 65536);
-        int64 rrc = 0 - 1;
-        when brc == 0 {
-            rrc = _ide_exec_capture("bin\\_ide_tmp.exe", run_p, cap_buf, 65536);
-            gui_set_item_cstr(gui, hwnd, 405, cap_buf);
+        when has_bg_cmd > 0 && rc == 0 {
+            int64 h_ok = (pe_get_u64(bg, 288) == pe_get_u64(bg, 296)) && (pe_get_u64(bg, 288) > 0);
+            when h_ok == 0 { rc = 3; }
         }
+    } otherwise {
+        // Automated self-test drives REAL background pipe worker + GetMessageA loop
+        int64 slen = _ide_save_src(gui, hwnd, src_p);
+        int64 j1 = _ide_bg_start(bg, 1, to_i64("bin\\qyn_cli.exe build bin\\_ide_tmp.ydv -o bin\\_ide_tmp.exe"));
+        int64 brc = _ide_pump_until_done(gui, hwnd, bg, fbuf);
+        int64 rrc = 0 - 1;
+        int64 cap_out_len = 0;
+        when brc == 0 {
+            _ide_bg_start(bg, 2, to_i64("bin\\_ide_tmp.exe"));
+            rrc = _ide_pump_until_done(gui, hwnd, bg, fbuf);
+            cap_out_len = pe_get_u64(bg, 120);
+        }
+        int64 h_open = pe_get_u64(bg, 288);
+        int64 h_close = pe_get_u64(bg, 296);
+        int64 msg_err = pe_get_u64(bg, 320);
         int64 shown = VirtualAlloc(0, 4096, 12288, 4);
         int64 sh_len = gui_get_item_text(gui, hwnd, 405, shown, 4000);
         gui_progress_set(gui, hwnd, 411, 100);
@@ -248,13 +979,22 @@ process main() -> int64 {
         gui_click_button(gui, hwnd, 406);
         int64 aa = gui_is_window(gui, hwnd);
         emit "IDE_SELFTEST saved_bytes="; emit slen; emit " explorer_files="; emit pe_cnt;
-        emit " build_rc="; emit brc; emit " run_rc="; emit rrc; emit " captured_len="; emit sh_len; emit " captured=\"";
-        _ide_emit_cstr(shown);
+        emit " build_rc="; emit brc; emit " run_rc="; emit rrc; emit " captured_len="; emit cap_out_len;
+        emit " h_open="; emit h_open; emit " h_close="; emit h_close; emit " msg_err="; emit msg_err;
+        emit " captured=\"";
+        _ide_emit_cstr(pe_get_u64(bg, 112));
         emit "\" alive_before="; emit ab; emit " alive_after="; emit aa; emit "\n";
-        VirtualFree(shown, 0, 32768); VirtualFree(cap_buf, 0, 32768);
-        when slen > 0 && pe_cnt == 4 && brc == 0 && rrc == 42 && sh_len > 0 && ab != 0 && aa == 0 { rc = 0; } otherwise { rc = 1; }
+        VirtualFree(shown, 0, 32768);
+        when slen > 0 && pe_cnt == 4 && j1 > 0 && brc == 0 && rrc == 42 && cap_out_len > 0 && sh_len > 0 && h_open == h_close && h_open > 0 && msg_err == 0 && ab != 0 && aa == 0 { rc = 0; } otherwise { rc = 1; }
     }
 
+    // Always cancel & join any active worker before freeing IdeBgState!
+    _ide_bg_shutdown(bg);
+    VirtualFree(fbuf, 0, 32768);
+    VirtualFree(rep_buf, 0, 32768);
+    VirtualFree(to_buf, 0, 32768);
+    VirtualFree(bg_cmd_buf, 0, 32768);
+    _ide_bg_free(bg);
     gui_form_free(form);
     gui_close(gui);
     yield rc;
