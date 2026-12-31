@@ -301,6 +301,16 @@ process _ide_bg_init(int64 gui, int64 hwnd) -> int64 {
     pe_set_u64(bg, 232, GetProcAddress(hu, to_i64("PostMessageA")));
     pe_set_u64(bg, 368, VirtualAlloc(0, 131072, 12288, 4));
     pe_set_u64(bg, 376, 131072);
+    pe_set_u64(bg, 384, VirtualAlloc(0, 512, 12288, 4));   // cwd_ptr
+    int64 qabs = VirtualAlloc(0, 512, 12288, 4);
+    int64 fn_gfp = GetProcAddress(hk, to_i64("GetFullPathNameA"));
+    int64 fp_len = 0;
+    when fn_gfp != 0 {
+        fp_len = call_ptr(fn_gfp, to_i64("bin\\qpk.exe"), 500, qabs, 0, 0, 0, 0, 0);
+    }
+    when fp_len <= 0 { _ide_copy_cstr(qabs, 0, "bin\\qpk.exe", 512); }
+    pe_set_u64(bg, 392, qabs);                             // qpk_exe_abs
+    pe_set_u64(bg, 400, VirtualAlloc(0, 256, 12288, 4));   // qpk_status_buf
     yield bg;
 }
 
@@ -311,6 +321,9 @@ process _ide_bg_free(int64 bg) -> int64 {
     p = pe_get_u64(bg, 160); when p != 0 { VirtualFree(p, 0, 32768); }
     p = pe_get_u64(bg, 192); when p != 0 { VirtualFree(p, 0, 32768); }
     p = pe_get_u64(bg, 368); when p != 0 { VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(bg, 384); when p != 0 { VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(bg, 392); when p != 0 { VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(bg, 400); when p != 0 { VirtualFree(p, 0, 32768); }
     VirtualFree(bg, 0, 32768);
     yield 0;
 }
@@ -446,7 +459,9 @@ process _ide_bg_worker(int64 bg) -> int64 {
         pe_set_u64(si, 80, 0);    // hStdInput
         pe_set_u64(si, 88, h_out_w);
         pe_set_u64(si, 96, h_err_w);
-        proc_ok = CreateProcessA(0, cmd_buf, 0, 0, 1, 0, 0, 0, si, pi);
+        int64 cwd_arg = pe_get_u64(bg, 384);
+        when cwd_arg != 0 && pe_get_byte(cwd_arg, 0) == 0 { cwd_arg = 0; }
+        proc_ok = CreateProcessA(0, cmd_buf, 0, 0, 1, 0, 0, cwd_arg, si, pi);
         when proc_ok != 0 {
             hp = pe_get_u64(pi, 0);
             ht = pe_get_u64(pi, 8);
@@ -551,9 +566,10 @@ process _ide_bg_worker(int64 bg) -> int64 {
     yield 0;
 }
 
-process _ide_bg_start(int64 bg, int64 kind, int64 cmd_cstr) -> int64 {
-    // Reject concurrent Build/Run atomically without touching active buffers
-    when atomic_cas64(bg + 8, 0, 1) != 0 {
+process _ide_bg_start_cwd(int64 bg, int64 kind, int64 cmd_cstr, int64 cwd_opt) -> int64 {
+    // Reject concurrent Build/Run/QPK/Debug atomically without touching active buffers
+    int64 dbg_p = pe_get_u64(bg, 416);
+    when (dbg_p != 0 && atomic_add64(dbg_p + 8, 0) != 0) || atomic_cas64(bg + 8, 0, 1) != 0 {
         atomic_add64(bg + 104, 1);
         yield 0;
     }
@@ -579,6 +595,18 @@ process _ide_bg_start(int64 bg, int64 kind, int64 cmd_cstr) -> int64 {
     _ide_buf_reset_locked(bg, 160);
     _ide_unlock(bg);
 
+    int64 cwd_dst = pe_get_u64(bg, 384);
+    when cwd_dst != 0 {
+        when cwd_opt != 0 && pe_get_byte(cwd_opt, 0) != 0 {
+            int64 cl = _ide_cstr_len(cwd_opt);
+            when cl > 508 { cl = 508; }
+            _ide_copy_bytes(cwd_dst, 0, cwd_opt, cl);
+            pe_set_byte(cwd_dst, cl, 0);
+        } otherwise {
+            pe_set_byte(cwd_dst, 0, 0);
+        }
+    }
+
     int64 dst = pe_get_u64(bg, 192);
     int64 n = _ide_cstr_len(cmd_cstr);
     when n > 1020 { n = 1020; }
@@ -594,6 +622,121 @@ process _ide_bg_start(int64 bg, int64 kind, int64 cmd_cstr) -> int64 {
     atomic_add64(bg + 288, 1);
     pe_set_u64(bg, 56, ht);
     yield job_id;
+}
+
+process _ide_bg_start(int64 bg, int64 kind, int64 cmd_cstr) -> int64 {
+    yield _ide_bg_start_cwd(bg, kind, cmd_cstr, 0);
+}
+
+// ============================================================================
+// ECO-03 QPK UI Panel Helpers (reuses IdeBgState — zero duplicate worker logic)
+// Exposes ONLY real commands supported by tools/qpk_cli.ydv:
+//   info | tree | registry list | registry search <q> | add <pkg> <ver>
+//   remove <pkg> | install | update | verify | init [name]
+// ============================================================================
+
+process _ide_qpk_is_safe_name(int64 p) -> int64 {
+    int64 i = 0;
+    cycle pe_get_byte(p, i) != 0 {
+        int64 c = pe_get_byte(p, i);
+        int64 ok = 0;
+        when (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 || c == 45 { ok = 1; }
+        when ok == 0 { yield 0; }
+        i = i + 1;
+        when i > 64 { yield 0; }
+    }
+    when i == 0 { yield 0; }
+    yield 1;
+}
+
+process _ide_qpk_is_safe_token(int64 p) -> int64 {
+    int64 i = 0;
+    cycle pe_get_byte(p, i) != 0 {
+        int64 c = pe_get_byte(p, i);
+        int64 ok = 0;
+        when (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 95 || c == 45 || c == 46 || c == 94 || c == 126 || c == 60 || c == 61 || c == 62 || c == 42 { ok = 1; }
+        when ok == 0 { yield 0; }
+        i = i + 1;
+        when i > 64 { yield 0; }
+    }
+    when i == 0 { yield 0; }
+    yield 1;
+}
+
+process _ide_qpk_set_status(int64 gui, int64 hwnd, int64 bg, text state_txt, int64 rc_opt, int64 has_rc) -> int64 {
+    int64 sb = pe_get_u64(bg, 400);
+    int64 p = _ide_copy_cstr(sb, 0, "QPK: ", 256);
+    p = _ide_copy_cstr(sb, p, state_txt, 256);
+    when has_rc != 0 {
+        p = _ide_copy_cstr(sb, p, " (rc=", 256);
+        p = _ide_cat_i64(sb, p, rc_opt, 256);
+        p = _ide_copy_cstr(sb, p, ")", 256);
+    }
+    gui_set_item_cstr(gui, hwnd, 444, sb);
+    yield p;
+}
+
+process _ide_qpk_run(int64 gui, int64 hwnd, int64 bg, int64 cmd_id, text sub_args, int64 arg1_opt, int64 arg2_opt, int64 need_name1, int64 need_tok2) -> int64 {
+    when need_name1 != 0 {
+        when arg1_opt == 0 || _ide_qpk_is_safe_name(arg1_opt) == 0 {
+            gui_set_item_text(gui, hwnd, 405, "[QPK] ERROR: invalid or missing package name (allowed: A-Z a-z 0-9 _ -)");
+            _ide_qpk_set_status(gui, hwnd, bg, "invalid pkg name", 4, 1);
+            yield 0;
+        }
+    }
+    when need_tok2 != 0 {
+        when arg2_opt == 0 || _ide_qpk_is_safe_token(arg2_opt) == 0 {
+            gui_set_item_text(gui, hwnd, 405, "[QPK] ERROR: invalid or missing version/query token");
+            _ide_qpk_set_status(gui, hwnd, bg, "invalid constraint/query", 4, 1);
+            yield 0;
+        }
+    }
+    int64 cwd_b = VirtualAlloc(0, 512, 12288, 4);
+    gui_get_item_text(gui, hwnd, 430, cwd_b, 500);
+    int64 cmd_b = VirtualAlloc(0, 1024, 12288, 4);
+    int64 qexe = pe_get_u64(bg, 392);
+    int64 cp = _ide_copy_cstr(cmd_b, 0, "\"", 1024);
+    cp = _ide_copy_bytes(cmd_b, cp, qexe, _ide_cstr_len(qexe));
+    cp = _ide_copy_cstr(cmd_b, cp, "\" ", 1024);
+    cp = _ide_copy_cstr(cmd_b, cp, sub_args, 1024);
+    when arg1_opt != 0 && pe_get_byte(arg1_opt, 0) != 0 {
+        cp = _ide_copy_cstr(cmd_b, cp, " ", 1024);
+        cp = _ide_copy_bytes(cmd_b, cp, arg1_opt, _ide_cstr_len(arg1_opt));
+    }
+    when arg2_opt != 0 && pe_get_byte(arg2_opt, 0) != 0 {
+        cp = _ide_copy_cstr(cmd_b, cp, " ", 1024);
+        cp = _ide_copy_bytes(cmd_b, cp, arg2_opt, _ide_cstr_len(arg2_opt));
+    }
+    pe_set_byte(cmd_b, cp, 0);
+
+    pe_set_u64(bg, 408, cmd_id);
+    int64 jid = _ide_bg_start_cwd(bg, 4, cmd_b, cwd_b);
+    VirtualFree(cmd_b, 0, 32768);
+    VirtualFree(cwd_b, 0, 32768);
+    when jid == 0 {
+        gui_set_item_text(gui, hwnd, 405, "QPK: busy (job/debug running; click Stop first)");
+        _ide_qpk_set_status(gui, hwnd, bg, "busy", 0, 0);
+        yield 0;
+    }
+    gui_progress_set(gui, hwnd, 411, 30);
+    _ide_qpk_set_status(gui, hwnd, bg, "running...", 0, 0);
+    yield jid;
+}
+
+process _ide_emit_qpk_summary(int64 bg) -> int64 {
+    emit "IDE_QPK_RESULT cmd="; emit pe_get_u64(bg, 408);
+    emit " rc="; emit pe_get_u64(bg, 72);
+    emit " out_bytes="; emit pe_get_u64(bg, 120);
+    emit " err_bytes="; emit pe_get_u64(bg, 144);
+    emit " cancelled="; emit pe_get_u64(bg, 88);
+    emit " timed_out="; emit pe_get_u64(bg, 80);
+    emit " launch_err="; emit pe_get_u64(bg, 96);
+    emit " busy_rejects="; emit pe_get_u64(bg, 104);
+    emit " h_open="; emit pe_get_u64(bg, 288);
+    emit " h_close="; emit pe_get_u64(bg, 296);
+    emit " jobs_done="; emit pe_get_u64(bg, 344);
+    emit "\n";
+    yield 0;
 }
 
 process _ide_bg_cancel(int64 bg) -> int64 {
@@ -692,6 +835,7 @@ process _ide_dbg_init(int64 gui, int64 hwnd) -> int64 {
     pe_set_u64(dbg, 856, VirtualAlloc(0, 512, 12288, 4));
     pe_set_u64(dbg, 920, VirtualAlloc(0, 64, 12288, 4));
     pe_set_u64(dbg, 928, 0 - 1);
+    pe_set_u64(dbg, 944, 20000); // compile_timeout_ms for Debug(415) compile-first flow
     yield dbg;
 }
 
@@ -1108,6 +1252,7 @@ process _ide_dbg_worker(int64 dbg) -> int64 {
     int64 hwnd = pe_get_u64(dbg, 40);
 
     // Optional --debug compile step runs inside worker thread (never blocks UI thread!)
+    // Honors cancel_req (dbg+16) and compile_timeout_ms (dbg+944).
     when pe_get_u64(dbg, 848) != 0 {
         int64 msg0 = to_i64("[IDE] Compiling with --debug (generating .qdbg v2 symbols)...\n");
         _ide_lock(dbg); _ide_dbg_buf_append_locked(dbg, msg0, _ide_cstr_len(msg0)); _ide_unlock(dbg);
@@ -1120,10 +1265,33 @@ process _ide_dbg_worker(int64 dbg) -> int64 {
         pe_set_u32(csi, 0, 104);
         int64 cok = CreateProcessA(0, ccmd, 0, 0, 0, 0, 0, 0, csi, cpi);
         int64 crc = 0 - 1;
+        int64 c_to = pe_get_u64(dbg, 944);
+        when c_to <= 0 { c_to = 20000; }
         when cok != 0 {
             int64 chp = pe_get_u64(cpi, 0);
             int64 cht = pe_get_u64(cpi, 8);
-            WaitForSingleObject(chp, 20000);
+            int64 ct0 = GetTickCount64();
+            int64 cdone = 0;
+            int64 poll_ms = 50;
+            when c_to < poll_ms { poll_ms = c_to; }
+            when poll_ms < 1 { poll_ms = 1; }
+            cycle cdone == 0 {
+                when WaitForSingleObject(chp, poll_ms) == 0 { cdone = 1; }
+                otherwise {
+                    when atomic_add64(dbg + 16, 0) != 0 {
+                        pe_set_u64(dbg, 88, 1);
+                        TerminateProcess(chp, 130);
+                        WaitForSingleObject(chp, 1000);
+                        cdone = 1;
+                    } otherwise {
+                        when (GetTickCount64() - ct0) >= c_to {
+                            TerminateProcess(chp, 124);
+                            WaitForSingleObject(chp, 1000);
+                            cdone = 1;
+                        }
+                    }
+                }
+            }
             int64 cec = VirtualAlloc(0, 16, 12288, 4);
             GetExitCodeProcess(chp, cec);
             crc = pe_get_u64(cec, 0) & 4294967295;
@@ -1133,12 +1301,24 @@ process _ide_dbg_worker(int64 dbg) -> int64 {
         VirtualFree(ccmd, 0, 32768); VirtualFree(cpi, 0, 32768); VirtualFree(csi, 0, 32768);
         when crc != 0 {
             int64 cfmsg = to_i64("[IDE] ERROR: --debug compilation failed\n");
+            when crc == 124 { cfmsg = to_i64("[IDE] ERROR: --debug compilation timed out\n"); }
+            when crc == 130 { cfmsg = to_i64("[IDE] ERROR: --debug compilation cancelled\n"); }
             _ide_lock(dbg); _ide_dbg_buf_append_locked(dbg, cfmsg, _ide_cstr_len(cfmsg)); _ide_unlock(dbg);
             pe_set_u64(dbg, 80, crc);
             pe_set_u64(dbg, 96, 1);
             when fn_pm != 0 && hwnd != 0 { call_ptr(fn_pm, hwnd, 32772, sid, crc, 0, 0, 0, 0); }
             yield 0;
         }
+        int64 hqd = CreateFileA(to_i64("bin\\_ide_tmp.exe.qdbg"), 2147483648, 1, 0, 3, 128, 0);
+        when hqd == (0 - 1) || hqd == 0 {
+            int64 mq = to_i64("[IDE] ERROR: missing bin\\_ide_tmp.exe.qdbg after --debug compile\n");
+            _ide_lock(dbg); _ide_dbg_buf_append_locked(dbg, mq, _ide_cstr_len(mq)); _ide_unlock(dbg);
+            pe_set_u64(dbg, 80, 2);
+            pe_set_u64(dbg, 96, 2);
+            when fn_pm != 0 && hwnd != 0 { call_ptr(fn_pm, hwnd, 32772, sid, 2, 0, 0, 0, 0); }
+            yield 0;
+        }
+        CloseHandle(hqd);
     }
 
     int64 sa = VirtualAlloc(0, 32, 12288, 4);
@@ -1602,13 +1782,19 @@ process main() -> int64 {
         int64 drv = _ide_parse_i64(dbg_rep_buf);
         when drv >= 1 { dbg_repeat_target = drv; }
     }
+    int64 qpk_dir_buf = VirtualAlloc(0, 512, 12288, 4);
+    int64 has_qpk_dir = _ide_get_flag_val(cmdline, "--qpk-dir=", qpk_dir_buf, 512);
+    int64 qpk_emit = _ide_has_flag(cmdline, "--qpk-emit-summary");
+    int64 dbg_cto_buf = VirtualAlloc(0, 64, 12288, 4);
+    int64 has_dbg_cto = _ide_get_flag_val(cmdline, "--dbg-compile-timeout-ms=", dbg_cto_buf, 64);
+    int64 dbg_emit = _ide_has_flag(cmdline, "--dbg-emit-summary");
 
     int64 gui = gui_init();
     gui_set_user_data(gui, gui);
     gui_on_click(gui, 406, fn_addr(_ide_on_close));
 
-    int64 form = gui_form_new("Qadav Desktop IDE v1.2 (Pure .ydv)", 60, 40, 460, 286);
-    gui_add_label(form, 401, 12, 8, 430, 14, "Qadav IDE - Project Explorer | Editor | Build, Run & Debug");
+    int64 form = gui_form_new("Qadav Desktop IDE v1.2 (Pure .ydv)", 60, 40, 460, 344);
+    gui_add_label(form, 401, 12, 8, 430, 14, "Qadav IDE - Explorer | Editor | Build, Run, Debug & QPK");
     gui_add_listbox(form, 410, 12, 26, 118, 120);
     gui_add_multiline_edit(form, 402, 136, 26, 310, 96, "process main() -> int64 { emit \"IDE_OK\"; yield 42; }");
     gui_add_button(form, 408, 136, 128, 60, 20, "Save All");
@@ -1626,8 +1812,23 @@ process main() -> int64 {
     gui_add_button(form, 414, 352, 152, 42, 18, "+BP");
     gui_add_button(form, 421, 398, 152, 48, 18, "ClrBP");
     gui_add_label(form, 412, 12, 174, 434, 14, "Dbg: idle | loc=- | bps=0");
-    gui_add_progressbar(form, 411, 12, 192, 434, 10);
-    gui_add_multiline_edit(form, 405, 12, 206, 434, 70, "Output: ready");
+    gui_add_textbox(form, 430, 12, 192, 144, 18, ".");
+    gui_add_textbox(form, 431, 160, 192, 88, 18, "");
+    gui_add_textbox(form, 432, 252, 192, 68, 18, "*");
+    gui_add_button(form, 433, 324, 192, 38, 18, "Info");
+    gui_add_button(form, 434, 366, 192, 38, 18, "Tree");
+    gui_add_button(form, 435, 408, 192, 38, 18, "List");
+    gui_add_button(form, 436, 12, 213, 50, 18, "Search");
+    gui_add_button(form, 437, 66, 213, 42, 18, "Add");
+    gui_add_button(form, 438, 112, 213, 42, 18, "Rem");
+    gui_add_button(form, 439, 158, 213, 52, 18, "Install");
+    gui_add_button(form, 440, 214, 213, 52, 18, "Update");
+    gui_add_button(form, 441, 270, 213, 48, 18, "Verify");
+    gui_add_button(form, 442, 322, 213, 38, 18, "Init");
+    gui_add_button(form, 443, 364, 213, 40, 18, "Refr");
+    gui_add_label(form, 444, 12, 234, 434, 14, "QPK: idle | last=-");
+    gui_add_progressbar(form, 411, 12, 252, 434, 10);
+    gui_add_multiline_edit(form, 405, 12, 266, 434, 70, "Output: ready");
 
     gui_init_common_controls();
     int64 hwnd = gui_create_form_cb(gui, form, fn_addr(_ide_dlg_proc));
@@ -1650,6 +1851,11 @@ process main() -> int64 {
     gui_menu_add_item(gui, menu, 418, "Step Out");
     gui_menu_add_item(gui, menu, 419, "Continue");
     gui_menu_add_item(gui, menu, 420, "Inspect Regs");
+    gui_menu_add_item(gui, menu, 433, "QPK Info");
+    gui_menu_add_item(gui, menu, 434, "QPK Tree");
+    gui_menu_add_item(gui, menu, 435, "QPK Registry List");
+    gui_menu_add_item(gui, menu, 439, "QPK Install");
+    gui_menu_add_item(gui, menu, 441, "QPK Verify");
     gui_menu_add_item(gui, menu, 407, "Stop");
     gui_menu_add_item(gui, menu, 406, "Exit");
     gui_menu_attach(gui, hwnd, menu);
@@ -1661,6 +1867,12 @@ process main() -> int64 {
 
     int64 bg = _ide_bg_init(gui, hwnd);
     int64 dbg = _ide_dbg_init(gui, hwnd);
+    pe_set_u64(bg, 416, dbg); // link bg -> dbg for mutual exclusion
+    when has_qpk_dir > 0 { gui_set_item_cstr(gui, hwnd, 430, qpk_dir_buf); }
+    when has_dbg_cto > 0 {
+        int64 ctv = _ide_parse_i64(dbg_cto_buf);
+        when ctv >= 1 { pe_set_u64(dbg, 944, ctv); }
+    }
     when has_dbg_bps > 0 {
         _ide_dbg_load_bps_csv(dbg, dbg_bps_buf);
         _ide_dbg_update_status(gui, hwnd, dbg);
@@ -1725,6 +1937,18 @@ process main() -> int64 {
                     gui_progress_set(gui, hwnd, 411, 100);
                     _ide_format_done_footer(bg, fbuf);
                     _ide_render_output(gui, hwnd, bg, fbuf);
+                    when pe_get_u64(bg, 40) == 4 {
+                        when pe_get_u64(bg, 88) != 0 {
+                            _ide_qpk_set_status(gui, hwnd, bg, "cancelled", pe_get_u64(bg, 72), 1);
+                        } otherwise {
+                            when pe_get_u64(bg, 72) == 0 {
+                                _ide_qpk_set_status(gui, hwnd, bg, "ok", 0, 1);
+                            } otherwise {
+                                _ide_qpk_set_status(gui, hwnd, bg, "failed", pe_get_u64(bg, 72), 1);
+                            }
+                        }
+                        when qpk_emit != 0 { _ide_emit_qpk_summary(bg); }
+                    }
                     when has_bg_cmd > 0 {
                         _ide_emit_bg_summary(bg);
                         when repeat_left > 0 {
@@ -1750,9 +1974,9 @@ process main() -> int64 {
                             _ide_dbg_join_done(dbg);
                             gui_progress_set(gui, hwnd, 411, 100);
                             _ide_dbg_update_status(gui, hwnd, dbg);
-                            when has_dbg_target > 0 {
+                            when has_dbg_target > 0 || dbg_emit != 0 {
                                 _ide_emit_dbg_summary(dbg);
-                                when dbg_repeat_left > 0 {
+                                when dbg_repeat_left > 0 && has_dbg_target > 0 {
                                     dbg_repeat_left = dbg_repeat_left - 1;
                                     gui_progress_set(gui, hwnd, 411, 30);
                                     _ide_dbg_start(bg, dbg, dbg_target_buf, 0);
@@ -1866,6 +2090,55 @@ process main() -> int64 {
                                 _ide_dbg_clear_all_bps(dbg);
                                 _ide_dbg_update_status(gui, hwnd, dbg);
                             }
+                            when cmd == 433 || cmd == 443 {
+                                _ide_qpk_run(gui, hwnd, bg, cmd, "info", 0, 0, 0, 0);
+                            }
+                            when cmd == 434 {
+                                _ide_qpk_run(gui, hwnd, bg, cmd, "tree", 0, 0, 0, 0);
+                            }
+                            when cmd == 435 {
+                                _ide_qpk_run(gui, hwnd, bg, cmd, "registry list", 0, 0, 0, 0);
+                            }
+                            when cmd == 436 {
+                                int64 qb = VirtualAlloc(0, 128, 12288, 4);
+                                gui_get_item_text(gui, hwnd, 432, qb, 100);
+                                when _ide_qpk_is_safe_token(qb) == 0 {
+                                    gui_set_item_text(gui, hwnd, 405, "[QPK] ERROR: invalid or missing search query");
+                                    _ide_qpk_set_status(gui, hwnd, bg, "invalid query", 4, 1);
+                                } otherwise {
+                                    _ide_qpk_run(gui, hwnd, bg, cmd, "registry search", qb, 0, 0, 0);
+                                }
+                                VirtualFree(qb, 0, 32768);
+                            }
+                            when cmd == 437 {
+                                int64 pb = VirtualAlloc(0, 128, 12288, 4);
+                                int64 vb = VirtualAlloc(0, 128, 12288, 4);
+                                gui_get_item_text(gui, hwnd, 431, pb, 100);
+                                gui_get_item_text(gui, hwnd, 432, vb, 100);
+                                _ide_qpk_run(gui, hwnd, bg, cmd, "add", pb, vb, 1, 1);
+                                VirtualFree(vb, 0, 32768); VirtualFree(pb, 0, 32768);
+                            }
+                            when cmd == 438 {
+                                int64 rb = VirtualAlloc(0, 128, 12288, 4);
+                                gui_get_item_text(gui, hwnd, 431, rb, 100);
+                                _ide_qpk_run(gui, hwnd, bg, cmd, "remove", rb, 0, 1, 0);
+                                VirtualFree(rb, 0, 32768);
+                            }
+                            when cmd == 439 {
+                                _ide_qpk_run(gui, hwnd, bg, cmd, "install", 0, 0, 0, 0);
+                            }
+                            when cmd == 440 {
+                                _ide_qpk_run(gui, hwnd, bg, cmd, "update", 0, 0, 0, 0);
+                            }
+                            when cmd == 441 {
+                                _ide_qpk_run(gui, hwnd, bg, cmd, "verify", 0, 0, 0, 0);
+                            }
+                            when cmd == 442 {
+                                int64 ib = VirtualAlloc(0, 128, 12288, 4);
+                                gui_get_item_text(gui, hwnd, 431, ib, 100);
+                                _ide_qpk_run(gui, hwnd, bg, cmd, "init", ib, 0, 1, 0);
+                                VirtualFree(ib, 0, 32768);
+                            }
                         }
                     }
                 }
@@ -1916,6 +2189,8 @@ process main() -> int64 {
     _ide_dbg_shutdown(dbg);
     _ide_bg_shutdown(bg);
     VirtualFree(fbuf, 0, 32768);
+    VirtualFree(dbg_cto_buf, 0, 32768);
+    VirtualFree(qpk_dir_buf, 0, 32768);
     VirtualFree(dbg_rep_buf, 0, 32768);
     VirtualFree(dbg_bps_buf, 0, 32768);
     VirtualFree(dbg_target_buf, 0, 32768);
