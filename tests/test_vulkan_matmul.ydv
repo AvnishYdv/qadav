@@ -1,14 +1,16 @@
 // tests/test_vulkan_matmul.ydv
-// Priority 5: Real Vulkan 1.3 SPIR-V 1.5 IEEE-754 Float32 Matmul & QNMF-v8 Forward Projection Parity
-// Executes C[M,N] = A[M,K] * B[K,N] on host GPU (Intel HD Graphics 520) and checks element-by-element
-// numerical parity against CPU reference. Preserves existing vector parity tests.
-// NOTE: Matrix multiplication & linear forward projection execute on GPU; full QNMF backprop training
-// kernels are NOT yet implemented on GPU.
+// Priority 3: Vulkan 1.3 SPIR-V 1.5 IEEE-754 Float32 Storage-Buffer Matmul & QNMF W_Q Parity Suite
+// Verifies:
+//  - VK_BUFFER_USAGE_STORAGE_BUFFER_BIT = 32 (NOT 128)
+//  - Zero/negative/null/oversized dimension guards (never fakes GPU success)
+//  - Boundary size (1x1x1), non-square odd sizes (3x5x7, 17x13x9 multi-workgroup),
+//    general matmul (8x12x8), and real QNMF-v8 W_Q forward projection (8x12x12)
+//  - Reports exact VK_LAYER_KHRONOS_validation enabled status (0 or 1) and last VkResult
+// NOTE: Scope is matrix multiplication and QNMF W_Q forward projection ONLY (no GPU backprop/training).
 
 import vulkan_gpu;
 import qnmf_v8;
 
-// Exact IEEE-754 float64 -> float32 bit-pattern conversion (normal/zero numbers)
 process _f64_to_f32_bits(float64 val) -> int64 {
     int64 tmp = VirtualAlloc(0, 16, 12288, 4);
     int64 bh = VirtualAlloc(0, 32, 12288, 4);
@@ -16,8 +18,7 @@ process _f64_to_f32_bits(float64 val) -> int64 {
     array<float64> box = bh;
     box[0] = val;
     int64 bits = pe_get_u64(tmp, 0);
-    VirtualFree(bh, 0, 32768);
-    VirtualFree(tmp, 0, 32768);
+    VirtualFree(bh, 0, 32768); VirtualFree(tmp, 0, 32768);
     int64 sign = (bits >> 63) & 1;
     int64 exp64 = (bits >> 52) & 2047;
     int64 frac64 = bits & 4503599627370495;
@@ -29,7 +30,6 @@ process _f64_to_f32_bits(float64 val) -> int64 {
     yield (sign << 31) | (exp32 << 23) | frac32;
 }
 
-// Exact IEEE-754 float32 bit-pattern -> float64 conversion
 process _f32_bits_to_f64(int64 b32) -> float64 {
     int64 u = b32 & 4294967295;
     int64 sign = (u >> 31) & 1;
@@ -44,15 +44,12 @@ process _f32_bits_to_f64(int64 b32) -> float64 {
     pe_set_u64(bh, 0, tmp); pe_set_u64(bh, 8, 1); pe_set_u64(bh, 16, 1);
     array<float64> box = bh;
     float64 out = box[0];
-    VirtualFree(bh, 0, 32768);
-    VirtualFree(tmp, 0, 32768);
+    VirtualFree(bh, 0, 32768); VirtualFree(tmp, 0, 32768);
     yield out;
 }
 
-process _run_case(int64 m, int64 k, int64 n, array<float64> a_arr, array<float64> b_arr, int64 label_ptr) -> int64 {
-    int64 mk = m * k;
-    int64 kn = k * n;
-    int64 mn = m * n;
+process _run_case(int64 m, int64 k, int64 n, array<float64> a_arr, array<float64> b_arr) -> int64 {
+    int64 mk = m * k; int64 kn = k * n; int64 mn = m * n;
     int64 total = mk + kn + mn;
     int64 gbuf = VirtualAlloc(0, total * 4 + 64, 12288, 4);
     int64 i = 0;
@@ -65,13 +62,17 @@ process _run_case(int64 m, int64 k, int64 n, array<float64> a_arr, array<float64
     int64 name_buf = VirtualAlloc(0, 256, 12288, 4);
     int64 info_buf = VirtualAlloc(0, 64, 12288, 4);
     int64 ok = qadav_vulkan_matmul_f32_dispatch(gbuf, m, k, n, name_buf, info_buf);
-    when ok != 1 {
-        emit "VKM_FALLBACK_CPU=1\n";
+    int64 usage = pe_get_u64(info_buf, 48);
+    int64 vlayer = pe_get_u64(info_buf, 32);
+    int64 vrc = pe_get_u64(info_buf, 40);
+    int64 wg = pe_get_u64(info_buf, 8);
+    int64 spvw = pe_get_u64(info_buf, 24);
+    when ok != 1 || usage != 32 || vrc != 0 {
+        emit "VKM_FAIL ok="; emit ok; emit " usage="; emit usage; emit " vrc="; emit vrc; emit "\n";
         VirtualFree(gbuf, 0, 32768); VirtualFree(name_buf, 0, 32768); VirtualFree(info_buf, 0, 32768);
         yield 2;
     }
 
-    // Compare GPU output element-by-element against CPU reference
     float64 max_err = 0.0;
     int64 r = 0;
     cycle r < m {
@@ -79,10 +80,7 @@ process _run_case(int64 m, int64 k, int64 n, array<float64> a_arr, array<float64
         cycle c < n {
             float64 acc = 0.0;
             int64 kk = 0;
-            cycle kk < k {
-                acc = acc + a_arr[r * k + kk] * b_arr[kk * n + c];
-                kk = kk + 1;
-            }
+            cycle kk < k { acc = acc + a_arr[r * k + kk] * b_arr[kk * n + c]; kk = kk + 1; }
             int64 idx = r * n + c;
             float64 gv = _f32_bits_to_f64(vk_read_u32(gbuf, (mk + kn + idx) * 4));
             float64 diff = gv - acc;
@@ -93,49 +91,63 @@ process _run_case(int64 m, int64 k, int64 n, array<float64> a_arr, array<float64
         r = r + 1;
     }
     int64 err_u6 = to_i64(max_err * 1000000.0);
-    int64 wg = pe_get_u64(info_buf, 8);
-    int64 spvw = pe_get_u64(info_buf, 24);
     VirtualFree(gbuf, 0, 32768); VirtualFree(name_buf, 0, 32768); VirtualFree(info_buf, 0, 32768);
 
-    emit "VKM_GPU_OK M="; emit m; emit " K="; emit k; emit " N="; emit n;
-    emit " elems="; emit mn; emit " wg="; emit wg; emit " spv_w="; emit spvw;
-    emit " max_err_u6="; emit err_u6; emit "\n";
-    when err_u6 > 100 { yield 1; } // require max abs error <= 1e-4
+    emit "VKM_CASE M="; emit m; emit " K="; emit k; emit " N="; emit n;
+    emit " wg="; emit wg; emit " spv="; emit spvw;
+    emit " usage="; emit usage; emit " val_layer="; emit vlayer;
+    emit " vrc="; emit vrc; emit " max_err_u6="; emit err_u6; emit "\n";
+    when err_u6 > 100 { yield 1; }
     yield 0;
 }
 
-process main() -> int64 {
-    // Case 1: General matrix multiply (8 x 12) * (12 x 8) = (8 x 8)
-    int64 m1 = 8; int64 k1 = 12; int64 n1 = 8;
-    int64 ah = VirtualAlloc(0, 32, 12288, 4); int64 ad = VirtualAlloc(0, m1 * k1 * 8 + 16, 12288, 4);
-    pe_set_u64(ah, 0, ad); pe_set_u64(ah, 8, m1 * k1); pe_set_u64(ah, 16, m1 * k1);
-    array<float64> a1 = ah;
-    int64 bh = VirtualAlloc(0, 32, 12288, 4); int64 bd = VirtualAlloc(0, k1 * n1 * 8 + 16, 12288, 4);
-    pe_set_u64(bh, 0, bd); pe_set_u64(bh, 8, k1 * n1); pe_set_u64(bh, 16, k1 * n1);
-    array<float64> b1 = bh;
+process _run_synth(int64 m, int64 k, int64 n) -> int64 {
+    int64 ah = VirtualAlloc(0, 32, 12288, 4); int64 ad = VirtualAlloc(0, m * k * 8 + 16, 12288, 4);
+    pe_set_u64(ah, 0, ad); pe_set_u64(ah, 8, m * k); pe_set_u64(ah, 16, m * k);
+    array<float64> aa = ah;
+    int64 bh = VirtualAlloc(0, 32, 12288, 4); int64 bd = VirtualAlloc(0, k * n * 8 + 16, 12288, 4);
+    pe_set_u64(bh, 0, bd); pe_set_u64(bh, 8, k * n); pe_set_u64(bh, 16, k * n);
+    array<float64> bb = bh;
     int64 i = 0;
-    cycle i < (m1 * k1) { a1[i] = ((i % 7) - 3) * 0.25; i = i + 1; }
+    cycle i < (m * k) { aa[i] = ((i % 7) - 3) * 0.25; i = i + 1; }
     i = 0;
-    cycle i < (k1 * n1) { b1[i] = ((i % 5) - 2) * 0.5; i = i + 1; }
-
-    int64 rc1 = _run_case(m1, k1, n1, a1, b1, to_i64("MATMUL_8x12x8"));
+    cycle i < (k * n) { bb[i] = ((i % 5) - 2) * 0.5; i = i + 1; }
+    int64 rc = _run_case(m, k, n, aa, bb);
     VirtualFree(ad, 0, 32768); VirtualFree(ah, 0, 32768);
     VirtualFree(bd, 0, 32768); VirtualFree(bh, 0, 32768);
+    yield rc;
+}
 
-    // Case 2: Actual QNMF-v8 linear projection forward operation:
-    //   X[seq=8, d_model=12] * W_Q[d_model=12, d_model=12] -> Q[8, 12] on GPU!
+process main() -> int64 {
+    // 1. Invalid / zero / negative / null dimension guards (must return 0, never fake GPU success)
+    int64 info = VirtualAlloc(0, 64, 12288, 4);
+    int64 dummy = VirtualAlloc(0, 64, 12288, 4);
+    int64 g_null = qadav_vulkan_matmul_f32_dispatch(0, 2, 2, 2, 0, info);
+    int64 g_zero = qadav_vulkan_matmul_f32_dispatch(dummy, 0, 2, 2, 0, info);
+    int64 g_neg  = qadav_vulkan_matmul_f32_dispatch(dummy, 2, 0 - 1, 2, 0, info);
+    int64 g_big  = qadav_vulkan_matmul_f32_dispatch(dummy, 8192, 2, 2, 0, info);
+    VirtualFree(dummy, 0, 32768); VirtualFree(info, 0, 32768);
+    emit "VKM_GUARDS null="; emit g_null; emit " zero="; emit g_zero; emit " neg="; emit g_neg; emit " big="; emit g_big; emit "\n";
+    when g_null != 0 || g_zero != 0 || g_neg != 0 || g_big != 0 { yield 1; }
+
+    // 2. Boundary (1x1x1), odd non-square (3x5x7), multi-workgroup non-square (17x13x9), general (8x12x8)
+    when _run_synth(1, 1, 1) != 0 { yield 2; }
+    when _run_synth(3, 5, 7) != 0 { yield 3; }
+    when _run_synth(17, 13, 9) != 0 { yield 4; }
+    when _run_synth(8, 12, 8) != 0 { yield 5; }
+
+    // 3. Real QNMF-v8 W_Q forward projection (8x12 * 12x12 = 8x12)
     QnmfV8Model qm = qv8_new(16, 12, 4, 5, 16, 32, 42);
     QnmfV6Model c = qm.core;
-    int64 m2 = 8; int64 k2 = 12; int64 n2 = 12;
-    int64 xh = VirtualAlloc(0, 32, 12288, 4); int64 xd = VirtualAlloc(0, m2 * k2 * 8 + 16, 12288, 4);
-    pe_set_u64(xh, 0, xd); pe_set_u64(xh, 8, m2 * k2); pe_set_u64(xh, 16, m2 * k2);
+    int64 xh = VirtualAlloc(0, 32, 12288, 4); int64 xd = VirtualAlloc(0, 96 * 8 + 16, 12288, 4);
+    pe_set_u64(xh, 0, xd); pe_set_u64(xh, 8, 96); pe_set_u64(xh, 16, 96);
     array<float64> x2 = xh;
-    i = 0;
-    cycle i < (m2 * k2) { x2[i] = ((i % 9) - 4) * 0.125; i = i + 1; }
-    int64 rc2 = _run_case(m2, k2, n2, x2, c.wq, to_i64("QNMF_WQ_PROJ"));
+    int64 i = 0;
+    cycle i < 96 { x2[i] = ((i % 9) - 4) * 0.125; i = i + 1; }
+    int64 rcq = _run_case(8, 12, 12, x2, c.wq);
     VirtualFree(xd, 0, 32768); VirtualFree(xh, 0, 32768);
+    when rcq != 0 { yield 6; }
 
-    when rc1 != 0 || rc2 != 0 { yield 1; }
     emit "VKM_PARITY_RC=0\n";
     yield 0;
 }

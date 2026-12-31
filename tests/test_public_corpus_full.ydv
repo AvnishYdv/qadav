@@ -1,0 +1,403 @@
+// tests/test_public_corpus_full.ydv
+// Priority 1 & 2: FULL-COVERAGE Streaming Public-Corpus Evaluation & 5-Seed Matched-Parameter Benchmark
+// Corpus: Alice's Adventures in Wonderland (Project Gutenberg #11, US Public Domain)
+// Tokenizer: BYTE-LEVEL UTF-8 vocabulary built from train.txt ONLY (73 unique bytes + <UNK> => V=74).
+//            NOTE: This is a byte-level evaluation on ONE small public-domain book, NOT a BPE
+//            benchmark and NOT proof of general language-model superiority.
+//
+// Coverage guarantees (HARD FAIL if incomplete):
+//   - Streams every file in 4096-byte disk chunks (NEVER loads full corpus into RAM)
+//   - 1-byte sliding overlap between consecutive windows => ZERO dropped or duplicated targets
+//   - Evaluates final partial window too => 100.00% of bytes AND 100.00% of next-token targets
+//   - train.txt: 101,867 bytes / 101,866 targets (3,184 windows)
+//   - val.txt:    25,521 bytes /  25,520 targets (  798 windows)
+//   - test.txt:   23,080 bytes /  23,079 targets (  722 windows) — untouched during vocab/train/val
+//
+// Historical limited-run baseline (8,192 / 1,024 / 1,024 tokens) remains preserved in
+// tests/test_public_corpus_bench.ydv. Toy microbenchmark remains in tests/test_m124_12_fair_eval.ydv.
+// NativeTransformer is imported strictly as an isolated comparison baseline.
+
+import time;
+import qnmf_framework;
+import transformer_native;
+
+declare i64 @CreateFileA(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @ReadFile(i64, i64, i64, i64, i64)
+declare i64 @CloseHandle(i64)
+declare i64 @DeleteFileA(i64)
+declare i64 @LoadLibraryA(i64)
+declare i64 @GetProcAddress(i64, i64)
+
+process _pcf_alloc_i64(int64 n) -> array<int64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process _pcf_alloc_f64(int64 n) -> array<float64> {
+    int64 hdr = VirtualAlloc(0, 32, 12288, 4);
+    int64 dat = VirtualAlloc(0, (n + 1) * 8, 12288, 4);
+    pe_set_u64(hdr, 0, dat); pe_set_u64(hdr, 8, n); pe_set_u64(hdr, 16, n);
+    yield hdr;
+}
+
+process _pcf_peak_ram_kb() -> int64 {
+    int64 hk = LoadLibraryA(to_i64("Kernel32.dll"));
+    when hk == 0 { yield 0; }
+    int64 fn_mi = GetProcAddress(hk, to_i64("K32GetProcessMemoryInfo"));
+    when fn_mi == 0 { yield 0; }
+    int64 pmc = VirtualAlloc(0, 96, 12288, 4);
+    when pmc == 0 { yield 0; }
+    pe_set_u64(pmc, 0, 72);
+    int64 ok = call_ptr(fn_mi, (0 - 1), pmc, 72, 0, 0, 0, 0, 0);
+    int64 pk = 0;
+    when ok != 0 { pk = pe_get_u64(pmc, 16) / 1024; }
+    VirtualFree(pmc, 0, 32768);
+    yield pk;
+}
+
+process _pcf_sqrt(float64 x) -> float64 {
+    when x <= 0.0 { yield 0.0; }
+    float64 g = x * 0.5;
+    when g < 1.0 { g = 1.0; }
+    int64 i = 0;
+    cycle i < 20 { g = 0.5 * (g + x / g); i = i + 1; }
+    yield g;
+}
+
+process _pcf_ln(float64 x) -> float64 {
+    when x <= 0.000000000001 { yield 0.0 - 27.631; }
+    float64 m = x;
+    int64 k = 0;
+    cycle m >= 1.5 { m = m * 0.5; k = k + 1; }
+    cycle m < 0.75 { m = m * 2.0; k = k - 1; }
+    float64 u = (m - 1.0) / (m + 1.0);
+    float64 u2 = u * u;
+    float64 term = u;
+    float64 sum = u;
+    int64 n = 3;
+    cycle n <= 19 {
+        term = term * u2;
+        sum = sum + term / (n * 1.0);
+        n = n + 2;
+    }
+    yield 2.0 * sum + (k * 0.6931471805599453);
+}
+
+// Build byte->id vocab (0=<UNK>, 1..K=unique bytes) streaming train.txt in 4096B chunks.
+// Writes total bytes read into out_bytes_ptr.
+process _pcf_build_vocab(int64 path_ptr, int64 b2id, int64 out_bytes_ptr) -> int64 {
+    int64 i = 0;
+    cycle i < 256 { pe_set_u64(b2id, i * 8, 0); i = i + 1; }
+    int64 h = CreateFileA(path_ptr, 2147483648, 1, 0, 3, 128, 0);
+    when h == 0 || h == (0 - 1) { yield 0 - 1; }
+    int64 chunk = VirtualAlloc(0, 4096, 12288, 4);
+    int64 rd = VirtualAlloc(0, 16, 12288, 4);
+    int64 next_id = 1;
+    int64 tot_b = 0;
+    cycle 1 == 1 {
+        pe_set_u64(rd, 0, 0);
+        int64 ok = ReadFile(h, chunk, 4096, rd, 0);
+        int64 got = pe_get_u64(rd, 0) & 4294967295;
+        when ok == 0 || got == 0 { break; }
+        tot_b = tot_b + got;
+        int64 bi = 0;
+        cycle bi < got {
+            int64 b = pe_get_byte(chunk, bi) & 255;
+            when pe_get_u64(b2id, b * 8) == 0 {
+                pe_set_u64(b2id, b * 8, next_id);
+                next_id = next_id + 1;
+            }
+            bi = bi + 1;
+        }
+    }
+    CloseHandle(h);
+    VirtualFree(rd, 0, 32768);
+    VirtualFree(chunk, 0, 32768);
+    pe_set_u64(out_bytes_ptr, 0, tot_b);
+    yield next_id;
+}
+
+// Shared exact cross-entropy loss sum & top-1 hits over raw logits
+process _pcf_score_logits(array<float64> logits, array<int64> tgts, int64 wlen, int64 V, int64 hits_box) -> float64 {
+    float64 lsum = 0.0;
+    int64 hits = 0;
+    int64 t = 0;
+    cycle t < wlen {
+        int64 lo = t * V;
+        float64 mx = logits[lo];
+        int64 best = 0;
+        int64 k = 1;
+        cycle k < V {
+            float64 lv = logits[lo + k];
+            when lv > mx { mx = lv; best = k; }
+            k = k + 1;
+        }
+        when best == tgts[t] { hits = hits + 1; }
+        float64 esum = 0.0;
+        k = 0;
+        cycle k < V { esum = esum + nn_exp_f64(logits[lo + k] - mx); k = k + 1; }
+        lsum = lsum - ((logits[lo + tgts[t]] - mx) - _pcf_ln(esum));
+        t = t + 1;
+    }
+    pe_set_u64(hits_box, 0, pe_get_u64(hits_box, 0) + hits);
+    yield lsum;
+}
+
+// Truly streaming full-file pass (4096B disk chunks, 1-byte overlap windowing, zero drops/dups).
+// mode: 0=train_qv8, 1=eval_qv8, 2=train_tf, 3=eval_tf
+// stats_out (40 bytes): +0=bytes, +8=windows, +16=targets, +24=hits, +32=elapsed_us
+process _pcf_stream_pass(int64 path_ptr, int64 b2id, int64 mode, QnmfV8Model mq, NativeTransformer mt, int64 seq_len, float64 lr, int64 stats_out) -> float64 {
+    int64 h = CreateFileA(path_ptr, 2147483648, 1, 0, 3, 128, 0);
+    when h == 0 || h == (0 - 1) { yield 0.0 - 1.0; }
+    int64 chunk = VirtualAlloc(0, 4096, 12288, 4);
+    int64 rd = VirtualAlloc(0, 16, 12288, 4);
+    int64 hits_box = VirtualAlloc(0, 16, 12288, 4);
+    pe_set_u64(hits_box, 0, 0);
+
+    array<int64> wbuf = _pcf_alloc_i64(seq_len + 2);
+    array<int64> wx = _pcf_alloc_i64(seq_len + 1);
+    array<int64> wy = _pcf_alloc_i64(seq_len + 1);
+    int64 wlen = 0;
+    int64 tot_b = 0;
+    int64 n_win = 0;
+    int64 n_tgt = 0;
+    float64 loss_sum = 0.0;
+    int64 V = 74;
+
+    int64 t0 = time_now_us();
+    cycle 1 == 1 {
+        pe_set_u64(rd, 0, 0);
+        int64 ok = ReadFile(h, chunk, 4096, rd, 0);
+        int64 got = pe_get_u64(rd, 0) & 4294967295;
+        when ok == 0 || got == 0 { break; }
+        tot_b = tot_b + got;
+        int64 bi = 0;
+        cycle bi < got {
+            int64 b = pe_get_byte(chunk, bi) & 255;
+            wbuf[wlen] = pe_get_u64(b2id, b * 8);
+            wlen = wlen + 1;
+            when wlen == (seq_len + 1) {
+                int64 j = 0;
+                cycle j < seq_len { wx[j] = wbuf[j]; wy[j] = wbuf[j + 1]; j = j + 1; }
+                when mode == 0 {
+                    loss_sum = loss_sum + qv8_train_seq_ce(mq, wx, wy, seq_len, lr) * (seq_len * 1.0);
+                }
+                when mode == 1 {
+                    qv8_forward_seq(mq, wx, seq_len);
+                    QnmfV6Model c = mq.core; QnmfV6Fwd fwd = c.fwd;
+                    loss_sum = loss_sum + _pcf_score_logits(fwd.logits_buf, wy, seq_len, V, hits_box);
+                }
+                when mode == 2 {
+                    loss_sum = loss_sum + tf_train_seq_ce(mt, wx, wy, seq_len, lr) * (seq_len * 1.0);
+                }
+                when mode == 3 {
+                    tf_forward_seq(mt, wx, seq_len);
+                    NativeTransformerScratch sc = mt.sc;
+                    loss_sum = loss_sum + _pcf_score_logits(sc.logits_buf, wy, seq_len, V, hits_box);
+                }
+                n_win = n_win + 1;
+                n_tgt = n_tgt + seq_len;
+                // Exact 1-token overlap: last target becomes first input of next window
+                wbuf[0] = wbuf[seq_len];
+                wlen = 1;
+            }
+            bi = bi + 1;
+        }
+    }
+    CloseHandle(h);
+
+    // Final partial window at EOF (ensures 100.00% coverage with zero dropped tail bytes!)
+    when wlen >= 2 {
+        int64 rem = wlen - 1;
+        int64 j = 0;
+        cycle j < rem { wx[j] = wbuf[j]; wy[j] = wbuf[j + 1]; j = j + 1; }
+        when mode == 0 {
+            loss_sum = loss_sum + qv8_train_seq_ce(mq, wx, wy, rem, lr) * (rem * 1.0);
+        }
+        when mode == 1 {
+            qv8_forward_seq(mq, wx, rem);
+            QnmfV6Model c = mq.core; QnmfV6Fwd fwd = c.fwd;
+            loss_sum = loss_sum + _pcf_score_logits(fwd.logits_buf, wy, rem, V, hits_box);
+        }
+        when mode == 2 {
+            loss_sum = loss_sum + tf_train_seq_ce(mt, wx, wy, rem, lr) * (rem * 1.0);
+        }
+        when mode == 3 {
+            tf_forward_seq(mt, wx, rem);
+            NativeTransformerScratch sc = mt.sc;
+            loss_sum = loss_sum + _pcf_score_logits(sc.logits_buf, wy, rem, V, hits_box);
+        }
+        n_win = n_win + 1;
+        n_tgt = n_tgt + rem;
+    }
+    int64 dt = time_now_us() - t0;
+
+    pe_set_u64(stats_out, 0, tot_b);
+    pe_set_u64(stats_out, 8, n_win);
+    pe_set_u64(stats_out, 16, n_tgt);
+    pe_set_u64(stats_out, 24, pe_get_u64(hits_box, 0));
+    pe_set_u64(stats_out, 32, dt);
+
+    VirtualFree(hits_box, 0, 32768);
+    VirtualFree(rd, 0, 32768);
+    VirtualFree(chunk, 0, 32768);
+    when n_tgt <= 0 { yield 0.0 - 1.0; }
+    yield loss_sum / (n_tgt * 1.0);
+}
+
+process _pcf_mean(array<float64> a, int64 n) -> float64 {
+    float64 s = 0.0; int64 i = 0;
+    cycle i < n { s = s + a[i]; i = i + 1; }
+    yield s / (n * 1.0);
+}
+
+process _pcf_std(array<float64> a, int64 n, float64 mu) -> float64 {
+    float64 s = 0.0; int64 i = 0;
+    cycle i < n { float64 d = a[i] - mu; s = s + d * d; i = i + 1; }
+    yield _pcf_sqrt(s / (n * 1.0));
+}
+
+process main() -> int64 {
+    int64 f_tr = to_i64("data\\public_corpus\\splits\\train.txt");
+    int64 f_va = to_i64("data\\public_corpus\\splits\\val.txt");
+    int64 f_te = to_i64("data\\public_corpus\\splits\\test.txt");
+    int64 exp_tr_b = 101867;
+    int64 exp_va_b = 25521;
+    int64 exp_te_b = 23080;
+
+    // 1. Build byte-level vocabulary STRICTLY from train.txt (zero leakage!)
+    int64 b2id = VirtualAlloc(0, 256 * 8, 12288, 4);
+    int64 vb_box = VirtualAlloc(0, 16, 12288, 4);
+    int64 V = _pcf_build_vocab(f_tr, b2id, vb_box);
+    int64 vb_bytes = pe_get_u64(vb_box, 0);
+    VirtualFree(vb_box, 0, 32768);
+    when V != 74 || vb_bytes != exp_tr_b {
+        emit "FAIL_VOCAB V="; emit V; emit " bytes="; emit vb_bytes; emit "\n";
+        yield 1;
+    }
+
+    int64 seq_len = 32;
+    float64 lr = 0.05;
+    int64 st = VirtualAlloc(0, 64, 12288, 4);
+    int64 n_seeds = 5;
+    array<int64> seeds = _pcf_alloc_i64(5);
+    seeds[0] = 42; seeds[1] = 1337; seeds[2] = 2026; seeds[3] = 777; seeds[4] = 9999;
+
+    array<float64> q_tr_ms = _pcf_alloc_f64(5);
+    array<float64> t_tr_ms = _pcf_alloc_f64(5);
+    array<float64> q_inf_us = _pcf_alloc_f64(5);
+    array<float64> t_inf_us = _pcf_alloc_f64(5);
+    array<float64> q_te_loss = _pcf_alloc_f64(5);
+    array<float64> t_te_loss = _pcf_alloc_f64(5);
+    array<float64> q_te_acc = _pcf_alloc_f64(5);
+    array<float64> t_te_acc = _pcf_alloc_f64(5);
+    array<float64> q_va_loss = _pcf_alloc_f64(5);
+    array<float64> t_va_loss = _pcf_alloc_f64(5);
+
+    QnmfV8Model dummy_q = qv8_new(V, 12, 4, 5, 11, 64, 1);
+    NativeTransformer dummy_t = tf_new_sinpos(V, 12, 4, 20, 64, 1);
+
+    emit "FULL_CORPUS_HEADER mode=BYTE_LEVEL V="; emit V;
+    emit " SEQ="; emit seq_len; emit " LR_M=50 SEEDS=5 PARAMS=2938\n";
+
+    int64 ckpt_verified = 0;
+    int64 si = 0;
+    cycle si < n_seeds {
+        QnmfV8Model mq = qv8_new(V, 12, 4, 5, 11, 64, seeds[si]);
+        NativeTransformer mt = tf_new_sinpos(V, 12, 4, 20, 64, seeds[si]);
+        when qv8_param_count(mq) != 2938 || tf_param_count(mt) != 2938 {
+            emit "FAIL_PARAMS\n"; yield 2;
+        }
+
+        // --- QNMF-v8: 100% train -> 100% val -> 100% untouched test ---
+        float64 qtr_l = _pcf_stream_pass(f_tr, b2id, 0, mq, dummy_t, seq_len, lr, st);
+        int64 qtr_b = pe_get_u64(st, 0); int64 qtr_w = pe_get_u64(st, 8); int64 qtr_tg = pe_get_u64(st, 16); int64 qtr_us = pe_get_u64(st, 32);
+        when qtr_b != exp_tr_b || qtr_tg != (exp_tr_b - 1) { emit "FAIL_COV_QTR\n"; yield 3; }
+
+        float64 qva_l = _pcf_stream_pass(f_va, b2id, 1, mq, dummy_t, seq_len, lr, st);
+        int64 qva_b = pe_get_u64(st, 0); int64 qva_w = pe_get_u64(st, 8); int64 qva_tg = pe_get_u64(st, 16);
+        when qva_b != exp_va_b || qva_tg != (exp_va_b - 1) { emit "FAIL_COV_QVA\n"; yield 4; }
+
+        float64 qte_l = _pcf_stream_pass(f_te, b2id, 1, mq, dummy_t, seq_len, lr, st);
+        int64 qte_b = pe_get_u64(st, 0); int64 qte_w = pe_get_u64(st, 8); int64 qte_tg = pe_get_u64(st, 16); int64 qte_h = pe_get_u64(st, 24); int64 qte_us = pe_get_u64(st, 32);
+        when qte_b != exp_te_b || qte_tg != (exp_te_b - 1) { emit "FAIL_COV_QTE\n"; yield 5; }
+        int64 q_ram = _pcf_peak_ram_kb();
+
+        // Save/load QNFW v3 parity check once on seed 0 full-corpus model
+        when si == 0 {
+            int64 key = VirtualAlloc(0, 64, 12288, 4);
+            int64 ki = 0; cycle ki < 32 { pe_set_byte(key, ki, (ki * 31 + 11) & 255); ki = ki + 1; }
+            int64 ckp = to_i64("bin\\_pcf_v3_tmp.ckpt");
+            int64 sv = qfw_save_checkpoint_v3(ckp, mq, key, 32);
+            QnmfV8Model mr = qv8_new(V, 12, 4, 5, 11, 64, 888);
+            int64 ld = qfw_load_checkpoint_v3(ckp, mr, key, 32);
+            float64 rl = _pcf_stream_pass(f_te, b2id, 1, mr, dummy_t, seq_len, lr, st);
+            when sv == 0 && ld == 0 && to_i64(rl * 10000.0) == to_i64(qte_l * 10000.0) { ckpt_verified = 1; }
+            DeleteFileA(ckp); VirtualFree(key, 0, 32768);
+            emit "FULL_COV_COUNTS tr="; emit qtr_b; emit "/"; emit qtr_w; emit "/"; emit qtr_tg;
+            emit " va="; emit qva_b; emit "/"; emit qva_w; emit "/"; emit qva_tg;
+            emit " te="; emit qte_b; emit "/"; emit qte_w; emit "/"; emit qte_tg;
+            emit " cov_pct=100 qfw3_eq="; emit ckpt_verified; emit "\n";
+        }
+
+        // --- Isolated NativeTransformer baseline: 100% train -> 100% val -> 100% untouched test ---
+        float64 ttr_l = _pcf_stream_pass(f_tr, b2id, 2, dummy_q, mt, seq_len, lr, st);
+        int64 ttr_b = pe_get_u64(st, 0); int64 ttr_tg = pe_get_u64(st, 16); int64 ttr_us = pe_get_u64(st, 32);
+        when ttr_b != exp_tr_b || ttr_tg != (exp_tr_b - 1) { emit "FAIL_COV_TTR\n"; yield 6; }
+
+        float64 tva_l = _pcf_stream_pass(f_va, b2id, 3, dummy_q, mt, seq_len, lr, st);
+        int64 tva_b = pe_get_u64(st, 0); int64 tva_tg = pe_get_u64(st, 16);
+        when tva_b != exp_va_b || tva_tg != (exp_va_b - 1) { emit "FAIL_COV_TVA\n"; yield 7; }
+
+        float64 tte_l = _pcf_stream_pass(f_te, b2id, 3, dummy_q, mt, seq_len, lr, st);
+        int64 tte_b = pe_get_u64(st, 0); int64 tte_tg = pe_get_u64(st, 16); int64 tte_h = pe_get_u64(st, 24); int64 tte_us = pe_get_u64(st, 32);
+        when tte_b != exp_te_b || tte_tg != (exp_te_b - 1) { emit "FAIL_COV_TTE\n"; yield 8; }
+        int64 t_ram = _pcf_peak_ram_kb();
+
+        q_tr_ms[si] = (qtr_us * 1.0) / 1000.0;
+        t_tr_ms[si] = (ttr_us * 1.0) / 1000.0;
+        q_inf_us[si] = (qte_us * 1.0) / (qte_w * 1.0);
+        t_inf_us[si] = (tte_us * 1.0) / (qte_w * 1.0);
+        q_va_loss[si] = qva_l;
+        t_va_loss[si] = tva_l;
+        q_te_loss[si] = qte_l;
+        t_te_loss[si] = tte_l;
+        q_te_acc[si] = (qte_h * 1000.0) / (qte_tg * 1.0);
+        t_te_acc[si] = (tte_h * 1000.0) / (tte_tg * 1.0);
+
+        emit "SEED="; emit seeds[si];
+        emit " q_ms="; emit to_i64(q_tr_ms[si]); emit " t_ms="; emit to_i64(t_tr_ms[si]);
+        emit " q_ram="; emit q_ram; emit " t_ram="; emit t_ram;
+        emit " q_val="; emit to_i64(qva_l * 1000.0); emit " t_val="; emit to_i64(tva_l * 1000.0);
+        emit " q_te="; emit to_i64(qte_l * 1000.0); emit " t_te="; emit to_i64(tte_l * 1000.0);
+        emit " q_acc="; emit to_i64(q_te_acc[si]); emit " t_acc="; emit to_i64(t_te_acc[si]);
+        emit " q_us="; emit to_i64(q_inf_us[si]); emit " t_us="; emit to_i64(t_inf_us[si]); emit "\n";
+        si = si + 1;
+    }
+
+    float64 q_lm = _pcf_mean(q_te_loss, 5); float64 q_ls = _pcf_std(q_te_loss, 5, q_lm);
+    float64 t_lm = _pcf_mean(t_te_loss, 5); float64 t_ls = _pcf_std(t_te_loss, 5, t_lm);
+    float64 q_am = _pcf_mean(q_te_acc, 5);  float64 q_as = _pcf_std(q_te_acc, 5, q_am);
+    float64 t_am = _pcf_mean(t_te_acc, 5);  float64 t_as = _pcf_std(t_te_acc, 5, t_am);
+    float64 q_tm = _pcf_mean(q_tr_ms, 5);   float64 q_ts = _pcf_std(q_tr_ms, 5, q_tm);
+    float64 t_tm = _pcf_mean(t_tr_ms, 5);   float64 t_ts = _pcf_std(t_tr_ms, 5, t_tm);
+    float64 q_im = _pcf_mean(q_inf_us, 5);  float64 q_is = _pcf_std(q_inf_us, 5, q_im);
+    float64 t_im = _pcf_mean(t_inf_us, 5);  float64 t_is = _pcf_std(t_inf_us, 5, t_im);
+
+    emit "SUMMARY_5SEED q_loss_mean_sd="; emit to_i64(q_lm * 1000.0); emit "+/-"; emit to_i64(q_ls * 1000.0);
+    emit " t_loss_mean_sd="; emit to_i64(t_lm * 1000.0); emit "+/-"; emit to_i64(t_ls * 1000.0);
+    emit " q_acc_mean_sd="; emit to_i64(q_am); emit "+/-"; emit to_i64(q_as);
+    emit " t_acc_mean_sd="; emit to_i64(t_am); emit "+/-"; emit to_i64(t_as); emit "\n";
+    emit "SUMMARY_TIME q_tr_ms="; emit to_i64(q_tm); emit "+/-"; emit to_i64(q_ts);
+    emit " t_tr_ms="; emit to_i64(t_tm); emit "+/-"; emit to_i64(t_ts);
+    emit " q_inf_us="; emit to_i64(q_im); emit "+/-"; emit to_i64(q_is);
+    emit " t_inf_us="; emit to_i64(t_im); emit "+/-"; emit to_i64(t_is); emit "\n";
+
+    VirtualFree(st, 0, 32768);
+    VirtualFree(b2id, 0, 32768);
+    when ckpt_verified != 1 { yield 9; }
+    emit "PCF_RC=0\n";
+    yield 0;
+}

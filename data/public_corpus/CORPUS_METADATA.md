@@ -24,3 +24,8 @@
 
 - **Unique Bytes in `train.txt`:** `73` (min `0x0A`, max `0xE2`); `val.txt` has `3` unseen bytes, `test.txt` has `1` unseen byte (mapped to `0 = <UNK>`).
 - **Leakage Verification:** `LEAKAGE_CHECK=PASS` (zero chapter overlap across splits).
+
+## Tokenizer & Evaluation Scope Distinction
+
+- **Byte-level evaluation (`V = 74`):** `tests/test_public_corpus_bench.ydv` is the **historical limited-run baseline** (`8,192 / 1,024 / 1,024` tokens capped — NOT full-corpus). `tests/test_public_corpus_full.ydv` is the **100.00% full-coverage streaming byte-level evaluation** (`101,867` train bytes / `101,866` targets; `25,521` val bytes / `25,520` targets; `23,080` test bytes / `23,079` targets) across 5 independent seeds (`42, 1337, 2026, 777, 9999`) with exact `QV8 = 2938 == TF = 2938` parameter budgets.
+- **BPE subword tokenizer:** Implemented and verified separately in `stdlib/data_pipeline.ydv` (`QBPE` v1) and `tests/test_utf8_bpe_pipeline.ydv`. Byte-level corpus metrics are NEVER compared directly against BPE metrics.
