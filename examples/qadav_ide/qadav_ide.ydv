@@ -628,6 +628,792 @@ process _ide_bg_shutdown(int64 bg) -> int64 {
     yield 0;
 }
 
+// ============================================================================
+// ECO-03 Debugger Step Integration (IdeDbgState — bidirectional pipes to qadav_dbg.exe)
+// Reuses the same non-blocking GetMessageA + coalesced WM_APP notification architecture.
+//   WM_DBG_OUTPUT = 32771 (WM_APP + 3)
+//   WM_DBG_DONE   = 32772 (WM_APP + 4)
+// NOTE: Async Pause while target is running is NOT implemented in qadav_dbg.ydv
+// (WaitForDebugEvent blocks INFINITE); Stop (407) cancels/terminates cleanly.
+// ============================================================================
+
+process _ide_dbg_buf_append_locked(int64 dbg, int64 src, int64 n) -> int64 {
+    when n <= 0 { yield 0; }
+    int64 ptr = pe_get_u64(dbg, 112);
+    int64 len = pe_get_u64(dbg, 120);
+    int64 cap = pe_get_u64(dbg, 128);
+    int64 max_cap = 16777216;
+    when len >= max_cap { yield 0; }
+    int64 take = n;
+    when (len + take + 1) > max_cap {
+        take = max_cap - len - 1;
+        when take <= 0 { yield 0; }
+    }
+    int64 need = len + take + 1;
+    when need > cap {
+        int64 ncap = cap;
+        when ncap < 8192 { ncap = 8192; }
+        cycle ncap < need {
+            ncap = ncap * 2;
+            when ncap > max_cap { ncap = max_cap; break; }
+        }
+        int64 np = VirtualAlloc(0, ncap, 12288, 4);
+        when np == 0 { yield 0; }
+        when ptr != 0 && len > 0 { _ide_copy_bytes(np, 0, ptr, len); }
+        when ptr != 0 { VirtualFree(ptr, 0, 32768); }
+        ptr = np;
+        cap = ncap;
+        pe_set_u64(dbg, 112, ptr);
+        pe_set_u64(dbg, 128, cap);
+    }
+    _ide_copy_bytes(ptr, len, src, take);
+    len = len + take;
+    pe_set_byte(ptr, len, 0);
+    pe_set_u64(dbg, 120, len);
+    yield take;
+}
+
+process _ide_dbg_init(int64 gui, int64 hwnd) -> int64 {
+    int64 dbg = VirtualAlloc(0, 1024, 12288, 4);
+    int64 hk = LoadLibraryA(to_i64("kernel32.dll"));
+    int64 hu = pe_get_u64(gui, 0);
+    pe_set_u64(dbg, 40, hwnd);
+    pe_set_u64(dbg, 112, VirtualAlloc(0, 8192, 12288, 4));
+    pe_set_u64(dbg, 128, 8192);
+    pe_set_u64(dbg, 136, VirtualAlloc(0, 1024, 12288, 4));
+    pe_set_u64(dbg, 144, GetProcAddress(hk, to_i64("CreatePipe")));
+    pe_set_u64(dbg, 152, GetProcAddress(hk, to_i64("SetHandleInformation")));
+    pe_set_u64(dbg, 160, GetProcAddress(hk, to_i64("PeekNamedPipe")));
+    pe_set_u64(dbg, 168, GetProcAddress(hk, to_i64("GetLastError")));
+    pe_set_u64(dbg, 176, GetProcAddress(hu, to_i64("PostMessageA")));
+    pe_set_u64(dbg, 824, VirtualAlloc(0, 256, 12288, 4));
+    pe_set_u64(dbg, 832, VirtualAlloc(0, 131072, 12288, 4));
+    pe_set_u64(dbg, 840, 131072);
+    pe_set_u64(dbg, 856, VirtualAlloc(0, 512, 12288, 4));
+    pe_set_u64(dbg, 920, VirtualAlloc(0, 64, 12288, 4));
+    pe_set_u64(dbg, 928, 0 - 1);
+    yield dbg;
+}
+
+process _ide_dbg_free(int64 dbg) -> int64 {
+    when dbg == 0 { yield 0; }
+    int64 p = pe_get_u64(dbg, 112); when p != 0 { VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(dbg, 136); when p != 0 { VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(dbg, 824); when p != 0 { VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(dbg, 832); when p != 0 { VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(dbg, 856); when p != 0 { VirtualFree(p, 0, 32768); }
+    p = pe_get_u64(dbg, 920); when p != 0 { VirtualFree(p, 0, 32768); }
+    VirtualFree(dbg, 0, 32768);
+    yield 0;
+}
+
+process _ide_dbg_close_handle(int64 dbg, int64 h) -> int64 {
+    when h != 0 && h != (0 - 1) {
+        CloseHandle(h);
+        atomic_add64(dbg + 192, 1);
+    }
+    yield 0;
+}
+
+process _ide_dbg_post_output(int64 dbg, int64 sid) -> int64 {
+    when atomic_cas64(dbg + 24, 0, 1) == 0 {
+        int64 fn_pm = pe_get_u64(dbg, 176);
+        int64 hwnd = pe_get_u64(dbg, 40);
+        when fn_pm != 0 && hwnd != 0 {
+            atomic_add64(dbg + 200, 1);
+            int64 ok = call_ptr(fn_pm, hwnd, 32771, sid, 0, 0, 0, 0, 0);
+            when ok == 0 { atomic_cas64(dbg + 24, 1, 0); }
+        }
+    }
+    yield 0;
+}
+
+process _ide_dbg_find_sub(int64 buf, int64 start, int64 len, text needle) -> int64 {
+    int64 np = to_i64(needle);
+    int64 nl = _ide_cstr_len(np);
+    when nl == 0 || (len - start) < nl { yield 0 - 1; }
+    int64 i = start;
+    cycle i <= (len - nl) {
+        int64 ok = 1; int64 j = 0;
+        cycle j < nl {
+            when pe_get_byte(buf, i + j) != pe_get_byte(np, j) { ok = 0; break; }
+            j = j + 1;
+        }
+        when ok == 1 { yield i; }
+        i = i + 1;
+    }
+    yield 0 - 1;
+}
+
+process _ide_dbg_parse_i64_at(int64 buf, int64 pos, int64 len) -> int64 {
+    int64 v = 0; int64 any = 0;
+    int64 p = pos;
+    cycle p < len {
+        int64 ch = pe_get_byte(buf, p);
+        when ch >= 48 && ch <= 57 {
+            v = (v * 10) + (ch - 48);
+            any = 1;
+            p = p + 1;
+        } otherwise { break; }
+    }
+    when any == 0 { yield 0 - 1; }
+    yield v;
+}
+
+process _ide_dbg_bp_find(int64 dbg, int64 line) -> int64 {
+    int64 cnt = pe_get_u64(dbg, 304);
+    int64 i = 0;
+    cycle i < cnt {
+        when pe_get_u64(dbg, 312 + (i * 8)) == line { yield i; }
+        i = i + 1;
+    }
+    yield 0 - 1;
+}
+
+process _ide_dbg_bp_add_local(int64 dbg, int64 line) -> int64 {
+    when line <= 0 { yield 0 - 1; }
+    int64 ex = _ide_dbg_bp_find(dbg, line);
+    when ex >= 0 { yield ex; }
+    int64 cnt = pe_get_u64(dbg, 304);
+    when cnt >= 32 { yield 0 - 1; }
+    pe_set_u64(dbg, 312 + (cnt * 8), line);
+    pe_set_u64(dbg, 568 + (cnt * 8), 0);
+    pe_set_u64(dbg, 304, cnt + 1);
+    yield cnt;
+}
+
+process _ide_dbg_bp_remove_local(int64 dbg, int64 idx) -> int64 {
+    int64 cnt = pe_get_u64(dbg, 304);
+    when idx < 0 || idx >= cnt { yield 0; }
+    int64 i = idx;
+    cycle i < (cnt - 1) {
+        pe_set_u64(dbg, 312 + (i * 8), pe_get_u64(dbg, 312 + ((i + 1) * 8)));
+        pe_set_u64(dbg, 568 + (i * 8), pe_get_u64(dbg, 568 + ((i + 1) * 8)));
+        i = i + 1;
+    }
+    pe_set_u64(dbg, 304, cnt - 1);
+    yield 1;
+}
+
+process _ide_dbg_send_bytes(int64 dbg, int64 ptr, int64 len) -> int64 {
+    _ide_lock(dbg);
+    int64 hw = pe_get_u64(dbg, 56);
+    int64 ok = 0;
+    when hw != 0 && hw != (0 - 1) && len > 0 {
+        int64 wr = VirtualAlloc(0, 16, 12288, 4);
+        ok = WriteFile(hw, ptr, len, wr, 0);
+        VirtualFree(wr, 0, 32768);
+    }
+    _ide_unlock(dbg);
+    yield ok;
+}
+
+process _ide_dbg_send_text(int64 dbg, text cmd) -> int64 {
+    int64 p = to_i64(cmd);
+    yield _ide_dbg_send_bytes(dbg, p, _ide_cstr_len(p));
+}
+
+process _ide_dbg_send_bp_cmd(int64 dbg, text prefix, int64 num) -> int64 {
+    int64 buf = VirtualAlloc(0, 64, 12288, 4);
+    int64 p = _ide_copy_cstr(buf, 0, prefix, 64);
+    p = _ide_cat_i64(buf, p, num, 64);
+    p = _ide_copy_cstr(buf, p, "\n", 64);
+    int64 ok = _ide_dbg_send_bytes(dbg, buf, p);
+    VirtualFree(buf, 0, 32768);
+    yield ok;
+}
+
+process _ide_dbg_sync_bps_now(int64 dbg) -> int64 {
+    int64 cnt = pe_get_u64(dbg, 304);
+    int64 i = 0;
+    cycle i < cnt {
+        int64 ln = pe_get_u64(dbg, 312 + (i * 8));
+        when ln > 0 { _ide_dbg_send_bp_cmd(dbg, "b ", ln); }
+        i = i + 1;
+    }
+    pe_set_u64(dbg, 72, 1);
+    yield cnt;
+}
+
+process _ide_dbg_toggle_bp(int64 dbg, int64 line) -> int64 {
+    when line <= 0 { yield 0 - 1; }
+    int64 idx = _ide_dbg_bp_find(dbg, line);
+    when idx >= 0 {
+        int64 bid = pe_get_u64(dbg, 568 + (idx * 8));
+        _ide_dbg_bp_remove_local(dbg, idx);
+        when atomic_add64(dbg + 8, 0) != 0 && bid > 0 {
+            _ide_dbg_send_bp_cmd(dbg, "del ", bid);
+        }
+        yield 0; // removed
+    }
+    when _ide_dbg_bp_add_local(dbg, line) < 0 { yield 0 - 1; }
+    when atomic_add64(dbg + 8, 0) != 0 && pe_get_u64(dbg, 64) != 0 {
+        _ide_dbg_send_bp_cmd(dbg, "b ", line);
+    }
+    yield 1; // added
+}
+
+process _ide_dbg_clear_all_bps(int64 dbg) -> int64 {
+    pe_set_u64(dbg, 304, 0);
+    when atomic_add64(dbg + 8, 0) != 0 && pe_get_u64(dbg, 64) != 0 {
+        _ide_dbg_send_text(dbg, "clear\n");
+    }
+    yield 0;
+}
+
+process _ide_dbg_load_bps_csv(int64 dbg, int64 csv) -> int64 {
+    int64 n = _ide_cstr_len(csv);
+    int64 i = 0;
+    int64 added = 0;
+    cycle i < n {
+        cycle i < n && (pe_get_byte(csv, i) == 44 || pe_get_byte(csv, i) == 32) { i = i + 1; }
+        when i >= n { break; }
+        int64 v = _ide_dbg_parse_i64_at(csv, i, n);
+        when v > 0 {
+            when _ide_dbg_bp_add_local(dbg, v) >= 0 { added = added + 1; }
+        }
+        cycle i < n && pe_get_byte(csv, i) != 44 { i = i + 1; }
+    }
+    yield added;
+}
+
+process _ide_dbg_update_status(int64 gui, int64 hwnd, int64 dbg) -> int64 {
+    int64 sb = pe_get_u64(dbg, 824);
+    int64 sp = 0;
+    int64 active = atomic_add64(dbg + 8, 0);
+    sp = _ide_copy_cstr(sb, sp, "Dbg: ", 256);
+    when active != 0 {
+        when pe_get_u64(dbg, 64) != 0 { sp = _ide_copy_cstr(sb, sp, "paused", 256); }
+        otherwise { sp = _ide_copy_cstr(sb, sp, "running", 256); }
+    } otherwise {
+        when pe_get_u64(dbg, 88) != 0 { sp = _ide_copy_cstr(sb, sp, "cancelled", 256); }
+        otherwise {
+            when pe_get_u64(dbg, 928) >= 0 {
+                sp = _ide_copy_cstr(sb, sp, "exited rc=", 256);
+                sp = _ide_cat_i64(sb, sp, pe_get_u64(dbg, 928), 256);
+            } otherwise {
+                sp = _ide_copy_cstr(sb, sp, "idle", 256);
+            }
+        }
+    }
+    sp = _ide_copy_cstr(sb, sp, " | loc=", 256);
+    int64 cln = pe_get_u64(dbg, 232);
+    when cln > 0 && pe_get_byte(dbg, 240) != 0 {
+        sp = _ide_copy_bytes(sb, sp, dbg + 240, _ide_cstr_len(dbg + 240));
+        sp = _ide_copy_cstr(sb, sp, ":", 256);
+        sp = _ide_cat_i64(sb, sp, cln, 256);
+    } otherwise {
+        sp = _ide_copy_cstr(sb, sp, "-", 256);
+    }
+    int64 rp = pe_get_u64(dbg, 920);
+    when pe_get_byte(rp, 0) != 0 {
+        sp = _ide_copy_cstr(sb, sp, " | RIP=", 256);
+        sp = _ide_copy_bytes(sb, sp, rp, _ide_cstr_len(rp));
+    }
+    sp = _ide_copy_cstr(sb, sp, " | bps=", 256);
+    sp = _ide_cat_i64(sb, sp, pe_get_u64(dbg, 304), 256);
+    gui_set_item_cstr(gui, hwnd, 412, sb);
+    yield sp;
+}
+
+process _ide_dbg_parse_line(int64 dbg, int64 buf, int64 ls, int64 le) -> int64 {
+    // Track breakpoint set confirmation: "[QDBG] Breakpoint #<id> set at line <ln>"
+    int64 bp_pos = _ide_dbg_find_sub(buf, ls, le, "[QDBG] Breakpoint #");
+    when bp_pos >= 0 {
+        int64 id_val = _ide_dbg_parse_i64_at(buf, bp_pos + 19, le);
+        int64 ln_tag = _ide_dbg_find_sub(buf, bp_pos, le, " set at line ");
+        when id_val > 0 && ln_tag >= 0 {
+            int64 ln_val = _ide_dbg_parse_i64_at(buf, ln_tag + 13, le);
+            int64 bi = _ide_dbg_bp_find(dbg, ln_val);
+            when bi >= 0 { pe_set_u64(dbg, 568 + (bi * 8), id_val); }
+        }
+    }
+    // Track invalid breakpoint diagnostic
+    when _ide_dbg_find_sub(buf, ls, le, "[QDBG] ERROR: no executable statement") >= 0 || _ide_dbg_find_sub(buf, ls, le, "[QDBG] ERROR: invalid breakpoint") >= 0 {
+        pe_set_u64(dbg, 904, 1);
+    }
+    // Track breakpoint hit: "[QDBG] Hit breakpoint #N at <fn> line <L>"
+    int64 hit_pos = _ide_dbg_find_sub(buf, ls, le, "[QDBG] Hit breakpoint #");
+    when hit_pos >= 0 {
+        pe_set_u64(dbg, 864, pe_get_u64(dbg, 864) + 1);
+        int64 at_pos = _ide_dbg_find_sub(buf, hit_pos, le, " at ");
+        when at_pos >= 0 {
+            int64 fp = at_pos + 4;
+            int64 fn_len = 0;
+            cycle (fp + fn_len) < le && pe_get_byte(buf, fp + fn_len) > 32 && fn_len < 60 {
+                pe_set_byte(dbg, 240 + fn_len, pe_get_byte(buf, fp + fn_len));
+                fn_len = fn_len + 1;
+            }
+            pe_set_byte(dbg, 240 + fn_len, 0);
+        }
+        int64 lt = _ide_dbg_find_sub(buf, hit_pos, le, " line ");
+        when lt >= 0 {
+            int64 lv = _ide_dbg_parse_i64_at(buf, lt + 6, le);
+            when lv > 0 { pe_set_u64(dbg, 232, lv); }
+        }
+        pe_set_u64(dbg, 64, 1);
+    }
+    // Track step stop: "[QDBG] Stopped in <fn> [at ]line <L>"
+    int64 stp_pos = _ide_dbg_find_sub(buf, ls, le, "[QDBG] Stopped in ");
+    when stp_pos >= 0 {
+        pe_set_u64(dbg, 872, pe_get_u64(dbg, 872) + 1);
+        int64 fp2 = stp_pos + 18;
+        int64 fn_l2 = 0;
+        cycle (fp2 + fn_l2) < le && pe_get_byte(buf, fp2 + fn_l2) > 32 && fn_l2 < 60 {
+            pe_set_byte(dbg, 240 + fn_l2, pe_get_byte(buf, fp2 + fn_l2));
+            fn_l2 = fn_l2 + 1;
+        }
+        pe_set_byte(dbg, 240 + fn_l2, 0);
+        int64 lt2 = _ide_dbg_find_sub(buf, stp_pos, le, " line ");
+        when lt2 >= 0 {
+            int64 lv2 = _ide_dbg_parse_i64_at(buf, lt2 + 6, le);
+            when lv2 > 0 { pe_set_u64(dbg, 232, lv2); }
+        }
+        pe_set_u64(dbg, 64, 1);
+    }
+    // Track register dump: "REGS RIP=0x..."
+    int64 rg_pos = _ide_dbg_find_sub(buf, ls, le, "REGS RIP=");
+    when rg_pos >= 0 {
+        pe_set_u64(dbg, 880, 1);
+        int64 rp = pe_get_u64(dbg, 920);
+        int64 rl = 0;
+        int64 src = rg_pos + 9;
+        cycle (src + rl) < le && pe_get_byte(buf, src + rl) > 32 && rl < 24 {
+            pe_set_byte(rp, rl, pe_get_byte(buf, src + rl));
+            rl = rl + 1;
+        }
+        pe_set_byte(rp, rl, 0);
+    }
+    // Track backtrace & locals
+    when _ide_dbg_find_sub(buf, ls, le, "  #0 ") >= 0 { pe_set_u64(dbg, 896, 1); }
+    when _ide_dbg_find_sub(buf, ls, le, " = ") >= 0 { pe_set_u64(dbg, 888, 1); }
+    // Track target exit code
+    int64 ex_pos = _ide_dbg_find_sub(buf, ls, le, "[QDBG] Process exited with code=");
+    when ex_pos >= 0 {
+        int64 ev = _ide_dbg_parse_i64_at(buf, ex_pos + 32, le);
+        when ev >= 0 { pe_set_u64(dbg, 928, ev); }
+        pe_set_u64(dbg, 64, 0);
+    }
+    // Initial pause before entry triggers automatic BP sync (deferred until AFTER unlock!)
+    when _ide_dbg_find_sub(buf, ls, le, "[QDBG] Paused before entry") >= 0 {
+        pe_set_u64(dbg, 64, 1);
+        when pe_get_u64(dbg, 72) == 0 {
+            pe_set_u64(dbg, 72, 2);
+        }
+    }
+    yield 0;
+}
+
+process _ide_dbg_render_output(int64 gui, int64 hwnd, int64 dbg) -> int64 {
+    int64 snap = pe_get_u64(dbg, 832);
+    int64 snap_cap = pe_get_u64(dbg, 840);
+    int64 tail_max = 60000;
+    int64 sp = 0;
+
+    _ide_lock(dbg);
+    pe_set_u64(dbg, 24, 0);
+    int64 lp = pe_get_u64(dbg, 112);
+    int64 ll = pe_get_u64(dbg, 120);
+    int64 scan = pe_get_u64(dbg, 936);
+    // Scan complete new lines
+    int64 p = scan;
+    cycle p < ll {
+        int64 nl = p;
+        cycle nl < ll && pe_get_byte(lp, nl) != 10 { nl = nl + 1; }
+        when nl < ll {
+            _ide_dbg_parse_line(dbg, lp, p, nl);
+            p = nl + 1;
+        } otherwise {
+            // Check trailing prompt "(qdbg) " without newline
+            when _ide_dbg_find_sub(lp, p, ll, "(qdbg) ") >= 0 {
+                pe_set_u64(dbg, 64, 1);
+            }
+            break;
+        }
+    }
+    pe_set_u64(dbg, 936, p);
+
+    int64 start = 0;
+    when ll > tail_max {
+        start = ll - tail_max;
+        sp = _ide_copy_cstr(snap, sp, "[... ", snap_cap);
+        sp = _ide_cat_i64(snap, sp, start, snap_cap);
+        sp = _ide_copy_cstr(snap, sp, " earlier bytes ...]\r\n", snap_cap);
+    }
+    int64 i = start;
+    cycle i < ll && sp < (snap_cap - 512) {
+        int64 b = pe_get_byte(lp, i);
+        when b == 10 {
+            when i == start || pe_get_byte(lp, i - 1) != 13 {
+                pe_set_byte(snap, sp, 13);
+                sp = sp + 1;
+            }
+        }
+        when b == 0 { b = 32; }
+        pe_set_byte(snap, sp, b);
+        sp = sp + 1;
+        i = i + 1;
+    }
+    _ide_unlock(dbg);
+
+    // Send deferred initial breakpoint sync AFTER releasing spinlock (no recursive lock!)
+    when pe_get_u64(dbg, 72) == 2 {
+        _ide_dbg_sync_bps_now(dbg);
+    }
+
+    pe_set_byte(snap, sp, 0);
+    gui_set_item_cstr(gui, hwnd, 405, snap);
+    _ide_dbg_update_status(gui, hwnd, dbg);
+    yield sp;
+}
+
+process _ide_dbg_drain_pipe(int64 dbg, int64 hpipe, int64 is_err, int64 tmp, int64 avail_box, int64 rd_box, int64 sid) -> int64 {
+    int64 fn_pk = pe_get_u64(dbg, 160);
+    pe_set_u64(avail_box, 0, 0);
+    when call_ptr(fn_pk, hpipe, 0, 0, 0, avail_box, 0, 0, 0) == 0 { yield 0 - 1; }
+    int64 avail = pe_get_u64(avail_box, 0) & 4294967295;
+    when avail == 0 { yield 0; }
+    int64 total = 0; int64 loops = 0;
+    cycle avail > 0 && loops < 16 {
+        int64 want = avail; when want > 4096 { want = 4096; }
+        pe_set_u64(rd_box, 0, 0);
+        int64 rok = ReadFile(hpipe, tmp, want, rd_box, 0);
+        int64 got = pe_get_u64(rd_box, 0) & 4294967295;
+        when rok == 0 || got == 0 {
+            when total > 0 { yield total; }
+            yield 0 - 1;
+        }
+        _ide_lock(dbg);
+        when is_err != 0 {
+            _ide_dbg_buf_append_locked(dbg, to_i64("[stderr] "), 9);
+        }
+        _ide_dbg_buf_append_locked(dbg, tmp, got);
+        _ide_unlock(dbg);
+        total = total + got;
+        loops = loops + 1;
+        pe_set_u64(avail_box, 0, 0);
+        when call_ptr(fn_pk, hpipe, 0, 0, 0, avail_box, 0, 0, 0) == 0 { break; }
+        avail = pe_get_u64(avail_box, 0) & 4294967295;
+    }
+    when total > 0 { _ide_dbg_post_output(dbg, sid); }
+    yield total;
+}
+
+process _ide_dbg_worker(int64 dbg) -> int64 {
+    int64 sid = pe_get_u64(dbg, 32);
+    int64 fn_cp = pe_get_u64(dbg, 144);
+    int64 fn_shi = pe_get_u64(dbg, 152);
+    int64 fn_gle = pe_get_u64(dbg, 168);
+    int64 fn_pm = pe_get_u64(dbg, 176);
+    int64 hwnd = pe_get_u64(dbg, 40);
+
+    // Optional --debug compile step runs inside worker thread (never blocks UI thread!)
+    when pe_get_u64(dbg, 848) != 0 {
+        int64 msg0 = to_i64("[IDE] Compiling with --debug (generating .qdbg v2 symbols)...\n");
+        _ide_lock(dbg); _ide_dbg_buf_append_locked(dbg, msg0, _ide_cstr_len(msg0)); _ide_unlock(dbg);
+        _ide_dbg_post_output(dbg, sid);
+
+        int64 csi = VirtualAlloc(0, 128, 12288, 4);
+        int64 cpi = VirtualAlloc(0, 64, 12288, 4);
+        int64 ccmd = VirtualAlloc(0, 512, 12288, 4);
+        _ide_copy_cstr(ccmd, 0, "bin\\qyn_native.exe bin\\_ide_tmp.ydv --ir-backend --debug -o bin\\_ide_tmp.exe", 512);
+        pe_set_u32(csi, 0, 104);
+        int64 cok = CreateProcessA(0, ccmd, 0, 0, 0, 0, 0, 0, csi, cpi);
+        int64 crc = 0 - 1;
+        when cok != 0 {
+            int64 chp = pe_get_u64(cpi, 0);
+            int64 cht = pe_get_u64(cpi, 8);
+            WaitForSingleObject(chp, 20000);
+            int64 cec = VirtualAlloc(0, 16, 12288, 4);
+            GetExitCodeProcess(chp, cec);
+            crc = pe_get_u64(cec, 0) & 4294967295;
+            VirtualFree(cec, 0, 32768);
+            CloseHandle(cht); CloseHandle(chp);
+        }
+        VirtualFree(ccmd, 0, 32768); VirtualFree(cpi, 0, 32768); VirtualFree(csi, 0, 32768);
+        when crc != 0 {
+            int64 cfmsg = to_i64("[IDE] ERROR: --debug compilation failed\n");
+            _ide_lock(dbg); _ide_dbg_buf_append_locked(dbg, cfmsg, _ide_cstr_len(cfmsg)); _ide_unlock(dbg);
+            pe_set_u64(dbg, 80, crc);
+            pe_set_u64(dbg, 96, 1);
+            when fn_pm != 0 && hwnd != 0 { call_ptr(fn_pm, hwnd, 32772, sid, crc, 0, 0, 0, 0); }
+            yield 0;
+        }
+    }
+
+    int64 sa = VirtualAlloc(0, 32, 12288, 4);
+    int64 si = VirtualAlloc(0, 128, 12288, 4);
+    int64 pi = VirtualAlloc(0, 64, 12288, 4);
+    int64 hp_in = VirtualAlloc(0, 32, 12288, 4);
+    int64 hp_out = VirtualAlloc(0, 32, 12288, 4);
+    int64 hp_err = VirtualAlloc(0, 32, 12288, 4);
+    int64 tmp = VirtualAlloc(0, 4096, 12288, 4);
+    int64 avail_box = VirtualAlloc(0, 16, 12288, 4);
+    int64 rd_box = VirtualAlloc(0, 16, 12288, 4);
+    int64 ec_box = VirtualAlloc(0, 16, 12288, 4);
+
+    pe_set_u32(sa, 0, 24);
+    pe_set_u64(sa, 8, 0);
+    pe_set_u32(sa, 16, 1);
+
+    int64 h_in_r = 0; int64 h_in_w = 0;
+    int64 h_out_r = 0; int64 h_out_w = 0;
+    int64 h_err_r = 0; int64 h_err_w = 0;
+    int64 hp = 0; int64 ht = 0;
+    int64 final_rc = 0 - 1;
+    int64 launch_err = 0;
+
+    int64 ok1 = call_ptr(fn_cp, hp_in, hp_in + 8, sa, 0, 0, 0, 0, 0);
+    when ok1 != 0 {
+        h_in_r = pe_get_u64(hp_in, 0);
+        h_in_w = pe_get_u64(hp_in, 8);
+        atomic_add64(dbg + 184, 2);
+        call_ptr(fn_shi, h_in_w, 1, 0, 0, 0, 0, 0, 0); // write end NOT inheritable
+    } otherwise { launch_err = call_ptr(fn_gle, 0, 0, 0, 0, 0, 0, 0, 0) & 4294967295; }
+
+    int64 ok2 = 0;
+    when ok1 != 0 {
+        ok2 = call_ptr(fn_cp, hp_out, hp_out + 8, sa, 0, 0, 0, 0, 0);
+        when ok2 != 0 {
+            h_out_r = pe_get_u64(hp_out, 0);
+            h_out_w = pe_get_u64(hp_out, 8);
+            atomic_add64(dbg + 184, 2);
+            call_ptr(fn_shi, h_out_r, 1, 0, 0, 0, 0, 0, 0);
+        } otherwise { launch_err = call_ptr(fn_gle, 0, 0, 0, 0, 0, 0, 0, 0) & 4294967295; }
+    }
+
+    int64 ok3 = 0;
+    when ok1 != 0 && ok2 != 0 {
+        ok3 = call_ptr(fn_cp, hp_err, hp_err + 8, sa, 0, 0, 0, 0, 0);
+        when ok3 != 0 {
+            h_err_r = pe_get_u64(hp_err, 0);
+            h_err_w = pe_get_u64(hp_err, 8);
+            atomic_add64(dbg + 184, 2);
+            call_ptr(fn_shi, h_err_r, 1, 0, 0, 0, 0, 0, 0);
+        } otherwise { launch_err = call_ptr(fn_gle, 0, 0, 0, 0, 0, 0, 0, 0) & 4294967295; }
+    }
+
+    int64 proc_ok = 0;
+    when ok1 != 0 && ok2 != 0 && ok3 != 0 {
+        pe_set_u32(si, 0, 104);
+        pe_set_u32(si, 60, 256); // STARTF_USESTDHANDLES
+        pe_set_u64(si, 80, h_in_r);
+        pe_set_u64(si, 88, h_out_w);
+        pe_set_u64(si, 96, h_err_w);
+        proc_ok = CreateProcessA(0, pe_get_u64(dbg, 136), 0, 0, 1, 0, 0, 0, si, pi);
+        when proc_ok != 0 {
+            hp = pe_get_u64(pi, 0);
+            ht = pe_get_u64(pi, 8);
+            atomic_add64(dbg + 184, 2);
+            _ide_lock(dbg);
+            pe_set_u64(dbg, 56, h_in_w);
+            _ide_unlock(dbg);
+        } otherwise {
+            launch_err = call_ptr(fn_gle, 0, 0, 0, 0, 0, 0, 0, 0) & 4294967295;
+        }
+    }
+
+    // Close child-side pipe ends in parent immediately
+    _ide_dbg_close_handle(dbg, h_in_r); h_in_r = 0;
+    _ide_dbg_close_handle(dbg, h_out_w); h_out_w = 0;
+    _ide_dbg_close_handle(dbg, h_err_w); h_err_w = 0;
+
+    when proc_ok != 0 {
+        int64 out_open = 1; int64 err_open = 1;
+        int64 proc_done = 0; int64 terminated = 0;
+        int64 post_exit_tick = 0;
+
+        cycle (out_open != 0) || (err_open != 0) || (proc_done == 0) {
+            int64 got_any = 0;
+            when out_open != 0 {
+                int64 n1 = _ide_dbg_drain_pipe(dbg, h_out_r, 0, tmp, avail_box, rd_box, sid);
+                when n1 < 0 { _ide_dbg_close_handle(dbg, h_out_r); h_out_r = 0; out_open = 0; }
+                otherwise { when n1 > 0 { got_any = 1; } }
+            }
+            when err_open != 0 {
+                int64 n2 = _ide_dbg_drain_pipe(dbg, h_err_r, 1, tmp, avail_box, rd_box, sid);
+                when n2 < 0 { _ide_dbg_close_handle(dbg, h_err_r); h_err_r = 0; err_open = 0; }
+                otherwise { when n2 > 0 { got_any = 1; } }
+            }
+            when proc_done == 0 {
+                when atomic_add64(dbg + 16, 0) != 0 && terminated == 0 {
+                    pe_set_u64(dbg, 88, 1);
+                    // Try graceful quit if paused, otherwise terminate debugger process
+                    _ide_dbg_send_text(dbg, "q\n");
+                    when WaitForSingleObject(hp, 200) != 0 {
+                        TerminateProcess(hp, 130);
+                    }
+                    terminated = 1;
+                }
+                when WaitForSingleObject(hp, 0) == 0 {
+                    proc_done = 1;
+                    post_exit_tick = GetTickCount64();
+                }
+            }
+            when got_any == 0 {
+                when proc_done == 0 { WaitForSingleObject(hp, 10); }
+                otherwise {
+                    when (GetTickCount64() - post_exit_tick) > 250 {
+                        when out_open != 0 { _ide_dbg_close_handle(dbg, h_out_r); h_out_r = 0; out_open = 0; }
+                        when err_open != 0 { _ide_dbg_close_handle(dbg, h_err_r); h_err_r = 0; err_open = 0; }
+                    } otherwise { Sleep(2); }
+                }
+            }
+        }
+        pe_set_u64(ec_box, 0, 0);
+        GetExitCodeProcess(hp, ec_box);
+        final_rc = pe_get_u64(ec_box, 0) & 4294967295;
+        _ide_dbg_close_handle(dbg, ht); ht = 0;
+        _ide_dbg_close_handle(dbg, hp); hp = 0;
+    }
+
+    // Clear and close stdin write handle under lock so UI can never write to a stale handle
+    _ide_lock(dbg);
+    pe_set_u64(dbg, 56, 0);
+    _ide_unlock(dbg);
+    _ide_dbg_close_handle(dbg, h_in_w);
+    _ide_dbg_close_handle(dbg, h_out_r);
+    _ide_dbg_close_handle(dbg, h_err_r);
+
+    pe_set_u64(dbg, 80, final_rc);
+    pe_set_u64(dbg, 96, launch_err);
+
+    VirtualFree(ec_box, 0, 32768);
+    VirtualFree(rd_box, 0, 32768);
+    VirtualFree(avail_box, 0, 32768);
+    VirtualFree(tmp, 0, 32768);
+    VirtualFree(hp_err, 0, 32768);
+    VirtualFree(hp_out, 0, 32768);
+    VirtualFree(hp_in, 0, 32768);
+    VirtualFree(pi, 0, 32768);
+    VirtualFree(si, 0, 32768);
+    VirtualFree(sa, 0, 32768);
+
+    when fn_pm != 0 && hwnd != 0 {
+        call_ptr(fn_pm, hwnd, 32772, sid, final_rc, 0, 0, 0, 0);
+    }
+    yield 0;
+}
+
+process _ide_dbg_start(int64 bg, int64 dbg, int64 target_exe, int64 compile_first) -> int64 {
+    // Reject if normal Build/Run job or another debug session is active
+    when atomic_add64(bg + 8, 0) != 0 || atomic_cas64(dbg + 8, 0, 1) != 0 {
+        atomic_add64(dbg + 104, 1);
+        yield 0;
+    }
+    int64 sid = pe_get_u64(dbg, 32) + 1;
+    pe_set_u64(dbg, 32, sid);
+    pe_set_u64(dbg, 16, 0);
+    pe_set_u64(dbg, 24, 0);
+    pe_set_u64(dbg, 64, 0);
+    pe_set_u64(dbg, 72, 0);
+    pe_set_u64(dbg, 80, 0 - 1);
+    pe_set_u64(dbg, 88, 0);
+    pe_set_u64(dbg, 96, 0);
+    pe_set_u64(dbg, 200, 0);
+    pe_set_u64(dbg, 208, 0);
+    pe_set_u64(dbg, 232, 0);
+    pe_set_byte(dbg, 240, 0);
+    pe_set_byte(pe_get_u64(dbg, 920), 0, 0);
+    pe_set_u64(dbg, 848, compile_first);
+    pe_set_u64(dbg, 864, 0);
+    pe_set_u64(dbg, 872, 0);
+    pe_set_u64(dbg, 880, 0);
+    pe_set_u64(dbg, 888, 0);
+    pe_set_u64(dbg, 896, 0);
+    pe_set_u64(dbg, 904, 0);
+    pe_set_u64(dbg, 912, 0);
+    pe_set_u64(dbg, 928, 0 - 1);
+    pe_set_u64(dbg, 936, 0);
+    int64 bi = 0;
+    cycle bi < 32 { pe_set_u64(dbg, 568 + (bi * 8), 0); bi = bi + 1; }
+
+    _ide_lock(dbg);
+    pe_set_u64(dbg, 120, 0);
+    pe_set_byte(pe_get_u64(dbg, 112), 0, 0);
+    _ide_unlock(dbg);
+
+    int64 cmd = pe_get_u64(dbg, 136);
+    int64 cp = _ide_copy_cstr(cmd, 0, "bin\\qadav_dbg.exe ", 1024);
+    cp = _ide_copy_bytes(cmd, cp, target_exe, _ide_cstr_len(target_exe));
+    pe_set_byte(cmd, cp, 0);
+
+    int64 ht = CreateThread(0, 0, fn_addr(_ide_dbg_worker), dbg, 0, 0);
+    when ht == 0 {
+        pe_set_u64(dbg, 96, 8);
+        atomic_cas64(dbg + 8, 1, 0);
+        yield 0;
+    }
+    atomic_add64(dbg + 184, 1);
+    pe_set_u64(dbg, 48, ht);
+    yield sid;
+}
+
+process _ide_dbg_cancel(int64 dbg) -> int64 {
+    when atomic_add64(dbg + 8, 0) == 0 { yield 0; }
+    atomic_cas64(dbg + 16, 0, 1);
+    yield 1;
+}
+
+process _ide_dbg_join_done(int64 dbg) -> int64 {
+    int64 ht = pe_get_u64(dbg, 48);
+    when ht != 0 {
+        WaitForSingleObject(ht, 5000);
+        _ide_dbg_close_handle(dbg, ht);
+        pe_set_u64(dbg, 48, 0);
+    }
+    pe_set_u64(dbg, 64, 0);
+    pe_set_u64(dbg, 72, 0);
+    pe_set_u64(dbg, 232, 0);
+    pe_set_byte(dbg, 240, 0);
+    pe_set_byte(pe_get_u64(dbg, 920), 0, 0);
+    int64 bi = 0;
+    cycle bi < 32 { pe_set_u64(dbg, 568 + (bi * 8), 0); bi = bi + 1; }
+    pe_set_u64(dbg, 224, pe_get_u64(dbg, 224) + 1);
+    atomic_cas64(dbg + 8, 1, 0);
+    yield 0;
+}
+
+process _ide_dbg_shutdown(int64 dbg) -> int64 {
+    when atomic_add64(dbg + 8, 0) != 0 {
+        atomic_cas64(dbg + 16, 0, 1);
+        int64 ht = pe_get_u64(dbg, 48);
+        when ht != 0 {
+            WaitForSingleObject(ht, 5000);
+            _ide_dbg_close_handle(dbg, ht);
+            pe_set_u64(dbg, 48, 0);
+        }
+        pe_set_u64(dbg, 64, 0);
+        atomic_cas64(dbg + 8, 1, 0);
+    }
+    yield 0;
+}
+
+process _ide_emit_dbg_summary(int64 dbg) -> int64 {
+    emit "IDE_DBG_RESULT session="; emit pe_get_u64(dbg, 32);
+    emit " rc="; emit pe_get_u64(dbg, 80);
+    emit " child_exit="; emit pe_get_u64(dbg, 928);
+    emit " bp_hits="; emit pe_get_u64(dbg, 864);
+    emit " stops="; emit pe_get_u64(dbg, 872);
+    emit " regs="; emit pe_get_u64(dbg, 880);
+    emit " locals="; emit pe_get_u64(dbg, 888);
+    emit " bt="; emit pe_get_u64(dbg, 896);
+    emit " invalid_bp="; emit pe_get_u64(dbg, 904);
+    emit " cancelled="; emit pe_get_u64(dbg, 88);
+    emit " launch_err="; emit pe_get_u64(dbg, 96);
+    emit " busy_rejects="; emit pe_get_u64(dbg, 104);
+    emit " h_open="; emit pe_get_u64(dbg, 184);
+    emit " h_close="; emit pe_get_u64(dbg, 192);
+    emit " out_notifs="; emit pe_get_u64(dbg, 200);
+    emit " out_handled="; emit pe_get_u64(dbg, 208);
+    emit " done_handled="; emit pe_get_u64(dbg, 216);
+    emit " sessions_done="; emit pe_get_u64(dbg, 224);
+    emit " ui_msgs="; emit pe_get_u64(dbg, 912);
+    emit " out_bytes="; emit pe_get_u64(dbg, 120);
+    emit "\n";
+    yield 0;
+}
+
 // Render combined log buffer safely to control 405 with LF->CRLF normalization.
 // Full raw stdout/stderr/log remain untouched in bg growable buffers (no capture truncation).
 process _ide_render_output(int64 gui, int64 hwnd, int64 bg, int64 footer_opt) -> int64 {
@@ -804,13 +1590,25 @@ process main() -> int64 {
         int64 rv = _ide_parse_i64(rep_buf);
         when rv >= 1 { repeat_target = rv; }
     }
+    int64 dbg_target_buf = VirtualAlloc(0, 512, 12288, 4);
+    int64 has_dbg_target = _ide_get_flag_val(cmdline, "--dbg-target=", dbg_target_buf, 512);
+    int64 dbg_bps_buf = VirtualAlloc(0, 256, 12288, 4);
+    int64 has_dbg_bps = _ide_get_flag_val(cmdline, "--dbg-bps=", dbg_bps_buf, 256);
+    int64 dbg_auto_close = _ide_has_flag(cmdline, "--dbg-auto-close");
+    int64 dbg_rep_buf = VirtualAlloc(0, 64, 12288, 4);
+    int64 has_dbg_rep = _ide_get_flag_val(cmdline, "--dbg-repeat=", dbg_rep_buf, 64);
+    int64 dbg_repeat_target = 1;
+    when has_dbg_rep > 0 {
+        int64 drv = _ide_parse_i64(dbg_rep_buf);
+        when drv >= 1 { dbg_repeat_target = drv; }
+    }
 
     int64 gui = gui_init();
     gui_set_user_data(gui, gui);
     gui_on_click(gui, 406, fn_addr(_ide_on_close));
 
-    int64 form = gui_form_new("Qadav Desktop IDE v1.2 (Pure .ydv)", 60, 40, 460, 240);
-    gui_add_label(form, 401, 12, 8, 430, 14, "Qadav IDE - Project Explorer | Editor | Build & Run | Drag-Drop");
+    int64 form = gui_form_new("Qadav Desktop IDE v1.2 (Pure .ydv)", 60, 40, 460, 286);
+    gui_add_label(form, 401, 12, 8, 430, 14, "Qadav IDE - Project Explorer | Editor | Build, Run & Debug");
     gui_add_listbox(form, 410, 12, 26, 118, 120);
     gui_add_multiline_edit(form, 402, 136, 26, 310, 96, "process main() -> int64 { emit \"IDE_OK\"; yield 42; }");
     gui_add_button(form, 408, 136, 128, 60, 20, "Save All");
@@ -818,8 +1616,18 @@ process main() -> int64 {
     gui_add_button(form, 404, 264, 128, 56, 20, "Run");
     gui_add_button(form, 407, 326, 128, 56, 20, "Stop");
     gui_add_button(form, 406, 388, 128, 58, 20, "Close");
-    gui_add_progressbar(form, 411, 12, 154, 434, 10);
-    gui_add_multiline_edit(form, 405, 12, 170, 434, 54, "Output: ready");
+    gui_add_button(form, 415, 12, 152, 48, 18, "Debug");
+    gui_add_button(form, 416, 64, 152, 44, 18, "Step");
+    gui_add_button(form, 417, 112, 152, 44, 18, "Over");
+    gui_add_button(form, 418, 160, 152, 42, 18, "Out");
+    gui_add_button(form, 419, 206, 152, 44, 18, "Cont");
+    gui_add_button(form, 420, 254, 152, 44, 18, "Regs");
+    gui_add_textbox(form, 413, 306, 152, 42, 18, "1");
+    gui_add_button(form, 414, 352, 152, 42, 18, "+BP");
+    gui_add_button(form, 421, 398, 152, 48, 18, "ClrBP");
+    gui_add_label(form, 412, 12, 174, 434, 14, "Dbg: idle | loc=- | bps=0");
+    gui_add_progressbar(form, 411, 12, 192, 434, 10);
+    gui_add_multiline_edit(form, 405, 12, 206, 434, 70, "Output: ready");
 
     gui_init_common_controls();
     int64 hwnd = gui_create_form_cb(gui, form, fn_addr(_ide_dlg_proc));
@@ -836,6 +1644,12 @@ process main() -> int64 {
     gui_menu_add_item(gui, menu, 408, "Save All");
     gui_menu_add_item(gui, menu, 403, "Build");
     gui_menu_add_item(gui, menu, 404, "Run");
+    gui_menu_add_item(gui, menu, 415, "Debug");
+    gui_menu_add_item(gui, menu, 416, "Step Into");
+    gui_menu_add_item(gui, menu, 417, "Step Over");
+    gui_menu_add_item(gui, menu, 418, "Step Out");
+    gui_menu_add_item(gui, menu, 419, "Continue");
+    gui_menu_add_item(gui, menu, 420, "Inspect Regs");
     gui_menu_add_item(gui, menu, 407, "Stop");
     gui_menu_add_item(gui, menu, 406, "Exit");
     gui_menu_attach(gui, hwnd, menu);
@@ -846,6 +1660,11 @@ process main() -> int64 {
     gui_show(gui, hwnd);
 
     int64 bg = _ide_bg_init(gui, hwnd);
+    int64 dbg = _ide_dbg_init(gui, hwnd);
+    when has_dbg_bps > 0 {
+        _ide_dbg_load_bps_csv(dbg, dbg_bps_buf);
+        _ide_dbg_update_status(gui, hwnd, dbg);
+    }
     when has_to > 0 {
         int64 tv = _ide_parse_i64(to_buf);
         when tv >= 50 { pe_set_u64(bg, 64, tv); }
@@ -856,11 +1675,20 @@ process main() -> int64 {
 
     when selftest == 0 {
         int64 repeat_left = repeat_target;
+        int64 dbg_repeat_left = dbg_repeat_target;
         when has_bg_cmd > 0 {
             gui_progress_set(gui, hwnd, 411, 30);
             gui_set_item_text(gui, hwnd, 405, "Output: running...");
             _ide_bg_start(bg, 3, bg_cmd_buf);
             repeat_left = repeat_left - 1;
+        } otherwise {
+            when has_dbg_target > 0 {
+                gui_progress_set(gui, hwnd, 411, 30);
+                gui_set_item_text(gui, hwnd, 405, "Debugger: starting...");
+                _ide_dbg_start(bg, dbg, dbg_target_buf, 0);
+                _ide_dbg_update_status(gui, hwnd, dbg);
+                dbg_repeat_left = dbg_repeat_left - 1;
+            }
         }
 
         // Blocking event-driven GetMessageA loop: 0ms wake-up, 0% idle CPU.
@@ -910,42 +1738,134 @@ process main() -> int64 {
                         }
                     }
                 } otherwise {
-                    when atomic_add64(bg + 8, 0) != 0 {
-                        pe_set_u64(bg, 304, pe_get_u64(bg, 304) + 1);
-                    }
-                    call_ptr(fn_tm, msg, 0, 0, 0, 0, 0, 0, 0);
-                    call_ptr(fn_dm, msg, 0, 0, 0, 0, 0, 0, 0);
-                    int64 cmd = gui_take_pending_command(gui);
-                    when cmd == 408 {
-                        _ide_save_src(gui, hwnd, src_p);
-                        gui_set_item_text(gui, hwnd, 405, "Output: Save All complete");
-                    }
-                    when cmd == 403 {
-                        when atomic_add64(bg + 8, 0) != 0 {
-                            atomic_add64(bg + 104, 1);
-                            gui_set_item_text(gui, hwnd, 405, "Output: busy (job running; click Stop first)");
+                    when mid == 32771 {
+                        // Coalesced WM_DBG_OUTPUT: stream debugger output & update live location/BP state
+                        pe_set_u64(dbg, 208, pe_get_u64(dbg, 208) + 1);
+                        _ide_dbg_render_output(gui, hwnd, dbg);
+                    } otherwise {
+                        when mid == 32772 {
+                            // WM_DBG_DONE: render tail, join worker, close handles, clear debugger state
+                            pe_set_u64(dbg, 216, pe_get_u64(dbg, 216) + 1);
+                            _ide_dbg_render_output(gui, hwnd, dbg);
+                            _ide_dbg_join_done(dbg);
+                            gui_progress_set(gui, hwnd, 411, 100);
+                            _ide_dbg_update_status(gui, hwnd, dbg);
+                            when has_dbg_target > 0 {
+                                _ide_emit_dbg_summary(dbg);
+                                when dbg_repeat_left > 0 {
+                                    dbg_repeat_left = dbg_repeat_left - 1;
+                                    gui_progress_set(gui, hwnd, 411, 30);
+                                    _ide_dbg_start(bg, dbg, dbg_target_buf, 0);
+                                    _ide_dbg_update_status(gui, hwnd, dbg);
+                                } otherwise {
+                                    when dbg_auto_close != 0 {
+                                        gui_destroy(gui, hwnd);
+                                    }
+                                }
+                            }
                         } otherwise {
-                            gui_progress_set(gui, hwnd, 411, 30);
-                            _ide_save_src(gui, hwnd, src_p);
-                            gui_set_item_text(gui, hwnd, 405, "Output: building...");
-                            _ide_bg_start(bg, 1, to_i64("bin\\qyn_cli.exe build bin\\_ide_tmp.ydv -o bin\\_ide_tmp.exe"));
-                        }
-                    }
-                    when cmd == 404 {
-                        when atomic_add64(bg + 8, 0) != 0 {
-                            atomic_add64(bg + 104, 1);
-                            gui_set_item_text(gui, hwnd, 405, "Output: busy (job running; click Stop first)");
-                        } otherwise {
-                            gui_progress_set(gui, hwnd, 411, 30);
-                            gui_set_item_text(gui, hwnd, 405, "Output: running...");
-                            _ide_bg_start(bg, 2, to_i64("bin\\_ide_tmp.exe"));
-                        }
-                    }
-                    when cmd == 407 {
-                        when _ide_bg_cancel(bg) != 0 {
-                            gui_set_item_text(gui, hwnd, 405, "Output: cancelling...");
-                        } otherwise {
-                            gui_set_item_text(gui, hwnd, 405, "Output: no active job");
+                            when atomic_add64(bg + 8, 0) != 0 {
+                                pe_set_u64(bg, 304, pe_get_u64(bg, 304) + 1);
+                            }
+                            when atomic_add64(dbg + 8, 0) != 0 {
+                                pe_set_u64(dbg, 912, pe_get_u64(dbg, 912) + 1);
+                            }
+                            call_ptr(fn_tm, msg, 0, 0, 0, 0, 0, 0, 0);
+                            call_ptr(fn_dm, msg, 0, 0, 0, 0, 0, 0, 0);
+                            int64 cmd = gui_take_pending_command(gui);
+                            when cmd == 408 {
+                                _ide_save_src(gui, hwnd, src_p);
+                                gui_set_item_text(gui, hwnd, 405, "Output: Save All complete");
+                            }
+                            when cmd == 403 {
+                                when atomic_add64(bg + 8, 0) != 0 || atomic_add64(dbg + 8, 0) != 0 {
+                                    atomic_add64(bg + 104, 1);
+                                    gui_set_item_text(gui, hwnd, 405, "Output: busy (job/debug running; click Stop first)");
+                                } otherwise {
+                                    gui_progress_set(gui, hwnd, 411, 30);
+                                    _ide_save_src(gui, hwnd, src_p);
+                                    gui_set_item_text(gui, hwnd, 405, "Output: building...");
+                                    _ide_bg_start(bg, 1, to_i64("bin\\qyn_cli.exe build bin\\_ide_tmp.ydv -o bin\\_ide_tmp.exe"));
+                                }
+                            }
+                            when cmd == 404 {
+                                when atomic_add64(bg + 8, 0) != 0 || atomic_add64(dbg + 8, 0) != 0 {
+                                    atomic_add64(bg + 104, 1);
+                                    gui_set_item_text(gui, hwnd, 405, "Output: busy (job/debug running; click Stop first)");
+                                } otherwise {
+                                    gui_progress_set(gui, hwnd, 411, 30);
+                                    gui_set_item_text(gui, hwnd, 405, "Output: running...");
+                                    _ide_bg_start(bg, 2, to_i64("bin\\_ide_tmp.exe"));
+                                }
+                            }
+                            when cmd == 407 {
+                                when _ide_dbg_cancel(dbg) != 0 {
+                                    gui_set_item_text(gui, hwnd, 405, "Debugger: stopping...");
+                                } otherwise {
+                                    when _ide_bg_cancel(bg) != 0 {
+                                        gui_set_item_text(gui, hwnd, 405, "Output: cancelling...");
+                                    } otherwise {
+                                        gui_set_item_text(gui, hwnd, 405, "Output: no active job");
+                                    }
+                                }
+                            }
+                            when cmd == 415 {
+                                when atomic_add64(bg + 8, 0) != 0 || atomic_add64(dbg + 8, 0) != 0 {
+                                    atomic_add64(dbg + 104, 1);
+                                    gui_set_item_text(gui, hwnd, 405, "Debugger: busy (job/debug running; click Stop first)");
+                                } otherwise {
+                                    gui_progress_set(gui, hwnd, 411, 30);
+                                    _ide_save_src(gui, hwnd, src_p);
+                                    gui_set_item_text(gui, hwnd, 405, "Debugger: compiling & launching...");
+                                    _ide_dbg_start(bg, dbg, to_i64("bin\\_ide_tmp.exe"), 1);
+                                    _ide_dbg_update_status(gui, hwnd, dbg);
+                                }
+                            }
+                            when cmd == 416 {
+                                when atomic_add64(dbg + 8, 0) != 0 && pe_get_u64(dbg, 64) != 0 {
+                                    pe_set_u64(dbg, 64, 0);
+                                    _ide_dbg_send_text(dbg, "s\n");
+                                    _ide_dbg_update_status(gui, hwnd, dbg);
+                                }
+                            }
+                            when cmd == 417 {
+                                when atomic_add64(dbg + 8, 0) != 0 && pe_get_u64(dbg, 64) != 0 {
+                                    pe_set_u64(dbg, 64, 0);
+                                    _ide_dbg_send_text(dbg, "n\n");
+                                    _ide_dbg_update_status(gui, hwnd, dbg);
+                                }
+                            }
+                            when cmd == 418 {
+                                when atomic_add64(dbg + 8, 0) != 0 && pe_get_u64(dbg, 64) != 0 {
+                                    pe_set_u64(dbg, 64, 0);
+                                    _ide_dbg_send_text(dbg, "finish\n");
+                                    _ide_dbg_update_status(gui, hwnd, dbg);
+                                }
+                            }
+                            when cmd == 419 {
+                                when atomic_add64(dbg + 8, 0) != 0 && pe_get_u64(dbg, 64) != 0 {
+                                    pe_set_u64(dbg, 64, 0);
+                                    _ide_dbg_send_text(dbg, "c\n");
+                                    _ide_dbg_update_status(gui, hwnd, dbg);
+                                }
+                            }
+                            when cmd == 420 {
+                                when atomic_add64(dbg + 8, 0) != 0 && pe_get_u64(dbg, 64) != 0 {
+                                    _ide_dbg_send_text(dbg, "regs\nlocals\nbt\n");
+                                }
+                            }
+                            when cmd == 414 {
+                                int64 btb = VirtualAlloc(0, 64, 12288, 4);
+                                gui_get_item_text(gui, hwnd, 413, btb, 32);
+                                int64 bln = _ide_parse_i64(btb);
+                                VirtualFree(btb, 0, 32768);
+                                when bln > 0 { _ide_dbg_toggle_bp(dbg, bln); }
+                                _ide_dbg_update_status(gui, hwnd, dbg);
+                            }
+                            when cmd == 421 {
+                                _ide_dbg_clear_all_bps(dbg);
+                                _ide_dbg_update_status(gui, hwnd, dbg);
+                            }
                         }
                     }
                 }
@@ -955,6 +1875,10 @@ process main() -> int64 {
         when has_bg_cmd > 0 && rc == 0 {
             int64 h_ok = (pe_get_u64(bg, 288) == pe_get_u64(bg, 296)) && (pe_get_u64(bg, 288) > 0);
             when h_ok == 0 { rc = 3; }
+        }
+        when has_dbg_target > 0 && rc == 0 {
+            int64 dh_ok = (pe_get_u64(dbg, 184) == pe_get_u64(dbg, 192)) && (pe_get_u64(dbg, 184) > 0);
+            when dh_ok == 0 { rc = 4; }
         }
     } otherwise {
         // Automated self-test drives REAL background pipe worker + GetMessageA loop
@@ -988,12 +1912,17 @@ process main() -> int64 {
         when slen > 0 && pe_cnt == 4 && j1 > 0 && brc == 0 && rrc == 42 && cap_out_len > 0 && sh_len > 0 && h_open == h_close && h_open > 0 && msg_err == 0 && ab != 0 && aa == 0 { rc = 0; } otherwise { rc = 1; }
     }
 
-    // Always cancel & join any active worker before freeing IdeBgState!
+    // Always cancel & join any active workers before freeing state!
+    _ide_dbg_shutdown(dbg);
     _ide_bg_shutdown(bg);
     VirtualFree(fbuf, 0, 32768);
+    VirtualFree(dbg_rep_buf, 0, 32768);
+    VirtualFree(dbg_bps_buf, 0, 32768);
+    VirtualFree(dbg_target_buf, 0, 32768);
     VirtualFree(rep_buf, 0, 32768);
     VirtualFree(to_buf, 0, 32768);
     VirtualFree(bg_cmd_buf, 0, 32768);
+    _ide_dbg_free(dbg);
     _ide_bg_free(bg);
     gui_form_free(form);
     gui_close(gui);

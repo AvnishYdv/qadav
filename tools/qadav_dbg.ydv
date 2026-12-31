@@ -780,6 +780,22 @@ process _dbg_cmd_bt⦅int64 st⦆ → int64 ⟦
     yield 0 ·
 ⟧
 
+process _dbg_cmd_regs⦅int64 st⦆ → int64 ⟦
+    when _dbg_get_ctx⦅st⦆ ≡ 0 ⟦ emit "[QDBG] ERROR: GetThreadContext failed\n" · yield 0 ⊖ 1 · ⟧
+    int64 ctx ↦ pe_get_u64⦅st ⸴ 264⦆ ·
+    emit "REGS RIP=" · _d_emit_hex⦅pe_get_u64⦅ctx ⸴ 248⦆⦆ ·
+    emit " RSP=" · _d_emit_hex⦅pe_get_u64⦅ctx ⸴ 152⦆⦆ ·
+    emit " RBP=" · _d_emit_hex⦅pe_get_u64⦅ctx ⸴ 160⦆⦆ ·
+    emit " RAX=" · _d_emit_hex⦅pe_get_u64⦅ctx ⸴ 120⦆⦆ ·
+    emit " RBX=" · _d_emit_hex⦅pe_get_u64⦅ctx ⸴ 144⦆⦆ ·
+    emit " RCX=" · _d_emit_hex⦅pe_get_u64⦅ctx ⸴ 128⦆⦆ ·
+    emit " RDX=" · _d_emit_hex⦅pe_get_u64⦅ctx ⸴ 136⦆⦆ ·
+    emit " RSI=" · _d_emit_hex⦅pe_get_u64⦅ctx ⸴ 168⦆⦆ ·
+    emit " RDI=" · _d_emit_hex⦅pe_get_u64⦅ctx ⸴ 176⦆⦆ ·
+    emit " EFLAGS=" · _d_emit_hex⦅_d_u32⦅ctx ⸴ 68⦆⦆ · emit "\n" ·
+    yield 0 ·
+⟧
+
 // --- Interactive REPL ---
 // Returns action: 1=continue, 2=step_into, 3=next, 4=finish, 5=quit
 process _dbg_repl⦅int64 st ⸴ int64 cur_fn ⸴ int64 cur_line⦆ → int64 ⟦
@@ -850,14 +866,16 @@ process _dbg_repl⦅int64 st ⸴ int64 cur_fn ⸴ int64 cur_line⦆ → int64 �
                 _dbg_clear_bps⦅st⦆ ·
             ⟧ otherwise ⟦ when cl ≡ 2 ∧ _d_bytes_eq⦅cmd ⸴ to_i64⦅"bt"⦆ ⸴ 2⦆ ≡ 1 ⟦
                 _dbg_cmd_bt⦅st⦆ ·
+            ⟧ otherwise ⟦ when (cl ≡ 1 ∧ c0 ≡ 114) ∨ (cl ≡ 4 ∧ _d_bytes_eq⦅cmd ⸴ to_i64⦅"regs"⦆ ⸴ 4⦆ ≡ 1) ⟦
+                _dbg_cmd_regs⦅st⦆ ·
             ⟧ otherwise ⟦ when cl ≡ 6 ∧ _d_bytes_eq⦅cmd ⸴ to_i64⦅"locals"⦆ ⸴ 6⦆ ≡ 1 ⟦
                 _dbg_cmd_locals⦅st ⸴ cur_fn⦆ ·
             ⟧ otherwise ⟦ when (cl ≡ 1 ∧ c0 ≡ 112) ∨ (cl ≡ 5 ∧ _d_bytes_eq⦅cmd ⸴ to_i64⦅"print"⦆ ⸴ 5⦆ ≡ 1) ⟦
                 when al ≼ 0 ⟦ emit "[QDBG] Usage: p <var>\n" · ⟧
                 otherwise ⟦ _dbg_cmd_print_var⦅st ⸴ cur_fn ⸴ lbuf ⊕ as ⸴ al⦆ · ⟧
             ⟧ otherwise ⟦
-                emit "[QDBG] Unknown command. Commands: b <line>, bl, del <id>, clear, c, s, n, finish, bt, locals, p <var>, q\n" ·
-            ⟧ ⟧ ⟧ ⟧ ⟧ ⟧ ⟧
+                emit "[QDBG] Unknown command. Commands: b <line>, bl, del <id>, clear, c, s, n, finish, bt, regs, locals, p <var>, q\n" ·
+            ⟧ ⟧ ⟧ ⟧ ⟧ ⟧ ⟧ ⟧
         ⟧
     ⟧
     VirtualFree⦅lbuf ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅chb ⸴ 0 ⸴ 32768⦆ · VirtualFree⦅nr ⸴ 0 ⸴ 32768⦆ ·
@@ -1313,7 +1331,7 @@ process main⦅⦆ → int64 ⟦
                         int64 need_stop ↦ 0 ·
                         when sm_h ≡ 3 ⟦ need_stop ← 1 · ⟧
                         when sm_h ≡ 1 ∧ fn_h ≽ 0 ∧ ln_h ≻ 0 ∧ (fn_h ≠ pe_get_u64⦅st ⸴ 88⦆ ∨ ln_h ≠ pe_get_u64⦅st ⸴ 96⦆) ⟦ need_stop ← 1 · ⟧
-                        when sm_h ≡ 2 ∧ fn_h ≽ 0 ∧ ln_h ≻ 0 ∧ fn_h ≡ pe_get_u64⦅st ⸴ 88⦆ ∧ ln_h ≠ pe_get_u64⦅st ⸴ 96⦆ ∧ pe_get_u64⦅ctx_h ⸴ 160⦆ ≽ pe_get_u64⦅st ⸴ 304⦆ ⟦ need_stop ← 1 · ⟧
+                        when sm_h ≡ 2 ∧ fn_h ≽ 0 ∧ ln_h ≻ 0 ∧ ((fn_h ≡ pe_get_u64⦅st ⸴ 88⦆ ∧ ln_h ≠ pe_get_u64⦅st ⸴ 96⦆ ∧ pe_get_u64⦅ctx_h ⸴ 160⦆ ≽ pe_get_u64⦅st ⸴ 304⦆) ∨ pe_get_u64⦅ctx_h ⸴ 160⦆ ≻ pe_get_u64⦅st ⸴ 304⦆) ⟦ need_stop ← 1 · ⟧
                         when need_stop ≡ 1 ⟦
                             _dbg_set_ctx⦅st⦆ ·
                             pe_set_u64⦅st ⸴ 80 ⸴ 0⦆ ·
@@ -1388,7 +1406,7 @@ process main⦅⦆ → int64 ⟦
                     int64 s_rbp0 ↦ pe_get_u64⦅st ⸴ 304⦆ ·
                     int64 do_stop ↦ 0 ·
                     int64 did_tbp ↦ 0 ·
-                    when fn_s ≺ 0 ∨ (sm_s ≡ 2 ∧ (fn_s ≠ s_fn0 ∨ rbp_s ≺ s_rbp0)) ⟦
+                    when fn_s ≺ 0 ∨ (sm_s ≡ 2 ∧ rbp_s ≼ s_rbp0 ∧ (fn_s ≠ s_fn0 ∨ rbp_s ≺ s_rbp0)) ⟦
                         // Stepped into runtime helper or callee (including recursive call): read [RSP] only if valid code address inside .text
                         int64 rsp_s ↦ pe_get_u64⦅ctx_s ⸴ 152⦆ ·
                         int64 rb_s ↦ VirtualAlloc⦅0 ⸴ 16 ⸴ 12288 ⸴ 4⦆ ·
