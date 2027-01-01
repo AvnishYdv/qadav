@@ -489,7 +489,7 @@ try {
     Answer-Confirm $idePid "Confirm QPK Lock" $true
     Wait-Out $h "Wrote qadav.lock" | Out-Null
     Wait-CtrlContains $h 444 "ok (rc=0)" | Out-Null
-    Write-Host "PASS A9_LOCK_CANCEL_WRITE (CLI_LIMITATION: no OS cross-process mutex in qpk_cli.ydv)"
+    Write-Host "PASS A9_LOCK_CANCEL_WRITE (OS LockFileEx on .qpk\\.qpk.oslock verified in run_ide_qpk_sec_lock_tests.ps1)"
 
     # A10: clean cancel keeps qadav.lock; clean confirm deletes qadav.lock ONLY
     Assert-True (Test-Path $lockPath) "qadav.lock missing before clean test"

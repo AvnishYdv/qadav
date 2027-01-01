@@ -316,11 +316,20 @@ process _ide_bg_init(int64 gui, int64 hwnd) -> int64 {
     yield bg;
 }
 
-process _ide_zeroize(int64 ptr, int64 len) -> int64 {
-    when ptr == 0 || len <= 0 { yield 0; }
+process _ide_zeroize_verify(int64 ptr, int64 len) -> int64 {
+    when ptr == 0 || len <= 0 { yield 1; }
     int64 i = 0;
     cycle i < len { pe_set_byte(ptr, i, 0); i = i + 1; }
-    yield 0;
+    i = 0;
+    cycle i < len {
+        when pe_get_byte(ptr, i) != 0 { yield 0; }
+        i = i + 1;
+    }
+    yield 1;
+}
+
+process _ide_zeroize(int64 ptr, int64 len) -> int64 {
+    yield _ide_zeroize_verify(ptr, len);
 }
 
 process _ide_bg_free(int64 bg) -> int64 {
@@ -422,6 +431,7 @@ process _ide_bg_worker(int64 bg) -> int64 {
     int64 sa = VirtualAlloc(0, 32, 12288, 4);
     int64 si = VirtualAlloc(0, 128, 12288, 4);
     int64 pi = VirtualAlloc(0, 64, 12288, 4);
+    int64 hpair_in = VirtualAlloc(0, 32, 12288, 4);
     int64 hpair_out = VirtualAlloc(0, 32, 12288, 4);
     int64 hpair_err = VirtualAlloc(0, 32, 12288, 4);
     int64 tmp = VirtualAlloc(0, 4096, 12288, 4);
@@ -433,24 +443,42 @@ process _ide_bg_worker(int64 bg) -> int64 {
     pe_set_u64(sa, 8, 0);
     pe_set_u32(sa, 16, 1); // bInheritHandle = TRUE
 
+    int64 use_stdin_tok = pe_get_u64(bg, 448);
+    int64 h_in_r = 0; int64 h_in_w = 0;
     int64 h_out_r = 0; int64 h_out_w = 0;
     int64 h_err_r = 0; int64 h_err_w = 0;
     int64 hp = 0; int64 ht = 0;
     int64 final_rc = 0 - 1;
     int64 launch_err = 0;
 
-    int64 ok_p1 = call_ptr(fn_cp, hpair_out, hpair_out + 8, sa, 0, 0, 0, 0, 0);
-    when ok_p1 != 0 {
-        h_out_r = pe_get_u64(hpair_out, 0);
-        h_out_w = pe_get_u64(hpair_out, 8);
-        atomic_add64(bg + 288, 2);
-        call_ptr(fn_shi, h_out_r, 1, 0, 0, 0, 0, 0, 0); // read end NOT inheritable
-    } otherwise {
-        launch_err = call_ptr(fn_gle, 0, 0, 0, 0, 0, 0, 0, 0) & 4294967295;
+    int64 ok_in = 1;
+    when use_stdin_tok != 0 {
+        ok_in = call_ptr(fn_cp, hpair_in, hpair_in + 8, sa, 0, 0, 0, 0, 0);
+        when ok_in != 0 {
+            h_in_r = pe_get_u64(hpair_in, 0);
+            h_in_w = pe_get_u64(hpair_in, 8);
+            atomic_add64(bg + 288, 2);
+            call_ptr(fn_shi, h_in_w, 1, 0, 0, 0, 0, 0, 0); // write end NOT inheritable
+        } otherwise {
+            launch_err = call_ptr(fn_gle, 0, 0, 0, 0, 0, 0, 0, 0) & 4294967295;
+        }
+    }
+
+    int64 ok_p1 = 0;
+    when ok_in != 0 {
+        ok_p1 = call_ptr(fn_cp, hpair_out, hpair_out + 8, sa, 0, 0, 0, 0, 0);
+        when ok_p1 != 0 {
+            h_out_r = pe_get_u64(hpair_out, 0);
+            h_out_w = pe_get_u64(hpair_out, 8);
+            atomic_add64(bg + 288, 2);
+            call_ptr(fn_shi, h_out_r, 1, 0, 0, 0, 0, 0, 0); // read end NOT inheritable
+        } otherwise {
+            launch_err = call_ptr(fn_gle, 0, 0, 0, 0, 0, 0, 0, 0) & 4294967295;
+        }
     }
 
     int64 ok_p2 = 0;
-    when ok_p1 != 0 {
+    when ok_in != 0 && ok_p1 != 0 {
         ok_p2 = call_ptr(fn_cp, hpair_err, hpair_err + 8, sa, 0, 0, 0, 0, 0);
         when ok_p2 != 0 {
             h_err_r = pe_get_u64(hpair_err, 0);
@@ -463,16 +491,17 @@ process _ide_bg_worker(int64 bg) -> int64 {
     }
 
     int64 proc_ok = 0;
-    when ok_p1 != 0 && ok_p2 != 0 {
+    when ok_in != 0 && ok_p1 != 0 && ok_p2 != 0 {
         pe_set_u32(si, 0, 104);   // sizeof(STARTUPINFOA)
         pe_set_u32(si, 60, 256);  // STARTF_USESTDHANDLES
-        pe_set_u64(si, 80, 0);    // hStdInput
+        pe_set_u64(si, 80, h_in_r); // 0 unless --token-stdin active
         pe_set_u64(si, 88, h_out_w);
         pe_set_u64(si, 96, h_err_w);
         int64 cwd_arg = pe_get_u64(bg, 384);
         when cwd_arg != 0 && pe_get_byte(cwd_arg, 0) == 0 { cwd_arg = 0; }
         proc_ok = CreateProcessA(0, cmd_buf, 0, 0, 1, 0, 0, cwd_arg, si, pi);
-        _ide_zeroize(cmd_buf, 1024); // wipe CLI args (incl. any --token) immediately after launch
+        int64 cz = _ide_zeroize_verify(cmd_buf, 1024);
+        when cz != 1 { pe_set_u64(bg, 440, 0); }
         when proc_ok != 0 {
             hp = pe_get_u64(pi, 0);
             ht = pe_get_u64(pi, 8);
@@ -484,9 +513,28 @@ process _ide_bg_worker(int64 bg) -> int64 {
         }
     }
 
-    // CRITICAL: close write ends in parent immediately so EOF reaches PeekNamedPipe/ReadFile.
+    // Close child-side pipe ends in parent immediately (incl. stdin read end).
+    _ide_bg_close_handle(bg, h_in_r); h_in_r = 0;
     _ide_bg_close_handle(bg, h_out_w); h_out_w = 0;
     _ide_bg_close_handle(bg, h_err_w); h_err_w = 0;
+
+    // Deliver bearer token strictly over anonymous stdin pipe (never in command line), then zeroize & close.
+    when use_stdin_tok != 0 {
+        when proc_ok != 0 && h_in_w != 0 && h_in_w != (0 - 1) {
+            int64 sbuf = VirtualAlloc(0, 264, 12288, 4);
+            int64 sec_p = pe_get_u64(bg, 424);
+            int64 sl = _ide_cstr_len(sec_p);
+            when sl > 250 { sl = 250; }
+            when sl > 0 { _ide_copy_bytes(sbuf, 0, sec_p, sl); }
+            pe_set_byte(sbuf, sl, 10);
+            pe_set_u64(rd_box, 0, 0);
+            WriteFile(h_in_w, sbuf, sl + 1, rd_box, 0);
+            when _ide_zeroize_verify(sbuf, 264) == 1 { pe_set_u64(bg, 440, 1); }
+            otherwise { pe_set_u64(bg, 440, 0); }
+            VirtualFree(sbuf, 0, 32768);
+        }
+        _ide_bg_close_handle(bg, h_in_w); h_in_w = 0;
+    }
 
     when proc_ok != 0 {
         int64 out_open = 1;
@@ -567,6 +615,7 @@ process _ide_bg_worker(int64 bg) -> int64 {
     VirtualFree(tmp, 0, 32768);
     VirtualFree(hpair_err, 0, 32768);
     VirtualFree(hpair_out, 0, 32768);
+    VirtualFree(hpair_in, 0, 32768);
     VirtualFree(pi, 0, 32768);
     VirtualFree(si, 0, 32768);
     VirtualFree(sa, 0, 32768);
@@ -823,11 +872,13 @@ process _ide_qpk_run_cmd(int64 gui, int64 hwnd, int64 bg, int64 cmd_id, int64 cm
     gui_get_item_text(gui, hwnd, 430, cwd_b, 500);
     int64 sdst = pe_get_u64(bg, 424);
     _ide_zeroize(sdst, 256);
+    pe_set_u64(bg, 448, 0);
     when secret_opt != 0 && pe_get_byte(secret_opt, 0) != 0 {
         int64 sl = _ide_cstr_len(secret_opt);
         when sl > 250 { sl = 250; }
         _ide_copy_bytes(sdst, 0, secret_opt, sl);
         pe_set_byte(sdst, sl, 0);
+        pe_set_u64(bg, 448, 1); // deliver token over anonymous stdin pipe
     }
     pe_set_u64(bg, 408, cmd_id);
     int64 jid = _ide_bg_start_cwd(bg, 4, cmd_b, cwd_b);
@@ -835,6 +886,7 @@ process _ide_qpk_run_cmd(int64 gui, int64 hwnd, int64 bg, int64 cmd_id, int64 cm
     VirtualFree(cwd_b, 0, 32768);
     when jid == 0 {
         _ide_zeroize(sdst, 256);
+        pe_set_u64(bg, 448, 0);
         gui_set_item_text(gui, hwnd, 405, "QPK: busy (job/debug running; click Stop first)");
         _ide_qpk_set_status(gui, hwnd, bg, "busy", 0, 0);
         yield 0;
@@ -1062,6 +1114,7 @@ process _ide_srv_worker(int64 srv) -> int64 {
     int64 sa = VirtualAlloc(0, 32, 12288, 4);
     int64 si = VirtualAlloc(0, 128, 12288, 4);
     int64 pi = VirtualAlloc(0, 64, 12288, 4);
+    int64 hp_in = VirtualAlloc(0, 32, 12288, 4);
     int64 hp_out = VirtualAlloc(0, 32, 12288, 4);
     int64 hp_err = VirtualAlloc(0, 32, 12288, 4);
     int64 tmp = VirtualAlloc(0, 4096, 12288, 4);
@@ -1074,21 +1127,36 @@ process _ide_srv_worker(int64 srv) -> int64 {
     pe_set_u64(sa, 8, 0);
     pe_set_u32(sa, 16, 1);
 
+    int64 use_stdin_tok = pe_get_u64(srv, 280);
+    int64 h_in_r = 0; int64 h_in_w = 0;
     int64 h_out_r = 0; int64 h_out_w = 0;
     int64 h_err_r = 0; int64 h_err_w = 0;
     int64 hp = 0; int64 ht = 0;
     int64 final_rc = 0 - 1;
     int64 launch_err = 0;
 
-    int64 ok1 = call_ptr(fn_cp, hp_out, hp_out + 8, sa, 0, 0, 0, 0, 0);
-    when ok1 != 0 {
-        h_out_r = pe_get_u64(hp_out, 0); h_out_w = pe_get_u64(hp_out, 8);
-        atomic_add64(srv + 112, 2);
-        call_ptr(fn_shi, h_out_r, 1, 0, 0, 0, 0, 0, 0);
-    } otherwise { launch_err = call_ptr(fn_gle, 0, 0, 0, 0, 0, 0, 0, 0) & 4294967295; }
+    int64 ok_in = 1;
+    when use_stdin_tok != 0 {
+        ok_in = call_ptr(fn_cp, hp_in, hp_in + 8, sa, 0, 0, 0, 0, 0);
+        when ok_in != 0 {
+            h_in_r = pe_get_u64(hp_in, 0); h_in_w = pe_get_u64(hp_in, 8);
+            atomic_add64(srv + 112, 2);
+            call_ptr(fn_shi, h_in_w, 1, 0, 0, 0, 0, 0, 0);
+        } otherwise { launch_err = call_ptr(fn_gle, 0, 0, 0, 0, 0, 0, 0, 0) & 4294967295; }
+    }
+
+    int64 ok1 = 0;
+    when ok_in != 0 {
+        ok1 = call_ptr(fn_cp, hp_out, hp_out + 8, sa, 0, 0, 0, 0, 0);
+        when ok1 != 0 {
+            h_out_r = pe_get_u64(hp_out, 0); h_out_w = pe_get_u64(hp_out, 8);
+            atomic_add64(srv + 112, 2);
+            call_ptr(fn_shi, h_out_r, 1, 0, 0, 0, 0, 0, 0);
+        } otherwise { launch_err = call_ptr(fn_gle, 0, 0, 0, 0, 0, 0, 0, 0) & 4294967295; }
+    }
 
     int64 ok2 = 0;
-    when ok1 != 0 {
+    when ok_in != 0 && ok1 != 0 {
         ok2 = call_ptr(fn_cp, hp_err, hp_err + 8, sa, 0, 0, 0, 0, 0);
         when ok2 != 0 {
             h_err_r = pe_get_u64(hp_err, 0); h_err_w = pe_get_u64(hp_err, 8);
@@ -1098,16 +1166,16 @@ process _ide_srv_worker(int64 srv) -> int64 {
     }
 
     int64 proc_ok = 0;
-    when ok1 != 0 && ok2 != 0 {
+    when ok_in != 0 && ok1 != 0 && ok2 != 0 {
         pe_set_u32(si, 0, 104);
         pe_set_u32(si, 60, 256);
-        pe_set_u64(si, 80, 0);
+        pe_set_u64(si, 80, h_in_r);
         pe_set_u64(si, 88, h_out_w);
         pe_set_u64(si, 96, h_err_w);
         int64 cwd_p = cwd_arg;
         when cwd_p != 0 && pe_get_byte(cwd_p, 0) == 0 { cwd_p = 0; }
         proc_ok = CreateProcessA(0, cmd_buf, 0, 0, 1, 0, 0, cwd_p, si, pi);
-        _ide_zeroize(cmd_buf, 1024); // wipe any --token immediately after launch
+        _ide_zeroize_verify(cmd_buf, 1024);
         when proc_ok != 0 {
             hp = pe_get_u64(pi, 0);
             ht = pe_get_u64(pi, 8);
@@ -1118,8 +1186,26 @@ process _ide_srv_worker(int64 srv) -> int64 {
         }
     }
 
+    _ide_srv_close_handle(srv, h_in_r); h_in_r = 0;
     _ide_srv_close_handle(srv, h_out_w); h_out_w = 0;
     _ide_srv_close_handle(srv, h_err_w); h_err_w = 0;
+
+    when use_stdin_tok != 0 {
+        when proc_ok != 0 && h_in_w != 0 && h_in_w != (0 - 1) {
+            int64 sbuf = VirtualAlloc(0, 264, 12288, 4);
+            int64 sec_p = pe_get_u64(srv, 224);
+            int64 sl = _ide_cstr_len(sec_p);
+            when sl > 250 { sl = 250; }
+            when sl > 0 { _ide_copy_bytes(sbuf, 0, sec_p, sl); }
+            pe_set_byte(sbuf, sl, 10);
+            pe_set_u64(rd_box, 0, 0);
+            WriteFile(h_in_w, sbuf, sl + 1, rd_box, 0);
+            when _ide_zeroize_verify(sbuf, 264) == 1 { pe_set_u64(srv, 272, 1); }
+            otherwise { pe_set_u64(srv, 272, 0); }
+            VirtualFree(sbuf, 0, 32768);
+        }
+        _ide_srv_close_handle(srv, h_in_w); h_in_w = 0;
+    }
 
     when proc_ok != 0 {
         int64 out_open = 1; int64 err_open = 1;
@@ -1199,7 +1285,7 @@ process _ide_srv_worker(int64 srv) -> int64 {
     VirtualFree(rb, 0, 32768);
     VirtualFree(ec_box, 0, 32768); VirtualFree(rd_box, 0, 32768);
     VirtualFree(avail_box, 0, 32768); VirtualFree(tmp, 0, 32768);
-    VirtualFree(hp_err, 0, 32768); VirtualFree(hp_out, 0, 32768);
+    VirtualFree(hp_err, 0, 32768); VirtualFree(hp_out, 0, 32768); VirtualFree(hp_in, 0, 32768);
     VirtualFree(pi, 0, 32768); VirtualFree(si, 0, 32768); VirtualFree(sa, 0, 32768);
 
     when fn_pm != 0 && hwnd != 0 {
@@ -1234,6 +1320,7 @@ process _ide_srv_start(int64 gui, int64 hwnd, int64 srv, int64 port, int64 tok_o
 
     int64 sdst = pe_get_u64(srv, 224);
     _ide_zeroize(sdst, 256);
+    pe_set_u64(srv, 280, 0);
     int64 has_tok = 0;
     when tok_opt != 0 && pe_get_byte(tok_opt, 0) != 0 {
         int64 tl = _ide_cstr_len(tok_opt);
@@ -1241,6 +1328,7 @@ process _ide_srv_start(int64 gui, int64 hwnd, int64 srv, int64 port, int64 tok_o
         _ide_copy_bytes(sdst, 0, tok_opt, tl);
         pe_set_byte(sdst, tl, 0);
         has_tok = 1;
+        pe_set_u64(srv, 280, 1); // deliver token over anonymous stdin pipe
     }
 
     int64 cwd_dst = pe_get_u64(srv, 144);
@@ -1276,9 +1364,8 @@ process _ide_srv_start(int64 gui, int64 hwnd, int64 srv, int64 port, int64 tok_o
     cp = _ide_copy_bytes(cmd, cp, rf, _ide_cstr_len(rf));
     cp = _ide_copy_cstr(cmd, cp, "\"", 1024);
     when has_tok != 0 {
-        cp = _ide_copy_cstr(cmd, cp, " --token \"", 1024);
-        cp = _ide_copy_bytes(cmd, cp, sdst, _ide_cstr_len(sdst));
-        cp = _ide_copy_cstr(cmd, cp, "\"", 1024);
+        // Secure default: never place bearer token in child process command line.
+        cp = _ide_copy_cstr(cmd, cp, " --token-stdin", 1024);
     }
     pe_set_byte(cmd, cp, 0);
 
@@ -1344,6 +1431,8 @@ process _ide_emit_srv_summary(int64 srv) -> int64 {
     emit " h_open="; emit pe_get_u64(srv, 112);
     emit " h_close="; emit pe_get_u64(srv, 120);
     emit " runs_done="; emit pe_get_u64(srv, 240);
+    emit " tok_stdin="; emit pe_get_u64(srv, 280);
+    emit " tok_zero="; emit pe_get_u64(srv, 272);
     emit "\n";
     yield 0;
 }
@@ -1360,6 +1449,8 @@ process _ide_emit_qpk_summary(int64 bg) -> int64 {
     emit " h_open="; emit pe_get_u64(bg, 288);
     emit " h_close="; emit pe_get_u64(bg, 296);
     emit " jobs_done="; emit pe_get_u64(bg, 344);
+    emit " tok_stdin="; emit pe_get_u64(bg, 448);
+    emit " tok_zero="; emit pe_get_u64(bg, 440);
     emit "\n";
     yield 0;
 }
@@ -2968,9 +3059,8 @@ process main() -> int64 {
                                         pp = _ide_copy_bytes(pcmd, pp, p_url, _ide_cstr_len(p_url));
                                     }
                                     when pe_get_byte(p_tok, 0) != 0 {
-                                        pp = _ide_copy_cstr(pcmd, pp, " --token \"", 1024);
-                                        pp = _ide_copy_bytes(pcmd, pp, p_tok, _ide_cstr_len(p_tok));
-                                        pp = _ide_copy_cstr(pcmd, pp, "\"", 1024);
+                                        // Secure default: deliver bearer token over anonymous stdin pipe.
+                                        pp = _ide_copy_cstr(pcmd, pp, " --token-stdin", 1024);
                                     }
                                     pe_set_byte(pcmd, pp, 0);
                                     _ide_qpk_run_cmd(gui, hwnd, bg, cmd, pcmd, p_tok);
@@ -2991,7 +3081,7 @@ process main() -> int64 {
                                     ok_l = 0;
                                 }
                                 when ok_l == 1 {
-                                    when _ide_qpk_confirm(gui, hwnd, "Confirm QPK Lock", "Preview: runs 'qpk lock' (rewrites qadav.lock; no CLI cross-process mutex). Proceed?") == 0 {
+                                    when _ide_qpk_confirm(gui, hwnd, "Confirm QPK Lock", "Preview: runs 'qpk lock' (rewrites manifest lockfile qadav.lock under OS LockFileEx .qpk\\.qpk.oslock). Proceed?") == 0 {
                                         gui_set_item_text(gui, hwnd, 405, "[QPK] Cancelled by user: lock");
                                         _ide_qpk_set_status(gui, hwnd, bg, "cancelled", 0, 0);
                                     } otherwise {
@@ -3030,8 +3120,8 @@ process main() -> int64 {
                                 }
                             }
                             when cmd == 461 {
-                                // qpk clean (deletes qadav.lock ONLY; no CLI --dry-run)
-                                when _ide_qpk_confirm(gui, hwnd, "Confirm QPK Clean", "Preview: runs 'qpk clean' (deletes qadav.lock only; no CLI --dry-run). Proceed?") == 0 {
+                                // qpk clean (deletes qadav.lock ONLY; preserves src/, qadav.pkg, .qpk\deps, .qpk\cache)
+                                when _ide_qpk_confirm(gui, hwnd, "Confirm QPK Clean", "Preview: runs 'qpk clean' (deletes qadav.lock ONLY; preserves src/, qadav.pkg, .qpk\\deps, .qpk\\cache; no CLI --dry-run). Proceed?") == 0 {
                                     gui_set_item_text(gui, hwnd, 405, "[QPK] Cancelled by user: clean");
                                     _ide_qpk_set_status(gui, hwnd, bg, "cancelled", 0, 0);
                                 } otherwise {
@@ -3039,8 +3129,8 @@ process main() -> int64 {
                                 }
                             }
                             when cmd == 462 {
-                                // qpk cache clean (removes .qpk/cache entries; no CLI --dry-run)
-                                when _ide_qpk_confirm(gui, hwnd, "Confirm QPK Cache Clean", "Preview: runs 'qpk cache clean' (removes .qpk\\cache entries; no CLI --dry-run). Proceed?") == 0 {
+                                // qpk cache clean (removes .qpk\cache ONLY; preserves qadav.lock, src/, qadav.pkg, .qpk\deps)
+                                when _ide_qpk_confirm(gui, hwnd, "Confirm QPK Cache Clean", "Preview: runs 'qpk cache clean' (removes .qpk\\cache ONLY; preserves qadav.lock, src/, qadav.pkg, .qpk\\deps; no CLI --dry-run). Proceed?") == 0 {
                                     gui_set_item_text(gui, hwnd, 405, "[QPK] Cancelled by user: cache clean");
                                     _ide_qpk_set_status(gui, hwnd, bg, "cancelled", 0, 0);
                                 } otherwise {
